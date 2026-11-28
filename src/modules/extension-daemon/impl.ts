@@ -30,6 +30,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
   modules.machineSignIn,
   modules.npmCredentialPoster,
   modules.jiveServer,
+  modules.createCache,
   OSPlatform,
   e.FileSystem.FileSystem,
 ) implements IExtensionDaemon {
@@ -129,6 +130,21 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       }
       case "AnswerSecurityKey":
         return yield* this.answerSecurityKey(request);
+      case "ListCreatablePackages":
+        return yield* e.pipe(
+          e.Effect.gen(() => this.dependencies.createCache.listPackages()),
+          e.Effect.map((packages): DaemonResponse => ({ _tag: "CreatablePackages", packages })),
+          e.Effect.catchTag("CreateCacheUnavailable", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: reason })),
+        );
+      case "GetCreatablePackage":
+        return yield* e.pipe(
+          e.Effect.gen(() => this.dependencies.createCache.getPackage({ name: request.name })),
+          e.Effect.map((found): DaemonResponse => ({ _tag: "CreatablePackage", package: found })),
+          e.Effect.catchTags({
+            PackageNotCreatable: ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "NotCreatable", reason }),
+            CreateCacheUnavailable: ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: reason }),
+          }),
+        );
     }
   }
 

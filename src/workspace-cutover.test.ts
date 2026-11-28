@@ -11,6 +11,7 @@ import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import type { Session } from "@/modules/jive-server/interface";
 import { ModulesLayer } from "@/modules/runtime";
+import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
@@ -215,6 +216,7 @@ beforeAll(async () => {
   const daemonLayer = e.pipe(
     SigningAgentImpl.Layer,
     e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+    e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
     e.Layer.provideMerge(AccountKeyImpl.Layer),
     e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
     e.Layer.provideMerge(MachineSignInImpl.mockLayer({ *waiting() { return e.Option.none(); } })),

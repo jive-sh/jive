@@ -1,9 +1,12 @@
 import { interfaces } from "effective-modules";
+import type { IAbstractCreateCode } from "./abstract-create-code/interface";
+import type { IAbstractReleases } from "./abstract-releases/interface";
 import type { IAbstracts } from "./abstracts/interface";
 import type { IAccountKey } from "./account-key/interface";
 import type { IBrowser } from "./browser/interface";
 import type { IBun } from "./bun/interface";
 import type { ICommandEcho } from "./command-echo/interface";
+import type { ICreateCache } from "./create-cache/interface";
 import type { IDaemonClient } from "./daemon-client/interface";
 import type { IExtensionDaemon } from "./extension-daemon/interface";
 import type { IGit } from "./git/interface";
@@ -20,11 +23,14 @@ import type { ISigningAgent } from "./signing-agent/interface";
 import type { IToolState } from "./tool-state/interface";
 
 export enum Module {
+  abstractCreateCode = "abstractCreateCode",
+  abstractReleases = "abstractReleases",
   abstracts = "abstracts",
   accountKey = "accountKey",
   browser = "browser",
   bun = "bun",
   commandEcho = "commandEcho",
+  createCache = "createCache",
   daemonClient = "daemonClient",
   extensionDaemon = "extensionDaemon",
   git = "git",
@@ -44,11 +50,14 @@ export enum Module {
 }
 
 export const modules = interfaces<Module, {
+  [Module.abstractCreateCode]: IAbstractCreateCode;
+  [Module.abstractReleases]: IAbstractReleases;
   [Module.abstracts]: IAbstracts;
   [Module.accountKey]: IAccountKey;
   [Module.browser]: IBrowser;
   [Module.bun]: IBun;
   [Module.commandEcho]: ICommandEcho;
+  [Module.createCache]: ICreateCache;
   [Module.daemonClient]: IDaemonClient;
   [Module.extensionDaemon]: IExtensionDaemon;
   [Module.git]: IGit;

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { DAEMON_NAME } from "@/constants";
 import { holdPidFile, standDownIfAnotherServes, standDownIfStillServedAfter } from "@/daemon-pid-file";
 import { jiveHomePaths } from "@/jive-home";
+import { modules } from "@/modules";
 import { defaultNativeMessagingDirs } from "@/modules/extension-daemon/native-messaging/host-registration";
 import { runExtensionDaemon } from "@/modules/extension-daemon/run";
 import { DaemonLayer } from "@/modules/runtime";
@@ -13,7 +14,9 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 /**
  * The one Jive daemon. It serves the SSH agent socket (`~/.jive/signing-agent.sock`) and its own API socket
  * (`~/.jive/jive-daemon.sock`), which the Jive extension and jive's ssh wrappers ask, in this process, on one
- * session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. Starts at login.
+ * session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. It also watches npm for new
+ * versions of the abstracts `jive create` can use and keeps each one's create options in the create cache, which its API
+ * socket answers (`modules/abstract-releases`). Starts at login.
  *
  * A source run stands down when this pidfile, or an older `jive-signing-agent` or `jive-extension-daemon` pidfile,
  * names a live process, so it does not remove that process's socket.
@@ -40,6 +43,7 @@ BunRuntime.runMain(e.pipe(
     yield* e.Effect.all([
       serveSigningAgent(paths.agentSocket),
       runExtensionDaemon({ paths, manifestDirs }),
+      e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }),
     ], { concurrency: "unbounded" });
   }),
   e.Effect.andThen(e.Effect.never),

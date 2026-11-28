@@ -2,11 +2,13 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { SignInFailed, SignInPage } from "@/modules/session/interface";
+import type { PackageNotCreatable } from "@/modules/create-cache/interface";
+import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 
 /**
  * Asks `jive-daemon` on its API socket (`~/.jive/jive-daemon.sock`), for the commands that run outside it:
  * `jive-ssh`, `jive-ssh-sign` and `jive whoami` all learn who this machine is signed in as here, so they say the
- * same thing and none of them reaches the server itself.
+ * same thing and none of them reaches the server itself. `jive create` asks it for the create cache it holds.
  */
 
 /** Nothing listens on the daemon's socket: the daemon is not running. */
@@ -28,4 +30,8 @@ export interface IDaemonClient {
   startSignIn(): EffectGen<SignInPage & { readonly expiresAt: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
   /** Waits, until `until` (epoch milliseconds) and a little after, for the daemon's sign-in to store its session (`AwaitSignIn`). */
   awaitSignIn(input: { readonly until: number }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
+  /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
+  listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
+  /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */
+  getCreatablePackage(input: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable>;
 }

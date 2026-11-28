@@ -39,6 +39,16 @@ export const jiveHomePaths = (homeDirectory: string) => {
      */
     daemonSocket: path.join(jiveHome, "jive-daemon.sock"),
     extensionDaemonPidFile: path.join(jiveHome, "extension-daemon.pid"),
+    /**
+     * Where `jive create` unpacks an abstract it downloaded from npm and installs its dependencies, one folder per run,
+     * to import its create code; the folder is removed when that `jive create` ends.
+     */
+    abstractsDirectory: path.join(jiveHome, "abstracts"),
+    /**
+     * `jive-daemon`'s cache of the abstracts `jive create` can use and each one's create options
+     * (`modules/abstract-releases`), so a restarted daemon answers before it has asked npm again. Only the daemon writes it.
+     */
+    createCacheFile: path.join(jiveHome, "create-cache.json"),
     /** The launcher Chrome starts as the native host when the extension daemon runs from source, not as a binary. */
     nativeHostLauncherFromSource: path.join(jiveHome, "jive-native-host-from-source"),
   };

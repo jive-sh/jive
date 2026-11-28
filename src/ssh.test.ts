@@ -8,6 +8,7 @@ import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
@@ -75,6 +76,7 @@ const countingSignIn = MachineSignInImpl.mockLayer({
 const daemonLayer = e.pipe(
   SigningAgentImpl.Layer,
   e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+  e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
   e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
   e.Layer.provideMerge(countingSignIn),

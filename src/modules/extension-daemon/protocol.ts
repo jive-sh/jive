@@ -1,4 +1,5 @@
 import * as e from "effect";
+import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
 
 /**
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
@@ -6,8 +7,9 @@ import * as e from "effect";
  * native host (`jive-native-host`) relays each message to the daemon's socket unchanged. A program that opens npm's
  * security-key page sends `PrepareSigningPasskey` on that socket directly, not through the native host, because the
  * page does not name a repository. `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too
- * (`./client`). Both sides import this module, so a message one side sends is exactly what the other decodes. It
- * imports nothing but `effect`, so the extension can import it from jive's source.
+ * (`./client`), and `jive create` asks for the create cache (`modules/create-cache`). Both sides import this module,
+ * so a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create
+ * cache's schema, which imports only `effect`, so the extension can import it from jive's source.
  *
  * Every request carries `protocolVersion`. A daemon refuses another version with a message saying which side to
  * upgrade; there is no compatibility layer.
@@ -74,6 +76,10 @@ export const DaemonRequest = e.Schema.Union([
     origin: e.Schema.NonEmptyString,
     crossOrigin: e.Schema.Boolean,
   }),
+  /** The packages `jive create` can use, from the create cache. */
+  e.Schema.TaggedStruct("ListCreatablePackages", {}),
+  /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
+  e.Schema.TaggedStruct("GetCreatablePackage", { name: e.Schema.NonEmptyString }),
 ]);
 export type DaemonRequest = typeof DaemonRequest.Type;
 
@@ -141,6 +147,12 @@ export const DaemonResponse = e.Schema.Union([
     attestationObject: e.Schema.optionalKey(e.Schema.NonEmptyString),
   }),
   e.Schema.TaggedStruct("SecurityKeyRefused", { reason: e.Schema.String }),
+  /** The packages the create cache holds that `jive create` can use, at the versions it holds. */
+  e.Schema.TaggedStruct("CreatablePackages", { packages: e.Schema.Array(CreatablePackageVersion) }),
+  /** One package `jive create` can use, with the inputs it asks for and each choice's options. */
+  e.Schema.TaggedStruct("CreatablePackage", { package: CreatablePackage }),
+  /** That name is no package `jive create` can use, and why. */
+  e.Schema.TaggedStruct("NotCreatable", { reason: e.Schema.String }),
 ]);
 export type DaemonResponse = typeof DaemonResponse.Type;
 

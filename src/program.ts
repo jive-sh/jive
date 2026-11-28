@@ -1,12 +1,12 @@
 import * as e from "effect";
 import * as path from "node:path";
 import { Cli, OSPlatform, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
-import { renderTemplate, templateInputNames } from "jive-abstract-abstraction";
+import { CreateInput, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
-import { AbstractSource } from "@/modules/abstracts/interface";
-import { abstractNameForKind, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
+import { AbstractSource, type Abstract } from "@/modules/abstracts/interface";
+import { abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { LoadOutcome } from "@/modules/git/interface";
@@ -81,52 +81,67 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   create: Cli.passThroughCommand({
-    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the template asks for as --<input> <value>, or answer when asked",
+    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, or answer when asked",
     *run({ args }) {
-      const { kindWords, flags } = yield* fromResult(parseCreateArguments(args), "arguments");
-      const abstractName = yield* fromResult(abstractNameForKind(kindWords), "kind");
-      const { workspaceRoot } = yield* e.pipe(
-        e.Effect.gen(function* () { return yield* (yield* modules.toolState).assertInWorkspace(); }),
-        e.Effect.mapError(BadPreconditionsError.fromNotInWorkspaceError),
-      );
-      const abstract = yield* e.pipe(
-        e.Effect.gen(function* () { return yield* (yield* modules.abstracts).get({ name: abstractName, workspaceRoot }); }),
-        e.Effect.mapError(({ reason }) => new BadPreconditionsError({ cause: `Cannot create a package from ${abstractName}: ${reason}`, fix: "" })),
-      );
-      const inputNames = templateInputNames(abstract.replacements);
-      yield* e.Effect.log(`Creating from ${abstract.name} ${abstract.version}, ${e.pipe(abstract.source, AbstractSource.$match({
-        Workspace: ({ directory }) => `the workspace's build at ${path.relative(workspaceRoot, directory)}`,
-        Registry: ({ tarballUrl }) => `downloaded from ${tarballUrl}`,
-      }))}; its template asks for ${inputNames.join(", ")}`);
+      // Scoped so what loading the create code unpacked stays until its hook has run.
+      yield* e.Effect.scoped(e.Effect.gen(function* () {
+        const { kindWords, flags } = yield* fromResult(parseCreateArguments(args), "arguments");
+        const abstractName = yield* fromResult(abstractNameForKind(kindWords), "kind");
+        const { workspaceRoot } = yield* e.pipe(
+          e.Effect.gen(function* () { return yield* (yield* modules.toolState).assertInWorkspace(); }),
+          e.Effect.mapError(BadPreconditionsError.fromNotInWorkspaceError),
+        );
+        const { abstract, askedInputs, maybeCreateCode, optionsFromCache } = yield* createSource({ abstractName, workspaceRoot });
+        const inputNames = askedInputs.map(({ name }) => name);
+        yield* e.Effect.log(`Creating from ${abstract.name} ${abstract.version}, ${e.pipe(abstract.source, AbstractSource.$match({
+          Workspace: ({ directory }) => `the workspace's build at ${path.relative(workspaceRoot, directory)}`,
+          Registry: ({ tarballUrl }) => `downloaded from ${tarballUrl}`,
+        }))}; it asks for ${inputNames.join(", ")}${optionsFromCache ? ", as jive-daemon's create cache holds them" : ""}`);
 
-      const unknownFlags = Object.keys(flags).filter((name) => !inputNames.includes(name));
-      if (unknownFlags.length > 0) {
-        return yield* new BadArgumentError({ argument: unknownFlags.map((name) => `--${name}`).join(", "), reason: `${abstract.name}'s template asks for ${inputNames.map((name) => `--${name}`).join(", ")}` });
-      }
-      const inputs: Record<string, string> = {};
-      for (const inputName of inputNames) {
-        inputs[inputName] = Object.hasOwn(flags, inputName) ? flags[inputName]! : yield* askFor(inputName);
-      }
-
-      const rendered = yield* e.pipe(
-        renderTemplate({ files: abstract.templateFiles, inputs }),
-        e.Effect.mapError((reason) => BadPreconditionsError.withoutFix(`Cannot render ${abstract.name}'s template`, reason)),
-      );
-      const files = pinAbstractDependency({ files: rendered, abstractName: abstract.name, version: abstract.version });
-      const packageName = yield* fromResult(newPackageName(files), "inputs");
-      const relativeDestination = packageRelativePath(packageName);
-      const destination = path.join(workspaceRoot, relativeDestination);
-      const fs = yield* e.FileSystem.FileSystem;
-      const fsFailure = ({ message }: { readonly message: string }) => BadPreconditionsError.withoutFix(`Cannot write ${relativeDestination}`, message);
-      if (yield* e.pipe(fs.exists(destination), e.Effect.mapError(fsFailure))) {
-        return yield* new BadPreconditionsError({ cause: `${relativeDestination} already exists`, fix: `Remove it, or create the package under another name` });
-      }
-      for (const file of files) {
-        const target = path.join(destination, ...file.path.split("/"));
-        yield* e.pipe(fs.makeDirectory(path.dirname(target), { recursive: true }), e.Effect.mapError(fsFailure));
-        yield* e.pipe(fs.writeFileString(target, file.contents), e.Effect.mapError(fsFailure));
-      }
-      yield* e.Effect.log(`Created ${packageName} at ${relativeDestination} (${files.length} files). It is not a repository yet: create its GitHub repo, then \`${TOOL_NAME} load <org> <repo>\` adds it to this workspace`);
+        const unknownFlags = Object.keys(flags).filter((name) => !inputNames.includes(name));
+        if (unknownFlags.length > 0) {
+          return yield* new BadArgumentError({ argument: unknownFlags.map((name) => `--${name}`).join(", "), reason: `${abstract.name} asks for ${inputNames.map((name) => `--${name}`).join(", ")}` });
+        }
+        const inputs: Record<string, string> = {};
+        for (const { name, input } of askedInputs) {
+          const maybeFlag = Object.hasOwn(flags, name) ? e.Option.some(flags[name]!) : e.Option.none<string>();
+          inputs[name] = yield* e.pipe(input, CreateInput.$match({
+            FreeText: () => e.Option.isSome(maybeFlag) ? e.Effect.succeed(maybeFlag.value) : askFor(name),
+            Choice: ({ options }) => chooseInput({ abstractName: abstract.name, inputName: name, options, maybeFlag }),
+          }));
+        }
+  
+        const rendered = yield* e.pipe(
+          renderTemplate({ files: abstract.templateFiles, inputs }),
+          e.Effect.mapError((reason) => BadPreconditionsError.withoutFix(`Cannot render ${abstract.name}'s template`, reason)),
+        );
+        const files = pinAbstractDependency({ files: rendered, abstractName: abstract.name, version: abstract.version });
+        const packageName = yield* fromResult(newPackageName(files), "inputs");
+        const relativeDestination = packageRelativePath(packageName);
+        const destination = path.join(workspaceRoot, relativeDestination);
+        const fs = yield* e.FileSystem.FileSystem;
+        const fsFailure = ({ message }: { readonly message: string }) => BadPreconditionsError.withoutFix(`Cannot write ${relativeDestination}`, message);
+        if (yield* e.pipe(fs.exists(destination), e.Effect.mapError(fsFailure))) {
+          return yield* new BadPreconditionsError({ cause: `${relativeDestination} already exists`, fix: `Remove it, or create the package under another name` });
+        }
+        for (const file of files) {
+          const target = path.join(destination, ...file.path.split("/"));
+          yield* e.pipe(fs.makeDirectory(path.dirname(target), { recursive: true }), e.Effect.mapError(fsFailure));
+          yield* e.pipe(fs.writeFileString(target, file.contents), e.Effect.mapError(fsFailure));
+        }
+        if (e.Option.isSome(maybeCreateCode)) {
+          const createCode = maybeCreateCode.value;
+          yield* e.Effect.log(`Running ${abstract.name}'s post-template hook in ${relativeDestination}`);
+          yield* e.pipe(
+            e.Effect.gen(() => createCode.afterTemplate({ inputs, packageDirectory: destination })),
+            e.Effect.mapError((reason) => new BadPreconditionsError({
+              cause: `${abstract.name}'s post-template hook failed: ${reason}`,
+              fix: `${relativeDestination} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`,
+            })),
+          );
+        }
+        yield* e.Effect.log(`Created ${packageName} at ${relativeDestination} (${files.length} files). It is not a repository yet: create its GitHub repo, then \`${TOOL_NAME} load <org> <repo>\` adds it to this workspace`);
+      }));
     },
   }),
 
@@ -295,6 +310,82 @@ const askFor = (inputName: string): e.Effect.Effect<string, BadArgumentError | B
     const answer = (yield* e.pipe(terminal.readLine, e.Effect.mapError(() => new BadArgumentError({ argument: `--${inputName}`, reason: "not given, and the terminal gave no answer" })))).trim();
     if (answer === "") return yield* new BadArgumentError({ argument: `--${inputName}`, reason: "is empty" });
     return answer;
+  });
+
+/**
+ * What `jive create` makes a package from: the abstract, the inputs it asks for, and its create code, whose hook runs
+ * once the template is written. A workspace build is loaded here, its options computed now, since no release of it
+ * exists. A published abstract's inputs and options come from jive-daemon's create cache, at the version the cache
+ * holds, and its code is loaded here only for its hook; when the daemon can't be asked, it is loaded here whole.
+ */
+const createSource = ({ abstractName, workspaceRoot }: { readonly abstractName: string; readonly workspaceRoot: string }) =>
+  e.Effect.gen(function* () {
+    const cannotCreate = (reason: string) => new BadPreconditionsError({ cause: `Cannot create a package from ${abstractName}: ${reason}`, fix: "" });
+    const abstracts = yield* modules.abstracts;
+    const createCode = yield* modules.abstractCreateCode;
+    const loadCreateCode = (abstract: Abstract) => e.pipe(e.Effect.gen(() => createCode.load(abstract)), e.Effect.mapError(({ reason }) => cannotCreate(reason)));
+    const loadedHere = (abstract: Abstract) => e.Effect.gen(function* () {
+      const maybeCreateCode = yield* loadCreateCode(abstract);
+      const askedInputs = yield* e.pipe(
+        createInputs({ replacements: abstract.replacements, declared: e.Option.isSome(maybeCreateCode) ? maybeCreateCode.value.inputs : {} }),
+        e.Result.mapError((reason) => cannotCreate(`its create code names inputs jive can't ask for: ${reason}`)),
+        e.Effect.fromResult,
+      );
+      return { abstract, askedInputs, maybeCreateCode, optionsFromCache: false };
+    });
+    const published = (maybeVersion: e.Option.Option<string>) =>
+      e.pipe(e.Effect.gen(() => abstracts.getPublished({ name: abstractName, maybeVersion })), e.Effect.mapError(({ reason }) => cannotCreate(reason)));
+
+    const maybeBuild = yield* e.pipe(e.Effect.gen(() => abstracts.getWorkspaceBuild({ name: abstractName, workspaceRoot })), e.Effect.mapError(({ reason }) => cannotCreate(reason)));
+    if (e.Option.isSome(maybeBuild)) return yield* loadedHere(maybeBuild.value);
+
+    const cache = yield* modules.createCache;
+    const fromCache = yield* e.Effect.result(e.Effect.gen(() => cache.getPackage({ name: abstractName })));
+    if (e.Result.isFailure(fromCache)) {
+      if (fromCache.failure._tag === "PackageNotCreatable") {
+        const known = yield* e.Effect.result(e.Effect.gen(() => cache.listPackages()));
+        const usable = e.Result.isSuccess(known) && known.success.length > 0 ? `; jive create can use ${known.success.map(({ name }) => name).join(", ")}` : "";
+        return yield* cannotCreate(`${fromCache.failure.reason}${usable}`);
+      }
+      yield* e.Effect.logWarning(`Not using jive-daemon's create cache: ${fromCache.failure.reason}. Loading ${abstractName} from npm here instead`);
+      return yield* loadedHere(yield* published(e.Option.none()));
+    }
+    const cached = fromCache.success;
+    const abstract = yield* published(e.Option.some(cached.version));
+    return {
+      abstract,
+      askedInputs: cached.inputs.map(({ name, input }) => ({
+        name,
+        input: input._tag === "FreeText" ? CreateInput.FreeText() : CreateInput.Choice({ *options() { return input.options; } }),
+      })),
+      maybeCreateCode: cached.hasCreateCode ? yield* loadCreateCode(abstract) : e.Option.none<AbstractCreate>(),
+      optionsFromCache: true,
+    };
+  });
+
+/**
+ * A choice input's value: its `--<input>` flag, when given, checked against the options the abstract offers, or else
+ * the option the person picks from them.
+ */
+const chooseInput = ({ abstractName, inputName, options, maybeFlag }: {
+  readonly abstractName: string;
+  readonly inputName: string;
+  readonly options: () => e.Effect.fn.Return<ReadonlyArray<string>, string>;
+  readonly maybeFlag: e.Option.Option<string>;
+}) =>
+  e.Effect.gen(function* () {
+    const brokenCreateCode = (reason: string) => new BadPreconditionsError({ cause: `Cannot create a package from ${abstractName}: its create code ${reason}`, fix: "" });
+    const computed = yield* e.pipe(e.Effect.gen(() => options()), e.Effect.mapError((reason) => brokenCreateCode(`could not list the options for ${inputName}: ${reason}`)));
+    const offered = yield* e.pipe(checkChoiceOptions({ inputName, options: computed }), e.Result.mapError(brokenCreateCode), e.Effect.fromResult);
+    if (e.Option.isSome(maybeFlag)) return yield* fromResult(checkChoiceValue({ options: offered, value: maybeFlag.value }), `--${inputName}`);
+    const notChosen = (why: string) => new BadArgumentError({ argument: `--${inputName}`, reason: `not given, and ${why}; give one of ${offered.join(", ")}` });
+    const prompt = yield* modules.prompt;
+    const maybeChosen = yield* e.pipe(
+      e.Effect.gen(() => prompt.choose({ question: `${inputName}:`, options: offered })),
+      e.Effect.mapError(() => notChosen("there is no terminal to ask")),
+    );
+    if (e.Option.isNone(maybeChosen)) return yield* notChosen("no option was chosen");
+    return maybeChosen.value;
   });
 
 /** A workspace root whose own git config sets no `user.name` and `user.email`: `jive init` in a terminal asks for them. */

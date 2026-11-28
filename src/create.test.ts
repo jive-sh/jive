@@ -72,7 +72,7 @@ test("asks on the terminal for each input not given as a flag", async () => {
 
 test("refuses a flag the template does not ask for, writing nothing", async () => {
   const { exitCode, stderr } = await jive({ args: ["create", "widget", "--packageName", "cog", "--title", "Cogs", "--colour", "red"] });
-  expect({ exitCode, stderr }).toEqual({ exitCode: 1, stderr: "ERROR: Invalid --colour: jive-abstract-widget's template asks for --packageName, --title\n" });
+  expect({ exitCode, stderr }).toEqual({ exitCode: 1, stderr: "ERROR: Invalid --colour: jive-abstract-widget asks for --packageName, --title\n" });
   expect(existsSync(path.join(workspace, "packages/cog"))).toBe(false);
 });
 

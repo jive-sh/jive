@@ -39,6 +39,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     yield* this.bunIn(directory, packageName, ["install"]);
   }
 
+  *installPublishedDependencies({ directory, packageName }: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError> {
+    yield* this.bunIn(directory, packageName, ["install", "--production", "--ignore-scripts"]);
+  }
+
   *packageName(directory: string): EffectGen<e.Option.Option<string>> {
     const maybeManifest = yield* this.readManifest(directory);
     return e.Option.flatMap(maybeManifest, manifest => e.Option.fromUndefinedOr(manifest.name));

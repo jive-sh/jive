@@ -4,7 +4,8 @@ import { isPackageName } from "@/modules/tool-state/workspace-layout";
 
 /**
  * The steps of `jive create <kind words…>` that need nothing but their input: reading its words and flags, naming
- * the abstract a kind resolves to, and reading and fixing up the rendered package.
+ * the abstract a kind resolves to, checking a choice input's options and value, and reading and fixing up the
+ * rendered package.
  */
 
 /** Every abstract's name starts with this; the rest is its kind, one word per menu level. */
@@ -49,7 +50,26 @@ export function abstractNameForKind(kindWords: ReadonlyArray<string>): e.Result.
   return e.Result.succeed(`${ABSTRACT_NAME_PREFIX}${kindWords.join("-")}`);
 }
 
-const RenderedManifest = e.Schema.fromJsonString(e.Schema.Struct({ name: e.Schema.String }));
+/**
+ * A choice's options as its abstract computed them, refused when they leave nothing to choose or can't be told apart:
+ * none at all, an empty one, or one given twice.
+ */
+export function checkChoiceOptions(input: { readonly inputName: string; readonly options: ReadonlyArray<string> }): e.Result.Result<ReadonlyArray<string>, string> {
+  if (input.options.length === 0) return e.Result.fail(`offers no options for ${input.inputName}`);
+  if (input.options.includes("")) return e.Result.fail(`offers an empty option for ${input.inputName}`);
+  const repeated = [...new Set(input.options.filter((option, index) => input.options.indexOf(option) !== index))];
+  if (repeated.length > 0) return e.Result.fail(`offers ${repeated.map((option) => JSON.stringify(option)).join(", ")} more than once for ${input.inputName}`);
+  return e.Result.succeed(input.options);
+}
+
+/** A `--<input>` value given for a choice: one of its options, exactly as written. */
+export function checkChoiceValue(input: { readonly options: ReadonlyArray<string>; readonly value: string }): e.Result.Result<string, string> {
+  return input.options.includes(input.value)
+    ? e.Result.succeed(input.value)
+    : e.Result.fail(`${JSON.stringify(input.value)} is not one of its options: ${input.options.join(", ")}`);
+}
+
+const RenderedManifest =e.Schema.fromJsonString(e.Schema.Struct({ name: e.Schema.String }));
 
 /** The new package's name, from its rendered package.json; it decides where the package goes. */
 export function newPackageName(files: ReadonlyArray<TemplateFile>): e.Result.Result<string, string> {

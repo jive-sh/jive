@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
+import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
 import { OSPlatformImpl } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,6 +19,11 @@ import { NpmCredentialPosterNotDecidedImpl } from "@/modules/npm-credential-post
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { SessionImpl } from "@/modules/session/impl";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
+import { PackageNotCreatable } from "@/modules/create-cache/interface";
+import type { CreatablePackage } from "@/modules/create-cache/schema";
+import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import type { IDaemonClient } from "@/modules/daemon-client/interface";
 import { ExtensionDaemonImpl } from "./impl";
 import { extensionIdOf } from "./native-messaging/extension-id";
 import { encodeFrame, FrameReader } from "./native-messaging/framing";
@@ -123,8 +129,24 @@ const recordingPoster = NpmCredentialPosterNotDecidedImpl.mockLayer({
   },
 });
 
+/** A create cache holding one package `jive create` can use; any other name is none it can. */
+const licensed: CreatablePackage = {
+  name: "jive-abstract-licensed",
+  version: "1.1.0",
+  inputs: [{ name: "packageName", input: { _tag: "FreeText" } }, { name: "license", input: { _tag: "Choice", options: ["MIT", "ISC"] } }],
+  hasCreateCode: true,
+};
+const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
+  *listPackages() { return [{ name: licensed.name, version: licensed.version }]; },
+  *getPackage({ name }: { readonly name: string }) {
+    if (name !== licensed.name) return yield* new PackageNotCreatable({ name, reason: `npm has no package named ${name}` });
+    return licensed;
+  },
+});
+
 const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) => e.pipe(
   ExtensionDaemonImpl.Layer,
+  e.Layer.provideMerge(heldCreateCache),
   e.Layer.provideMerge(poster),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
   e.Layer.provideMerge(MachineIdentityImpl.Layer),
@@ -392,6 +414,28 @@ describe("the npm credential", () => {
       e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
     ));
     expect(answer.response).toMatchObject({ _tag: "NotReady", reason: expect.stringContaining("still being decided") });
+  });
+});
+
+describe("the create cache", () => {
+  /** Asks the daemon on its socket the way `jive create` does, through jive's own daemon client. */
+  const ask = <A, E>(question: (client: IDaemonClient) => EffectGen<A, E>) => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () { return yield* question(yield* modules.daemonClient); }),
+    e.Effect.result,
+    e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(OSPlatformImpl.mockLayer({ *getHomeDirectory() { return scratch; } })))),
+  ));
+
+  test("lists the packages jive create can use, on the socket", async () => {
+    expect(await ask((client) => client.listCreatablePackages())).toEqual(e.Result.succeed([{ name: "jive-abstract-licensed", version: "1.1.0" }]));
+  });
+
+  test("answers one package with its inputs and each choice's options, on the socket", async () => {
+    expect(await ask((client) => client.getCreatablePackage({ name: "jive-abstract-licensed" }))).toEqual(e.Result.succeed(licensed));
+  });
+
+  test("answers a name that is no package jive create can use with why, on the socket", async () => {
+    expect(await ask((client) => client.getCreatablePackage({ name: "jive-abstract-missing" })))
+      .toEqual(e.Result.fail(new PackageNotCreatable({ name: "jive-abstract-missing", reason: "npm has no package named jive-abstract-missing" })));
   });
 });
 

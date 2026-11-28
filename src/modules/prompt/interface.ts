@@ -11,4 +11,10 @@ export interface IPrompt {
    * terminal, without asking.
    */
   ask(question: string): EffectGen<string, NoTerminalToAsk>;
+  /**
+   * Asks `question` with `options` listed and numbered, and returns the option picked by its text or its number, asking
+   * again after any other answer. None when the person answers with nothing: an empty line, or a closed input. Fails
+   * with `NoTerminalToAsk` when jive's input is not a terminal, without asking.
+   */
+  choose(input: { readonly question: string; readonly options: ReadonlyArray<string> }): EffectGen<e.Option.Option<string>, NoTerminalToAsk>;
 }

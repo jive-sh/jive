@@ -44,7 +44,7 @@ describe("from npm", () => {
   const tarballUrl = `${NPM_REGISTRY_URL}/jive-abstract-widget/-/jive-abstract-widget-1.2.0.tgz`;
   const document = JSON.stringify({ "dist-tags": { latest: "1.2.0" }, versions: { "1.2.0": { dist: { tarball: tarballUrl } } } });
 
-  test("downloads the latest version's tarball and reads its template and replacements", async () => {
+  test("downloads the latest version's tarball, reads its template and replacements, and keeps the tarball", async () => {
     const tarball = await new Bun.Archive({
       "package/package.json": JSON.stringify(published),
       "package/README.md": "# jive-abstract-widget",
@@ -58,7 +58,8 @@ describe("from npm", () => {
       version: "1.2.0",
       replacements: { "example-widget": "packageName" },
       templateFiles,
-      source: expect.objectContaining({ _tag: "Registry", tarballUrl }),
+      hasEntrypoint: false,
+      source: expect.objectContaining({ _tag: "Registry", tarballUrl, tarball }),
     });
     expect(registry.requests).toEqual([documentUrl, tarballUrl]);
   });
@@ -75,12 +76,12 @@ describe("from npm", () => {
   });
 });
 
-test("takes the workspace's build of the abstract over npm, with the checkout's version", async () => {
+test("takes the workspace's build of the abstract over npm, with the checkout's version and whether it exports an entrypoint", async () => {
   const checkout = path.join(workspaceRoot, "packages", "jive-abstract-widget");
   const built = path.join(checkout, "dist", "base");
   mkdirSync(path.join(built, "template", "src"), { recursive: true });
   writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: "jive-abstract-widget", version: "1.3.0" }));
-  writeFileSync(path.join(built, "package.json"), JSON.stringify({ ...published, version: "1.3.0-local" }));
+  writeFileSync(path.join(built, "package.json"), JSON.stringify({ ...published, version: "1.3.0-local", exports: { ".": { import: "./dist/index.js" } } }));
   for (const file of templateFiles) writeFileSync(path.join(built, "template", file.path), file.contents);
   const registry = fakeRegistry({});
 
@@ -90,6 +91,7 @@ test("takes the workspace's build of the abstract over npm, with the checkout's 
     version: "1.3.0",
     replacements: { "example-widget": "packageName" },
     templateFiles,
+    hasEntrypoint: true,
     source: expect.objectContaining({ _tag: "Workspace", directory: built }),
   });
   expect(registry.requests).toEqual([]);

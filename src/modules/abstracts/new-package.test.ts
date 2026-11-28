@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as e from "effect";
-import { abstractNameForKind, newPackageName, parseCreateArguments, pinAbstractDependency } from "./new-package";
+import { abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "./new-package";
 
 describe("abstractNameForKind", () => {
   const kinds = [
@@ -72,4 +72,32 @@ test("pinAbstractDependency pins the abstract wherever package.json depends on i
   });
   expect(JSON.parse(files[0]!.contents)).toEqual({ name: "my-lib", devDependencies: { "jive-abstract-library": "0.15.0", typescript: "^5.9.3" } });
   expect(files[1]).toEqual({ path: "src/package.json", contents: '{ "devDependencies": { "jive-abstract-library": "0.1.0" } }' });
+});
+
+describe("checkChoiceOptions", () => {
+  test("takes the options as the abstract computed them", () => {
+    expect(checkChoiceOptions({ inputName: "license", options: ["MIT", "Apache-2.0"] })).toEqual(e.Result.succeed(["MIT", "Apache-2.0"]));
+  });
+
+  test.each([
+    { name: "no options", options: [] as Array<string>, message: "offers no options for license" },
+    { name: "an empty option", options: ["MIT", ""], message: "offers an empty option for license" },
+    { name: "an option given twice", options: ["MIT", "ISC", "MIT", "ISC", "MIT"], message: 'offers "MIT", "ISC" more than once for license' },
+  ])("refuses $name", ({ options, message }) => {
+    expect(checkChoiceOptions({ inputName: "license", options })).toEqual(e.Result.fail(message));
+  });
+});
+
+describe("checkChoiceValue", () => {
+  test("takes one of the options, exactly as written", () => {
+    expect(checkChoiceValue({ options: ["MIT", "Apache-2.0"], value: "Apache-2.0" })).toEqual(e.Result.succeed("Apache-2.0"));
+  });
+
+  test.each([
+    { name: "a value that is no option", value: "GPL" },
+    { name: "an option written in another case", value: "mit" },
+    { name: "an option's number", value: "1" },
+  ])("refuses $name, naming the options", ({ value }) => {
+    expect(checkChoiceValue({ options: ["MIT", "Apache-2.0"], value })).toEqual(e.Result.fail(`${JSON.stringify(value)} is not one of its options: MIT, Apache-2.0`));
+  });
 });

@@ -6,12 +6,19 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
+import { PackageNotCreatable } from "@/modules/create-cache/interface";
+import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 import { DaemonDidNotAnswer, DaemonNotRunning, DaemonRefused, type IDaemonClient } from "./interface";
 
 /** Longer than the daemon's own 5-second limit on asking the server, so an offline answer arrives first. */
 const ANSWER_TIMEOUT = e.Duration.seconds(15);
 /** How long past a sign-in request's expiry `AwaitSignIn` waits for the daemon's answer, which comes at the expiry. */
 const AWAIT_MARGIN_MS = 30_000;
+/**
+ * How long `GetCreatablePackage` waits: for a package the cache holds none of, the daemon downloads it and installs
+ * its dependencies before answering, which a slow network can stretch well past the usual limit.
+ */
+const CREATABLE_PACKAGE_TIMEOUT = e.Duration.minutes(2);
 
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
 
@@ -55,6 +62,26 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new SignInFailed({ reason: `jive-daemon could not wait for the sign-in: ${response.message}` });
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered AwaitSignIn with ${response._tag}` });
+    }
+  }
+
+  *listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer> {
+    const response = yield* this.ask({ _tag: "ListCreatablePackages" });
+    if (response._tag === "CreatablePackages") return response.packages;
+    return yield* new DaemonDidNotAnswer({ detail: response._tag === "Failed" ? response.message : `it answered ListCreatablePackages with ${response._tag}` });
+  }
+
+  *getCreatablePackage({ name }: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable> {
+    const response = yield* this.ask({ _tag: "GetCreatablePackage", name }, CREATABLE_PACKAGE_TIMEOUT);
+    switch (response._tag) {
+      case "CreatablePackage":
+        return response.package;
+      case "NotCreatable":
+        return yield* new PackageNotCreatable({ name, reason: response.reason });
+      case "Failed":
+        return yield* new DaemonDidNotAnswer({ detail: response.message });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered GetCreatablePackage with ${response._tag}` });
     }
   }
 
