@@ -42,18 +42,41 @@ function* runTool(host: KeyStoreHost, input: { readonly command: string; readonl
 
 /**
  * A Mac's Secure Enclave, through `jive-secure-enclave` (`native/secure-enclave/main.swift`), which jive's build ships
- * beside its commands in `native/bin`. The file at `keyFile` is a handle only this Mac's Secure Enclave can use.
- * Running jive from source, or a build made off a Mac, has no helper, so the store reports itself unavailable.
+ * beside its commands in `native/bin` (`bundledHelper`). npm publishes it without its executable bit, so it runs from an
+ * owner-only copy at `helper`, made again whenever the shipped one differs, as after an upgrade. The file at `keyFile`
+ * is a handle only this Mac's Secure Enclave can use. Running jive from source, or a build made off a Mac, has no
+ * helper, so the store reports itself unavailable.
  */
 export class SecureEnclaveKeyStore implements MachineKeyStore {
   readonly keyStorage = "secure-enclave" as const;
-  constructor(private readonly host: KeyStoreHost, private readonly keyFile: string, private readonly helper: string) {}
+  constructor(
+    private readonly host: KeyStoreHost,
+    private readonly keyFile: string,
+    private readonly bundledHelper: string,
+    private readonly helper: string,
+  ) {}
 
   *isAvailable(): EffectGen<boolean> {
     if (process.platform !== "darwin") return false;
-    if (!(yield* e.Effect.orElseSucceed(this.host.fs.exists(this.helper), () => false))) return false;
+    const copied = yield* e.Effect.result(e.Effect.gen(() => this.copyHelper()));
+    if (e.Result.isFailure(copied) || !copied.success) return false;
     const answered = yield* e.Effect.result(e.Effect.gen(() => this.host.osPlatform.spawnProcess({ command: this.helper, args: ["available"], stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 10_000 })));
     return e.Result.isSuccess(answered) && answered.success.exitCode === 0;
+  }
+
+  /** Makes the runnable copy match the shipped helper; false when this jive ships none. */
+  private *copyHelper(): EffectGen<boolean, e.PlatformError.PlatformError> {
+    const fs = this.host.fs;
+    if (!(yield* fs.exists(this.bundledHelper))) return false;
+    const shipped = yield* fs.readFile(this.bundledHelper);
+    const current = yield* e.Effect.option(fs.readFile(this.helper));
+    if (e.Option.isSome(current) && Buffer.from(current.value).equals(Buffer.from(shipped))) return true;
+    yield* fs.makeDirectory(path.dirname(this.helper), { recursive: true, mode: 0o700 });
+    const staging = `${this.helper}.${process.pid}.tmp`;
+    yield* fs.writeFile(staging, shipped, { mode: 0o700 });
+    yield* fs.chmod(staging, 0o700);
+    yield* fs.rename(staging, this.helper);
+    return true;
   }
 
   *exists(): EffectGen<boolean> {

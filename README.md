@@ -255,7 +255,9 @@ where it has some, so it can sign but can never be read out, even by the daemon
 ([`src/modules/machine-identity`](src/modules/machine-identity)):
 - **On a Mac with a Secure Enclave,** in the Secure Enclave, through `jive-secure-enclave`
   ([`native/secure-enclave/main.swift`](native/secure-enclave/main.swift)), a Swift helper jive's build makes on macOS and
-  ships in `native/bin`. `~/.jive/machine-key.secure-enclave` holds only a handle that Mac's Secure Enclave can use.
+  ships in `native/bin`. npm publishes it without its executable bit, so the daemon runs an owner-only copy,
+  `~/.jive/bin/jive-secure-enclave`, made again whenever the shipped one changes. `~/.jive/machine-key.secure-enclave`
+  holds only a handle that Mac's Secure Enclave can use.
 - **On Linux with a TPM** the person can open (`/dev/tpmrm0`, usually through the `tss` group) and `tpm2-tools`
   installed, in the TPM. `~/.jive/machine-key-tpm/` holds only the blobs that TPM wrapped.
 - **Elsewhere,** or when the hardware won't make a key, in `~/.jive/machine-key.json` (owner-only).

@@ -2,23 +2,27 @@ import { describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { OSPlatform } from "jive-abstract-library";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { MachineIdentityImpl } from "./impl";
-import { TpmKeyStore, rawSignatureOf } from "./key-stores";
+import { SecureEnclaveKeyStore, TpmKeyStore, rawSignatureOf } from "./key-stores";
 
 /**
  * The machine key in each store this machine has. The TPM cases need a TPM the tools can reach: the kernel's
  * (`/dev/tpmrm0`) or a software TPM named in `TPM2TOOLS_TCTI` (`swtpm:host=127.0.0.1,port=2321`); without one they are
- * skipped. The Secure Enclave is checked by jive's macOS build (`native/secure-enclave/build.ts`), not here.
+ * skipped. The Secure Enclave case needs a Mac with one and the helper jive's build makes
+ * (`native/secure-enclave/build.ts`, before the audit in jive's pipeline); elsewhere it is skipped.
  */
 
 const scratchRoot = path.join(import.meta.dir, "..", "..", "..", "node_modules", ".cache", "machine-identity-test");
 mkdirSync(scratchRoot, { recursive: true });
 const tpmReachable = process.platform === "linux" && process.env["TPM2TOOLS_TCTI"] !== undefined;
+const builtHelper = path.join(import.meta.dir, "..", "..", "..", "native", "bin", "jive-secure-enclave");
+const secureEnclaveReachable = process.platform === "darwin" && existsSync(builtHelper)
+  && Bun.spawnSync([builtHelper, "available"]).exitCode === 0;
 
 const verifies = async (input: { readonly publicKey: string; readonly signature: string; readonly message: string }) => {
   const key = await crypto.subtle.importKey("raw", Buffer.from(input.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -73,6 +77,35 @@ describe("the machine key", () => {
       expect(again).toBe(described.publicKey);
       expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-claim\nrequest" })).toBe(true);
       expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-claim\nanother" })).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe("the Secure Enclave", () => {
+  test.skipIf(!secureEnclaveReachable)("runs the helper jive ships without its executable bit, as npm publishes it, from a copy, and keeps a key that signs", async () => {
+    const home = mkdtempSync(path.join(scratchRoot, "secure-enclave-"));
+    try {
+      const shipped = path.join(home, "shipped", "jive-secure-enclave");
+      mkdirSync(path.dirname(shipped), { recursive: true });
+      copyFileSync(builtHelper, shipped);
+      chmodSync(shipped, 0o644);
+      const paths = jiveHomePaths(home);
+      const { available, created, again, signature } = await e.Effect.runPromise(e.pipe(
+        e.Effect.gen(function* () {
+          const store = new SecureEnclaveKeyStore({ osPlatform: yield* OSPlatform, fs: yield* e.FileSystem.FileSystem }, paths.secureEnclaveKeyFile, shipped, paths.secureEnclaveHelper);
+          const available = yield* store.isAvailable();
+          const created = yield* store.create();
+          return { available, created, again: yield* store.publicKey(), signature: yield* store.sign(new TextEncoder().encode("jive-sign-in-claim\nrequest")) };
+        }),
+        e.Effect.provide(e.pipe(platformWithHome(home), e.Layer.provideMerge(BunServices.layer))),
+      ));
+      expect(available).toBe(true);
+      expect(statSync(paths.secureEnclaveHelper).mode & 0o777).toBe(0o700);
+      expect(statSync(paths.secureEnclaveKeyFile).mode & 0o777).toBe(0o600);
+      expect(again).toBe(created);
+      expect(await verifies({ publicKey: created, signature, message: "jive-sign-in-claim\nrequest" })).toBe(true);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

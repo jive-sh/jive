@@ -15,7 +15,7 @@ import { FileKeyStore, SecureEnclaveKeyStore, TpmKeyStore, type MachineKeyStore 
  * there, so its key, and so its key name and trust, change once.
  */
 
-/** Where `jive-secure-enclave` is in an installed jive: `native/bin`, beside the package's `bin` holding this command. */
+/** Where `jive-secure-enclave` ships in an installed jive: `native/bin`, beside the package's `bin` holding this command. */
 const secureEnclaveHelper = (): string => path.join(path.dirname(process.execPath), "..", "native", "bin", "jive-secure-enclave");
 
 export class MachineIdentityImpl extends implementing(modules.machineIdentity).uses(OSPlatform, e.FileSystem.FileSystem) implements IMachineIdentity {
@@ -48,7 +48,7 @@ export class MachineIdentityImpl extends implementing(modules.machineIdentity).u
     const host = { osPlatform: this.dependencies.OSPlatform, fs: this.getDependency(e.FileSystem.FileSystem) };
     const paths = jiveHomePaths(yield* host.osPlatform.getHomeDirectory());
     const hardware: ReadonlyArray<MachineKeyStore> = [
-      new SecureEnclaveKeyStore(host, paths.secureEnclaveKeyFile, secureEnclaveHelper()),
+      new SecureEnclaveKeyStore(host, paths.secureEnclaveKeyFile, secureEnclaveHelper(), paths.secureEnclaveHelper),
       new TpmKeyStore(host, paths.tpmKeyDirectory),
     ];
     for (const store of hardware) {
