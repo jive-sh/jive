@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { OSPlatformImpl } from "jive-abstract-library";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
+import { platformWithHome } from "@/test-platform";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session } from "@/modules/jive-server/interface";
@@ -109,7 +109,7 @@ const agentLayer = e.pipe(
   e.Layer.provideMerge(fakeJobIdentity),
   e.Layer.provideMerge(fakeServer),
   // Bun reads HOME once at startup, so the scratch home reaches the modules through the platform they ask.
-  e.Layer.provideMerge(OSPlatformImpl.mockLayer({ *getHomeDirectory() { return scratch; } })),
+  e.Layer.provideMerge(platformWithHome(scratch)),
   e.Layer.provideMerge(BunServices.layer),
 );
 

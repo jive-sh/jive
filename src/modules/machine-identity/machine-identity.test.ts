@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { OSPlatform } from "jive-abstract-library";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
+import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { MachineIdentityImpl } from "./impl";
 import { TpmKeyStore, rawSignatureOf } from "./key-stores";
@@ -24,16 +25,9 @@ const verifies = async (input: { readonly publicKey: string; readonly signature:
   return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, Buffer.from(input.signature, "base64url"), new TextEncoder().encode(input.message));
 };
 
-/** The real platform, read once, so a test home can stand in for the one Bun read at startup. */
-const realPlatform = e.Effect.runSync(e.pipe(e.Effect.gen(function* () { return yield* OSPlatform; }), e.Effect.provide(OSPlatformImpl.Layer)));
-
 const identityIn = (home: string) => e.pipe(
   MachineIdentityImpl.Layer,
-  e.Layer.provideMerge(OSPlatformImpl.mockLayer({
-    *getHomeDirectory() { return home; },
-    *findExecutable(command: string) { return yield* realPlatform.findExecutable(command); },
-    *spawnProcess(input) { return yield* realPlatform.spawnProcess(input); },
-  })),
+  e.Layer.provideMerge(platformWithHome(home)),
   e.Layer.provideMerge(BunServices.layer),
 );
 

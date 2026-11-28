@@ -2,11 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
-import { OSPlatformImpl } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
+import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
@@ -155,7 +155,7 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
   e.Layer.provideMerge(fakeServer),
   // Bun reads HOME once at startup, so the scratch home reaches the modules through the platform they ask.
-  e.Layer.provideMerge(OSPlatformImpl.mockLayer({ *getHomeDirectory() { return scratch; } })),
+  e.Layer.provideMerge(platformWithHome(scratch)),
   e.Layer.provideMerge(BunServices.layer),
 );
 
@@ -422,7 +422,7 @@ describe("the create cache", () => {
   const ask = <A, E>(question: (client: IDaemonClient) => EffectGen<A, E>) => e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () { return yield* question(yield* modules.daemonClient); }),
     e.Effect.result,
-    e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(OSPlatformImpl.mockLayer({ *getHomeDirectory() { return scratch; } })))),
+    e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
   ));
 
   test("lists the packages jive create can use, on the socket", async () => {
