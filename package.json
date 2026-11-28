@@ -1,18 +1,18 @@
 {
   "$schema": "./package.schema.json",
   "name": "@jive-sh/jive",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "license": "MIT",
   "description": "The Jive CLI: signs you in to Jive, signs your git commits and GitHub pushes with your account's key on the Jive server, loads repos into a workspace, creates packages from abstracts' templates, and answers the Jive browser extension.",
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
-    "jive:cicd:build": "jive-library cicd build",
+    "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
     "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test src",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
-    "build:local": "bun ../../jive-abstract-library/src/entrypoints/jive-library.ts cicd build",
+    "build:local": "bun native/secure-enclave/build.ts && bun ../../jive-abstract-library/src/entrypoints/jive-library.ts cicd build",
     "install:local": "bun run build:local && bun uninstall --global @jive-sh/jive ; bun add -g \"$(pwd)/dist/base\""
   },
   "publishConfig": {
@@ -48,14 +48,15 @@
         "NPM_TOKEN"
       ],
       "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest"
+      "runsOn": "macos-latest"
     },
     "library": {
       "daemons": [
         "jive-daemon"
       ],
       "copy": [
-        "README.md"
+        "README.md",
+        "native/bin"
       ],
       "provisionWithJive": null
     }

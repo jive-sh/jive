@@ -9,7 +9,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
-import { FileMachineIdentityImpl } from "@/modules/machine-identity/impl";
+import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
 import { bytesToBase64, bytesToBase64Url, readBase64 } from "@/modules/security-key/bytes";
@@ -127,7 +127,7 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
   ExtensionDaemonImpl.Layer,
   e.Layer.provideMerge(poster),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
-  e.Layer.provideMerge(FileMachineIdentityImpl.Layer),
+  e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),

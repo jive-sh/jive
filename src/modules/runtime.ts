@@ -10,7 +10,7 @@ import { ExtensionDaemonImpl } from "./extension-daemon/impl";
 import { GitImpl } from "./git/impl";
 import { GitHubImpl } from "./github/impl";
 import { JiveServerImpl } from "./jive-server/impl";
-import { FileMachineIdentityImpl } from "./machine-identity/impl";
+import { MachineIdentityImpl } from "./machine-identity/impl";
 import { MachineSignInImpl } from "./machine-sign-in/impl";
 import { NpmCredentialPosterNotDecidedImpl } from "./npm-credential-poster/not-decided";
 import { GitHubActionsIdentityImpl } from "./pipeline-identity/impl";
@@ -61,7 +61,7 @@ export const DaemonLayer = e.pipe(
   e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
-  e.Layer.provideMerge(FileMachineIdentityImpl.Layer),
+  e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(serverLayer),

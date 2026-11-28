@@ -13,7 +13,7 @@ import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignI
 import { SessionImpl } from "@/modules/session/impl";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { modules } from "@/modules";
-import { FileMachineIdentityImpl } from "@/modules/machine-identity/impl";
+import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { SigningAgentImpl } from "./impl";
@@ -103,7 +103,7 @@ const agentLayer = e.pipe(
   SigningAgentImpl.Layer,
   e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
-  e.Layer.provideMerge(FileMachineIdentityImpl.Layer),
+  e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(fakeJobIdentity),

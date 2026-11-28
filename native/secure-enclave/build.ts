@@ -1,0 +1,71 @@
+/**
+ * Builds `native/bin/jive-secure-enclave`, the Swift helper that keeps a Mac's machine key in the Secure Enclave, as one
+ * universal binary (Apple silicon and Intel) for jive's build to copy into the published package (`jive.library.copy`).
+ * Only a Mac has the Swift toolchain, so jive's pipeline runs on macOS (`jive.cicd.runsOn`); a build elsewhere leaves the
+ * helper out, and jive on a Mac then keeps its machine key in a file, as it does wherever there is no Secure Enclave.
+ * A CI build that can't make the helper fails, so no release ships without it.
+ *
+ * Then it checks the helper as far as this machine allows: `available`, and on a Mac with a Secure Enclave a key made,
+ * read back and used to sign, verified with WebCrypto. GitHub's macOS runners are virtual machines, which report no
+ * Secure Enclave, so there the check ends at `available` answering 3.
+ */
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import * as path from "node:path";
+
+const here = import.meta.dir;
+const binDirectory = path.join(here, "..", "bin");
+const helper = path.join(binDirectory, "jive-secure-enclave");
+mkdirSync(binDirectory, { recursive: true });
+
+const run = (command: ReadonlyArray<string>) => {
+  const result = Bun.spawnSync([...command], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  return { exitCode: result.exitCode, stdout: result.stdout.toString().trim(), stderr: result.stderr.toString().trim() };
+};
+const mustRun = (command: ReadonlyArray<string>) => {
+  const result = run(command);
+  if (result.exitCode !== 0) throw new Error(`${command.join(" ")} exited ${result.exitCode}: ${result.stderr}`);
+  return result;
+};
+
+if (process.platform !== "darwin") {
+  if (process.env["CI"] === "true") throw new Error("jive-secure-enclave builds only on macOS; jive's pipeline must run on macos (jive.cicd.runsOn)");
+  console.error(`Not on macOS: leaving out ${helper}, so jive built here keeps a Mac's machine key in a file`);
+  process.exit(0);
+}
+
+const source = path.join(here, "main.swift");
+const slices = [
+  { target: "arm64-apple-macos13", output: `${helper}-arm64` },
+  { target: "x86_64-apple-macos13", output: `${helper}-x86_64` },
+];
+for (const slice of slices) mustRun(["xcrun", "swiftc", "-O", "-target", slice.target, source, "-o", slice.output]);
+mustRun(["lipo", "-create", ...slices.map(({ output }) => output), "-output", helper]);
+for (const slice of slices) rmSync(slice.output, { force: true });
+// A binary must carry a signature to run on Apple silicon; lipo keeps each slice's, and an ad-hoc one is enough.
+mustRun(["codesign", "--force", "--sign", "-", helper]);
+chmodSync(helper, 0o755);
+console.error(`Built ${helper}: ${mustRun(["lipo", "-archs", helper]).stdout}`);
+
+const available = run([helper, "available"]);
+if (available.exitCode === 3) {
+  console.error("This Mac has no Secure Enclave (a virtual machine, as GitHub's runners are): the helper answers 3, and jive falls back to a file key");
+  process.exit(0);
+}
+if (available.exitCode !== 0) throw new Error(`jive-secure-enclave available exited ${available.exitCode}: ${available.stderr}`);
+
+const scratch = path.join(here, "..", "bin-check");
+mkdirSync(scratch, { recursive: true });
+try {
+  const keyFile = path.join(scratch, "key");
+  const created = mustRun([helper, "create", keyFile]).stdout;
+  if (mustRun([helper, "public", keyFile]).stdout !== created) throw new Error("the key read back has another public key");
+  const message = new TextEncoder().encode("jive-sign-in-claim\ncheck");
+  const signed = run([helper, "sign", keyFile, Buffer.from(message).toString("base64url")]);
+  if (signed.exitCode !== 0) throw new Error(`sign exited ${signed.exitCode}: ${signed.stderr}`);
+  const publicKey = await crypto.subtle.importKey("raw", Buffer.from(created, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const verified = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, Buffer.from(signed.stdout, "base64url"), message);
+  if (!verified) throw new Error("the Secure Enclave's signature does not verify");
+  console.error("The Secure Enclave made a key, read it back and signed with it; the signature verifies");
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}

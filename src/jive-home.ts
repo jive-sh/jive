@@ -23,6 +23,10 @@ export const jiveHomePaths = (homeDirectory: string) => {
     signingPasskeyRepositoryFile: path.join(jiveHome, "signing-passkey-repository.json"),
     /** This machine's P-256 key, which proves a sign-in request comes from this machine (`modules/machine-identity`). Owner-only. */
     machineKeyFile: path.join(jiveHome, "machine-key.json"),
+    /** A Mac's machine key: a handle only its Secure Enclave can use (`native/secure-enclave`). Owner-only. */
+    secureEnclaveKeyFile: path.join(jiveHome, "machine-key.secure-enclave"),
+    /** A Linux machine's key, as the blobs its TPM wrapped (`key.pub`, `key.priv`), useless off that TPM. Owner-only. */
+    tpmKeyDirectory: path.join(jiveHome, "machine-key-tpm"),
     /** The account's OpenSSH public key, as the server returned it; the private key never leaves the server. */
     accountPublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
     agentSocket: path.join(jiveHome, "signing-agent.sock"),

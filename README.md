@@ -239,10 +239,18 @@ The phone's notification and the approval page show the programs, the machine's 
 machine, and the address the request came from. "Trust this machine" on the approval page names the machine and marks
 it trusted; trust is only a label, and every sign-in still needs the passkey.
 
-**The machine's key** is an ECDSA P-256 key the daemon creates the first time it signs in and keeps in
-`~/.jive/machine-key.json` (owner-only) ([`src/modules/machine-identity`](src/modules/machine-identity)). Its private
-half never leaves the machine, so only that machine can claim a session its request opened. *Planned:* the Secure
-Enclave on a Mac and a TPM elsewhere, where the private half can't be read even by the daemon.
+**The machine's key** is an ECDSA P-256 key the daemon makes the first time it signs in, in the machine's own hardware
+where it has some, so it can sign but can never be read out, even by the daemon
+([`src/modules/machine-identity`](src/modules/machine-identity)):
+- **On a Mac with a Secure Enclave,** in the Secure Enclave, through `jive-secure-enclave`
+  ([`native/secure-enclave/main.swift`](native/secure-enclave/main.swift)), a Swift helper jive's build makes on macOS and
+  ships in `native/bin`. `~/.jive/machine-key.secure-enclave` holds only a handle that Mac's Secure Enclave can use.
+- **On Linux with a TPM** the person can open (`/dev/tpmrm0`, usually through the `tss` group) and `tpm2-tools`
+  installed, in the TPM. `~/.jive/machine-key-tpm/` holds only the blobs that TPM wrapped.
+- **Elsewhere,** or when the hardware won't make a key, in `~/.jive/machine-key.json` (owner-only).
+
+A key already in hardware is always used. A machine whose key is still a file gets a hardware key the first time
+hardware is there, so its key name and trust change once. Only that machine can claim a session its request opened.
 
 A daemon restart drops a sign-in still waiting, because the claim secret is kept in memory only.
 
