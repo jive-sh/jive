@@ -33,9 +33,9 @@ function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Se
 }
 
 test("sends the session, the kind and the instance, and answers the instance id when it is ready", async () => {
-  const { outcome, calls } = run([ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget" })]);
+  const { outcome, calls } = run([ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget", outputs: {} })]);
   const result = await outcome;
-  expect(e.Result.isSuccess(result) && result.success).toEqual({ instanceId: "npm:@acme/widget" });
+  expect(e.Result.isSuccess(result) && result.success).toEqual({ instanceId: "npm:@acme/widget", outputs: {} });
   expect(calls).toEqual([{ sessionToken: "jive_pipeline_session", kind: "connector-package-registry", instance: { packageName: "@acme/widget" } }]);
 });
 
@@ -43,7 +43,7 @@ test("asks again while another deploy provisions the instance", async () => {
   const { outcome, calls } = run([
     ProvisionAnswer.InProgress({ retryAfterSeconds: 0 }),
     ProvisionAnswer.InProgress({ retryAfterSeconds: 0 }),
-    ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget" }),
+    ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget", outputs: {} }),
   ]);
   expect(e.Result.isSuccess(await outcome)).toBe(true);
   expect(calls.length).toBe(3);
@@ -70,7 +70,7 @@ test("an outside system needing a person fails with its page, without asking aga
 });
 
 test("with no session it calls nothing and says to sign the job in", async () => {
-  const { outcome, calls } = run([ProvisionAnswer.Ready({ instanceId: "x" })], e.Option.none());
+  const { outcome, calls } = run([ProvisionAnswer.Ready({ instanceId: "x", outputs: {} })], e.Option.none());
   const result = await outcome;
   expect(e.Result.isFailure(result) && result.failure.reason).toContain("jive login --cicd");
   expect(calls.length).toBe(0);

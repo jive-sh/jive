@@ -13,6 +13,7 @@ import { LoadOutcome } from "@/modules/git/interface";
 import { accountKeyFailure } from "@/modules/account-key/interface";
 import { jiveServerFailure } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
+import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { packageRelativePath } from "@/modules/tool-state/workspace-layout";
 
@@ -222,9 +223,9 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   provision: Cli.command({
-    description: "make sure a resource instance exists, e.g. `provision connector-package-registry @scope/name`; the organization's configured implementation does it",
+    description: "make sure a resource instance exists, e.g. `provision connector-package-registry @scope/name` or `provision convex-deployment my-app`; the organization's configured implementation does it. Prints the instance's outputs (a convex-deployment's url and deployKey) as one JSON object on stdout, `{}` for a kind with none; every other line goes to stderr",
     flags: {
-      instance: Cli.flag.string({ description: "the instance as JSON, in place of the one ./package.json declares under jive.resources.<kind>.<name>" }),
+      instance: Cli.flag.string({ description: "the instance as JSON, in place of the one ./package.json declares under jive.resources.<kind>.<name>, or { \"name\": <name> } when it declares none" }),
     },
     *run({ args: [kind, name], flags }) {
       if (kind === undefined || name === undefined) {
@@ -234,11 +235,18 @@ export const jive = Cli.make(TOOL_NAME, {
         onSome: (json) => parseInstance(json),
         onNone: () => declaredInstance(kind, name),
       });
-      const { instanceId } = yield* e.pipe(
-        e.Effect.gen(function* () { return yield* (yield* modules.provisioning).ensure({ kind, instance }); }),
+      // A deploy hook reads the outputs from stdout, so every log line of this command goes to stderr.
+      const { outputs } = yield* e.pipe(
+        e.Effect.gen(function* () {
+          const ready = yield* (yield* modules.provisioning).ensure({ kind, instance });
+          yield* e.Effect.log(`${kind} ${name} is ready (${ready.instanceId})`);
+          return ready;
+        }),
         e.Effect.mapError(({ reason }) => new BadPreconditionsError({ cause: reason, fix: "" })),
+        e.Effect.provide(wrapperLogger(TOOL_NAME)),
       );
-      yield* e.Effect.log(`${kind} ${name} is ready (${instanceId})`);
+      const stdio = yield* e.Stdio.Stdio;
+      yield* e.Stream.run(e.Stream.make(`${JSON.stringify(outputs)}\n`), stdio.stdout());
     },
   }),
 
@@ -279,23 +287,22 @@ const parseInstance = (json: string): e.Effect.Effect<unknown, BadArgumentError>
     catch: () => new BadArgumentError({ argument: "--instance", reason: "is not JSON" }),
   });
 
-/** The instance `./package.json` declares as `jive.resources.<kind>.<name>`. */
+/** The instance `./package.json` declares as `jive.resources.<kind>.<name>`, or `{ name }` when there is no such declaration. */
 const DeclaredResources = e.Schema.fromJsonString(e.Schema.Struct({
   jive: e.Schema.Struct({
     resources: e.Schema.Record(e.Schema.String, e.Schema.Record(e.Schema.String, e.Schema.Unknown)),
   }),
 }));
 
-const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, BadArgumentError, e.FileSystem.FileSystem> =>
+const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, never, e.FileSystem.FileSystem> =>
   e.Effect.gen(function* () {
-    const notDeclared = new BadArgumentError({
-      argument: "instance",
-      reason: `./package.json declares no jive.resources["${kind}"]["${name}"]; declare it there, or pass --instance '<json>'`,
-    });
-    const contents = yield* e.pipe((yield* e.FileSystem.FileSystem).readFileString("package.json"), e.Effect.mapError(() => notDeclared));
-    const declared = yield* e.pipe(e.Schema.decodeUnknownEffect(DeclaredResources)(contents), e.Effect.mapError(() => notDeclared));
-    const instance = declared.jive.resources[kind]?.[name];
-    return instance === undefined ? yield* notDeclared : instance;
+    const named = { name };
+    const contents = yield* e.Effect.result((yield* e.FileSystem.FileSystem).readFileString("package.json"));
+    if (e.Result.isFailure(contents)) return named;
+    const declared = yield* e.Effect.result(e.Schema.decodeUnknownEffect(DeclaredResources)(contents.success));
+    if (e.Result.isFailure(declared)) return named;
+    const instance = declared.success.jive.resources[kind]?.[name];
+    return instance === undefined ? named : instance;
   });
 
 /** A step's result, its failure being the person's argument `argument` that it names. */

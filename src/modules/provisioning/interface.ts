@@ -13,7 +13,8 @@ export class ProvisionFailed extends e.Data.TaggedError("ProvisionFailed")<{ rea
 export interface IProvisioning {
   /**
    * Waits while another caller provisions the same instance (as long as the server says, for up to 10 minutes), and
-   * fails on a refusal or when the outside system needs a person, naming its page.
+   * fails on a refusal or when the outside system needs a person, naming its page. Answers the instance's id and its
+   * outputs, which may be secret and are never logged.
    */
-  ensure(input: { readonly kind: string; readonly instance: unknown }): EffectGen<{ readonly instanceId: string }, ProvisionFailed>;
+  ensure(input: { readonly kind: string; readonly instance: unknown }): EffectGen<{ readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> }, ProvisionFailed>;
 }

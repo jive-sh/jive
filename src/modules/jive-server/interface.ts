@@ -47,7 +47,8 @@ export const SignInClaim = e.Data.taggedEnum<SignInClaim>();
 
 /** What `provision` answers about one resource instance (docs/jive_server_provision_api.md, section 2). */
 export type ProvisionAnswer = e.Data.TaggedEnum<{
-  Ready: { readonly instanceId: string };
+  /** `outputs`: what the caller needs to use the instance (a convex-deployment's url and deployKey), `{}` when the kind has none. May be secret. */
+  Ready: { readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> };
   InProgress: { readonly retryAfterSeconds: number };
   /** The outside system wants a person first, on its own page. */
   PersonNeeded: { readonly reason: string; readonly url: string };

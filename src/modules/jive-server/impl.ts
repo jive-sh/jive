@@ -150,7 +150,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   *provision({ session, kind, instance }: { readonly session: Session; readonly kind: string; readonly instance: unknown }): EffectGen<ProvisionAnswer, JiveServerError> {
     const answer = yield* this.call("action", api.provision.default, { sessionToken: session.sessionToken, kind, instance }, ProvisionValue);
     switch (answer.status) {
-      case "ready": return ProvisionAnswer.Ready({ instanceId: answer.instanceId });
+      case "ready": return ProvisionAnswer.Ready({ instanceId: answer.instanceId, outputs: answer.outputs ?? {} });
       case "inProgress": return ProvisionAnswer.InProgress({ retryAfterSeconds: answer.retryAfterSeconds });
       case "personNeeded": return ProvisionAnswer.PersonNeeded({ reason: answer.reason, url: answer.url });
       case "refused": return ProvisionAnswer.Refused({ reason: answer.reason });

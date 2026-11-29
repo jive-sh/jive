@@ -78,6 +78,11 @@ server resolves the kind to that implementation and calls it.
 }
 ```
 
+  For kind `convex-deployment`, `instance` is `{ "name": "<slug>" }`: a Convex cloud production deployment in
+  Jive's own Convex team, in a project whose slug is the name, created if missing and bound to the code repository
+  that first provisioned it. `ready` carries `outputs: { url, deployKey }`, a deploy key minted for that call that can
+  push code and run functions and expires after an hour. The implementation is
+  `jive-resource-convex-deployment-cloud`, built into `@jive-sh/server` for now (its README).
   For kind `connector-package-registry`, `instance` is `{ "packageName": "@scope/name" }`: the package, created if
   missing, with a trusted publisher for the session's repository, `pipeline.yml` and environment. The kind's
   contract defines the instance shape, so it is the same whichever registry the organization configured.
@@ -86,7 +91,7 @@ server resolves the kind to that implementation and calls it.
 
 | `value` | Meaning | What the CLI does |
 | --- | --- | --- |
-| `{ status: "ready", instanceId, instance }` | The instance exists and the caller may use it. `instanceId` is the implementation's id for it, stable across calls; `instance` is what the implementation records about it. | Continue the deploy. |
+| `{ status: "ready", instanceId, instance, outputs? }` | The instance exists and the caller may use it. `instanceId` is the implementation's id for it, stable across calls; `instance` is what the implementation records about it; `outputs`, when the kind has any, is what the caller needs to use it, as strings, possibly secret (a `convex-deployment`'s `url` and `deployKey`). `jive provision` prints `outputs` on stdout. | Continue the deploy. |
 | `{ status: "inProgress", retryAfterSeconds }` | Another caller is provisioning the same instance. | Ask again after `retryAfterSeconds`; give up after 10 minutes. |
 | `{ status: "personNeeded", reason, url }` | The outside system wants a person, for example npm's second factor before it creates a package. `url` is that system's own page. | Fail the deploy, printing `reason` and `url`. How the server answers npm's second factor is decided by the auto npm work (open question 4). |
 | `{ status: "refused", reason }` | Provisioning is not allowed; `reason` says what to change. | Fail the deploy, printing `reason`. |

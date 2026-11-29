@@ -152,7 +152,7 @@ async function runJiveWithPrompt({ args, prompt }: { readonly args: ReadonlyArra
     e.Effect.provide(fakeGitHub),
     // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
     e.Effect.provide(AccountKeyImpl.mockLayer({ *ensure() { return fakeAccountKey(); } })),
-    e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown }) { provisioned.push(input); return { instanceId: "fake-instance" }; } })),
+    e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
     e.Effect.provide(e.Stdio.layerTest({
@@ -235,18 +235,26 @@ describe("jive in a workspace", () => {
     expect(existsSync(path.join(workspace, ".git", "modules", "packages", "@acme", "widget"))).toBe(false);
   });
 
-  test("provision sends the kind and the instance --instance gives, or the one package.json declares", async () => {
+  test("provision sends the kind and the instance --instance gives, the one package.json declares, or { name }", async () => {
     provisioned.length = 0;
     expect((await runJive(["provision", "connector-package-registry", "@acme/widget", "--instance", '{"packageName":"@acme/widget"}'])).exit).toEqual(e.Exit.void);
     writeFileSync(path.join(workspace, "package.json"), JSON.stringify({ jive: { resources: { "connector-package-registry": { "@acme/gadget": { packageName: "@acme/gadget" } } } } }));
     expect((await runJive(["provision", "connector-package-registry", "@acme/gadget"])).exit).toEqual(e.Exit.void);
-    const undeclared = await runJive(["provision", "connector-package-registry", "@acme/missing"]);
-    expect(errorOf(undeclared.exit)).toBeInstanceOf(BadArgumentError);
+    expect((await runJive(["provision", "convex-deployment", "acme-app"])).exit).toEqual(e.Exit.void);
     writeFileSync(path.join(workspace, "package.json"), rootManifest);
     expect(provisioned).toEqual([
       { kind: "connector-package-registry", instance: { packageName: "@acme/widget" } },
       { kind: "connector-package-registry", instance: { packageName: "@acme/gadget" } },
+      { kind: "convex-deployment", instance: { name: "acme-app" } },
     ]);
+  });
+
+  test("provision prints only the outputs, as one JSON object, on stdout", async () => {
+    const convexDeployment = await runJive(["provision", "convex-deployment", "acme-app"]);
+    expect(convexDeployment.exit).toEqual(e.Exit.void);
+    expect(JSON.parse(convexDeployment.stdout)).toEqual({ url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" });
+    const npmPackage = await runJive(["provision", "connector-package-registry", "@acme/widget", "--instance", '{"packageName":"@acme/widget"}']);
+    expect(npmPackage.stdout).toBe("{}\n");
   });
 
   test("outside a workspace, a command says so", async () => {
