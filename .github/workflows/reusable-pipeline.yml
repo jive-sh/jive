@@ -54,6 +54,7 @@ jobs:
         uses: jive-sh/jive/.github/actions/setup-secrets@main
         with:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
+          phase: build
       - name: Install Dependencies
         shell: bash
         run: bun install --frozen-lockfile
@@ -148,10 +149,14 @@ jobs:
       - name: Install Dependencies
         shell: bash
         run: bun install --frozen-lockfile
+      # Every secret package.json requires that the repository doesn't set, the deploy job asks Jive for, signing in with
+      # the ID token below: Jive hands over a connector's credential (NPM_TOKEN) only to this job of this workflow, on
+      # main, in a repository of an organization registered with Jive.
       - name: Setup Secrets
         uses: jive-sh/jive/.github/actions/setup-secrets@main
         with:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
+          phase: deploy
       - name: Deploy
         shell: bash
         env:

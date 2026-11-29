@@ -23,3 +23,19 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck and Test
         run: bun run test
+
+  setup-secrets:
+    name: Setup Secrets
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .github/actions/setup-secrets
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck and Test
+        run: bun run test

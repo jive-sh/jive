@@ -85,6 +85,10 @@ pipeline, and Jive supplies what a monorepo would:
   way, and the packages in it are linked to each other, so each one runs its workspace dependencies from their
   checkouts while its own lockfile and CI stay as they are ([Workspace links](#workspace-links)).
 - **One way to ship:** every repository runs the same reusable pipeline through its abstract.
+- **No secrets per repository:** the pipeline's deploy job asks `@jive-sh/server` for each secret its package needs
+  that the repository doesn't set, signing in with its GitHub Actions ID token, and the server hands over the
+  organization's connector credential (`NPM_TOKEN` today) only to the shared pipeline's deploy job on `main` in a
+  repository of an organization registered with Jive ([Secret setup](CICD_API.md#secret-setup)).
 - **Connectors instead of shared code:** a package declares the resources it needs and the organization's connectors
   provide them, so nothing has to live in the same repository to work together. *Planned:* the code-repository
   connector (`jive-abstract-resource-connector-code-repository`, GitHub for jive-sh), so a package's repository and

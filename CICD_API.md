@@ -76,6 +76,23 @@ Neither variable carries configuration results, artifact contents, or credential
 separately by secret setup. Future providers fill the same `PipelineContext` fields rather
 than defining a shape of their own.
 
+### Secret setup
+
+Secret setup puts each secret `cicd.requiredSecrets` names into the hooks' environment, under
+that name, and nothing else. It takes a secret from the repository's own secrets when the
+repository sets it. In the deploy job, it asks Jive for each one the repository doesn't set.
+The job signs in to `@jive-sh/server` with its GitHub Actions ID token, and Jive hands over
+each secret a connector of the repository's organization provides, `NPM_TOKEN` from its npm
+connection today. Jive decides this from the token's claims, never from the repository: only
+the shared pipeline's deploy job, run from `jive-sh/jive`'s `main` on the repository's `main`
+after a push or a manual run, in a repository of an organization registered with Jive, gets
+one. So a package of such an organization publishes to npm with no secret of its own.
+
+A deploy job still missing a required secret fails before `jive:cicd:deploy` runs, naming each
+one and Jive's reason. The build job never asks Jive. It sets what the repository sets and lists
+the rest, which the deploy job will ask for. So a hook in the build job must not depend on a
+secret the repository leaves to Jive.
+
 ## Hook overview
 
 Schemas below use TypeScript-style notation. `PipelineContext` is the object documented

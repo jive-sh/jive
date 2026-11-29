@@ -1,0 +1,196 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import * as e from "effect";
+import { FetchHttpClient } from "effect/http";
+import { JIVE_API, Jive, githubEnvEntry, jiveLayer, resolveSecrets, splitRequiredSecrets, type JiveAnswer } from "./setup-secrets";
+
+const SCRIPT = resolve(import.meta.dir, "setup-secrets.ts");
+/** Gitignored (`.scratch/` in jive's .gitignore); emptied after the run. */
+const SCRATCH = resolve(import.meta.dir, ".scratch");
+
+/** A Jive that answers from `issued` and refuses the rest, recording what it was asked. */
+function fakeJive(issued: Record<string, string>) {
+  const asked: Array<ReadonlyArray<string>> = [];
+  const layer = e.Layer.succeed(Jive, {
+    *variablesFor(variables) {
+      asked.push(variables);
+      return {
+        issued: Object.fromEntries(variables.filter((variable) => issued[variable] !== undefined).map((variable) => [variable, issued[variable]!])),
+        refused: variables.filter((variable) => issued[variable] === undefined).map((variable) => ({ variable, reason: `no ${variable} here` })),
+      } satisfies JiveAnswer;
+    },
+  });
+  return { asked, layer };
+}
+
+describe("splitRequiredSecrets", () => {
+  test("takes what the repository sets, and lists the rest, an empty value among them", () => {
+    expect(splitRequiredSecrets({ required: ["A", "NPM_TOKEN", "B"], secrets: { A: "a", B: "", OTHER: "x" } }))
+      .toEqual({ fromRepository: { A: "a" }, missing: ["NPM_TOKEN", "B"] });
+  });
+});
+
+describe("githubEnvEntry", () => {
+  test("writes the multiline form, so a newline in a value can't set another variable", () => {
+    expect(e.Effect.runSync(githubEnvEntry({ name: "NPM_TOKEN", value: "line\nEVIL=1", delimiter: "D1" }))).toBe("NPM_TOKEN<<D1\nline\nEVIL=1\nD1\n");
+    expect(e.Effect.runSync(e.Effect.flip(githubEnvEntry({ name: "X", value: "a D1 b", delimiter: "D1" })))).toContain("delimiter");
+  });
+});
+
+describe("resolveSecrets", () => {
+  const run = (input: Parameters<typeof resolveSecrets>[0], layer: e.Layer.Layer<Jive>) =>
+    e.Effect.runPromise(e.pipe(e.Effect.gen(() => resolveSecrets(input)), e.Effect.provide(layer)));
+
+  test("a deploy job asks Jive only for what the repository doesn't set", async () => {
+    const jive = fakeJive({ NPM_TOKEN: "from-jive" });
+    expect(await run({ phase: "deploy", required: ["NPM_TOKEN", "OWN"], secrets: { OWN: "own" } }, jive.layer)).toEqual({
+      variables: { OWN: "own", NPM_TOKEN: "from-jive" },
+      fromRepository: ["OWN"],
+      fromJive: ["NPM_TOKEN"],
+      unset: [],
+    });
+    expect(jive.asked).toEqual([["NPM_TOKEN"]]);
+  });
+
+  test("a repository's own secret wins, and Jive isn't asked when nothing is missing", async () => {
+    const jive = fakeJive({ NPM_TOKEN: "from-jive" });
+    expect((await run({ phase: "deploy", required: ["NPM_TOKEN"], secrets: { NPM_TOKEN: "own" } }, jive.layer)).variables).toEqual({ NPM_TOKEN: "own" });
+    expect(jive.asked).toEqual([]);
+  });
+
+  test("a deploy job reports what Jive refused, with Jive's reason", async () => {
+    const jive = fakeJive({});
+    expect((await run({ phase: "deploy", required: ["CLOUDFLARE_API_TOKEN"], secrets: {} }, jive.layer)).unset)
+      .toEqual([{ variable: "CLOUDFLARE_API_TOKEN", reason: "no CLOUDFLARE_API_TOKEN here" }]);
+  });
+
+  test("a build job never asks Jive, and says the deploy job will", async () => {
+    const jive = fakeJive({ NPM_TOKEN: "from-jive" });
+    expect(await run({ phase: "build", required: ["NPM_TOKEN"], secrets: {} }, jive.layer)).toEqual({
+      variables: {},
+      fromRepository: [],
+      fromJive: [],
+      unset: [{ variable: "NPM_TOKEN", reason: "the repository doesn't set it; the deploy job asks Jive for it" }],
+    });
+    expect(jive.asked).toEqual([]);
+  });
+});
+
+describe("jiveLayer, against a fake GitHub ID token service and a fake Jive", () => {
+  const seen = { audiences: [] as Array<string | null>, idTokenAuthorizations: [] as Array<string | null>, signInBearers: [] as Array<string | null>, issueArgs: [] as Array<unknown> };
+  let signInAnswer: unknown = { status: "signedIn", sessionToken: "jive_session" };
+  let server: ReturnType<typeof Bun.serve>;
+
+  beforeAll(() => {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === "/id-token") {
+          seen.audiences.push(url.searchParams.get("audience"));
+          seen.idTokenAuthorizations.push(request.headers.get("authorization"));
+          return Response.json({ value: "github-id-token" });
+        }
+        if (url.pathname === "/api/action") {
+          const body = await request.json() as { path: string; args: unknown };
+          if (body.path === "pipelineSessions:signIn") {
+            seen.signInBearers.push(request.headers.get("authorization"));
+            return Response.json({ status: "success", value: signInAnswer });
+          }
+          if (body.path === "connectorCredentials:issue") {
+            seen.issueArgs.push(body.args);
+            return Response.json({ status: "success", value: { issued: { NPM_TOKEN: "npm-from-jive" }, refused: [{ variable: "OTHER", reason: "no connector" }] } });
+          }
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+  });
+  afterAll(() => server.stop(true));
+
+  const ask = (variables: ReadonlyArray<string>, maybeIdTokenRequest = e.Option.some({ url: `http://127.0.0.1:${server.port}/id-token?api-version=2.0`, token: "request-token" })) =>
+    e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () {
+        const jive = yield* Jive;
+        return yield* jive.variablesFor(variables);
+      }),
+      e.Effect.provide(e.pipe(jiveLayer({ serverUrl: `http://127.0.0.1:${server.port}`, maybeIdTokenRequest }), e.Layer.provide(FetchHttpClient.layer))),
+    ));
+
+  test("signs in with an ID token for Jive's API, then asks for the variables with the session", async () => {
+    signInAnswer = { status: "signedIn", sessionToken: "jive_session" };
+    expect(await ask(["NPM_TOKEN", "OTHER"])).toEqual({ issued: { NPM_TOKEN: "npm-from-jive" }, refused: [{ variable: "OTHER", reason: "no connector" }] });
+    expect(seen.audiences.at(-1)).toBe(JIVE_API);
+    expect(seen.idTokenAuthorizations.at(-1)).toBe("bearer request-token");
+    expect(seen.signInBearers.at(-1)).toBe("Bearer github-id-token");
+    expect(seen.issueArgs.at(-1)).toEqual({ sessionToken: "jive_session", variables: ["NPM_TOKEN", "OTHER"] });
+  });
+
+  test("a refused sign-in refuses every variable, with Jive's reason", async () => {
+    signInAnswer = { status: "refused", reason: "a pull_request run may not sign in" };
+    expect(await ask(["NPM_TOKEN"])).toEqual({ issued: {}, refused: [{ variable: "NPM_TOKEN", reason: "Jive refused to sign the job in: a pull_request run may not sign in" }] });
+  });
+
+  test("a job that can't request an ID token, or a Jive that can't be reached, refuses every variable, saying so", async () => {
+    expect((await ask(["NPM_TOKEN"], e.Option.none())).refused[0]!.reason).toContain("lacks id-token: write");
+    const unreachable = await e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* Jive).variablesFor(["NPM_TOKEN"]);
+      }),
+      e.Effect.provide(e.pipe(
+        jiveLayer({ serverUrl: "http://127.0.0.1:1", maybeIdTokenRequest: e.Option.some({ url: `http://127.0.0.1:${server.port}/id-token`, token: "t" }) }),
+        e.Layer.provide(FetchHttpClient.layer),
+      )),
+    ));
+    expect(unreachable.issued).toEqual({});
+    expect(unreachable.refused[0]!.reason).toContain("pipelineSessions:signIn could not be reached");
+  });
+});
+
+describe("the action, as the pipeline runs it", () => {
+  beforeAll(() => mkdirSync(SCRATCH, { recursive: true }));
+  afterAll(() => rmSync(SCRATCH, { recursive: true, force: true }));
+
+  async function runAction(input: { readonly phase: string; readonly secrets: Record<string, string>; readonly required: ReadonlyArray<string> }) {
+    const directory = join(SCRATCH, crypto.randomUUID());
+    mkdirSync(directory);
+    writeFileSync(join(directory, "package.json"), JSON.stringify({ jive: { cicd: { requiredSecrets: input.required } } }));
+    const githubEnv = join(directory, "github-env");
+    writeFileSync(githubEnv, "");
+    const environment: Record<string, string> = {};
+    for (const [name, value] of Object.entries(process.env)) if (value !== undefined && !name.startsWith("ACTIONS_ID_TOKEN_")) environment[name] = value;
+    const child = Bun.spawn(["bun", SCRIPT], {
+      cwd: directory,
+      env: { ...environment, SECRETS_JSON: JSON.stringify(input.secrets), PHASE: input.phase, GITHUB_ENV: githubEnv },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { stdout, stderr, exitCode, githubEnv: readFileSync(githubEnv, "utf8") };
+  }
+
+  test("a build job writes the repository's secrets, masks every secret, and passes with the rest left to the deploy job", async () => {
+    const result = await runAction({ phase: "build", secrets: { OWN: "own-value", UNLISTED: "unlisted-value" }, required: ["OWN", "NPM_TOKEN"] });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain("::add-mask::own-value\n");
+    expect(result.stdout).toContain("::add-mask::unlisted-value\n");
+    expect(result.githubEnv).toMatch(/^OWN<<JIVE_SECRET_[0-9a-f]{32}\nown-value\nJIVE_SECRET_[0-9a-f]{32}\n$/);
+    expect(result.stderr).toContain("NPM_TOKEN is not set: the repository doesn't set it; the deploy job asks Jive for it");
+  });
+
+  test("a deploy job that can't ask Jive fails, naming what is missing and why", async () => {
+    const result = await runAction({ phase: "deploy", secrets: {}, required: ["NPM_TOKEN"] });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("NPM_TOKEN is not set: the job can't request a GitHub Actions ID token (it lacks id-token: write), so it can't ask Jive");
+    expect(result.stderr).toContain("the deploy job is missing NPM_TOKEN");
+    expect(result.githubEnv).toBe("");
+  });
+
+  test("a package with every secret set passes either job without asking Jive", async () => {
+    const result = await runAction({ phase: "deploy", secrets: { NPM_TOKEN: "own" }, required: ["NPM_TOKEN"] });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toContain("From the repository's secrets: NPM_TOKEN");
+  });
+});
