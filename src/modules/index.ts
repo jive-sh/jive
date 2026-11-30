@@ -12,6 +12,7 @@ import type { IExtensionDaemon } from "./extension-daemon/interface";
 import type { IGit } from "./git/interface";
 import type { IGitHub } from "./github/interface";
 import type { IJiveServer } from "./jive-server/interface";
+import type { IMachineCheckIn } from "./machine-check-in/interface";
 import type { IMachineIdentity } from "./machine-identity/interface";
 import type { IMachineSignIn } from "./machine-sign-in/interface";
 import type { INpmCredentialPoster } from "./npm-credential-poster/interface";
@@ -37,6 +38,7 @@ export enum Module {
   git = "git",
   github = "github",
   jiveServer = "jiveServer",
+  machineCheckIn = "machineCheckIn",
   machineIdentity = "machineIdentity",
   machineSignIn = "machineSignIn",
   npmCredentialPoster = "npmCredentialPoster",
@@ -65,6 +67,7 @@ export const modules = interfaces<Module, {
   [Module.git]: IGit;
   [Module.github]: IGitHub;
   [Module.jiveServer]: IJiveServer;
+  [Module.machineCheckIn]: IMachineCheckIn;
   [Module.machineIdentity]: IMachineIdentity;
   [Module.machineSignIn]: IMachineSignIn;
   [Module.npmCredentialPoster]: INpmCredentialPoster;

@@ -8,6 +8,7 @@ import { modules } from "@/modules";
 import {
   AccountValue,
   AddCallerValue,
+  CheckInValue,
   ClaimValue,
   MachineOpenValue,
   PipelineSignInValue,
@@ -64,6 +65,27 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (answer.body.status === "refused") return yield* new JiveServerRefused({ call, reason: answer.body.reason });
     const opened = answer.body.request;
     return { ...opened, approvalDevices: opened.approvalDevices !== undefined ? opened.approvalDevices : 0 };
+  }
+
+  *checkInMachine(input: {
+    readonly session: Session;
+    readonly machine: MachineDescription;
+    readonly signedAt: number;
+    readonly signature: string;
+  }): EffectGen<void, JiveServerError> {
+    const call = "POST /computer-check-in";
+    const url = `${convexSiteUrl}/computer-check-in`;
+    const client = this.getDependency(HttpClient.HttpClient);
+    const { machine, signedAt, signature } = input;
+    const answer = yield* e.pipe(
+      client.execute(e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe({ sessionToken: input.session.sessionToken, machine, signedAt, signature }))),
+      // A refusal answers 403 with its reason in the same shape, so the status is not checked here.
+      e.Effect.flatMap(HttpClientResponse.schemaJson(e.Schema.Struct({ body: CheckInValue }))),
+      // Neither error quotes the body, which holds the session token.
+      e.Effect.catchTag("HttpClientError", (error) => e.Effect.fail(new JiveServerUnreachable({ call, url, transportFailure: error.reason._tag }))),
+      e.Effect.catchTag("SchemaError", () => e.Effect.fail(new JiveServerRefused({ call, reason: `${url} answered in an unexpected shape` }))),
+    );
+    if (answer.body.status === "refused") return yield* new JiveServerRefused({ call, reason: answer.body.reason });
   }
 
   *addSignInCaller({ request, caller }: { readonly request: OpenedSignInRequest; readonly caller: SignInCaller }): EffectGen<boolean, JiveServerError> {

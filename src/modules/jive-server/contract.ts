@@ -22,6 +22,12 @@ export const MachineOpenValue = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String }),
 ]);
 
+/** What `POST <site>/computer-check-in` answers, plain JSON. */
+export const CheckInValue = e.Schema.Union([
+  e.Schema.Struct({ status: e.Schema.Literal("recorded") }),
+  e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String }),
+]);
+
 export const AddCallerValue = e.Schema.Literals(["added", "gone"]);
 
 export const ClaimValue = e.Schema.Union([

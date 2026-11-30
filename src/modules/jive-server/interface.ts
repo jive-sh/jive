@@ -110,6 +110,16 @@ export interface IJiveServer {
     readonly signature: string;
     readonly callers: ReadonlyArray<SignInCaller>;
   }): EffectGen<OpenedSignInRequest, JiveServerError>;
+  /**
+   * Tells the server which computer `session` is on (`POST /computer-check-in`). `signature` is the machine key's, of
+   * `checkInMessage`. A refusal fails with the server's reason.
+   */
+  checkInMachine(input: {
+    readonly session: Session;
+    readonly machine: MachineDescription;
+    readonly signedAt: number;
+    readonly signature: string;
+  }): EffectGen<void, JiveServerError>;
   /** Another program asked while `request` waits: it joins the request (`signInRequests:addCaller`); false when the request is gone. */
   addSignInCaller(input: { readonly request: OpenedSignInRequest; readonly caller: SignInCaller }): EffectGen<boolean, JiveServerError>;
   /** `signature` is the machine key's signature of `jive-sign-in-claim\n<requestId>`. */

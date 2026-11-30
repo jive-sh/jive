@@ -254,7 +254,14 @@ The phone's notification and the approval page show the programs, the machine's 
 machine, and the address the request came from. "Trust this machine" on the approval page names the machine and marks
 it trusted; trust is only a label, and every sign-in still needs the passkey.
 
-**The machine's key** is an ECDSA P-256 key the daemon makes the first time it signs in, in the machine's own hardware
+**The daemon says which computer the session is on,** so the account's list of linked devices on jive.sh shows it by name
+and as in use: when it starts and every 10 minutes while a session is stored, it sends `@jive-sh/server`'s
+`POST /computer-check-in` the machine's public key, where that key is kept and the name its operating system gives it,
+signed with the machine's key together with the session ([`src/modules/machine-check-in`](src/modules/machine-check-in)).
+It asks the person nothing, doesn't make the machine trusted and doesn't extend the session, and a failed one changes
+nothing but the log.
+
+**The machine's key** is an ECDSA P-256 key the daemon makes the first time it signs in or checks in, in the machine's own hardware
 where it has some, so it can sign but can never be read out, even by the daemon
 ([`src/modules/machine-identity`](src/modules/machine-identity)):
 - **On a Mac with a Secure Enclave,** in the Secure Enclave, through `jive-secure-enclave`
