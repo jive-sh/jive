@@ -5,6 +5,7 @@ import { getFunctionName, type FunctionArgs, type FunctionReference } from "conv
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import { api, convexSiteUrl, convexUrl } from "@jive-sh/server-client";
 import { modules } from "@/modules";
+import { version } from "../../../package.json";
 import {
   AccountValue,
   AddCallerValue,
@@ -53,6 +54,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       signedAt: input.signedAt,
       signature: input.signature,
       callers: input.callers,
+      jiveVersion: version,
     };
     const answer = yield* e.pipe(
       client.execute(e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe(body))),
