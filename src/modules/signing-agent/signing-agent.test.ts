@@ -294,6 +294,19 @@ test("a CI/CD job signs in by exchanging its ID token for Jive's audience, and t
   expect(server.promptsShown).toBe(0);
 });
 
+test("the stored session is a CI/CD job's only when the job signed in, never when a person's was stored", async () => {
+  const currentPipeline = () => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () { return yield* (yield* modules.session).currentPipeline(); }),
+    e.Effect.provide(agentLayer),
+  ));
+  expect(e.Option.map(await currentPipeline(), ({ sessionToken }) => sessionToken)).toEqual(e.Option.some("jive_pipeline_session"));
+  await e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () { return yield* (yield* modules.session).adopt({ sessionToken: "jive_persons_session", expiresAt: Date.now() + 1000 }); }),
+    e.Effect.provide(agentLayer),
+  ));
+  expect(await currentPipeline()).toEqual(e.Option.none());
+});
+
 // Each use extends a session on the server, so a saved end in the past proves nothing: only the server's refusal ends it.
 
 test("a stored session past its saved end still signs, without asking the person, while the server honours it", async () => {

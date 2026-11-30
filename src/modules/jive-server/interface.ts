@@ -45,6 +45,15 @@ export type SignInClaim = e.Data.TaggedEnum<{
 }>;
 export const SignInClaim = e.Data.taggedEnum<SignInClaim>();
 
+/**
+ * The pipeline a person provisions for: the code repository it deploys from, which must be registered to an organization
+ * their account owns, and the GitHub Actions environment, which a kind that needs none leaves out.
+ */
+export interface NamedPipeline {
+  readonly repository: { readonly owner: string; readonly name: string };
+  readonly maybeEnvironment: e.Option.Option<string>;
+}
+
 /** What `provision` answers about one resource instance (docs/jive_server_provision_api.md, section 2). */
 export type ProvisionAnswer = e.Data.TaggedEnum<{
   /** `outputs`: what the caller needs to use the instance (a convex-deployment's url and deployKey), `{}` when the kind has none. May be secret. */
@@ -142,7 +151,13 @@ export interface IJiveServer {
   }): EffectGen<Uint8Array, JiveServerError>;
   /**
    * Asks the server to make sure one instance of a resource kind exists (`provision`). The caller names the kind,
-   * e.g. `connector-package-registry`, never the implementation: the session's organization has one configured.
+   * e.g. `connector-package-registry`, never the implementation: the organization has one configured. A person's session
+   * names the pipeline it provisions for; a pipeline's names none, since its own claims say which it is.
    */
-  provision(input: { readonly session: Session; readonly kind: string; readonly instance: unknown }): EffectGen<ProvisionAnswer, JiveServerError>;
+  provision(input: {
+    readonly session: Session;
+    readonly kind: string;
+    readonly instance: unknown;
+    readonly maybePipeline: e.Option.Option<NamedPipeline>;
+  }): EffectGen<ProvisionAnswer, JiveServerError>;
 }

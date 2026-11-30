@@ -49,6 +49,10 @@ Exchanges the deploy job's GitHub Actions ID token for a session token.
 
 ## 2. `jive provision <kind>`: `provision`
 
+**Who may call it** (Alex, 2026-11-29): "I've told you 1k+ times that jive provision APIs take a session token or a
+pipeline OIDC token". A deploy job calls it with the pipeline session of section 1. Anyone else calls it with a person's
+session, for an organization their account owns.
+
 **The call is named `provision`** (Alex, 2026-11-01: "there should be no resources:provision api right? the api is
 provision"). It is the default export of the server's `convex/provision.ts`:
 - Over the HTTP API, its path is `"provision"`.
@@ -71,12 +75,19 @@ server resolves the kind to that implementation and calls it.
 
 ```ts
 {
-  sessionToken: string;   // a pipeline session (§1); a person's session is refused for now (open question 3)
+  sessionToken: string;   // a pipeline session (§1), or a person's session
   kind: string;           // the abstract's kind path: its name without "jive-abstract-resource-",
                           // e.g. "connector-package-registry" for jive-abstract-resource-connector-package-registry
   instance: unknown;      // the instance as the package's jive block declares it; the kind's contract defines its shape
+  pipeline?: {            // only with a person's session, and then required: the pipeline that will use the instance
+    repository: { owner: string; name: string };   // registered to an organization the account owns
+    environment?: string;                          // its GitHub Actions environment; connector-package-registry needs it
+  };
 }
 ```
+
+  A deploy job passes no `pipeline`: its repository and environment are its own claims, and one that passes it is refused.
+  A person's session carries no claims and no other argument stands in for one.
 
   For kind `convex-deployment`, `instance` is `{ "name": "<slug>" }`: a Convex cloud production deployment in
   Jive's own Convex team, in a project whose slug is the name, created if missing and bound to the code repository
@@ -98,7 +109,10 @@ server resolves the kind to that implementation and calls it.
 
 - **Refusals from the server**, whatever the kind:
   - the token opens no live session;
-  - the session is a person's;
+  - a deploy job's ref is unprotected, or it names a `pipeline`;
+  - a person names no `pipeline`, an environment that isn't 1 to 255 letters, digits, dots, underscores and hyphens, a
+    repository that isn't registered to an organization their account owns (one answer, whether it is registered to none
+    or to another account's), or a name several registered repositories carry;
   - `kind` names no resource kind Jive knows;
   - the session's organization has no implementation configured for `kind`. The reason names the organization and
     the kind, for example: "the organization jive-sh has no implementation configured for connector-package-registry".
@@ -114,7 +128,8 @@ server resolves the kind to that implementation and calls it.
 ## How the server answers it
 
 1. Resolve the session. A pipeline session gives the code repository, its organization, the environment and the
-   workflow file.
+   workflow file. A person's gives the account; the repository they name is looked up only in the organizations whose
+   record names that account as owner (`organizations.ownerAccountId`), and the workflow file is `pipeline.yml`.
 2. Look up the organization's configured implementation for `kind`: one record per organization and kind. Then find
    that implementation's installed component; one the server hasn't installed is refused.
 3. For a connector, read the organization's connection from the `accountKeys` component (below). The npm
@@ -161,9 +176,10 @@ organization, then calls the component.
    organization gets its own deployment, the server routes the call there; the contract above doesn't change.
 2. **How an instance is declared in the jive block.** The CLI reads it and sends `kind` and `instance`. Default in
    effect: the CLI thread decides the block's shape; the server needs only those two.
-3. **Whether a person's session may provision**, for example `jive provision` run locally. Default in effect:
-   refused, because publisher-style resources need a pipeline's identity. Allowing it later adds a `person` caller to
-   step 4 and doesn't change the args.
+3. **Whether a person's session may provision**, for example `jive provision` run locally. **Closed: yes** (Alex,
+   2026-11-29): "I've told you 1k+ times that jive provision APIs take a session token or a pipeline OIDC token". The
+   refusal was an agent's default, because publisher-style resources need a pipeline's identity. So a person names that
+   pipeline (the `pipeline` argument above) and provisions what it will use.
 4. **How `provision` answers npm's second factor.** Decided by the auto npm work (Grok's and Alex's): whether it
    polls npm's doneUrl, signs with the organization's passkey, or retries with a one-time password. Until then the
    public answer is `personNeeded` with npm's page.

@@ -19,7 +19,7 @@ import {
 } from "./contract";
 import { bytesToBase64, readBase64 } from "@/modules/security-key/bytes";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
-import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type Session, type SessionAccount, type SignInCaller } from "./interface";
+import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type NamedPipeline, type Session, type SessionAccount, type SignInCaller } from "./interface";
 
 /**
  * Calls the server through Convex's HTTP API (`POST <deployment>/api/<query|action>`) in `convex_encoded_json`, the
@@ -147,8 +147,22 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return new Uint8Array(signature);
   }
 
-  *provision({ session, kind, instance }: { readonly session: Session; readonly kind: string; readonly instance: unknown }): EffectGen<ProvisionAnswer, JiveServerError> {
-    const answer = yield* this.call("action", api.provision.default, { sessionToken: session.sessionToken, kind, instance }, ProvisionValue);
+  *provision({ session, kind, instance, maybePipeline }: {
+    readonly session: Session;
+    readonly kind: string;
+    readonly instance: unknown;
+    readonly maybePipeline: e.Option.Option<NamedPipeline>;
+  }): EffectGen<ProvisionAnswer, JiveServerError> {
+    const pipeline = e.Option.match(maybePipeline, {
+      onNone: () => ({}),
+      onSome: ({ repository, maybeEnvironment }) => ({
+        pipeline: {
+          repository: { owner: repository.owner, name: repository.name },
+          ...e.Option.match(maybeEnvironment, { onNone: () => ({}), onSome: (environment) => ({ environment }) }),
+        },
+      }),
+    });
+    const answer = yield* this.call("action", api.provision.default, { sessionToken: session.sessionToken, kind, instance, ...pipeline }, ProvisionValue);
     switch (answer.status) {
       case "ready": return ProvisionAnswer.Ready({ instanceId: answer.instanceId, outputs: answer.outputs ?? {} });
       case "inProgress": return ProvisionAnswer.InProgress({ retryAfterSeconds: answer.retryAfterSeconds });

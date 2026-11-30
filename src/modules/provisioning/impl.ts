@@ -2,25 +2,33 @@ import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { TOOL_NAME } from "@/constants";
 import { modules } from "@/modules";
-import { ProvisionAnswer, jiveServerFailure } from "@/modules/jive-server/interface";
+import type { DaemonDidNotAnswer, DaemonNotRunning, DaemonRefused } from "@/modules/daemon-client/interface";
+import { ProvisionAnswer, jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
 import { ProvisionFailed, type IProvisioning } from "./interface";
 
 const IN_PROGRESS_TIMEOUT_MS = 10 * 60 * 1000;
 
-export class ProvisioningImpl extends implementing(modules.provisioning).uses(modules.session, modules.jiveServer) implements IProvisioning {
-  *ensure({ kind, instance }: { readonly kind: string; readonly instance: unknown }): EffectGen<{ readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> }, ProvisionFailed> {
-    const { session: sessions, jiveServer } = this.dependencies;
-    // No sign-in here: a pipeline signs in with `jive login --cicd` first, and the server refuses a person's session.
-    const maybeSession = yield* sessions.current();
-    if (e.Option.isNone(maybeSession)) {
-      return yield* new ProvisionFailed({ reason: `not signed in to Jive; run \`${TOOL_NAME} login --cicd\` first` });
-    }
+interface Request {
+  readonly kind: string;
+  readonly instance: unknown;
+  readonly maybePipeline: e.Option.Option<NamedPipeline>;
+}
+
+/** One ask of the server, over whichever session this process provisions with. */
+type Ask = e.Effect.Effect<ProvisionAnswer, ProvisionFailed>;
+
+export class ProvisioningImpl extends implementing(modules.provisioning).uses(
+  modules.session,
+  modules.jiveServer,
+  modules.daemonClient,
+  modules.standardOutput,
+) implements IProvisioning {
+  *ensure(request: Request): EffectGen<{ readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> }, ProvisionFailed> {
+    const { kind } = request;
+    const ask = yield* this.route(request);
     const deadline = (yield* e.Clock.currentTimeMillis) + IN_PROGRESS_TIMEOUT_MS;
     while (true) {
-      const answer = yield* e.pipe(
-        e.Effect.gen(() => jiveServer.provision({ session: maybeSession.value, kind, instance })),
-        e.Effect.mapError((error) => new ProvisionFailed({ reason: `the server could not provision ${kind}: ${jiveServerFailure(error)}` })),
-      );
+      const answer = yield* ask;
       if (ProvisionAnswer.$is("Ready")(answer)) return { instanceId: answer.instanceId, outputs: answer.outputs };
       if (ProvisionAnswer.$is("Refused")(answer)) {
         return yield* new ProvisionFailed({ reason: `Jive refused to provision ${kind}: ${answer.reason}` });
@@ -34,5 +42,50 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(mo
       yield* e.Effect.log(`Another deploy is provisioning this ${kind} instance; asking again in ${answer.retryAfterSeconds}s`);
       yield* e.Effect.sleep(e.Duration.seconds(answer.retryAfterSeconds));
     }
+  }
+
+  /**
+   * A deploy job, signed in with `jive login --cicd`, asks the server itself. Anything else is a person, whose session
+   * only `jive-daemon` uses.
+   */
+  private *route({ kind, instance, maybePipeline }: Request): EffectGen<Ask, ProvisionFailed> {
+    const { session: sessions, jiveServer, daemonClient, standardOutput } = this.dependencies;
+    const maybeSession = yield* sessions.currentPipeline();
+    if (e.Option.isSome(maybeSession)) {
+      if (e.Option.isSome(maybePipeline)) {
+        return yield* new ProvisionFailed({ reason: "a deploy job provisions for its own pipeline; leave out --repository and --environment" });
+      }
+      return e.pipe(
+        e.Effect.gen(() => jiveServer.provision({ session: maybeSession.value, kind, instance, maybePipeline: e.Option.none() })),
+        e.Effect.mapError((error) => new ProvisionFailed({ reason: `the server could not provision ${kind}: ${jiveServerFailure(error)}` })),
+      );
+    }
+    if (e.Option.isNone(maybePipeline)) {
+      return yield* new ProvisionFailed({
+        reason: `name the pipeline that will use it with --repository <owner>/<name>; in a deploy job, run \`${TOOL_NAME} login --cicd\` first`,
+      });
+    }
+    if (!(yield* standardOutput.isPipe())) {
+      return yield* new ProvisionFailed({
+        reason: "what it prints may be a credential, so for a person it goes only to a pipe, never to a terminal or a file: pipe it to the program that uses it",
+      });
+    }
+    const pipeline = maybePipeline.value;
+    return e.pipe(
+      e.Effect.gen(() => daemonClient.provision({ kind, instance, pipeline })),
+      e.Effect.mapError((error) => new ProvisionFailed({ reason: daemonFailure(error) })),
+    );
+  }
+}
+
+/** What went wrong asking `jive-daemon`, which quotes nothing it answered. */
+function daemonFailure(error: DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused): string {
+  switch (error._tag) {
+    case "DaemonNotRunning":
+      return `jive-daemon, which holds your session, is not running (nothing listens on ${error.socketPath})`;
+    case "DaemonDidNotAnswer":
+      return `jive-daemon did not answer: ${error.detail}`;
+    case "DaemonRefused":
+      return `jive-daemon could not provision: ${error.message}; it may be an older version, so run \`${TOOL_NAME} upgrade\``;
   }
 }

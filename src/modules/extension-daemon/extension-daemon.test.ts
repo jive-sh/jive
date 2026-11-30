@@ -3,13 +3,14 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, type NamedPipeline, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
@@ -22,6 +23,7 @@ import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage } from "@/modules/create-cache/schema";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
+import { peerIsInstalledJive } from "@/modules/caller-chain/peer-program";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
 import { ExtensionDaemonImpl } from "./impl";
@@ -57,6 +59,9 @@ const server = {
   refuseToOpen: false,
   /** How long opening a request takes, so two sign-ins can overlap. */
   openDelayMs: 0,
+  /** What `provision` was asked, and what it answers next. */
+  provisioned: [] as Array<{ readonly sessionToken: string; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }>,
+  provisionAnswer: ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } }) as ProvisionAnswer,
   posted: [] as Array<{ readonly sessionToken: string; readonly credential: NpmCredential }>,
   /** Sessions the server honours besides the ones it issued here, such as one `jive login` stored. */
   honoured: new Set<string>(),
@@ -67,6 +72,9 @@ const server = {
   /** Whether the server answers at all, or the network fails as it does offline. */
   reachable: true,
 };
+
+/** Whether the daemon takes whoever connects for the installed jive; undefined to decide as it does for real. */
+const peer: { isJive: boolean | undefined } = { isJive: true };
 
 const CREDENTIAL_ID = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
 let signingKey: CryptoKey | undefined;
@@ -105,6 +113,11 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
     return live ? e.Option.some({ username: "tester", sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
+  },
+  *provision({ session, kind, instance, maybePipeline }: { readonly session: Session; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }) {
+    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "provision", url: "https://api.jive.example", transportFailure: "TransportError" });
+    server.provisioned.push({ sessionToken: session.sessionToken, kind, instance, maybePipeline });
+    return server.provisionAnswer;
   },
   *ensureSigningPasskey() {
     return { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki };
@@ -160,10 +173,11 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
 );
 
 /** Starts the daemon in this process; the returned function stops it, as a restart or a stopped daemon would. */
-async function startDaemon(): Promise<() => Promise<void>> {
+async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "isInstalledJive"> = { isInstalledJive: (fd) => peer.isJive ?? peerIsInstalledJive(fd) }): Promise<() => Promise<void>> {
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(
-    runExtensionDaemon({ paths, manifestDirs: [manifestDir] }),
+    // This test process stands in for the installed jive, unless a test says otherwise.
+    runExtensionDaemon({ paths, manifestDirs: [manifestDir], ...options }),
     e.Scope.provide(scope),
     e.Effect.provide(daemonLayer(recordingPoster)),
   ));
@@ -212,6 +226,21 @@ function startNativeHost(): NativeHost {
     close: () => { child.stdin.end(); },
   };
 }
+
+/** One request sent on the daemon's socket itself, as a program on this machine sends what the native host doesn't relay. */
+const onSocket = (request: DaemonRequest) => new Promise<any>((resolve, reject) => {
+  const socket = createConnection(paths.daemonSocket);
+  let received = "";
+  socket.setEncoding("utf8");
+  socket.on("error", reject);
+  socket.on("connect", () => socket.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "s", request })}\n`));
+  socket.on("data", (chunk: string) => {
+    received += chunk;
+    if (!received.includes("\n")) return;
+    socket.destroy();
+    resolve(JSON.parse(received).response);
+  });
+});
 
 async function waitFor<A>(input: { readonly probe: () => Promise<A | undefined>; readonly what: string }): Promise<A> {
   const until = Date.now() + 15_000;
@@ -394,6 +423,94 @@ describe("two programs signing in at once", () => {
   });
 });
 
+describe("provisioning as the person", () => {
+  const request = { _tag: "Provision", kind: "convex-deployment", instance: { name: "acme" }, repositoryOwner: "acme", repositoryName: "acme-organization", environment: "latest" } as const;
+  const named: NamedPipeline = { repository: { owner: "acme", name: "acme-organization" }, maybeEnvironment: e.Option.some("latest") };
+  /** `jive provision`'s client, over the daemon's real socket: this test process is the program on its other end. */
+  const ask = () => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      return yield* (yield* modules.daemonClient).provision({ kind: request.kind, instance: request.instance, pipeline: named });
+    }),
+    e.Effect.provide(DaemonClientImpl.Layer),
+    e.Effect.provide(platformWithHome(scratch)),
+  ));
+
+  test("a program on this machine provisions with the stored session for the pipeline it names, and the token stays in the daemon", async () => {
+    const answer = await ask();
+    expect(answer).toEqual(ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } }));
+    expect(server.provisioned).toEqual([{ sessionToken: storedSessionToken(), kind: "convex-deployment", instance: { name: "acme" }, maybePipeline: e.Option.some(named) }]);
+    expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
+  });
+
+  test("with nothing passed to it, as jive-daemon starts it, the daemon refuses a program that isn't the installed jive", { timeout: 30_000 }, async () => {
+    const asked = server.provisioned.length;
+    host.close();
+    await stopDaemon();
+    stopDaemon = await startDaemon({});
+    try {
+      expect(await ask()).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("only for the jive installed beside it") });
+      expect(server.provisioned.length).toBe(asked);
+    } finally {
+      await stopDaemon();
+      stopDaemon = await startDaemon();
+      host = startNativeHost();
+    }
+  });
+
+  test("the server's other answers and an unreachable server come back as they are", async () => {
+    for (const answer of [ProvisionAnswer.Refused({ reason: "not yours" }), ProvisionAnswer.InProgress({ retryAfterSeconds: 3 }), ProvisionAnswer.PersonNeeded({ reason: "npm asks", url: "https://npm.example" })]) {
+      server.provisionAnswer = answer;
+      expect(await ask()).toEqual(answer);
+    }
+    server.reachable = false;
+    expect(await ask()).toEqual(ProvisionAnswer.Refused({ reason: "could not reach https://api.jive.example: TransportError" }));
+    server.reachable = true;
+  });
+
+  test("the native host itself relays no Provision: the daemon never sees it, even where it would take the host for jive", async () => {
+    const asked = server.provisioned.length;
+    expect(await host.request(request)).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
+    expect(server.provisioned.length).toBe(asked);
+  });
+
+  test("any program but the installed jive is refused before the server is asked, whatever its programs are called", async () => {
+    const asked = server.provisioned.length;
+    for (const programs of [["zsh", "jive"], ["Google Chrome", "jive-native-host"], ["an unidentified program"], []]) {
+      const answer = await e.Effect.runPromise(e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.extensionDaemon).answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request }), caller: { programs }, isInstalledJive: false });
+        }),
+        e.Effect.provide(daemonLayer(recordingPoster)),
+      ));
+      expect(answer.response).toMatchObject({ _tag: "ProvisionRefused", reason: expect.stringContaining("only for the jive installed beside it") });
+    }
+    expect(server.provisioned.length).toBe(asked);
+  });
+
+  test("a real connection from a program that isn't the installed jive is refused, decided from the socket", async () => {
+    const asked = server.provisioned.length;
+    peer.isJive = undefined;
+    try {
+      expect(await ask()).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("only for the jive installed beside it") });
+    } finally {
+      peer.isJive = true;
+    }
+    expect(server.provisioned.length).toBe(asked);
+  });
+
+  test("a machine signed out of Jive provisions nothing", async () => {
+    const stored = readFileSync(paths.sessionFile, "utf8");
+    const asked = server.provisioned.length;
+    rmSync(paths.sessionFile);
+    try {
+      expect(await ask()).toEqual(ProvisionAnswer.Refused({ reason: "this machine is not signed in to Jive; run `jive login` first" }));
+    } finally {
+      writeFileSync(paths.sessionFile, stored, { mode: 0o600 });
+    }
+    expect(server.provisioned.length).toBe(asked);
+  });
+});
+
 describe("the npm credential", () => {
   test("is ready to post once signed in", async () => {
     expect(await host.request({ _tag: "GetNpmConnectionReadiness" })).toEqual({ _tag: "Ready" });
@@ -409,7 +526,7 @@ describe("the npm credential", () => {
     const answer = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { _tag: "GetNpmConnectionReadiness" } }), caller: TEST_CALLER });
+        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { _tag: "GetNpmConnectionReadiness" } }), caller: TEST_CALLER, isInstalledJive: false });
       }),
       e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
     ));
@@ -467,7 +584,7 @@ describe("the signing passkey", () => {
 
   test("refuses when this machine is signed out", async () => {
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_passkey_dead", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
-    expect(await host.request({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
+    expect(await onSocket({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
     const response = await host.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
@@ -481,7 +598,7 @@ describe("the signing passkey", () => {
 
   test("a get is signed over authenticatorData concatenated with sha256(clientDataJSON)", async () => {
     remember();
-    expect(await host.request({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
+    expect(await onSocket({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
     const response = await host.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
@@ -535,7 +652,7 @@ describe("the signing passkey", () => {
     const prepare = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ caller: TEST_CALLER, line: JSON.stringify({
+        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalledJive: false, line: JSON.stringify({
           protocolVersion: PROTOCOL_VERSION,
           requestId: "prepare-stored",
           request: { _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "stored-example" },
@@ -551,7 +668,7 @@ describe("the signing passkey", () => {
     const answer = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ caller: TEST_CALLER, line: JSON.stringify({
+        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalledJive: false, line: JSON.stringify({
           protocolVersion: PROTOCOL_VERSION,
           requestId: "answer-stored",
           request: {

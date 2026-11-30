@@ -13,6 +13,7 @@ import { GitHubImpl } from "@/modules/github/impl";
 import { GitHubUnanswered } from "@/modules/github/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
+import type { NamedPipeline } from "@/modules/jive-server/interface";
 import { ProvisioningImpl } from "@/modules/provisioning/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { jive } from "@/program";
@@ -152,7 +153,7 @@ async function runJiveWithPrompt({ args, prompt }: { readonly args: ReadonlyArra
     e.Effect.provide(fakeGitHub),
     // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
     e.Effect.provide(AccountKeyImpl.mockLayer({ *ensure() { return fakeAccountKey(); } })),
-    e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
+    e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
     e.Effect.provide(e.Stdio.layerTest({
@@ -170,7 +171,7 @@ async function runJiveWithPrompt({ args, prompt }: { readonly args: ReadonlyArra
   return { stdout: stdout.join(""), stderr: stderr.join(""), logs, exit };
 }
 
-const provisioned: Array<{ kind: string; instance: unknown }> = [];
+const provisioned: Array<{ kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }> = [];
 
 const errorOf = (exit: e.Exit.Exit<void, unknown>) => e.Option.getOrUndefined(e.Exit.findErrorOption(exit));
 const widget = () => path.join(workspace, "packages", "@acme", "widget");
@@ -243,10 +244,24 @@ describe("jive in a workspace", () => {
     expect((await runJive(["provision", "convex-deployment", "acme-app"])).exit).toEqual(e.Exit.void);
     writeFileSync(path.join(workspace, "package.json"), rootManifest);
     expect(provisioned).toEqual([
-      { kind: "connector-package-registry", instance: { packageName: "@acme/widget" } },
-      { kind: "connector-package-registry", instance: { packageName: "@acme/gadget" } },
-      { kind: "convex-deployment", instance: { name: "acme-app" } },
+      { kind: "connector-package-registry", instance: { packageName: "@acme/widget" }, maybePipeline: e.Option.none() },
+      { kind: "connector-package-registry", instance: { packageName: "@acme/gadget" }, maybePipeline: e.Option.none() },
+      { kind: "convex-deployment", instance: { name: "acme-app" }, maybePipeline: e.Option.none() },
     ]);
+  });
+
+  test("provision sends the pipeline --repository and --environment name, and refuses a malformed or half-given one", async () => {
+    provisioned.length = 0;
+    expect((await runJive(["provision", "convex-deployment", "acme", "--repository", "acme/widget"])).exit).toEqual(e.Exit.void);
+    expect((await runJive(["provision", "connector-package-registry", "@acme/widget", "--repository", "acme/widget", "--environment", "latest", "--instance", "{}"])).exit).toEqual(e.Exit.void);
+    expect(provisioned.map(({ maybePipeline }) => maybePipeline)).toEqual([
+      e.Option.some({ repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.none() }),
+      e.Option.some({ repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.some("latest") }),
+    ]);
+    for (const flags of [["--repository", "widget"], ["--repository", "acme/widget/x"], ["--repository", "/widget"], ["--environment", "latest"]]) {
+      expect(errorOf((await runJive(["provision", "convex-deployment", "acme", ...flags])).exit)).toBeInstanceOf(BadArgumentError);
+    }
+    expect(provisioned).toHaveLength(2);
   });
 
   test("provision prints only the outputs, as one JSON object, on stdout", async () => {

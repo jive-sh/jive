@@ -11,6 +11,7 @@ import { serveExtensionDaemon } from "./socket-server";
 export const runExtensionDaemon = (input: {
   readonly paths: JiveHomePaths;
   readonly manifestDirs: ReadonlyArray<string>;
+  readonly isInstalledJive?: (fd: unknown) => boolean;
 }): e.Effect.Effect<void, string, Module.extensionDaemon | e.FileSystem.FileSystem | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const fs = yield* e.FileSystem.FileSystem;
@@ -22,5 +23,5 @@ export const runExtensionDaemon = (input: {
     yield* e.Effect.log(registered.length === 0
       ? `No Chrome or Chromium found in ${input.manifestDirs.join(", ") || "(no directories for this OS)"}; the Jive extension can't reach this daemon`
       : `Native host registered for the Jive extension in ${registered.join(", ")}`);
-    yield* serveExtensionDaemon(input.paths.daemonSocket);
+    yield* serveExtensionDaemon(input.paths.daemonSocket, input.isInstalledJive);
   });

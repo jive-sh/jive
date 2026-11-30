@@ -17,6 +17,8 @@ const StoredSession = e.Schema.Struct({
   expiresAt: e.Schema.Number,
   username: e.Schema.optionalKey(e.Schema.NonEmptyString),
   endedByServer: e.Schema.optionalKey(e.Schema.Literal(true)),
+  /** A CI/CD job's session rather than a person's. */
+  pipeline: e.Schema.optionalKey(e.Schema.Literal(true)),
 });
 const decodeStoredSession = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(StoredSession));
 
@@ -31,6 +33,10 @@ export class SessionImpl extends implementing(modules.session).uses(
 
   *current(): EffectGen<e.Option.Option<Session>> {
     return e.Option.filter(yield* this.stored(), (stored) => stored.endedByServer !== true);
+  }
+
+  *currentPipeline(): EffectGen<e.Option.Option<Session>> {
+    return e.Option.filter(yield* this.stored(), (stored) => stored.pipeline === true && stored.endedByServer !== true);
   }
 
   *signIn(): EffectGen<Session, SignInFailed> {
@@ -58,7 +64,7 @@ export class SessionImpl extends implementing(modules.session).uses(
       e.Effect.gen(() => jiveServer.signInPipeline(idToken)),
       e.Effect.mapError((error) => new SignInFailed({ reason: jiveServerFailure(error) })),
     );
-    yield* this.store(session);
+    yield* this.store({ ...session, pipeline: true });
     return session;
   }
 

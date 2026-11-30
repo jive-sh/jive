@@ -2,6 +2,7 @@ import * as e from "effect";
 import { chmodSync, rmSync } from "node:fs";
 import { modules, type Module } from "@/modules";
 import { resolveCallerChainUnix } from "@/modules/caller-chain/peer-process";
+import { peerIsInstalledJive } from "@/modules/caller-chain/peer-program";
 import { programNamesOf } from "@/modules/caller-chain/program-names";
 import type { SignInCaller } from "@/modules/jive-server/interface";
 import { ResponseEnvelope } from "./protocol";
@@ -26,13 +27,14 @@ function callerOf(socket: object): SignInCaller {
  * Serves the extension daemon on a unix socket until the scope closes, then removes the socket: newline-delimited
  * JSON, one response line per request line, answered in the order each connection sent them. Only the native host
  * connects. The socket is the owner's only, so another user on the machine can't reach this user's session; any
- * process of the same user can, which is the trust boundary every jive daemon has.
+ * process of the same user can, which is the trust boundary every jive daemon has. `isInstalledJive` decides who is
+ * handed a credential from the connected socket's descriptor; only a test passes its own.
  */
-export const serveExtensionDaemon = (socketPath: string): e.Effect.Effect<void, string, Module.extensionDaemon | e.Scope.Scope> =>
+export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: unknown) => boolean = peerIsInstalledJive): e.Effect.Effect<void, string, Module.extensionDaemon | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const daemon = yield* modules.extensionDaemon;
     const context = yield* e.Effect.context<never>();
-    const answer = (input: { readonly line: string; readonly caller: SignInCaller }) => e.Effect.runPromiseWith(context)(e.Effect.map(e.Effect.gen(() => daemon.answerLine(input)), encodeResponseLine));
+    const answer = (input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean }) => e.Effect.runPromiseWith(context)(e.Effect.map(e.Effect.gen(() => daemon.answerLine(input)), encodeResponseLine));
     // The kernel's limit on a unix socket path, terminator included (`sun_path`): 104 bytes on macOS, 108 on Linux.
     const limit = process.platform === "darwin" ? 104 : 108;
     if (Buffer.byteLength(socketPath) >= limit) {
@@ -43,12 +45,12 @@ export const serveExtensionDaemon = (socketPath: string): e.Effect.Effect<void, 
       e.Effect.try({
         try: () => {
           rmSync(socketPath, { force: true });
-          const listener = Bun.listen<{ decoder: TextDecoder; received: string; answered: Promise<void>; caller: SignInCaller }>({
+          const listener = Bun.listen<{ decoder: TextDecoder; received: string; answered: Promise<void>; caller: SignInCaller; isInstalledJive: boolean }>({
             unix: socketPath,
             socket: {
               open(socket) {
                 // Read at connect, while the peer is surely alive, from the kernel's record of who connected.
-                socket.data = { decoder: new TextDecoder(), received: "", answered: Promise.resolve(), caller: callerOf(socket) };
+                socket.data = { decoder: new TextDecoder(), received: "", answered: Promise.resolve(), caller: callerOf(socket), isInstalledJive: isInstalledJive(Reflect.get(socket, "fd")) };
               },
               data(socket, chunk) {
                 // Streaming, so a character split across chunks decodes whole.
@@ -59,7 +61,7 @@ export const serveExtensionDaemon = (socketPath: string): e.Effect.Effect<void, 
                   socket.data.received = socket.data.received.slice(newline + 1);
                   if (line === "") continue;
                   socket.data.answered = socket.data.answered.then(async () => {
-                    socket.write(`${await answer({ line, caller: socket.data.caller })}\n`);
+                    socket.write(`${await answer({ line, caller: socket.data.caller, isInstalledJive: socket.data.isInstalledJive })}\n`);
                   });
                 }
               },

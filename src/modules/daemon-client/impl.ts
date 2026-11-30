@@ -6,6 +6,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
+import { ProvisionAnswer, type NamedPipeline } from "@/modules/jive-server/interface";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 import { DaemonDidNotAnswer, DaemonNotRunning, DaemonRefused, type IDaemonClient } from "./interface";
@@ -19,6 +20,9 @@ const AWAIT_MARGIN_MS = 30_000;
  * its dependencies before answering, which a slow network can stretch well past the usual limit.
  */
 const CREATABLE_PACKAGE_TIMEOUT = e.Duration.minutes(2);
+
+/** How long `Provision` waits: the server may create what it provisions on an outside system before answering. */
+const PROVISION_TIMEOUT = e.Duration.minutes(2);
 
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
 
@@ -62,6 +66,28 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new SignInFailed({ reason: `jive-daemon could not wait for the sign-in: ${response.message}` });
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered AwaitSignIn with ${response._tag}` });
+    }
+  }
+
+  *provision({ kind, instance, pipeline }: { readonly kind: string; readonly instance: unknown; readonly pipeline: NamedPipeline }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const { repository: { owner, name }, maybeEnvironment } = pipeline;
+    const response = yield* this.ask({
+      _tag: "Provision", kind, instance, repositoryOwner: owner, repositoryName: name,
+      ...e.Option.match(maybeEnvironment, { onNone: () => ({}), onSome: (environment) => ({ environment }) }),
+    }, PROVISION_TIMEOUT);
+    switch (response._tag) {
+      case "ProvisionReady":
+        return ProvisionAnswer.Ready({ instanceId: response.instanceId, outputs: response.outputs });
+      case "ProvisionInProgress":
+        return ProvisionAnswer.InProgress({ retryAfterSeconds: response.retryAfterSeconds });
+      case "ProvisionPersonNeeded":
+        return ProvisionAnswer.PersonNeeded({ reason: response.reason, url: response.url });
+      case "ProvisionRefused":
+        return ProvisionAnswer.Refused({ reason: response.reason });
+      case "Failed":
+        return yield* new DaemonRefused({ message: response.message });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered Provision with ${response._tag}` });
     }
   }
 
@@ -119,7 +145,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         orElse: () => e.Effect.fail(new DaemonDidNotAnswer({ detail: `no answer within ${e.Duration.format(timeout)}` })),
       },
     );
-    // A response carries no token or secret, but the line is not quoted either way.
+    // A response may carry a deploy key (`ProvisionReady`), so the line is never quoted.
     const maybeEnvelope = decodeResponseLine(line);
     if (e.Option.isNone(maybeEnvelope)) return yield* new DaemonDidNotAnswer({ detail: "its answer was not a response of this jive's protocol" });
     return maybeEnvelope.value.response;

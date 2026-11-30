@@ -11,7 +11,7 @@ import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interfa
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { LoadOutcome } from "@/modules/git/interface";
 import { accountKeyFailure } from "@/modules/account-key/interface";
-import { jiveServerFailure } from "@/modules/jive-server/interface";
+import { jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
@@ -223,14 +223,17 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   provision: Cli.command({
-    description: "make sure a resource instance exists, e.g. `provision connector-package-registry @scope/name` or `provision convex-deployment my-app`; the organization's configured implementation does it. Prints the instance's outputs (a convex-deployment's url and deployKey) as one JSON object on stdout, `{}` for a kind with none; every other line goes to stderr",
+    description: "make sure a resource instance exists, e.g. `provision connector-package-registry @scope/name` or `provision convex-deployment my-app`; the organization's configured implementation does it. Prints the instance's outputs (a convex-deployment's url and deployKey) as one JSON object on stdout, `{}` for a kind with none; every other line goes to stderr. A deploy job asks with the pipeline session `jive login --cicd` opened. Anywhere else you ask as yourself, through jive-daemon, for a pipeline of an organization your account owns: name it with --repository, and pipe the output to the program that uses it, since it may be a credential and is never printed to a terminal or a file. A pipe is all jive can see: an agent's shell tool, a script's capture or a CI step is often one too, and then the credential lands in its transcript or log, so name the program that reads it",
     flags: {
+      repository: Cli.flag.string({ description: "<owner>/<name>, the code repository whose pipeline will use the instance, registered to an organization your account owns; left out in a deploy job" }),
+      environment: Cli.flag.string({ description: "the GitHub Actions environment that pipeline deploys from, for a kind that needs one, such as connector-package-registry; left out in a deploy job" }),
       instance: Cli.flag.string({ description: "the instance as JSON, in place of the one ./package.json declares under jive.resources.<kind>.<name>, or { \"name\": <name> } when it declares none" }),
     },
     *run({ args: [kind, name], flags }) {
       if (kind === undefined || name === undefined) {
         return yield* new BadArgumentError({ argument: "kind and instance", reason: `give both, e.g. \`${TOOL_NAME} provision connector-package-registry @scope/name\`` });
       }
+      const maybePipeline = yield* namedPipeline(flags);
       const instance = yield* e.Option.match(flags.instance, {
         onSome: (json) => parseInstance(json),
         onNone: () => declaredInstance(kind, name),
@@ -238,7 +241,7 @@ export const jive = Cli.make(TOOL_NAME, {
       // A deploy hook reads the outputs from stdout, so every log line of this command goes to stderr.
       const { outputs } = yield* e.pipe(
         e.Effect.gen(function* () {
-          const ready = yield* (yield* modules.provisioning).ensure({ kind, instance });
+          const ready = yield* (yield* modules.provisioning).ensure({ kind, instance, maybePipeline });
           yield* e.Effect.log(`${kind} ${name} is ready (${ready.instanceId})`);
           return ready;
         }),
@@ -280,6 +283,20 @@ export const jive = Cli.make(TOOL_NAME, {
     },
   }),
 });
+
+/** The pipeline a person names with `--repository <owner>/<name>` and `--environment`; none in a deploy job. */
+const namedPipeline = (flags: { readonly repository: e.Option.Option<string>; readonly environment: e.Option.Option<string> }): e.Effect.Effect<e.Option.Option<NamedPipeline>, BadArgumentError> => {
+  if (e.Option.isNone(flags.repository)) {
+    return e.Option.isSome(flags.environment)
+      ? e.Effect.fail(new BadArgumentError({ argument: "--environment", reason: "goes with --repository <owner>/<name>, the repository whose pipeline it is" }))
+      : e.Effect.succeed(e.Option.none());
+  }
+  const [owner, name, ...rest] = flags.repository.value.split("/");
+  if (owner === undefined || owner === "" || name === undefined || name === "" || rest.length > 0) {
+    return e.Effect.fail(new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, e.g. acme/widget" }));
+  }
+  return e.Effect.succeed(e.Option.some({ repository: { owner, name }, maybeEnvironment: flags.environment }));
+};
 
 const parseInstance = (json: string): e.Effect.Effect<unknown, BadArgumentError> =>
   e.Effect.try({

@@ -4,12 +4,12 @@ import { OSPlatform } from "jive-abstract-library";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { jiveServerFailure, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
+import { jiveServerFailure, ProvisionAnswer, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { IExtensionDaemon } from "./interface";
-import { PROTOCOL_VERSION, RequestEnvelope, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
+import { PROTOCOL_VERSION, RequestEnvelope, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
@@ -40,7 +40,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
    */
   private readonly preparedRepository = e.Ref.makeUnsafe(e.Option.none<PreparedRepository>());
 
-  *answerLine({ line, caller }: { readonly line: string; readonly caller: SignInCaller }): EffectGen<ResponseEnvelope> {
+  *answerLine({ line, caller, isInstalledJive }: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean }): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
     const maybeEnvelope = decodeRequestLine(line);
     if (e.Option.isNone(maybeEnvelope)) {
@@ -54,7 +54,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     return {
       requestId,
       response: yield* e.pipe(
-        e.Effect.gen(() => this.answer({ request, caller })),
+        e.Effect.gen(() => this.answer({ request, caller, isInstalledJive })),
         // A defect answers this request only; the connection keeps answering the ones after it.
         e.Effect.catchCause((cause) => e.pipe(
           e.Effect.logError(`Could not answer the extension's ${request._tag}: ${e.Cause.pretty(cause)}`),
@@ -64,7 +64,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     };
   }
 
-  private *answer({ request, caller }: { readonly request: DaemonRequest; readonly caller: SignInCaller }): EffectGen<DaemonResponse> {
+  private *answer({ request, caller, isInstalledJive }: { readonly request: DaemonRequest; readonly caller: SignInCaller; readonly isInstalledJive: boolean }): EffectGen<DaemonResponse> {
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
       case "GetSession": {
@@ -130,6 +130,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       }
       case "AnswerSecurityKey":
         return yield* this.answerSecurityKey(request);
+      case "Provision":
+        return yield* this.provision({ request, isInstalledJive });
       case "ListCreatablePackages":
         return yield* e.pipe(
           e.Effect.gen(() => this.dependencies.createCache.listPackages()),
@@ -202,6 +204,40 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     const signature = bytesToBase64(signed.success);
     if (ceremony._tag === "get") return { _tag: "SecurityKeyAnswer", credentialId: credential, clientDataJSON, authenticatorData, signature };
     return { _tag: "SecurityKeyAnswer", credentialId: credential, clientDataJSON, authenticatorData, signature, attestationObject: bytesToBase64(ceremony.attestationObject) };
+  }
+
+  /**
+   * Provisions with this machine's session, a person's: the server decides what that account may provision. The answer
+   * may carry a credential, so any program but the installed `jive` is refused before the session is read. That refuses
+   * the native host, which relays the browser extension, and a program whose executable can't be read.
+   */
+  private *provision({ request, isInstalledJive }: { readonly request: Extract<DaemonRequest, { readonly _tag: "Provision" }>; readonly isInstalledJive: boolean }): EffectGen<ProvisionOutcome> {
+    if (!isInstalledJive) {
+      return { _tag: "ProvisionRefused", reason: "jive-daemon provisions only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon" };
+    }
+    const maybeSession = yield* this.dependencies.session.current();
+    if (e.Option.isNone(maybeSession)) return { _tag: "ProvisionRefused", reason: "this machine is not signed in to Jive; run `jive login` first" };
+    return yield* e.pipe(
+      e.Effect.gen(() => this.dependencies.jiveServer.provision({
+        session: maybeSession.value,
+        kind: request.kind,
+        instance: request.instance,
+        maybePipeline: e.Option.some({
+          repository: { owner: request.repositoryOwner, name: request.repositoryName },
+          maybeEnvironment: e.Option.fromUndefinedOr(request.environment),
+        }),
+      })),
+      e.Effect.map(ProvisionAnswer.$match({
+        Ready: ({ instanceId, outputs }): ProvisionOutcome => ({ _tag: "ProvisionReady", instanceId, outputs }),
+        InProgress: ({ retryAfterSeconds }): ProvisionOutcome => ({ _tag: "ProvisionInProgress", retryAfterSeconds }),
+        PersonNeeded: ({ reason, url }): ProvisionOutcome => ({ _tag: "ProvisionPersonNeeded", reason, url }),
+        Refused: ({ reason }): ProvisionOutcome => ({ _tag: "ProvisionRefused", reason }),
+      })),
+      e.Effect.catchTags({
+        JiveServerUnreachable: (error) => e.Effect.succeed<ProvisionOutcome>({ _tag: "ProvisionRefused", reason: jiveServerFailure(error) }),
+        JiveServerRefused: (error) => e.Effect.succeed<ProvisionOutcome>({ _tag: "ProvisionRefused", reason: jiveServerFailure(error) }),
+      }),
+    );
   }
 
   /** This process's repository, or the one stored for the next start of the daemon. */

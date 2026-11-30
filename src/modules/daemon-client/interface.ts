@@ -1,5 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import type { NamedPipeline, ProvisionAnswer } from "@/modules/jive-server/interface";
 import type { SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { SignInFailed, SignInPage } from "@/modules/session/interface";
 import type { PackageNotCreatable } from "@/modules/create-cache/interface";
@@ -30,6 +31,11 @@ export interface IDaemonClient {
   startSignIn(): EffectGen<SignInPage & { readonly expiresAt: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
   /** Waits, until `until` (epoch milliseconds) and a little after, for the daemon's sign-in to store its session (`AwaitSignIn`). */
   awaitSignIn(input: { readonly until: number }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
+  /**
+   * Asks the daemon to provision with this machine's session, a person's, for the pipeline named (`Provision`). The
+   * session token never leaves the daemon. The answer's outputs may be secret: never logged.
+   */
+  provision(input: { readonly kind: string; readonly instance: unknown; readonly pipeline: NamedPipeline }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */

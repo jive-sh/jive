@@ -4,9 +4,9 @@ import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schem
 /**
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
  * for the session and for posting an npm credential: it reaches the daemon through Chrome native messaging, and the
- * native host (`jive-native-host`) relays each message to the daemon's socket unchanged. A program that opens npm's
+ * native host (`jive-native-host`) relays each message to the daemon's socket. A program that opens npm's
  * security-key page sends `PrepareSigningPasskey` on that socket directly, not through the native host, because the
- * page does not name a repository. `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too
+ * page does not name a repository. The native host relays only `RELAYED_REQUESTS`. `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too
  * (`./client`), and `jive create` asks for the create cache (`modules/create-cache`). Both sides import this module,
  * so a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create
  * cache's schema, which imports only `effect`, so the extension can import it from jive's source.
@@ -76,12 +76,30 @@ export const DaemonRequest = e.Schema.Union([
     origin: e.Schema.NonEmptyString,
     crossOrigin: e.Schema.Boolean,
   }),
+  /**
+   * Provisions with this machine's session for the pipeline named, as `jive provision` asks. The answer may carry a
+   * credential, so the daemon answers it only to the `jive` installed beside it, and the native host never relays it.
+   */
+  e.Schema.TaggedStruct("Provision", {
+    kind: e.Schema.NonEmptyString,
+    instance: e.Schema.Unknown,
+    repositoryOwner: e.Schema.NonEmptyString,
+    repositoryName: e.Schema.NonEmptyString,
+    environment: e.Schema.optionalKey(e.Schema.String),
+  }),
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
   e.Schema.TaggedStruct("GetCreatablePackage", { name: e.Schema.NonEmptyString }),
 ]);
 export type DaemonRequest = typeof DaemonRequest.Type;
+
+/**
+ * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
+ * the session token or a deploy key. `Provision` is not one, and `PrepareSigningPasskey` and the create cache's come from programs on the
+ * socket itself.
+ */
+export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
 
 export const RequestEnvelope = e.Schema.Struct({
   protocolVersion: e.Schema.Number,
@@ -124,6 +142,15 @@ export const PostOutcome = e.Schema.Union([
 ]);
 export type PostOutcome = typeof PostOutcome.Type;
 
+/** What the server answered a `Provision`. `outputs` may be secret: never logged, by the daemon or by who asked. */
+export const ProvisionOutcome = e.Schema.Union([
+  e.Schema.TaggedStruct("ProvisionReady", { instanceId: e.Schema.String, outputs: e.Schema.Record(e.Schema.String, e.Schema.String) }),
+  e.Schema.TaggedStruct("ProvisionInProgress", { retryAfterSeconds: e.Schema.Number }),
+  e.Schema.TaggedStruct("ProvisionPersonNeeded", { reason: e.Schema.String, url: e.Schema.String }),
+  e.Schema.TaggedStruct("ProvisionRefused", { reason: e.Schema.String }),
+]);
+export type ProvisionOutcome = typeof ProvisionOutcome.Type;
+
 export const DaemonResponse = e.Schema.Union([
   ...SessionStatus.members,
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
@@ -132,6 +159,7 @@ export const DaemonResponse = e.Schema.Union([
   e.Schema.TaggedStruct("SignInFinished", {}),
   ...NpmConnectionReadiness.members,
   ...PostOutcome.members,
+  ...ProvisionOutcome.members,
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),
   e.Schema.TaggedStruct("SigningPasskeyPrepared", {}),

@@ -24,6 +24,7 @@ import { SessionImpl } from "./session/impl";
 import { TerminalSignInPromptImpl } from "./session/sign-in-prompt";
 import { InsideDaemonSignInRouteImpl, ThroughDaemonSignInRouteImpl } from "./session/sign-in-route";
 import { SigningAgentImpl } from "./signing-agent/impl";
+import { StandardOutputImpl } from "./standard-output/impl";
 import { ToolStateImpl } from "./tool-state/impl";
 
 /**
@@ -50,6 +51,7 @@ export const ModulesLayer = e.pipe(
   e.Layer.provideMerge(CommandEchoImpl.Layer),
   e.Layer.provideMerge(ToolStateImpl.Layer),
   e.Layer.provideMerge(ProvisioningImpl.Layer),
+  e.Layer.provideMerge(StandardOutputImpl.Layer),
   e.Layer.provideMerge(TerminalPromptImpl.Layer),
   e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),

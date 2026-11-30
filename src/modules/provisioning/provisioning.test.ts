@@ -2,34 +2,49 @@ import { expect, test } from "bun:test";
 import * as e from "effect";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { ProvisionAnswer, type Session } from "@/modules/jive-server/interface";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import { DaemonNotRunning } from "@/modules/daemon-client/interface";
+import { ProvisionAnswer, type NamedPipeline, type Session } from "@/modules/jive-server/interface";
 import { SessionImpl } from "@/modules/session/impl";
+import { StandardOutputImpl } from "@/modules/standard-output/impl";
 import { ProvisioningImpl } from "./impl";
 
-/** `provision` against a fake server answering a scripted sequence, and a fake stored session. */
+/** `provision` against a fake server and a fake daemon answering a scripted sequence, and a fake stored session. */
 
 const session: Session = { sessionToken: "jive_pipeline_session", expiresAt: Date.now() + 3_600_000 };
 
-function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Session> = e.Option.some(session)) {
+/** A person's stored session, which provisioning must leave to the daemon. */
+const personSession: Session = { sessionToken: "jive_persons_session", expiresAt: Date.now() + 3_600_000 };
+
+function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Session> = e.Option.some(session), maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(), person = { stdoutIsPipe: true, daemonRuns: true }) {
   const calls: Array<{ sessionToken: string; kind: string; instance: unknown }> = [];
+  const daemonCalls: Array<{ kind: string; instance: unknown; pipeline: NamedPipeline }> = [];
   const layer = e.pipe(
     ProvisioningImpl.Layer,
-    e.Layer.provideMerge(SessionImpl.mockLayer({ *current() { return stored; } })),
+    e.Layer.provideMerge(SessionImpl.mockLayer({ *currentPipeline() { return stored; }, *current() { return e.Option.orElseSome(stored, () => personSession); } })),
     e.Layer.provideMerge(JiveServerImpl.mockLayer({
       *provision({ session: given, kind, instance }: { session: Session; kind: string; instance: unknown }) {
         calls.push({ sessionToken: given.sessionToken, kind, instance });
         return answers[Math.min(calls.length, answers.length) - 1]!;
       },
     })),
+    e.Layer.provideMerge(DaemonClientImpl.mockLayer({
+      *provision(input: { kind: string; instance: unknown; pipeline: NamedPipeline }) {
+        if (!person.daemonRuns) return yield* new DaemonNotRunning({ socketPath: "/jive-daemon.sock" });
+        daemonCalls.push(input);
+        return answers[Math.min(daemonCalls.length, answers.length) - 1]!;
+      },
+    })),
+    e.Layer.provideMerge(StandardOutputImpl.mockLayer({ *isPipe() { return person.stdoutIsPipe; } })),
   );
   const outcome = e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
-      return yield* (yield* modules.provisioning).ensure({ kind: "connector-package-registry", instance: { packageName: "@acme/widget" } });
+      return yield* (yield* modules.provisioning).ensure({ kind: "connector-package-registry", instance: { packageName: "@acme/widget" }, maybePipeline });
     }),
     e.Effect.result,
     e.Effect.provide(layer),
   ));
-  return { outcome, calls };
+  return { outcome, calls, daemonCalls };
 }
 
 test("sends the session, the kind and the instance, and answers the instance id when it is ready", async () => {
@@ -74,4 +89,44 @@ test("with no session it calls nothing and says to sign the job in", async () =>
   const result = await outcome;
   expect(e.Result.isFailure(result) && result.failure.reason).toContain("jive login --cicd");
   expect(calls.length).toBe(0);
+});
+
+/** Why it failed, or what it answered when it should have failed. */
+const reasonOf = (result: e.Result.Result<unknown, { readonly reason: string }>): string => e.Result.isFailure(result) ? result.failure.reason : `succeeded with ${JSON.stringify(result.success)}`;
+const pipeline: NamedPipeline = { repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.some("latest") };
+const ready = ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget", outputs: { deployKey: "key" } });
+
+test("outside a deploy job it asks the daemon for the pipeline named, and never the server itself", async () => {
+  const { outcome, calls, daemonCalls } = run([ProvisionAnswer.InProgress({ retryAfterSeconds: 0 }), ready], e.Option.none(), e.Option.some(pipeline));
+  const result = await outcome;
+  expect(e.Result.isSuccess(result) && result.success).toEqual({ instanceId: "npm:@acme/widget", outputs: { deployKey: "key" } });
+  const asked = { kind: "connector-package-registry", instance: { packageName: "@acme/widget" }, pipeline };
+  expect(daemonCalls).toEqual([asked, asked]);
+  expect(calls).toEqual([]);
+});
+
+test("for a person, nothing is asked unless standard output is a pipe", async () => {
+  const { outcome, daemonCalls } = run([ready], e.Option.none(), e.Option.some(pipeline), { stdoutIsPipe: false, daemonRuns: true });
+  const result = await outcome;
+  expect(reasonOf(result)).toContain("goes only to a pipe");
+  expect(daemonCalls).toEqual([]);
+});
+
+test("a deploy job prints to whatever it is given, and asks the server, not the daemon", async () => {
+  const { outcome, calls, daemonCalls } = run([ready], e.Option.some(session), e.Option.none(), { stdoutIsPipe: false, daemonRuns: true });
+  expect(e.Result.isSuccess(await outcome)).toBe(true);
+  expect(calls.length).toBe(1);
+  expect(daemonCalls).toEqual([]);
+});
+
+test("a deploy job naming a pipeline is refused before anything is asked", async () => {
+  const { outcome, calls, daemonCalls } = run([ready], e.Option.some(session), e.Option.some(pipeline));
+  const result = await outcome;
+  expect(reasonOf(result)).toContain("provisions for its own pipeline");
+  expect([...calls, ...daemonCalls]).toEqual([]);
+});
+
+test("with no daemon running it says so", async () => {
+  const result = await run([ready], e.Option.none(), e.Option.some(pipeline), { stdoutIsPipe: true, daemonRuns: false }).outcome;
+  expect(reasonOf(result)).toContain("jive-daemon, which holds your session, is not running");
 });

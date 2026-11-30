@@ -20,6 +20,7 @@ import type { IPrompt } from "./prompt/interface";
 import type { IProvisioning } from "./provisioning/interface";
 import type { ISession, ISignInPrompt, ISignInRoute } from "./session/interface";
 import type { ISigningAgent } from "./signing-agent/interface";
+import type { IStandardOutput } from "./standard-output/interface";
 import type { IToolState } from "./tool-state/interface";
 
 export enum Module {
@@ -46,6 +47,7 @@ export enum Module {
   signInPrompt = "signInPrompt",
   signInRoute = "signInRoute",
   signingAgent = "signingAgent",
+  standardOutput = "standardOutput",
   toolState = "toolState",
 }
 
@@ -73,5 +75,6 @@ export const modules = interfaces<Module, {
   [Module.signInPrompt]: ISignInPrompt;
   [Module.signInRoute]: ISignInRoute;
   [Module.signingAgent]: ISigningAgent;
+  [Module.standardOutput]: IStandardOutput;
   [Module.toolState]: IToolState;
 }>(Module);

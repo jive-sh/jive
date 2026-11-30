@@ -32,6 +32,8 @@ export interface ISession {
    * it has ended (`checkWithServer`, or a refused call).
    */
   current(): EffectGen<e.Option.Option<Session>>;
+  /** The stored session when it is a CI/CD job's, opened with `signInAsPipeline`; none for a person's. */
+  currentPipeline(): EffectGen<e.Option.Option<Session>>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
   signIn(): EffectGen<Session, SignInFailed>;
   /** The stored session even when the server has ended it: the one a new sign-in request names so the account's phones are asked. */

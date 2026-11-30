@@ -43,7 +43,7 @@ function getsockoptSymbol(): GetsockoptFn {
   return _getsockopt;
 }
 
-function getPeerPidFromFd(fd: number): number {
+export function getPeerPidFromFd(fd: number): number {
   const getsockopt = getsockoptSymbol();
   if (isMacOS) {
     const pidBuf = new Uint8Array(4);
