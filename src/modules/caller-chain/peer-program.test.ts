@@ -57,11 +57,23 @@ const programOf = (pid: number) => {
 };
 
 /** Starts `file`, as `argument0` when given, and answers whether it is the jive at `binary`. */
-const isJive = (file: string, argument0?: string): boolean => {
+const programStartedAs = (file: string, argument0?: string) => {
   const child = Bun.spawn([file, ...(file === "/bin/sleep" ? ["60"] : ["-e", "await Bun.sleep(60_000)"])], { ...(argument0 === undefined ? {} : { argv0: argument0 }), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   running.push(child);
-  return isInstalledJive({ peer: programOf(child.pid), jive: fileIdentity(binary) });
+  return programOf(child.pid);
 };
+
+const isJive = (file: string, argument0?: string) =>
+  isInstalledJive({ peer: programStartedAs(file, argument0), jive: fileIdentity(binary) });
+
+test("the kernel identifies the installed Skill-sync daemon and refuses an executable impersonating it", () => {
+  const installed = path.join(scratch, "skill-sync-daemon");
+  linkSync(binary, installed);
+  const executable = fileIdentity(installed);
+  expect(isInstalledSkillSync({ peer: programStartedAs(installed), executable })).toBe(true);
+  expect(isInstalledSkillSync({ peer: programStartedAs(binary), executable })).toBe(false);
+  expect(isInstalledSkillSync({ peer: programStartedAs("/bin/sleep", "skill-sync-daemon"), executable })).toBe(false);
+});
 
 test("the installed jive is recognised through a path with spaces, a line break and another command's name in it, and through a symlink", () => {
   expect(isJive(binary)).toBe(true);
