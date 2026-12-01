@@ -16,7 +16,9 @@ import { PACKAGE_NAME } from "@/constants";
 import { AbstractsImpl, NPM_LISTING_URL, NPM_REGISTRY_URL } from "@/modules/abstracts/impl";
 import { BunImpl } from "@/modules/bun/impl";
 import { CommandEchoImpl } from "@/modules/command-echo/impl";
+import { ThroughDaemonCreateCacheImpl } from "@/modules/create-cache/through-daemon";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { ToolStateImpl } from "@/modules/tool-state/impl";
@@ -42,6 +44,7 @@ afterAll(() => {
 
 const LICENSED = "jive-abstract-licensed";
 const replacements = { "example-licensed": "packageName", MIT: "license" };
+const retiredConnectors = ["jive-abstract-resource-connector", "jive-abstract-resource-connector-package-registry"];
 
 /**
  * The abstract's emitted entrypoint, offering `licenses`. Its hook reaches `licenseText` through `this`, so it only
@@ -228,6 +231,13 @@ const packageDirectory = (name: string) => path.join(workspaceRoot, "packages", 
 const read = (name: string, file: string) => readFileSync(path.join(packageDirectory(name), file), "utf8");
 const { abstractsDirectory, createCacheFile } = jiveHomePaths(home);
 
+test("Tab hides retired names reported by an older daemon", async () => {
+  const createCache = e.pipe(ThroughDaemonCreateCacheImpl.Layer, e.Layer.provide(DaemonClientImpl.mockLayer({
+    *listCreatablePackages() { return [...retiredConnectors, "jive-abstract-connector-package-registry"].map((name) => ({ name, version: "0.1.0" })); },
+  })));
+  expect(await complete({ words: [""], createCache })).toBe("connector\n");
+});
+
 async function waitFor<A>(input: { readonly probe: () => A | undefined; readonly what: string }): Promise<A> {
   const until = Date.now() + 60_000;
   while (Date.now() < until) {
@@ -407,6 +417,14 @@ describe("from npm, through jive-daemon's create cache", () => {
     npm.unpublish("jive-abstract-huge");
   }, 120_000);
 
+  test("npm discovery skips retired connector names and keeps their canonical replacements", async () => {
+    const canonical = ["jive-abstract-connector", "jive-abstract-connector-package-registry"];
+    for (const name of [...retiredConnectors, ...canonical]) npm.list(name);
+    const listed = await daemon.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.abstracts).publishedNames(); }));
+    expect(listed).toEqual(expect.arrayContaining(canonical));
+    expect(listed.filter((name) => retiredConnectors.includes(name))).toEqual([]);
+  });
+
   test("with no kind, jive create lists every abstract and its inputs from the cache, then makes the one picked", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
     const { exit, logs } = await create({ kind: "", args: ["--packageName", "flywheel", "--license", "GPL-3.0"], npm: npm.layer, createCache: throughDaemon });
@@ -449,6 +467,11 @@ describe("from npm, through jive-daemon's create cache", () => {
 
   test("a restarted daemon answers from its cache file before it has reached npm", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
+    const prior = JSON.parse(readFileSync(createCacheFile, "utf8"));
+    writeFileSync(createCacheFile, JSON.stringify({
+      ...prior,
+      packages: [...prior.packages, ...retiredConnectors.map((name) => ({ _tag: "Creatable", package: { name, version: "0.1.0", inputs: [], hasCreateCode: false } }))],
+    }));
     const offline = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })))));
     const restarted = e.ManagedRuntime.make(e.pipe(
       WatchedCreateCacheImpl.Layer,
@@ -459,9 +482,14 @@ describe("from npm, through jive-daemon's create cache", () => {
       e.Layer.provideMerge(scratchHost),
       e.Layer.provideMerge(BunServices.layer),
     ));
-    const listed = await restarted.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.createCache).listPackages(); }));
-    await restarted.dispose();
-    expect(listed).toEqual(expect.arrayContaining([{ name: LICENSED, version: "1.1.0" }, { name: "jive-abstract-plain", version: "3.0.0" }]));
+    try {
+      const listed = await restarted.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.createCache).listPackages(); }));
+      expect(listed).toEqual(expect.arrayContaining([{ name: LICENSED, version: "1.1.0" }, { name: "jive-abstract-plain", version: "3.0.0" }]));
+      expect(listed.filter(({ name }) => retiredConnectors.includes(name))).toEqual([]);
+      expect(readFileSync(createCacheFile, "utf8")).not.toContain("jive-abstract-resource-connector");
+    } finally {
+      await restarted.dispose();
+    }
   });
 });
 

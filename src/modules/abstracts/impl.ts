@@ -7,7 +7,7 @@ import { modules } from "@/modules";
 import { isBuildOfCheckout, packageRelativePath } from "@/modules/tool-state/workspace-layout";
 import { PACKAGE_NAME } from "@/constants";
 import { AbstractSource, AbstractUnavailable, NotAnAbstract, type Abstract, type AbstractRelease, type IAbstracts } from "./interface";
-import { ABSTRACT_NAME_PREFIX, isAbstractName } from "./new-package";
+import { ABSTRACT_NAME_PREFIX, isAbstractName, isRetiredAbstract } from "./new-package";
 
 export const NPM_REGISTRY_URL = "https://registry.npmjs.org";
 
@@ -87,7 +87,7 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Effect.mapError(() => new AbstractUnavailable({ reason: `could not read npm's listing at ${url}` })),
     );
     // The listing is npm's, but the names in it are anyone's: they reach Tab, logs, URLs and a folder's name.
-    return [...new Set(page.rows.map(({ id }) => id).filter(isAbstractName))].sort().slice(0, MOST_ABSTRACTS);
+    return [...new Set(page.rows.map(({ id }) => id).filter((name) => isAbstractName(name) && !isRetiredAbstract(name)))].sort().slice(0, MOST_ABSTRACTS);
   }
 
   *release({ name, maybeVersion }: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<AbstractRelease, AbstractUnavailable | NotAnAbstract> {

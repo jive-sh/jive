@@ -59,7 +59,9 @@ is written. `jive create` stays jive's command either way. `jive create` with no
 its inputs and asks which to use, and Tab completes the kind's words, a kind's inputs and a choice's options; all of it
 comes from `jive-daemon`'s create cache (`~/.jive/create-cache.json`). Every 5 minutes the daemon reads the names of
 every `jive-abstract-*` package from npm's name-sorted listing (`replicate.npmjs.com/registry/_all_docs`; npm's search
-is full text and lags), and of each one's latest version, and no list of abstracts is written in jive. On a new version
+is full text and lags), and of each one's latest version. New kinds do not need a Jive release to be discovered.
+Jive excludes the retired `jive-abstract-resource-connector` and `jive-abstract-resource-connector-package-registry`
+from discovery and removes their old cache entries. On a new version
 it downloads the tarball, unpacks it under `~/.jive/abstracts` with its dependencies installed and no install script
 run, imports its `abstractCreate` export and caches the inputs and each choice's options; but only when the npm account
 that published that version is the one that publishes jive, whose code already runs on the machine. Anyone can publish
@@ -69,12 +71,13 @@ or its code runs. `jive create` then imports the code itself only to run its hoo
 skips the cache: its code is imported from `packages/<name>/dist/base` and its options computed each time. When the
 daemon can't be asked, `jive create` loads the abstract from npm itself, and says the same about its publisher.
 
-**Resources** are the same idea for what packages use. A resource kind is an abstract defining a contract
-(`jive-abstract-resource-connector-package-registry`), and an implementation is a package on one system
-(`jive-resource-connector-package-registry-npm`). An organization configures one implementation per kind, and callers
-name only the kind: `jive provision connector-package-registry @scope/name` makes sure that package exists on
-whichever registry the organization uses. Public *ecosystem* packages (abstracts, connectors) are shared; a *usage*
-package is someone's own use of them.
+**Connectors** give packages access to resources in outside systems. `jive-abstract-connector` is the shared base.
+Each provider abstract defines its resource types and operations: `jive-abstract-connector-backend-host`,
+`jive-abstract-connector-domain-host`, `jive-abstract-connector-git-host`, `jive-abstract-connector-package-registry`,
+`jive-abstract-connector-static-site-host`, and `jive-abstract-connector-task-board`. A connector implements a provider
+for one outside system. An organization configures one implementation per kind, and callers name only the kind:
+`jive provision connector-package-registry @scope/name` makes sure that package exists on whichever registry the
+organization uses. Public *ecosystem* packages (abstracts, connectors) are shared; a *usage* package consumes them.
 
 ## No monorepo needed
 
@@ -93,7 +96,7 @@ pipeline, and Jive supplies what a monorepo would:
   repository of an organization registered with Jive ([Secret setup](CICD_API.md#secret-setup)).
 - **Connectors instead of shared code:** a package declares the resources it needs and the organization's connectors
   provide them, so nothing has to live in the same repository to work together. *Planned:* the code-repository
-  connector (`jive-abstract-resource-connector-code-repository`, GitHub for jive-sh), so a package's repository and
+  resource of the git host provider (`jive-abstract-connector-git-host`, GitHub for jive-sh), so a package's repository and
   its URLs come from the organization rather than from paths or a hard-coded host.
 
 ## What Jive borrows from Brazil and Version Sets

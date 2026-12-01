@@ -14,8 +14,22 @@ export const ABSTRACT_NAME_PREFIX = "jive-abstract-";
 const KIND_WORD = /^[a-z0-9]+$/;
 const ABSTRACT_NAME = new RegExp(`^${ABSTRACT_NAME_PREFIX}[a-z0-9]+(-[a-z0-9]+)*$`);
 
-/** Whether `name` names an abstract `jive create` can use: `jive-abstract-` and kind words joined by single hyphens. */
+/** Whether `name` has the syntax of an abstract: `jive-abstract-` and kind words joined by single hyphens. */
 export const isAbstractName = (name: string): boolean => ABSTRACT_NAME.test(name);
+
+// These tarballs remain on npm for existing dependents. They no longer describe kinds to create.
+const retiredAbstracts: ReadonlyMap<string, string> = new Map([
+  ["jive-abstract-resource-connector", "jive-abstract-connector"],
+  ["jive-abstract-resource-connector-package-registry", "jive-abstract-connector-package-registry"],
+]);
+
+export const isRetiredAbstract = (name: string): boolean => retiredAbstracts.has(name);
+
+export function retiredAbstractReason(name: string): string | undefined {
+  const replacement = retiredAbstracts.get(name);
+  return replacement === undefined ? undefined : `${name} is retired; use ${replacement}`;
+}
+
 const FLAG = /^--([^=]+)(?:=(.*))?$/s;
 
 export interface CreateArguments {
@@ -51,7 +65,9 @@ export function abstractNameForKind(kindWords: ReadonlyArray<string>): e.Result.
   if (bad.length > 0) {
     return e.Result.fail(`${bad.map((word) => JSON.stringify(word)).join(", ")}: each word of a kind is lowercase letters and digits; a hyphen separates words, so give them as separate words`);
   }
-  return e.Result.succeed(`${ABSTRACT_NAME_PREFIX}${kindWords.join("-")}`);
+  const name = `${ABSTRACT_NAME_PREFIX}${kindWords.join("-")}`;
+  const retired = retiredAbstractReason(name);
+  return retired === undefined ? e.Result.succeed(name) : e.Result.fail(retired);
 }
 
 /**

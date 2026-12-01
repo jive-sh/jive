@@ -6,7 +6,8 @@ import { CreateInput, createInputs } from "jive-abstract-abstraction";
 import { jiveHomePaths } from "@/jive-home";
 import { MOST_ABSTRACTS } from "@/modules/abstracts/impl";
 import { modules } from "@/modules";
-import { otherPublisher, type Abstract, type AbstractRelease, type NotAnAbstract } from "@/modules/abstracts/interface";
+import { NotAnAbstract, otherPublisher, type Abstract, type AbstractRelease } from "@/modules/abstracts/interface";
+import { isRetiredAbstract, retiredAbstractReason } from "@/modules/abstracts/new-package";
 import type { CachedCreateInput } from "@/modules/create-cache/schema";
 import { CachedPackage, ReleaseCheckFailed, type IAbstractReleases } from "./interface";
 
@@ -41,15 +42,21 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
 ) implements IAbstractReleases {
   /** The cache in memory, read from its file the first time it is needed; none until then. */
   private readonly packages = e.Ref.makeUnsafe(e.Option.none<ReadonlyArray<CachedPackage>>());
+  /** A request and the watch may both need the file at startup. Only one reads and migrates it. */
+  private readonly reading = e.Semaphore.makeUnsafe(1);
   /** One package loads at a time, so the watch and a `jive create` asking for a package not cached yet never load it twice. */
   private readonly loading = e.Semaphore.makeUnsafe(1);
 
   *cached(): EffectGen<ReadonlyArray<CachedPackage>> {
     const maybePackages = yield* e.Ref.get(this.packages);
     if (e.Option.isSome(maybePackages)) return maybePackages.value;
-    const fromFile = yield* this.readCacheFile();
-    yield* e.Ref.set(this.packages, e.Option.some(fromFile));
-    return fromFile;
+    return yield* this.reading.withPermits(1)(e.Effect.gen({ self: this }, function* () {
+      const loaded = yield* e.Ref.get(this.packages);
+      if (e.Option.isSome(loaded)) return loaded.value;
+      const fromFile = yield* this.readCacheFile();
+      yield* e.Ref.set(this.packages, e.Option.some(fromFile));
+      return fromFile;
+    }));
   }
 
   *refresh({ name }: { readonly name: string }): EffectGen<CachedPackage, ReleaseCheckFailed | NotAnAbstract> {
@@ -77,6 +84,8 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
   }
 
   private *refreshNow(name: string): EffectGen<CachedPackage, ReleaseCheckFailed | NotAnAbstract> {
+    const retired = retiredAbstractReason(name);
+    if (retired !== undefined) return yield* new NotAnAbstract({ reason: retired });
     const failed = (reason: string) => new ReleaseCheckFailed({ name, reason });
     const maybeHeld = (yield* this.cached()).find((cached) => nameOf(cached) === name);
     // npm having no such package is an answer, passed on as it is; npm not answering is a failed check.
@@ -156,7 +165,10 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
       yield* e.Effect.logWarning(`${file} is not a create cache this jive reads; starting it again`);
       return [];
     }
-    return maybeDecoded.value.packages;
+    const held = maybeDecoded.value.packages;
+    const active = held.filter((cached) => !isRetiredAbstract(nameOf(cached)));
+    if (active.length !== held.length) yield* this.writeCacheFile(active);
+    return active;
   }
 
   /** Writes beside the file and renames over it, so a reader never sees half a cache. A failure is logged: the cache in memory still answers. */
