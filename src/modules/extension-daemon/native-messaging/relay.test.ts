@@ -12,7 +12,7 @@ test("what the extension sends is relayed as it was", () => {
 });
 
 test("a Provision, a request the extension doesn't send, and an unreadable message are refused and nothing is relayed", () => {
-  for (const request of [{ _tag: "Provision", kind: "convex-deployment" }, { _tag: "PrepareSigningPasskey" }, { _tag: "ListCreatablePackages" }, { _tag: ["GetSession"] }, { _tag: " Provision" }, {}, null, "Provision"]) {
+  for (const request of [{ _tag: "Provision", kind: "convex-deployment" }, { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" }, { _tag: "PrepareSigningPasskey" }, { _tag: "ListCreatablePackages" }, { _tag: ["GetSession"] }, { _tag: " Provision" }, {}, null, "Provision"]) {
     expect(relayDecision(message(request))).toEqual(refused("r1") as never);
   }
   for (const text of ["", "{", "null", "[]", "\"Provision\""]) expect(relayDecision(text)).toEqual(refused("") as never);

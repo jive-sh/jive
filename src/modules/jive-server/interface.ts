@@ -116,6 +116,13 @@ export function jiveServerFailure(error: JiveServerError): string {
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
 
 export interface IJiveServer {
+  workerToken?(input: {
+    readonly session: Session;
+    readonly organization: "jive-sh";
+    readonly purpose: "work" | "intake";
+    readonly signedAt: number;
+    readonly signature: string;
+  }): EffectGen<{ readonly deployment: string; readonly token: string; readonly expiresAt: number }, JiveServerError>;
   /**
    * Opens this machine's sign-in request (`POST <site>/sign-in-requests`), naming the machine and the programs asking.
    * `signature` is the machine key's signature of `jive-sign-in-open\n<publicKey>\n<signedAt>`. Given the session this

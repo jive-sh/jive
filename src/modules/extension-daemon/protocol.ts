@@ -48,6 +48,7 @@ export const OneTimeCode = e.Schema.Struct({
 export type OneTimeCode = typeof OneTimeCode.Type;
 
 export const DaemonRequest = e.Schema.Union([
+  e.Schema.TaggedStruct("GetWorkerToken", { organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]) }),
   /**
    * Whether this machine is signed in to Jive and as whom, checked with the server, or waiting for a sign-in. Never
    * returns the token.
@@ -198,6 +199,10 @@ export const CreateOrganizationOutcome = e.Schema.Union([
 export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
 
 export const DaemonResponse = e.Schema.Union([
+  e.Schema.TaggedStruct("WorkerToken", {
+    organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]),
+    deployment: e.Schema.String, token: e.Schema.String, expiresAt: e.Schema.Number,
+  }),
   ...SessionStatus.members,
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),

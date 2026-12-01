@@ -88,6 +88,10 @@ let verifyingKey: CryptoKey | undefined;
 let signingSpki = "";
 
 const fakeServer = JiveServerImpl.mockLayer({
+  *workerToken(input) {
+    if (input.session.sessionToken !== storedSessionToken() || !input.signature) throw new Error("fixture did not receive a machine-signed request");
+    return { deployment: "https://fixture.convex.cloud", token: "fixture.worker.token", expiresAt: input.signedAt + 600_000 };
+  },
   *openMachineSignInRequest(input: { readonly machine: MachineDescription; readonly callers: ReadonlyArray<SignInCaller>; readonly signedAt: number; readonly signature: string }) {
     if (server.refuseToOpen) return yield* new JiveServerRefused({ call: "POST /sign-in-requests", reason: "the test's server refused" });
     server.openedFor.push({ machine: input.machine, callers: input.callers, signedAt: input.signedAt, signature: input.signature });
@@ -594,6 +598,23 @@ describe("creating an organization as the person", () => {
     }
     expect(server.organizationsAsked.length).toBe(asked);
   });
+});
+
+test("only the installed skill-sync daemon receives a worker grant, even when the caller is installed jive", async () => {
+  const ask = (isInstalledSkillSync: boolean) => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      return yield* (yield* modules.extensionDaemon).answerLine({
+        line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "worker", request: { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" } }),
+        caller: { programs: ["skill-sync-daemon"] },
+        isInstalledJive: true, isInstalledSkillSync,
+      });
+    }),
+    e.Effect.provide(daemonLayer(recordingPoster)),
+  ));
+  expect((await ask(false)).response).toMatchObject({ _tag: "Refused" });
+  const answer = await ask(true);
+  expect(answer.response).toMatchObject({ _tag: "WorkerToken", organization: "jive-sh", purpose: "work", token: "fixture.worker.token" });
+  expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
 });
 
 describe("the npm credential", () => {

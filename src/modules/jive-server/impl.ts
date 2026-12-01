@@ -1,7 +1,7 @@
 import * as e from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
-import { getFunctionName, type FunctionArgs, type FunctionReference } from "convex/server";
+import { getFunctionName, makeFunctionReference, type FunctionArgs, type FunctionReference } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import { api, convexSiteUrl, convexUrl } from "@jive-sh/server-client";
 import { modules } from "@/modules";
@@ -44,6 +44,12 @@ const ConvexAnswer = e.Schema.Union([
 ]);
 
 export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpClient.HttpClient) implements IJiveServer {
+  *workerToken({ session, ...proof }: Parameters<NonNullable<IJiveServer["workerToken"]>>[0]) {
+    return yield* this.call("action", makeFunctionReference<"action">("organizations:workerToken"), {
+      ...proof, sessionToken: session.sessionToken,
+    }, e.Schema.Struct({ deployment: e.Schema.String, token: e.Schema.NonEmptyString, expiresAt: e.Schema.Number }));
+  }
+
   *openMachineSignInRequest(input: {
     readonly previousSession: e.Option.Option<Session>;
     readonly machine: MachineDescription;

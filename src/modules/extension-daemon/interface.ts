@@ -15,5 +15,5 @@ export interface IExtensionDaemon {
    * (`modules/caller-chain`); a sign-in it starts names it. `isInstalledJive` is whether that program is the `jive`
    * installed beside this daemon, decided from its executable file, and only it is handed a credential. A line that isn't a request of this protocol version is refused.
    */
-  answerLine(input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean }): EffectGen<ResponseEnvelope>;
+  answerLine(input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean; readonly isInstalledSkillSync?: boolean }): EffectGen<ResponseEnvelope>;
 }

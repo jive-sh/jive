@@ -1,3 +1,4 @@
+import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
@@ -215,7 +216,8 @@ beforeAll(async () => {
   // jive-daemon's two sockets: the agent, and the API socket jive-ssh and jive-ssh-sign ask who is signed in.
   const daemonLayer = e.pipe(
     SigningAgentImpl.Layer,
-    e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+  e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+  e.Layer.provideMerge(MachineIdentityImpl.Layer),
     e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
     e.Layer.provideMerge(AccountKeyImpl.Layer),
     e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),

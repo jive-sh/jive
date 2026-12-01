@@ -28,6 +28,7 @@ interface PreparedRepository {
 export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).uses(
   modules.session,
   modules.machineSignIn,
+  modules.machineIdentity,
   modules.npmCredentialPoster,
   modules.jiveServer,
   modules.createCache,
@@ -40,7 +41,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
    */
   private readonly preparedRepository = e.Ref.makeUnsafe(e.Option.none<PreparedRepository>());
 
-  *answerLine({ line, caller, isInstalledJive }: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean }): EffectGen<ResponseEnvelope> {
+  *answerLine({ line, caller, isInstalledJive, isInstalledSkillSync }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
     const maybeEnvelope = decodeRequestLine(line);
     if (e.Option.isNone(maybeEnvelope)) {
@@ -54,7 +55,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     return {
       requestId,
       response: yield* e.pipe(
-        e.Effect.gen(() => this.answer({ request, caller, isInstalledJive })),
+        e.Effect.gen(() => this.answer({ request, caller, isInstalledJive, isInstalledSkillSync: isInstalledSkillSync === true })),
         // A defect answers this request only; the connection keeps answering the ones after it.
         e.Effect.catchCause((cause) => e.pipe(
           e.Effect.logError(`Could not answer the extension's ${request._tag}: ${e.Cause.pretty(cause)}`),
@@ -64,9 +65,24 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     };
   }
 
-  private *answer({ request, caller, isInstalledJive }: { readonly request: DaemonRequest; readonly caller: SignInCaller; readonly isInstalledJive: boolean }): EffectGen<DaemonResponse> {
+  private *answer({ request, caller, isInstalledJive, isInstalledSkillSync }: { readonly request: DaemonRequest; readonly caller: SignInCaller; readonly isInstalledJive: boolean; readonly isInstalledSkillSync: boolean }): EffectGen<DaemonResponse> {
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
+      case "GetWorkerToken": {
+        if (!isInstalledSkillSync) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
+        const current = yield* session.current();
+        const server = this.dependencies.jiveServer;
+        const ask = server.workerToken?.bind(server);
+        if (e.Option.isNone(current) || ask === undefined) return { _tag: "Refused", reason: "worker grants are unavailable" };
+        const signedAt = Date.now();
+        const sessionHash = new Bun.CryptoHasher("sha256").update(current.value.sessionToken).digest("hex");
+        const message = ["jive-worker-token", request.organization, request.purpose, signedAt, sessionHash].join("\n");
+        const result = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.machineIdentity.sign(message)));
+        if (e.Result.isFailure(result)) return { _tag: "Refused", reason: "this machine could not sign its worker request" };
+        const grant = yield* e.Effect.result(e.Effect.gen(() => ask({ session: current.value, organization: request.organization, purpose: request.purpose, signedAt, signature: result.success })));
+        if (e.Result.isFailure(grant)) return { _tag: "Refused", reason: "worker grants are unavailable" };
+        return { _tag: "WorkerToken", organization: request.organization, purpose: request.purpose, ...grant.success };
+      }
       case "GetSession": {
         const account = yield* e.Effect.result(e.Effect.gen(() => session.whoIsSignedIn()));
         if (e.Result.isFailure(account)) {

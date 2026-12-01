@@ -1,3 +1,4 @@
+import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
@@ -76,6 +77,7 @@ const countingSignIn = MachineSignInImpl.mockLayer({
 const daemonLayer = e.pipe(
   SigningAgentImpl.Layer,
   e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+  e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
   e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),

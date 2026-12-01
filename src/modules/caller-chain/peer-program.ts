@@ -1,6 +1,6 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import * as e from "effect";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { installedCommandPath, TOOL_NAME } from "@/constants";
 import { getPeerPidFromFd } from "./peer-process";
@@ -35,6 +35,26 @@ export const isInstalledJive = (input: { readonly peer: PeerProgram; readonly ji
   input.peer.executable.device === input.jive.device
   && input.peer.executable.inode === input.jive.inode
   && path.basename(input.peer.argument0) === TOOL_NAME;
+
+const SKILL_SYNC_DAEMON = "skill-sync-daemon";
+
+export const isInstalledSkillSync = ({ peer, executable }: { readonly peer: PeerProgram; readonly executable: FileIdentity }): boolean =>
+  peer.executable.device === executable.device
+  && peer.executable.inode === executable.inode
+  && path.basename(peer.argument0) === SKILL_SYNC_DAEMON;
+
+/** Both daemons must come from the same package installation scope. */
+export function peerIsInstalledSkillSync(fd: unknown): boolean {
+  if (typeof fd !== "number") return false;
+  try {
+    const jive = realpathSync(process.execPath);
+    if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return false;
+    const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", SKILL_SYNC_DAEMON));
+    return isInstalledSkillSync({ peer: peerProgramOfPid(getPeerPidFromFd(fd)), executable });
+  } catch {
+    return false;
+  }
+}
 
 /** The same for the process on the socket `fd`; false when anything about it, or the installed `jive`, can't be read. */
 export function peerIsInstalledJive(fd: unknown): boolean {

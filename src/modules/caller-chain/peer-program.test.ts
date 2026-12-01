@@ -3,7 +3,15 @@ import * as e from "effect";
 import { chmodSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { argument0OfProcessArguments, fileIdentity, firstOfNulSeparated, isInstalledJive, peerIsInstalledJive, peerProgramOfPid } from "./peer-program";
+import { argument0OfProcessArguments, fileIdentity, firstOfNulSeparated, isInstalledJive, isInstalledSkillSync, peerIsInstalledJive, peerProgramOfPid } from "./peer-program";
+
+test("the worker credential caller must match both the installed binary and daemon command", () => {
+  const executable = { device: 1n, inode: 2n };
+  expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync-daemon" } })).toBe(true);
+  expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync" } })).toBe(false);
+  expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
+  expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, device: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
+});
 
 /**
  * Real processes, read back from the kernel by pid, from copies of and links to one binary laid out as jive installs its
