@@ -40,6 +40,7 @@ import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim,
  */
 
 const ACCOUNT_CHECK_TIMEOUT = e.Duration.seconds(5);
+const renewSession = makeFunctionReference<"mutation", { sessionToken: string }, typeof AccountValue.Type>("sessions:renew");
 
 const ConvexAnswer = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("success"), value: e.Schema.Unknown }),
@@ -131,12 +132,16 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return { sessionToken: outcome.sessionToken, expiresAt: outcome.expiresAt };
   }
 
-  *accountOf(session: Session): EffectGen<e.Option.Option<SessionAccount>, JiveServerError> {
-    const account = yield* e.Effect.timeoutOrElse(e.Effect.gen(() => this.call("query", api.accounts.me, { sessionToken: session.sessionToken }, AccountValue)), {
+  *accountOf(session: Session, { renew = false }: { readonly renew?: boolean } = {}): EffectGen<e.Option.Option<SessionAccount>, JiveServerError> {
+    const args = { sessionToken: session.sessionToken };
+    const readAccount = () => renew
+      ? this.call("mutation", renewSession, args, AccountValue)
+      : this.call("query", api.accounts.me, args, AccountValue);
+    const account = yield* e.Effect.timeoutOrElse(e.Effect.gen(readAccount), {
       // git and ssh wait on this answer before they sign, so a network that swallows the request counts as no network.
       duration: ACCOUNT_CHECK_TIMEOUT,
       orElse: () => e.Effect.fail(new JiveServerUnreachable({
-        call: getFunctionName(api.accounts.me),
+        call: getFunctionName(renew ? renewSession : api.accounts.me),
         url: convexUrl,
         transportFailure: `no answer within ${e.Duration.format(ACCOUNT_CHECK_TIMEOUT)}`,
       })),
@@ -250,7 +255,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   /** `kind` is the function's own (`F["_type"]`), passed because `api` only carries it in types. `bearer` goes in the Authorization header, where Convex verifies an ID token itself (the server's auth config). */
-  private *call<F extends FunctionReference<"query" | "action">, A>(
+  private *call<F extends FunctionReference<"query" | "action" | "mutation">, A>(
     kind: F["_type"],
     fn: F,
     args: FunctionArgs<F>,

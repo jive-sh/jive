@@ -77,8 +77,8 @@ export class SessionImpl extends implementing(modules.session).uses(
     }));
   }
 
-  *checkWithServer(session: Session): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError> {
-    const maybeAccount = yield* this.dependencies.jiveServer.accountOf(session);
+  *checkWithServer(session: Session, input?: { readonly renew?: boolean }): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError> {
+    const maybeAccount = yield* this.dependencies.jiveServer.accountOf(session, input);
     // Another process may have signed in since `session` was read; its session is left alone.
     const isStored = e.Option.exists(yield* this.stored(), (stored) => stored.sessionToken === session.sessionToken);
     const renewed = { sessionToken: session.sessionToken, expiresAt: e.Option.isSome(maybeAccount) ? maybeAccount.value.sessionExpiresAt : session.expiresAt };
@@ -92,13 +92,13 @@ export class SessionImpl extends implementing(modules.session).uses(
     return e.Option.map(maybeAccount, ({ username }) => ({ username, session: renewed }));
   }
 
-  *whoIsSignedIn(): EffectGen<SignedInAccount, JiveServerRefused> {
+  *whoIsSignedIn({ renew = false }: { readonly renew?: boolean } = {}): EffectGen<SignedInAccount, JiveServerRefused> {
     const maybeStored = e.Option.filter(yield* this.stored(), (stored) => stored.endedByServer !== true);
     if (e.Option.isNone(maybeStored)) return SignedInAccount.SignedOut();
     const stored = maybeStored.value;
     const session = { sessionToken: stored.sessionToken, expiresAt: stored.expiresAt };
     return yield* e.pipe(
-      e.Effect.gen(() => this.checkWithServer(session)),
+      e.Effect.gen(() => this.checkWithServer(session, { renew: renew && stored.pipeline !== true })),
       e.Effect.map(e.Option.match({
         onNone: () => SignedInAccount.SignedOut(),
         onSome: (account) => SignedInAccount.Confirmed(account),

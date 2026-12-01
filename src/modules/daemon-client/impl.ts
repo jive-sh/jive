@@ -28,8 +28,8 @@ const PROVISION_TIMEOUT = e.Duration.minutes(2);
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
 
 export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OSPlatform) implements IDaemonClient {
-  *getSession(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: "GetSession" });
+  *getSession({ renew = false }: { readonly renew?: boolean } = {}): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask({ _tag: renew ? "WhoAmI" : "GetSession" });
     switch (response._tag) {
       case "SignedOut":
       case "SigningIn":

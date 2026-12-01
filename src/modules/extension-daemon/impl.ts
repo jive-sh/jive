@@ -83,8 +83,10 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         if (e.Result.isFailure(grant)) return { _tag: "Refused", reason: "worker grants are unavailable" };
         return { _tag: "WorkerToken", organization: request.organization, purpose: request.purpose, ...grant.success };
       }
-      case "GetSession": {
-        const account = yield* e.Effect.result(e.Effect.gen(() => session.whoIsSignedIn()));
+      case "GetSession":
+      case "WhoAmI": {
+        const renew = request._tag === "WhoAmI";
+        const account = yield* e.Effect.result(e.Effect.gen(() => session.whoIsSignedIn({ renew })));
         if (e.Result.isFailure(account)) {
           return { _tag: "Failed", message: `Jive's server could not check this machine's session: ${account.failure.reason}` };
         }

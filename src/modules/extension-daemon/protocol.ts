@@ -54,6 +54,8 @@ export const DaemonRequest = e.Schema.Union([
    * returns the token.
    */
   e.Schema.TaggedStruct("GetSession", {}),
+  /** A direct whoami command counts as foreground use. The native host relays only GetSession. */
+  e.Schema.TaggedStruct("WhoAmI", {}),
   /**
    * Starts signing this machine in for the program asking: the daemon opens a sign-in request signed with the
    * machine's key, or adds that program to the request already waiting, and answers with the jive.sh page, where the

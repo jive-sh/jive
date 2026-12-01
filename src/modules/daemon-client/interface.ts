@@ -23,7 +23,7 @@ export class DaemonRefused extends e.Data.TaggedError("DaemonRefused")<{ readonl
 
 export interface IDaemonClient {
   /** The daemon's `GetSession` answer: signed out, waiting for a sign-in, or signed in and as whom. */
-  getSession(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  getSession(input?: { readonly renew?: boolean }): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this
    * program to the one waiting. Answers with the page to approve it on and when it expires (epoch milliseconds).

@@ -226,7 +226,7 @@ export const jive = Cli.make(TOOL_NAME, {
     description: "print the handle of the Jive account this machine is signed in as, as jive-daemon reports it",
     *run() {
       const daemonClient = yield* modules.daemonClient;
-      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession()));
+      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession({ renew: true })));
       if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
       const status = answer.success;
       if (status._tag !== "SignedIn") return yield* BadPreconditionsError.fromNotLoggedInError(new NotLoggedInError({}));

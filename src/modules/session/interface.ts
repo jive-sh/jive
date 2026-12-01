@@ -55,9 +55,9 @@ export interface ISession {
    * end and the username the server gives; when it does not, `current` stops returning it, and the next sign-in names
    * it to the server so the account's phones are asked. Either applies only while `session` is still the one stored.
    */
-  checkWithServer(session: Session): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
+  checkWithServer(session: Session, input?: { readonly renew?: boolean }): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
   /** The stored session checked with the server as `checkWithServer` does; an unreachable server leaves it unconfirmed. */
-  whoIsSignedIn(): EffectGen<SignedInAccount, JiveServerRefused>;
+  whoIsSignedIn(input?: { readonly renew?: boolean }): EffectGen<SignedInAccount, JiveServerRefused>;
   /** Drops the stored session: signing out. */
   forget(): EffectGen<void>;
 }

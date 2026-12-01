@@ -77,6 +77,7 @@ const server = {
   signed: [] as Array<Uint8Array>,
   /** Whether the server answers at all, or the network fails as it does offline. */
   reachable: true,
+  explicitRenewals: [] as string[],
 };
 
 /** Whether the daemon takes whoever connects for the installed jive; undefined to decide as it does for real. */
@@ -119,7 +120,8 @@ const fakeServer = JiveServerImpl.mockLayer({
     server.issuedTokens.push(sessionToken);
     return SignInClaim.Approved({ session: { sessionToken, expiresAt: Date.now() + 12 * 3_600_000 } });
   },
-  *accountOf(session: Session) {
+  *accountOf(session: Session, input?: { readonly renew?: boolean }) {
+    if (input?.renew === true) server.explicitRenewals.push(session.sessionToken);
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
     return live ? e.Option.some({ username: "tester", sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
@@ -397,6 +399,18 @@ describe("signing in", () => {
       _tag: "SignedIn", username: "tester", expiresAt: new Date(server.sessionEndsAt).toISOString(), confirmedByServer: true,
     });
     expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ expiresAt: server.sessionEndsAt, username: "tester" });
+  });
+
+  test("a direct whoami renews its account session and extension status checks do not", async () => {
+    const sessionToken = "jive_session_whoami";
+    server.honoured.add(sessionToken);
+    writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: Date.now() + 1000 }), { mode: 0o600 });
+    const renewals = server.explicitRenewals.length;
+    expect(await host.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SignedIn" });
+    expect(await host.request({ _tag: "WhoAmI" })).toMatchObject({ _tag: "Failed" });
+    expect(server.explicitRenewals).toHaveLength(renewals);
+    expect(await onSocket({ _tag: "WhoAmI" })).toMatchObject({ _tag: "SignedIn" });
+    expect(server.explicitRenewals.slice(renewals)).toEqual([sessionToken]);
   });
 
   test("with the server unreachable, the stored session is signed in but unconfirmed, with the saved username and the server's address", async () => {
