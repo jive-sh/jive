@@ -65,6 +65,11 @@ export const CreatedOrganizationValue = e.Schema.Struct({
 });
 
 export const AccountValue = e.Schema.NullOr(e.Schema.Struct({ username: e.Schema.String, sessionExpiresAt: e.Schema.Number }));
+export const GitIdentityValue = e.Schema.Struct({
+  gitUsername: e.Schema.NullOr(e.Schema.String),
+  gitEmail: e.Schema.NullOr(e.Schema.String),
+});
+export const accountGitIdentity = makeFunctionReference<"query", { sessionToken: string }, typeof GitIdentityValue.Type>("accounts:gitIdentity");
 export const PublicKeyValue = e.Schema.Struct({ publicKey: e.Schema.NonEmptyString });
 export const SignatureValue = e.Schema.Struct({ signature: e.Schema.instanceOf(ArrayBuffer) });
 export const SigningPasskeyValue = e.Schema.Struct({

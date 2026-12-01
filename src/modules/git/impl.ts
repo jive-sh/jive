@@ -10,7 +10,7 @@ import { shellQuote } from "@/modules/command-echo/shell-command";
 import { GITHUB_HTTPS, GITHUB_SSH, githubHttpsUrl, repoOfGitHubRemote } from "./github-remote";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
-import { LoadOutcome, type IGit, type LoadedRepository, type LoadedSubmodule, type RepositorySettings } from "./interface";
+import { LoadOutcome, type IGit, type LoadedRepository, type LoadedSubmodule, type RepositorySettings, type WorkspaceRepositoryScope } from "./interface";
 
 /** One line of `git submodule status`: a state character (space, -, + or U), the commit, then the path. */
 const SUBMODULE_STATUS_LINE = /^([ +\-U])[0-9a-f]+ (\S+)/;
@@ -303,7 +303,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     return stdout.trim();
   }
 
-  *repositoriesUnder(root: string): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
+  *repositoriesUnder(root: string, { includeUnconfiguredNested = true }: WorkspaceRepositoryScope = {}): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
     const repositories: Array<string> = [];
     const pending = [root];
     while (pending.length > 0) {
@@ -316,7 +316,13 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       const { stdout: untracked } = yield* this.git(["ls-files", "--others", "--exclude-standard", "--directory"], repository, "capture");
       for (const entry of untracked.split("\n").map(line => line.trim()).filter(line => line.endsWith("/"))) {
         const directory = path.join(repository, entry);
-        if (yield* this.pathExists(path.join(directory, ".git"))) pending.push(directory.replace(/\/$/, ""));
+        if (!(yield* this.pathExists(path.join(directory, ".git")))) continue;
+        if (!includeUnconfiguredNested) {
+          const { stdout } = yield* this.gitAllowingFailure(["config", "--local", "--get", "gpg.ssh.program"], directory);
+          const program = path.basename(stdout.trim());
+          if (program !== SIGNING_COMMAND_NAME && program !== (SIGNING_COMMAND_NAME + ".exe")) continue;
+        }
+        pending.push(directory.replace(/\/$/, ""));
       }
     }
     return repositories;
@@ -370,7 +376,8 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
 
   *configureRepository({ repository, settings }: { readonly repository: string; readonly settings: RepositorySettings }): EffectGen<void, BadPreconditionsError> {
     for (const [key, value] of Object.entries(yield* this.repositoryConfig(settings))) {
-      yield* this.git(["config", "--local", key, value], repository, "capture");
+      const options = key === "user.name" || key === "user.email" ? ["--replace-all"] : [];
+      yield* this.git(["config", "--local", ...options, "--", key, value], repository, "capture");
     }
   }
 
@@ -378,11 +385,11 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
    * Each pass moves every .gitmodules the previous one revealed to https and checks out the submodules it names (a
    * repository git doesn't track can hold submodules of its own), until a pass does neither.
    */
-  *checkOutSubmodulesOverHttps(root: string): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError> {
+  *checkOutSubmodulesOverHttps(root: string, scope?: WorkspaceRepositoryScope): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError> {
     let rewritten = 0;
     let checkedOut = 0;
     for (let depth = 0; depth < MAX_SUBMODULE_DEPTH; depth += 1) {
-      const repositories = yield* this.repositoriesUnder(root);
+      const repositories = yield* this.repositoriesUnder(root, scope);
       let rewrittenThisPass = 0;
       for (const repository of repositories) {
         rewrittenThisPass += yield* this.useHttpsSubmoduleUrls(repository);

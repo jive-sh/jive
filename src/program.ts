@@ -236,9 +236,9 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   init: Cli.command({
-    description: "set up the git repository you are in, the nearest one from here up, as a jive workspace, changing none of its files but .gitmodules: every .gitmodules already there moved to https, every submodule checked out, and it, every submodule and every repository inside it that git doesn't track commit as the workspace's git identity (the root's user.name and user.email, asked for the first time), sign with your Jive account key and fetch and push over SSH through jive's agent; the packages among them are linked with each other. A folder in no repository becomes a new one, on main",
+    description: "set up the nearest git repository as a Jive workspace, or create one on main. Use the complete Git identity from your Account Profile, the root's local Git config, or the terminal. Configure signing and SSH through Jive, check out missing submodules, normalize existing .gitmodules URLs, and link workspace packages",
     *run() {
-      yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity: e.Option.none() });
+      yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity: e.Option.none(), useAccountGitIdentity: true });
     },
   }),
 
@@ -508,41 +508,62 @@ function workspaceGitIdentityOrAsk(root: string) {
 
 /**
  * `jive init` in `directory`: sets up the nearest git repository from there up, or makes `directory` a new one on
- * main when it is in none. The identity is `maybeGitIdentity` when `jive load` passes the workspace's, or else the
- * root's own, asked for when it has none. It writes git config and checks out submodules; the only files it changes
+ * main when it is in none. An explicit init prefers the signed-in account's complete Git identity. Otherwise it
+ * uses the identity supplied by load, the root's own identity, or the terminal. It writes local Git config and
+ * checks out submodules; the only working-tree files it changes
  * are the .gitmodules already there, whose GitHub URLs it moves to https (Alex, 2026-11-25: "init only if .gitmodules
  * already exists").
  */
-function initialize({ directory, maybeGitIdentity }: { readonly directory: string; readonly maybeGitIdentity: e.Option.Option<GitIdentity> }) {
+function initialize({ directory, maybeGitIdentity, useAccountGitIdentity = false }: {
+  readonly directory: string;
+  readonly maybeGitIdentity: e.Option.Option<GitIdentity>;
+  readonly useAccountGitIdentity?: boolean;
+}) {
   return e.Effect.gen(function* () {
     const git = yield* modules.git;
     const maybeRoot = yield* (yield* modules.toolState).findWorkspaceRoot(directory);
     const root = e.Option.isSome(maybeRoot) ? maybeRoot.value : directory;
-    // The identity and the sign-in come before anything is written, so either failing leaves the folder as it was.
-    const gitIdentity = e.Option.isSome(maybeGitIdentity) ? maybeGitIdentity.value : yield* workspaceGitIdentityOrAsk(root);
-    const key = yield* accountKey();
+    const accountKeys = yield* modules.accountKey;
+    const profile = useAccountGitIdentity ? yield* e.Effect.result(e.Effect.gen(() => accountKeys.forWorkspace())) : undefined;
+    const profileIdentity = profile !== undefined && e.Result.isSuccess(profile) ? profile.success.gitIdentity : e.Option.none<GitIdentity>();
+    const selectedIdentity = e.Option.orElse(profileIdentity, () => maybeGitIdentity);
+    const gitIdentity = e.Option.isSome(selectedIdentity) ? selectedIdentity.value : yield* workspaceGitIdentityOrAsk(root);
+    const key = profile === undefined
+      ? yield* accountKey()
+      : (yield* e.pipe(e.Effect.fromResult(profile), e.Effect.mapError(accountKeyError))).key;
     if (e.Option.isNone(maybeRoot)) {
       yield* git.createRepository(directory);
       yield* e.Effect.log(`Made ${directory} a git repository on branch main`);
     }
     yield* e.Effect.log(`Setting up the workspace at ${root}`);
-    const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps(root);
-    const repositories = yield* git.repositoriesUnder(root);
+    const scope = { includeUnconfiguredNested: e.Option.isNone(profileIdentity) };
+    const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps(root, scope);
+    const repositories = yield* git.repositoriesUnder(root, scope);
     for (const repository of repositories) {
       yield* git.configureRepository({ repository, settings: { accountKey: key, gitIdentity } });
     }
-    yield* e.Effect.log(`${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${gitIdentity.name} <${gitIdentity.email}>, sign${repositories.length === 1 ? "s" : ""} with your Jive account key and fetch and push over SSH through jive's agent`);
+    const identityDescription = e.Option.isSome(profileIdentity)
+      ? "the Git identity from your Jive Account Profile"
+      : `${gitIdentity.name} <${gitIdentity.email}>`;
+    yield* e.Effect.log(`${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${identityDescription}, sign${repositories.length === 1 ? "s" : ""} with your Jive account key and fetch and push over SSH through jive's agent`);
     yield* logLinks({ workspaceRoot: root, links: yield* (yield* modules.bun).linkWorkspace({ repositories, scope: LinkScope.Workspace() }) });
   });
 }
 
-/** The account's key, signing in to Jive first when there is no session (`jive login`'s passkey sign-in). */
+function accountKeyError(error: Parameters<typeof accountKeyFailure>[0]) {
+  return new BadPreconditionsError({
+    cause: accountKeyFailure(error),
+    fix: `Run \`${TOOL_NAME} login\`, then this again`,
+  });
+}
+
+/** The account's key, signing in to Jive first when there is no session. */
 function accountKey() {
   return e.Effect.gen(function* () {
     const accountKeys = yield* modules.accountKey;
     return yield* e.pipe(
       e.Effect.gen(() => accountKeys.ensure()),
-      e.Effect.mapError((error) => new BadPreconditionsError({ cause: accountKeyFailure(error), fix: `Run \`${TOOL_NAME} login\`, then this again` })),
+      e.Effect.mapError(accountKeyError),
     );
   });
 }

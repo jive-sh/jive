@@ -138,18 +138,24 @@ The jive.sh sign-in page opens; approve with the jive.sh passkey. It prints `Sig
 account's public key went (`~/.jive/ssh/account.pub`); the server creates the key on this first call.
 
 
-### 3. Point every repository at jive (no prompt)
+### 3. Set up the workspace with Jive
 
 ```sh
 cd /Users/alex/github.com/chaine-dance/chaine && jive init
 ```
 
-`jive init` asks for nothing: there is no GitHub sign-in. It rewrites every `.gitmodules` URL at every depth to
-`https://github.com/<owner>/<repo>` in the working tree only (the other thread's staged change stays staged), runs
-`git submodule sync`, checks out any submodule not checked out (none moves), and sets exactly these in the root, its
-submodules and the untracked repositories under `packages/`:
+`jive init` uses the Git username and email from Account › Profile when both are set, and reports when it applies
+them. If either field is unset or the profile is unavailable, it uses the workspace root's local identity or asks
+for both values in a terminal. Run `jive init` again to apply the current profile to future commits.
+
+The command rewrites existing `.gitmodules` URLs to `https://github.com/<owner>/<repo>` in the working tree,
+syncs them, and checks out missing submodules. Already checked-out submodules keep their HEAD. With a profile
+identity it configures the root, its submodules, and nested clones Jive already configured. The settings are local
+to each repository, and the command leaves existing commits as they are.
 
 ```text
+user.name           Git username
+user.email          Git email
 gpg.format          ssh
 user.signingkey     ~/.jive/ssh/account.pub
 commit.gpgsign      true

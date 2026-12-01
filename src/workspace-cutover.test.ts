@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import type { Session } from "@/modules/jive-server/interface";
+import { JiveServerUnreachable, type Session } from "@/modules/jive-server/interface";
 import { ModulesLayer } from "@/modules/runtime";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
@@ -84,6 +84,14 @@ const scratchHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
 
 /** The Jive server, signing with the key made here as the server signs with the account's sealed key. */
 const fakeServer = JiveServerImpl.mockLayer({
+  *sshPublicKey(requestSession: Session) {
+    expect(requestSession).toEqual(session);
+    return publicKeyLine;
+  },
+  *gitIdentityOf(requestSession: Session) {
+    expect(requestSession).toEqual(session);
+    return yield* new JiveServerUnreachable({ call: "accounts:gitIdentity", url: "https://example.invalid", transportFailure: "offline" });
+  },
   *signWithSshKey(_session: Session, data: Uint8Array) {
     return new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(sign(null, data, privateKey))]);
   },
@@ -95,7 +103,7 @@ const signedIn = SessionImpl.mockLayer({
   *whoIsSignedIn() { return SignedInAccount.Confirmed({ username: "tester", session }); },
 });
 
-const accountKey = { publicKey: publicKeyLine, publicKeyFile: paths.accountPublicKeyFile };
+const accountKeys = AccountKeyImpl.Layer.pipe(e.Layer.provide(e.Layer.mergeAll(signedIn, fakeServer)));
 /** What the person types when `jive init` asks for the workspace's git identity. */
 const persona = { name: "Alex Leung", email: "alex@example.com" };
 const answeringPersona = TerminalPromptImpl.mockLayer({ *ask(question: string) { return question === "Name:" ? persona.name : persona.email; } });
@@ -106,7 +114,7 @@ async function initIn(directory: string) {
   const exit = await e.Effect.runPromise(e.pipe(
     Cli.run(jive, { version: "0.0.0-test" }),
     e.Effect.provide(answeringPersona),
-    e.Effect.provide(AccountKeyImpl.mockLayer({ *ensure() { return accountKey; } })),
+    e.Effect.provide(accountKeys),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
     e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["init"]) })),

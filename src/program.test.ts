@@ -9,6 +9,7 @@ import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import type { AccountKey } from "@/modules/account-key/interface";
 import { formatShellCommand, shellQuote } from "@/modules/command-echo/shell-command";
+import type { GitIdentity } from "@/modules/git/identity";
 import { GitHubImpl } from "@/modules/github/impl";
 import { GitHubUnanswered } from "@/modules/github/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
@@ -140,7 +141,11 @@ const fakeGitHub = GitHubImpl.mockLayer({
 const runJive = (args: ReadonlyArray<string>): Promise<Outcome> => runJiveWithPrompt({ args, prompt: e.Layer.empty });
 
 /** `runJive`, with `prompt` answering every question jive asks in place of the terminal. */
-async function runJiveWithPrompt({ args, prompt }: { readonly args: ReadonlyArray<string>; readonly prompt: e.Layer.Layer<never> | ReturnType<typeof TerminalPromptImpl.mockLayer> }): Promise<Outcome> {
+async function runJiveWithPrompt({ args, prompt, profileIdentity }: {
+  readonly args: ReadonlyArray<string>;
+  readonly prompt: e.Layer.Layer<never> | ReturnType<typeof TerminalPromptImpl.mockLayer>;
+  readonly profileIdentity?: GitIdentity | undefined;
+}): Promise<Outcome> {
   const stdout: Array<string> = [];
   const stderr: Array<string> = [];
   const logs: Array<string> = [];
@@ -152,7 +157,10 @@ async function runJiveWithPrompt({ args, prompt }: { readonly args: ReadonlyArra
     e.Effect.provide(prompt),
     e.Effect.provide(fakeGitHub),
     // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
-    e.Effect.provide(AccountKeyImpl.mockLayer({ *ensure() { return fakeAccountKey(); } })),
+    e.Effect.provide(AccountKeyImpl.mockLayer({
+      *ensure() { return fakeAccountKey(); },
+      *forWorkspace() { return { key: fakeAccountKey(), gitIdentity: e.Option.fromUndefinedOr(profileIdentity) }; },
+    })),
     e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
@@ -325,10 +333,15 @@ describe("jive in the nearest git repository", () => {
   }
   const acme = (repo: string) => `https://github.com/acme/${repo}`;
 
-  async function runJiveIn(directory: string, args: ReadonlyArray<string>, prompt: Parameters<typeof runJiveWithPrompt>[0]["prompt"] = e.Layer.empty): Promise<Outcome> {
+  async function runJiveIn(
+    directory: string,
+    args: ReadonlyArray<string>,
+    prompt: Parameters<typeof runJiveWithPrompt>[0]["prompt"] = e.Layer.empty,
+    profileIdentity?: GitIdentity,
+  ): Promise<Outcome> {
     process.chdir(directory);
     try {
-      return await runJiveWithPrompt({ args, prompt });
+      return await runJiveWithPrompt({ args, prompt, profileIdentity });
     } finally {
       process.chdir(workspace);
     }
@@ -615,6 +628,56 @@ describe("jive in the nearest git repository", () => {
     expect(readFileSync(path.join(checkout, ".git"), "utf8").trim()).toBe("gitdir: ../../.git/modules/packages/decomp-project-image");
     expect(gitConfigIn(checkout, "remote.origin.url")).toBe("git@github.com:acme/decomp-project-image");
     expect(gitConfigIn(checkout, "commit.gpgSign")).toBe("true");
+  }, 30_000);
+
+  test("init applies the account Git identity on first use and refreshes it without changing other repositories or history", async () => {
+    const root = monorepo({ name: "profile-identity", submodules: [{ url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" }] });
+    const submodule = path.join(root, "packages", "aoe2-in-browser");
+    const unrelated = path.join(root, "unrelated");
+    mkdirSync(unrelated);
+    sh(["git", "init", "-q"], unrelated);
+    sh(["git", "config", "--local", "user.name", "Independent Author"], unrelated);
+    const managed = path.join(root, "previously-configured");
+    mkdirSync(managed);
+    sh(["git", "init", "-q"], managed);
+    sh(["git", "config", "--local", "gpg.ssh.program", "/older/jive/bin/jive-ssh-sign"], managed);
+    sh(["git", "config", "--local", "--add", "user.name", "A second old name"], root);
+    const unrelatedConfig = readFileSync(path.join(unrelated, ".git", "config"), "utf8");
+    const globalConfigPath = process.env["GIT_CONFIG_GLOBAL"]!;
+    const globalConfig = readFileSync(globalConfigPath, "utf8");
+    const head = sh(["git", "rev-parse", "HEAD"], root);
+    const submoduleHead = sh(["git", "rev-parse", "HEAD"], submodule);
+    const { asked, prompt } = prompting({ terminal: false });
+
+    for (const identity of [
+      { name: "Zoë Profile", email: "zoe+first@example.com" },
+      { name: "-Updated Profile", email: "zoe+updated@example.com" },
+    ]) {
+      const { logs } = succeeded(await runJiveIn(root, ["init"], prompt, identity));
+      expect(logs.filter(line => line.includes("the Git identity from your Jive Account Profile"))).toHaveLength(1);
+      for (const repository of [root, submodule, managed]) {
+        expect(gitConfigIn(repository, "user.name")).toBe(identity.name);
+        expect(gitConfigIn(repository, "user.email")).toBe(identity.email);
+      }
+    }
+
+    expect(asked).toEqual([]);
+    expect(sh(["git", "config", "--local", "--get-all", "user.name"], root)).toBe("-Updated Profile");
+    expect(sh(["git", "rev-parse", "HEAD"], root)).toBe(head);
+    expect(sh(["git", "rev-parse", "HEAD"], submodule)).toBe(submoduleHead);
+    expect(readFileSync(path.join(unrelated, ".git", "config"), "utf8")).toBe(unrelatedConfig);
+    expect(readFileSync(globalConfigPath, "utf8")).toBe(globalConfig);
+  }, 30_000);
+
+  test("init with the account Git identity creates a workspace without a terminal or local identity", async () => {
+    const root = path.join(scratch, "monorepos", "profile-new");
+    mkdirSync(root, { recursive: true });
+    const identity = { name: "Git Profile", email: "profile@example.com" };
+    const { asked, prompt } = prompting({ terminal: false });
+    succeeded(await runJiveIn(root, ["init"], prompt, identity));
+    expect(asked).toEqual([]);
+    expect(gitConfigIn(root, "user.name")).toBe(identity.name);
+    expect(gitConfigIn(root, "user.email")).toBe(identity.email);
   }, 30_000);
 
   test("init in a folder in no repository makes it a repository on main, asks for its git identity and configures it, writing no file", async () => {

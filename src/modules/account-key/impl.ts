@@ -17,10 +17,24 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
   e.FileSystem.FileSystem,
 ) implements IAccountKey {
   *ensure(): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved> {
+    return (yield* this.loadKey(false)).key;
+  }
+
+  *forWorkspace(): ReturnType<IAccountKey["forWorkspace"]> {
+    return yield* this.loadKey(true);
+  }
+
+  private *loadKey(readGitIdentity: boolean): ReturnType<IAccountKey["forWorkspace"]> {
     const { jiveServer, session: sessions } = this.dependencies;
-    const publicKey = yield* this.withSession({
+    const { publicKey, gitIdentity } = yield* this.withSession({
       session: () => sessions.ensureSignedIn(),
-      call: (session) => jiveServer.sshPublicKey(session),
+      *call(session) {
+        const publicKey = yield* jiveServer.sshPublicKey(session);
+        const gitIdentity = readGitIdentity
+          ? e.Option.flatten(yield* e.Effect.option(e.Effect.gen(() => jiveServer.gitIdentityOf(session))))
+          : e.Option.none();
+        return { publicKey, gitIdentity };
+      },
     });
     const publicKeyFile = yield* this.publicKeyFile();
     const fs = this.getDependency(e.FileSystem.FileSystem);
@@ -31,7 +45,7 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
       }),
       e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
     );
-    return { publicKey, publicKeyFile };
+    return { key: { publicKey, publicKeyFile }, gitIdentity };
   }
 
   *cached(): EffectGen<e.Option.Option<AccountKey>> {

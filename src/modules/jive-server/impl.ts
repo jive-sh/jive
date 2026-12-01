@@ -5,8 +5,10 @@ import { getFunctionName, makeFunctionReference, type FunctionArgs, type Functio
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import { api, convexSiteUrl, convexUrl } from "@jive-sh/server-client";
 import { modules } from "@/modules";
+import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { version } from "../../../package.json";
 import {
+  accountGitIdentity,
   AccountValue,
   AddCallerValue,
   CheckInValue,
@@ -16,6 +18,7 @@ import {
   ConnectableValue,
   ConnectValue,
   CreatedOrganizationValue,
+  GitIdentityValue,
   MachineOpenValue,
   PipelineSignInValue,
   ProvisionValue,
@@ -139,6 +142,22 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       })),
     });
     return e.Option.fromNullOr(account);
+  }
+
+  *gitIdentityOf(session: Session): EffectGen<e.Option.Option<GitIdentity>, JiveServerError> {
+    const { gitUsername, gitEmail } = yield* e.Effect.timeoutOrElse(
+      e.Effect.gen(() => this.call("query", accountGitIdentity, { sessionToken: session.sessionToken }, GitIdentityValue)),
+      {
+        duration: ACCOUNT_CHECK_TIMEOUT,
+        orElse: () => e.Effect.fail(new JiveServerUnreachable({
+          call: getFunctionName(accountGitIdentity),
+          url: convexUrl,
+          transportFailure: "no answer within " + e.Duration.format(ACCOUNT_CHECK_TIMEOUT),
+        })),
+      },
+    );
+    if (gitUsername === null || gitEmail === null) return e.Option.none();
+    return e.Result.getSuccess(parseGitIdentity({ name: gitUsername, email: gitEmail }));
   }
 
   *sshPublicKey(session: Session): EffectGen<string, JiveServerError> {

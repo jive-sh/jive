@@ -1,6 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
+import type { GitIdentity } from "@/modules/git/identity";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 
 /**
@@ -158,6 +159,8 @@ export interface IJiveServer {
   signInPipeline(idToken: string): EffectGen<Session, JiveServerError>;
   /** The session's account (`accounts:me`), or none when the server no longer honours the session (expired or revoked). */
   accountOf(session: Session): EffectGen<e.Option.Option<SessionAccount>, JiveServerError>;
+  /** The account's complete Git commit identity, or none if either field is unset. */
+  gitIdentityOf(session: Session): EffectGen<e.Option.Option<GitIdentity>, JiveServerError>;
   /** The account's OpenSSH public key (`ssh:publicKey`); every account has one from sign-up. */
   sshPublicKey(session: Session): EffectGen<string, JiveServerError>;
   /**

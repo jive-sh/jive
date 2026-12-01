@@ -2,9 +2,8 @@ import * as e from "effect";
 
 /**
  * The name and email a workspace's commits carry, git's `user.name` and `user.email`. A workspace has one, kept in its
- * root repository's own git config and copied into every repository jive configures in it; a second persona is a
- * second workspace (Alex, 2026-11-19: "a jive workspace has one git repo. If someone wants multiple personas have
- * multiple jive workspaces").
+ * root repository's local git config and copied into the repositories Jive configures. A complete account profile
+ * supplies the identity when the person runs init.
  */
 export interface GitIdentity {
   readonly name: string;

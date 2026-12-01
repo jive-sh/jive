@@ -58,3 +58,29 @@ test.each(organizations)("creating a $hosting organization calls organizations:c
     body: { path: "organizations:create", args: { sessionToken: "token", name: "acme", convexServer }, format: "convex_encoded_json" },
   }]);
 });
+
+
+test.each([
+  { gitUsername: "Profile Name", gitEmail: "profile@example.com" },
+  { gitUsername: null, gitEmail: "profile@example.com" },
+  { gitUsername: "Profile Name", gitEmail: null },
+])("reading Git identity uses only the account session and requires both fields: %j", async (profile) => {
+  const sent: Array<unknown> = [];
+  const server = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
+    if (request.body._tag === "Uint8Array") sent.push({ url: request.url, body: JSON.parse(new TextDecoder().decode(request.body.body)) });
+    return e.Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ status: "success", value: profile })));
+  }));
+  const got = await e.Effect.runPromise(e.pipe(
+    effunct(function* () {
+      return yield* (yield* modules.jiveServer).gitIdentityOf({ sessionToken: "test-token", expiresAt: 1 });
+    })(),
+    e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(server))),
+  ));
+  expect(got).toEqual(profile.gitUsername === null || profile.gitEmail === null
+    ? e.Option.none()
+    : e.Option.some({ name: profile.gitUsername, email: profile.gitEmail }));
+  expect(sent).toEqual([{
+    url: convexUrl + "/api/query",
+    body: { path: "accounts:gitIdentity", args: { sessionToken: "test-token" }, format: "convex_encoded_json" },
+  }]);
+});
