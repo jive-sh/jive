@@ -7,6 +7,8 @@ import {
   AccountValue,
   AddCallerValue,
   ClaimValue,
+  ConnectableValue,
+  ConnectValue,
   OpenedSignInRequestValue,
   PipelineSignInValue,
   ProvisionValue,
@@ -50,6 +52,13 @@ const contract: {
 };
 
 const roundTrip = (value: Value) => jsonToConvex(JSON.parse(JSON.stringify(convexToJson(value))));
+
+test("GitHub readiness lists organization names and sign-in returns one account", () => {
+  const ready = { organizations: ["acme", "acme-labs"] };
+  const connected = { status: "connected" as const, account: "octocat" };
+  expect(e.Schema.decodeUnknownSync(ConnectableValue)(roundTrip(ready))).toEqual(ready);
+  expect(e.Schema.decodeUnknownSync(ConnectValue)(roundTrip(connected))).toEqual(connected);
+});
 
 test("every decoder accepts what the server's types say it answers", () => {
   expect(Object.values(contract).every(Boolean)).toBe(true);

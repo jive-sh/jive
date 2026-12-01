@@ -10,7 +10,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, type NamedPipeline, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type NamedPipeline, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
@@ -63,6 +63,9 @@ const server = {
   provisioned: [] as Array<{ readonly sessionToken: string; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }>,
   provisionAnswer: ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } }) as ProvisionAnswer,
   posted: [] as Array<{ readonly sessionToken: string; readonly credential: NpmCredential }>,
+  /** What `connectSystem` was asked, and what it answers next. */
+  connected: [] as Array<{ readonly sessionToken: string; readonly oneTimeCode: unknown }>,
+  connection: SystemConnection.Connected({ account: "octocat", maybePreviousNotEnded: e.Option.none() }) as SystemConnection,
   /** Sessions the server honours besides the ones it issued here, such as one `jive login` stored. */
   honoured: new Set<string>(),
   /** When the server says every live session now ends: each use has moved it past what the session file holds. */
@@ -118,6 +121,14 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "provision", url: "https://api.jive.example", transportFailure: "TransportError" });
     server.provisioned.push({ sessionToken: session.sessionToken, kind, instance, maybePipeline });
     return server.provisionAnswer;
+  },
+  *connectable() {
+    return ["acme", "acme-labs"];
+  },
+  *connectSystem({ session, oneTimeCode }: { readonly session: Session; readonly oneTimeCode: unknown }) {
+    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "connections:connect", url: "https://api.jive.example", transportFailure: "TransportError" });
+    server.connected.push({ sessionToken: session.sessionToken, oneTimeCode });
+    return server.connection;
   },
   *ensureSigningPasskey() {
     return { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki };
@@ -531,6 +542,58 @@ describe("the npm credential", () => {
       e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
     ));
     expect(answer.response).toMatchObject({ _tag: "NotReady", reason: expect.stringContaining("still being decided") });
+  });
+});
+
+describe("connecting a system", () => {
+  const oneTimeCode = { code: "the-code", codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:51739/callback" };
+  const request = { _tag: "ConnectSystem", system: "github", oneTimeCode } as const;
+
+  beforeAll(() => {
+    const sessionToken = "jive_session_github_fixture";
+    server.honoured.add(sessionToken);
+    writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: Date.now() + 3_600_000 }), { mode: 0o600 });
+  });
+
+  test("lists the organizations the account owns", async () => {
+    expect(await host.request({ _tag: "ListConnectable", system: "github" })).toEqual({ _tag: "Connectables", organizations: ["acme", "acme-labs"] });
+  });
+
+  test("sends the one-time code with this machine's session, and answers the account only", async () => {
+    expect(await host.request(request)).toEqual({ _tag: "SystemConnected", account: "octocat" });
+    expect(server.connected.at(-1)).toEqual({ sessionToken: storedSessionToken(), oneTimeCode });
+  });
+
+  test("extra credentials and a caller-selected organization go no further", async () => {
+    await host.request({ ...request, organization: "other", token: "gho_token", oneTimeCode: { ...oneTimeCode, accessToken: "gho_token" } } as never);
+    expect(server.connected.at(-1)).toEqual({ sessionToken: storedSessionToken(), oneTimeCode });
+  });
+
+  test.each([
+    { name: "a token in place of the code's parts", oneTimeCode: { accessToken: "gho_token" } },
+    { name: "a verifier GitHub would refuse", oneTimeCode: { ...oneTimeCode, codeVerifier: "short" } },
+    { name: "a redirect to another machine", oneTimeCode: { ...oneTimeCode, redirectUri: "https://example.com/callback" } },
+    { name: "a code too long to be one", oneTimeCode: { ...oneTimeCode, code: "c".repeat(513) } },
+  ])("refuses $name, and the server isn't asked", async ({ oneTimeCode }) => {
+    const before = server.connected.length;
+    // Asked of the daemon itself: it answers an unreadable request with no id, which a caller waiting on its own never gets.
+    const answer = await e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () {
+        const daemon = yield* modules.extensionDaemon;
+        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { ...request, oneTimeCode } }), caller: TEST_CALLER, isInstalledJive: false });
+      }),
+      e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
+    ));
+    expect(answer.response._tag).toBe("Failed");
+    expect(JSON.stringify(answer)).not.toContain("gho_token");
+    expect(server.connected.length).toBe(before);
+  });
+
+  test("says why the server refused, and what of the sign-in before it still works", async () => {
+    server.connection = SystemConnection.Refused({ reason: "This account doesn't own this organization." });
+    expect(await host.request(request)).toEqual({ _tag: "SystemNotConnected", reason: "This account doesn't own this organization." });
+    server.connection = SystemConnection.Connected({ account: "octocat", maybePreviousNotEnded: e.Option.some("GitHub didn't answer") });
+    expect(await host.request(request)).toEqual({ _tag: "SystemConnected", account: "octocat", previousNotEnded: "GitHub didn't answer" });
   });
 });
 

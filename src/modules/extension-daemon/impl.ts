@@ -4,12 +4,12 @@ import { OSPlatform } from "jive-abstract-library";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { jiveServerFailure, ProvisionAnswer, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
+import { jiveServerFailure, ProvisionAnswer, SystemConnection, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { IExtensionDaemon } from "./interface";
-import { PROTOCOL_VERSION, RequestEnvelope, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
+import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
@@ -121,6 +121,20 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
           e.Effect.catchTag("CredentialRefused", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "Refused", reason })),
         );
       }
+      case "ListConnectable": {
+        const maybeSession = yield* session.current();
+        if (e.Option.isNone(maybeSession)) return { _tag: "Connectables", organizations: [] };
+        return yield* e.pipe(
+          e.Effect.gen(() => this.dependencies.jiveServer.connectable({ session: maybeSession.value, system: request.system })),
+          e.Effect.map((organizations): DaemonResponse => ({ _tag: "Connectables", organizations })),
+          e.Effect.catchTags({
+            JiveServerUnreachable: (error) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: jiveServerFailure(error) }),
+            JiveServerRefused: (error) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: jiveServerFailure(error) }),
+          }),
+        );
+      }
+      case "ConnectSystem":
+        return yield* this.connectSystem(request);
       case "PrepareSigningPasskey": {
         const repository = { repositoryOwner: request.repositoryOwner, repositoryName: request.repositoryName };
         const saved = yield* e.Effect.result(e.Effect.gen(() => this.storePrepared(repository)));
@@ -236,6 +250,27 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       e.Effect.catchTags({
         JiveServerUnreachable: (error) => e.Effect.succeed<ProvisionOutcome>({ _tag: "ProvisionRefused", reason: jiveServerFailure(error) }),
         JiveServerRefused: (error) => e.Effect.succeed<ProvisionOutcome>({ _tag: "ProvisionRefused", reason: jiveServerFailure(error) }),
+      }),
+    );
+  }
+
+  /** Sends the one-time code to Jive with this machine's session; the server decides whether that account may. */
+  private *connectSystem({ system, oneTimeCode }: Extract<DaemonRequest, { readonly _tag: "ConnectSystem" }>): EffectGen<ConnectOutcome> {
+    const maybeSession = yield* this.dependencies.session.current();
+    if (e.Option.isNone(maybeSession)) return { _tag: "SystemNotConnected", reason: "this machine is not signed in to Jive" };
+    return yield* e.pipe(
+      e.Effect.gen(() => this.dependencies.jiveServer.connectSystem({ session: maybeSession.value, system, oneTimeCode })),
+      e.Effect.map(SystemConnection.$match({
+        Connected: ({ account, maybePreviousNotEnded }): ConnectOutcome => ({
+          _tag: "SystemConnected",
+          account,
+          ...e.Option.match(maybePreviousNotEnded, { onNone: () => ({}), onSome: (previousNotEnded) => ({ previousNotEnded }) }),
+        }),
+        Refused: ({ reason }): ConnectOutcome => ({ _tag: "SystemNotConnected", reason }),
+      })),
+      e.Effect.catchTags({
+        JiveServerUnreachable: (error) => e.Effect.succeed<ConnectOutcome>({ _tag: "SystemNotConnected", reason: jiveServerFailure(error) }),
+        JiveServerRefused: (error) => e.Effect.succeed<ConnectOutcome>({ _tag: "SystemNotConnected", reason: jiveServerFailure(error) }),
       }),
     );
   }

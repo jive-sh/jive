@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import * as e from "effect";
 
 /**
@@ -47,6 +48,17 @@ export const ProvisionValue = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("personNeeded"), reason: e.Schema.String, url: e.Schema.String }),
   e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String }),
 ]);
+
+export const ConnectableValue = e.Schema.Struct({ organizations: e.Schema.Array(e.Schema.NonEmptyString) });
+export const ConnectValue = e.Schema.Union([
+  e.Schema.Struct({ status: e.Schema.Literal("connected"), account: e.Schema.String, previousNotEnded: e.Schema.optionalKey(e.Schema.String) }),
+  e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String }),
+]);
+
+// These two calls can ship in the daemon before the server publishes generated references for them.
+type GitHubConnectionArgs = { sessionToken: string; system: "github" };
+export const connectableGitHub = makeFunctionReference<"query", GitHubConnectionArgs, typeof ConnectableValue.Type>("connections:connectable");
+export const connectGitHub = makeFunctionReference<"action", GitHubConnectionArgs & { blob: string }, typeof ConnectValue.Type>("connections:connect");
 
 export const AccountValue = e.Schema.NullOr(e.Schema.Struct({ username: e.Schema.String, sessionExpiresAt: e.Schema.Number }));
 export const PublicKeyValue = e.Schema.Struct({ publicKey: e.Schema.NonEmptyString });

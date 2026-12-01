@@ -11,6 +11,10 @@ import {
   AddCallerValue,
   CheckInValue,
   ClaimValue,
+  connectableGitHub,
+  connectGitHub,
+  ConnectableValue,
+  ConnectValue,
   MachineOpenValue,
   PipelineSignInValue,
   ProvisionValue,
@@ -21,7 +25,8 @@ import {
 } from "./contract";
 import { bytesToBase64, readBase64 } from "@/modules/security-key/bytes";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
-import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type NamedPipeline, type Session, type SessionAccount, type SignInCaller } from "./interface";
+import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
+import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type NamedPipeline, type Session, type SessionAccount, type SignInCaller } from "./interface";
 
 /**
  * Calls the server through Convex's HTTP API (`POST <deployment>/api/<query|action>`) in `convex_encoded_json`, the
@@ -169,6 +174,24 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
     const { signature } = yield* this.call("action", api.ssh.sign, { sessionToken: session.sessionToken, data: bytes }, SignatureValue);
     return new Uint8Array(signature);
+  }
+
+  *connectable({ session, system }: { readonly session: Session; readonly system: "github" }): EffectGen<ReadonlyArray<string>, JiveServerError> {
+    const answer = yield* this.call("query", connectableGitHub, { sessionToken: session.sessionToken, system }, ConnectableValue);
+    return answer.organizations;
+  }
+
+  *connectSystem({ session, system, oneTimeCode }: {
+    readonly session: Session;
+    readonly system: "github";
+    readonly oneTimeCode: OneTimeCode;
+  }): EffectGen<SystemConnection, JiveServerError> {
+    const blob = JSON.stringify({ code: oneTimeCode.code, codeVerifier: oneTimeCode.codeVerifier, redirectUri: oneTimeCode.redirectUri });
+    const answer = yield* this.call("action", connectGitHub, { sessionToken: session.sessionToken, system, blob }, ConnectValue);
+    switch (answer.status) {
+      case "connected": return SystemConnection.Connected({ account: answer.account, maybePreviousNotEnded: e.Option.fromUndefinedOr(answer.previousNotEnded) });
+      case "refused": return SystemConnection.Refused({ reason: answer.reason });
+    }
   }
 
   *provision({ session, kind, instance, maybePipeline }: {

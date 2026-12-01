@@ -35,6 +35,18 @@ export const NpmCredential = e.Schema.Struct({
 });
 export type NpmCredential = typeof NpmCredential.Type;
 
+/**
+ * What a system's own sign-in page sends the browser back with, and the PKCE verifier it is exchanged with: good once,
+ * for minutes. Jive exchanges it, so no token of the person's account passes through the extension or the daemon. The
+ * lengths bound what the daemon will carry.
+ */
+export const OneTimeCode = e.Schema.Struct({
+  code: e.Schema.NonEmptyString.check(e.Schema.isMaxLength(512)),
+  codeVerifier: e.Schema.String.check(e.Schema.isPattern(/^[A-Za-z0-9._~-]{43,128}$/)),
+  redirectUri: e.Schema.String.check(e.Schema.isPattern(/^http:\/\/127\.0\.0\.1:\d{1,5}\/callback$/)),
+});
+export type OneTimeCode = typeof OneTimeCode.Type;
+
 export const DaemonRequest = e.Schema.Union([
   /**
    * Whether this machine is signed in to Jive and as whom, checked with the server, or waiting for a sign-in. Never
@@ -56,6 +68,13 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("GetNpmConnectionReadiness", {}),
   /** Posts the credential to Jive with this machine's session. The daemon keeps no copy. */
   e.Schema.TaggedStruct("PostNpmCredential", { credential: NpmCredential }),
+  /** The organizations the shared sign-in can serve. */
+  e.Schema.TaggedStruct("ListConnectable", { system: e.Schema.Literal("github") }),
+  /**
+   * Connects the session account to a system. Takes a one-time code and nothing else: the
+   * daemon sends on its three fields and drops any other, keeps no copy, and its answer names only the account.
+   */
+  e.Schema.TaggedStruct("ConnectSystem", { system: e.Schema.Literal("github"), oneTimeCode: OneTimeCode }),
   /**
    * Which repository's signing passkey answers the next security-key prompt. The npm page does not name a Jive
    * organization, and a person's session must not sign an arbitrary organization's key, so the program that knows
@@ -99,7 +118,7 @@ export type DaemonRequest = typeof DaemonRequest.Type;
  * the session token or a deploy key. `Provision` is not one, and `PrepareSigningPasskey` and the create cache's come from programs on the
  * socket itself.
  */
-export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
+export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey", "ListConnectable", "ConnectSystem"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
 
 export const RequestEnvelope = e.Schema.Struct({
   protocolVersion: e.Schema.Number,
@@ -142,6 +161,15 @@ export const PostOutcome = e.Schema.Union([
 ]);
 export type PostOutcome = typeof PostOutcome.Type;
 
+/** What came of connecting a system. Nothing in it comes from the code or from what it was exchanged for. */
+export const ConnectOutcome = e.Schema.Union([
+  /** `previousNotEnded`: why the sign-in this one replaced still works at the system. */
+  e.Schema.TaggedStruct("SystemConnected", { account: e.Schema.String, previousNotEnded: e.Schema.optionalKey(e.Schema.String) }),
+  e.Schema.TaggedStruct("SystemNotConnected", { reason: e.Schema.String }),
+]);
+export type ConnectOutcome = typeof ConnectOutcome.Type;
+
+
 /** What the server answered a `Provision`. `outputs` may be secret: never logged, by the daemon or by who asked. */
 export const ProvisionOutcome = e.Schema.Union([
   e.Schema.TaggedStruct("ProvisionReady", { instanceId: e.Schema.String, outputs: e.Schema.Record(e.Schema.String, e.Schema.String) }),
@@ -160,6 +188,8 @@ export const DaemonResponse = e.Schema.Union([
   ...NpmConnectionReadiness.members,
   ...PostOutcome.members,
   ...ProvisionOutcome.members,
+  ...ConnectOutcome.members,
+  e.Schema.TaggedStruct("Connectables", { organizations: e.Schema.Array(e.Schema.NonEmptyString) }),
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),
   e.Schema.TaggedStruct("SigningPasskeyPrepared", {}),

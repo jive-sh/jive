@@ -1,5 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 
 /**
@@ -53,6 +54,13 @@ export interface NamedPipeline {
   readonly repository: { readonly owner: string; readonly name: string };
   readonly maybeEnvironment: e.Option.Option<string>;
 }
+
+/** What came of connecting a system: whose account it is now, or why not. Never a credential. */
+export type SystemConnection = e.Data.TaggedEnum<{
+  Connected: { readonly account: string; readonly maybePreviousNotEnded: e.Option.Option<string> };
+  Refused: { readonly reason: string };
+}>;
+export const SystemConnection = e.Data.taggedEnum<SystemConnection>();
 
 /** What `provision` answers about one resource instance (docs/jive_server_provision_api.md, section 2). */
 export type ProvisionAnswer = e.Data.TaggedEnum<{
@@ -164,6 +172,14 @@ export interface IJiveServer {
    * e.g. `connector-package-registry`, never the implementation: the organization has one configured. A person's session
    * names the pipeline it provisions for; a pipeline's names none, since its own claims say which it is.
    */
+  /** The organizations the session account can connect to GitHub. */
+  connectable(input: { readonly session: Session; readonly system: "github" }): EffectGen<ReadonlyArray<string>, JiveServerError>;
+  /** Connects the session account to GitHub with the one-time code its sign-in page gave. The server exchanges it. */
+  connectSystem(input: {
+    readonly session: Session;
+    readonly system: "github";
+    readonly oneTimeCode: OneTimeCode;
+  }): EffectGen<SystemConnection, JiveServerError>;
   provision(input: {
     readonly session: Session;
     readonly kind: string;
