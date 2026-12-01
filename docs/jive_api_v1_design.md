@@ -253,7 +253,9 @@ The checks his direction points to (my reading of it, to iterate on):
 
 - `repository_id` and `repository_owner_id` match a registered code repository (never names).
 - `environment` is present, and the publisher is registered for exactly that environment.
-- `ref_protected` is true. `codeRepositories.provision` sets up the branch protection that makes it so; without
+- `ref_protected` is true, for an npm package; a Convex server's deploy key needs the shared pipeline's deploy job on
+  `refs/heads/main` instead (decided with Alex, 2026-11-30), since GitHub protects no branch of a private repository on a free plan.
+  `codeRepositories.provision` sets up the branch protection that makes it so; without
   that step, a repository whose GitHub environment allows every branch lets a deploy job on any pushed branch
   provision.
 - `event_name` is `push` or `workflow_dispatch` (not a pull request, and not Dependabot's `dynamic`,

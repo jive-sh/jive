@@ -39,7 +39,7 @@ Exchanges the deploy job's GitHub Actions ID token for a session token.
 | `{ status: "refused", reason }` | `reason` says what to change; it never repeats the token. |
 
 - **Refusals:** no ID token; a job not from `.github/workflows/pipeline.yml`; an event other than `push` or
-  `workflow_dispatch`; an unprotected branch or tag; a self-hosted runner; a job naming no GitHub Actions
+  `workflow_dispatch`; a self-hosted runner; a job naming no GitHub Actions
   environment; a repository not registered with Jive by its immutable `repository_id` and `repository_owner_id`.
 - **Errors:** a token that isn't a JWT, is signed by another key, or has another audience is rejected by Convex
   before the function runs: `status: "error"`, for example `InvalidAuthHeader`.
@@ -109,7 +109,10 @@ server resolves the kind to that implementation and calls it.
 
 - **Refusals from the server**, whatever the kind:
   - the token opens no live session;
-  - a deploy job's ref is unprotected, or it names a `pipeline`;
+  - a deploy job names a `pipeline`;
+  - a deploy job asks for a `connector-package-registry` instance from an unprotected branch or tag. A
+    `convex-deployment` needs no protected ref: its job must be the shared pipeline's deploy job, on `refs/heads/main`,
+    after a push or a manual run;
   - a person names no `pipeline`, an environment that isn't 1 to 255 letters, digits, dots, underscores and hyphens, a
     repository that isn't registered to an organization their account owns (one answer, whether it is registered to none
     or to another account's), or a name several registered repositories carry;
