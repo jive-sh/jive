@@ -5,8 +5,9 @@ import { CreateInput, createInputs, renderTemplate, type AbstractCreate } from "
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
-import { AbstractSource, type Abstract } from "@/modules/abstracts/interface";
-import { abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
+import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
+import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
+import { ABSTRACT_NAME_PREFIX, abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { LoadOutcome } from "@/modules/git/interface";
@@ -82,12 +83,23 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   create: Cli.passThroughCommand({
-    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, or answer when asked",
+    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
+    *complete({ typed, current }) {
+      const position = createPosition({ typed, current });
+      const cache = yield* modules.createCache;
+      const packages = yield* e.pipe(e.Effect.gen(() => cache.listPackages()), e.Effect.mapError(({ reason }) => new Error(reason)));
+      if (position._tag === "Kind") return nextKindWords({ packages, kindWords: position.kindWords });
+      const name = `${ABSTRACT_NAME_PREFIX}${position.kindWords.join("-")}`;
+      // One the cache doesn't hold is never loaded just because Tab was pressed.
+      if (!packages.some((cached) => cached.name === name)) return [];
+      const cached = yield* e.pipe(e.Effect.gen(() => cache.getPackage({ name })), e.Effect.mapError(({ reason }) => new Error(reason)));
+      return inputCandidates({ cached, flagWords: position.flagWords, current });
+    },
     *run({ args }) {
       // Scoped so what loading the create code unpacked stays until its hook has run.
       yield* e.Effect.scoped(e.Effect.gen(function* () {
         const { kindWords, flags } = yield* fromResult(parseCreateArguments(args), "arguments");
-        const abstractName = yield* fromResult(abstractNameForKind(kindWords), "kind");
+        const abstractName = kindWords.length > 0 ? yield* fromResult(abstractNameForKind(kindWords), "kind") : yield* chooseKind();
         const { workspaceRoot } = yield* e.pipe(
           e.Effect.gen(function* () { return yield* (yield* modules.toolState).assertInWorkspace(); }),
           e.Effect.mapError(BadPreconditionsError.fromNotInWorkspaceError),
@@ -336,6 +348,29 @@ const askFor = (inputName: string): e.Effect.Effect<string, BadArgumentError | B
     return answer;
   });
 
+/** `jive create` with no kind: lists every package the create cache holds, with its inputs, and asks which to use. */
+const chooseKind = () =>
+  e.Effect.gen(function* () {
+    const cache = yield* modules.createCache;
+    const cannotList = ({ reason }: { readonly reason: string }) => new BadPreconditionsError({ cause: `Cannot list what ${TOOL_NAME} create can use: ${reason}`, fix: "" });
+    const packages = yield* e.pipe(e.Effect.gen(() => cache.listPackages()), e.Effect.mapError(cannotList));
+    if (packages.length === 0) return yield* cannotList({ reason: "jive-daemon's create cache holds no abstract yet; it fills it from npm within a few minutes of starting" });
+    for (const { name } of packages) yield* e.Effect.log(listingLine(yield* e.pipe(e.Effect.gen(() => cache.getPackage({ name })), e.Effect.mapError(cannotList))));
+    const kinds = packages.map(({ name }) => kindWordsOf(name).join(" "));
+    const notChosen = (why: string) => new BadArgumentError({ argument: "kind", reason: `not given, and ${why}; give one of the kinds above` });
+    const prompt = yield* modules.prompt;
+    const maybeChosen = yield* e.pipe(
+      e.Effect.gen(() => prompt.choose({ question: "kind:", options: kinds })),
+      e.Effect.mapError(() => notChosen("there is no terminal to ask")),
+    );
+    if (e.Option.isNone(maybeChosen)) return yield* notChosen("none was chosen");
+    return packages[kinds.indexOf(maybeChosen.value)]!.name;
+  });
+
+/** Says, before any of it is downloaded or run, that a package is not one Jive publishes: its code and its template both run here. */
+const otherPublisherNotice = ({ name, version, publisher }: { readonly name: string; readonly version: string; readonly publisher: string }) =>
+  e.Effect.logWarning(`${name} ${version} was published by npm account ${publisher}, not by Jive's; its code and its template run on this machine now`);
+
 /**
  * What `jive create` makes a package from: the abstract, the inputs it asks for, and its create code, whose hook runs
  * once the template is written. A workspace build is loaded here, its options computed now, since no release of it
@@ -372,9 +407,18 @@ const createSource = ({ abstractName, workspaceRoot }: { readonly abstractName: 
         return yield* cannotCreate(`${fromCache.failure.reason}${usable}`);
       }
       yield* e.Effect.logWarning(`Not using jive-daemon's create cache: ${fromCache.failure.reason}. Loading ${abstractName} from npm here instead`);
-      return yield* loadedHere(yield* published(e.Option.none()));
+      // With no daemon to say who published it, npm is asked here, before the package is downloaded.
+      const release = yield* e.Effect.mapError(e.Effect.gen(() => abstracts.release({ name: abstractName, maybeVersion: e.Option.none() })), ({ reason }) => cannotCreate(reason));
+      const jives = yield* e.Effect.mapError(e.Effect.gen(() => abstracts.jivesPublisher()), ({ reason }) => cannotCreate(reason));
+      const maybeOther = otherPublisher({ release, jives });
+      if (e.Option.isSome(maybeOther)) yield* otherPublisherNotice({ name: abstractName, version: release.version, publisher: maybeOther.value });
+      return yield* loadedHere(yield* published(e.Option.some(release.version)));
     }
     const cached = fromCache.success;
+    if (cached.otherPublisher !== undefined) {
+      yield* otherPublisherNotice({ name: cached.name, version: cached.version, publisher: cached.otherPublisher });
+      return yield* loadedHere(yield* published(e.Option.some(cached.version)));
+    }
     const abstract = yield* published(e.Option.some(cached.version));
     return {
       abstract,

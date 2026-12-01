@@ -50,6 +50,37 @@ export interface IAbstracts {
   getWorkspaceBuild(input: { readonly name: string; readonly workspaceRoot: string }): EffectGen<e.Option.Option<Abstract>, AbstractUnavailable | NotAnAbstract>;
   /** The abstract `name` as npm publishes it: version `maybeVersion`, or the one npm's `latest` tag names when none. */
   getPublished(input: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract>;
-  /** The version npm's `latest` tag names for `name`. */
-  latestPublishedVersion(name: string): EffectGen<string, AbstractUnavailable | NotAnAbstract>;
+  /**
+   * What npm's document for `name`'s latest version says, or for `maybeVersion`: no tarball is downloaded and nothing
+   * of the package runs. Fails with `NotAnAbstract` when npm has no such package or version.
+   */
+  release(input: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<AbstractRelease, AbstractUnavailable | NotAnAbstract>;
+  /** The npm account that publishes `@jive-sh/jive`, whose code already runs here; none when npm names no account. */
+  jivesPublisher(): EffectGen<e.Option.Option<string>, AbstractUnavailable>;
+  /**
+   * Every package on npm whose name is a `jive-abstract-<kind>` (`isAbstractName`), up to `MOST_ABSTRACTS`, from npm's
+   * name-sorted listing of all its packages, which holds a package from its first publish. npm's search is full text
+   * and lags, so it is not used.
+   */
+  publishedNames(): EffectGen<ReadonlyArray<string>, AbstractUnavailable>;
+}
+
+/** One version of a package, as npm's document for that version states it: read without downloading the package. */
+export interface AbstractRelease {
+  readonly name: string;
+  readonly version: string;
+  /**
+   * The npm account that published it. None when npm names no account, as for a version published by a CI's trusted
+   * publisher, whose name every package published that way shares.
+   */
+  readonly maybePublisher: e.Option.Option<string>;
+  /** The inputs its template asks for; none when it was not built with jive-abstract-abstraction. */
+  readonly maybeReplacements: e.Option.Option<{ readonly [literal: string]: string }>;
+}
+
+/** Who published a release, when that isn't the account that publishes jive: "unknown" when npm names none. */
+export function otherPublisher(input: { readonly release: AbstractRelease; readonly jives: e.Option.Option<string> }): e.Option.Option<string> {
+  const { maybePublisher } = input.release;
+  const isJives = e.Option.isSome(maybePublisher) && e.Option.isSome(input.jives) && maybePublisher.value === input.jives.value;
+  return isJives ? e.Option.none() : e.Option.some(e.Option.getOrElse(maybePublisher, () => "unknown"));
 }

@@ -23,6 +23,12 @@ export const CreatablePackage = e.Schema.Struct({
   inputs: e.Schema.Array(CachedCreateInput),
   /** Whether the version exports create code, whose post-template hook `jive create` then runs. */
   hasCreateCode: e.Schema.Boolean,
+  /**
+   * The npm account that published the version, when it isn't the one that publishes jive ("unknown" when npm names
+   * none). Nothing of such a version was downloaded: `inputs` are its template's as npm's document states them, all
+   * free text, and `jive create` downloads the package and runs its code and template itself, when someone creates from it.
+   */
+  otherPublisher: e.Schema.optionalKey(e.Schema.NonEmptyString),
 });
 export type CreatablePackage = typeof CreatablePackage.Type;
 

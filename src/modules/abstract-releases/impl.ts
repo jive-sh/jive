@@ -4,8 +4,9 @@ import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform } from "jive-abstract-library";
 import { CreateInput, createInputs } from "jive-abstract-abstraction";
 import { jiveHomePaths } from "@/jive-home";
+import { MOST_ABSTRACTS } from "@/modules/abstracts/impl";
 import { modules } from "@/modules";
-import type { Abstract, NotAnAbstract } from "@/modules/abstracts/interface";
+import { otherPublisher, type Abstract, type AbstractRelease, type NotAnAbstract } from "@/modules/abstracts/interface";
 import type { CachedCreateInput } from "@/modules/create-cache/schema";
 import { CachedPackage, ReleaseCheckFailed, type IAbstractReleases } from "./interface";
 
@@ -15,29 +16,22 @@ import { CachedPackage, ReleaseCheckFailed, type IAbstractReleases } from "./int
  */
 export const RELEASE_CHECK_INTERVAL = e.Duration.minutes(5);
 
-/**
- * The abstracts on npm the watch checks without being asked, by fetching each one's registry document: every
- * `jive-abstract-*` package published on 2026-11-28. Any other abstract joins the cache, and from then on the watch,
- * the first time a `jive create` asks for it. npm's search is not used: it is full text, so "jive-abstract-" matches
- * thousands of unrelated packages.
- */
-export const KNOWN_ABSTRACTS = [
-  "jive-abstract-abstraction",
-  "jive-abstract-app-expo",
-  "jive-abstract-app-github-pages",
-  "jive-abstract-backend-convex",
-  "jive-abstract-library",
-  "jive-abstract-resource",
-  "jive-abstract-resource-connector",
-  "jive-abstract-resource-connector-package-registry",
-] as const;
-
-const CacheFile =e.Schema.fromJsonString(e.Schema.Struct({ packages: e.Schema.Array(CachedPackage) }));
+/** 2: each package says who published it when that isn't jive's own account. A file of another format is started again. */
+const CacheFile = e.Schema.fromJsonString(e.Schema.Struct({ format: e.Schema.Literal(2), packages: e.Schema.Array(CachedPackage) }));
 const decodeCacheFile = e.Schema.decodeUnknownOption(CacheFile);
 const encodeCacheFile = e.Schema.encodeSync(CacheFile);
 
 const nameOf = (cached: CachedPackage): string => cached._tag === "Creatable" ? cached.package.name : cached.name;
 const versionOf = (cached: CachedPackage): string => cached._tag === "Creatable" ? cached.package.version : cached.version;
+
+/** What the cache holds for another account's release, of which nothing was downloaded. */
+const fromDocument = ({ release, publisher }: { readonly release: AbstractRelease; readonly publisher: string }): CachedPackage => {
+  const { name, version, maybeReplacements } = release;
+  const inputs = e.Option.isSome(maybeReplacements) ? createInputs({ replacements: maybeReplacements.value, declared: {} }) : e.Result.fail("its package.json lacks jive.abstract.replacements: it was not built with jive-abstract-abstraction");
+  return e.Result.isFailure(inputs)
+    ? { _tag: "NotCreatable", name, version, reason: inputs.failure }
+    : { _tag: "Creatable", package: { name, version, inputs: inputs.success.map((asked) => ({ name: asked.name, input: { _tag: "FreeText" } })), hasCreateCode: true, otherPublisher: publisher } };
+};
 
 export class AbstractReleasesImpl extends implementing(modules.abstractReleases).uses(
   modules.abstracts,
@@ -70,10 +64,15 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
   }
 
   private *refreshAll(): EffectGen<void> {
-    const names = new Set([...KNOWN_ABSTRACTS, ...(yield* this.cached()).map(nameOf)]);
+    const listed = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.abstracts.publishedNames()));
+    if (e.Result.isFailure(listed)) yield* e.Effect.logWarning(`Could not list the abstracts on npm: ${listed.failure.reason}`);
+    const names = new Set([...(e.Result.isSuccess(listed) ? listed.success : []), ...(yield* this.cached()).map(nameOf)]);
     for (const name of [...names].sort()) {
       const refreshed = yield* e.Effect.result(e.Effect.gen(() => this.refresh({ name })));
-      if (e.Result.isFailure(refreshed)) yield* e.Effect.logWarning(`Could not check ${name} for a new version: ${refreshed.failure.reason}`);
+      if (e.Result.isSuccess(refreshed)) continue;
+      // npm has no package of that name any more, so nothing can be created from it.
+      if (refreshed.failure._tag === "NotAnAbstract" && (yield* this.cached()).some((cached) => nameOf(cached) === name)) yield* this.drop(name);
+      yield* e.Effect.logWarning(`Could not check ${name} for a new version: ${refreshed.failure.reason}`);
     }
   }
 
@@ -81,8 +80,16 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
     const failed = (reason: string) => new ReleaseCheckFailed({ name, reason });
     const maybeHeld = (yield* this.cached()).find((cached) => nameOf(cached) === name);
     // npm having no such package is an answer, passed on as it is; npm not answering is a failed check.
-    const version = yield* e.pipe(e.Effect.gen(() => this.dependencies.abstracts.latestPublishedVersion(name)), e.Effect.catchTag("AbstractUnavailable", ({ reason }) => e.Effect.fail(failed(reason))));
+    const unavailable = ({ reason }: { readonly reason: string }) => e.Effect.fail(failed(reason));
+    const { abstracts } = this.dependencies;
+    const release = yield* e.pipe(e.Effect.gen(() => abstracts.release({ name, maybeVersion: e.Option.none() })), e.Effect.catchTag("AbstractUnavailable", unavailable));
+    const { version } = release;
     if (maybeHeld !== undefined && versionOf(maybeHeld) === version) return maybeHeld;
+    if (maybeHeld === undefined && (yield* this.cached()).length >= MOST_ABSTRACTS) return yield* failed(`the create cache is full: it holds ${MOST_ABSTRACTS} packages`);
+
+    // Who published it is asked before anything of it is downloaded.
+    const maybeOther = otherPublisher({ release, jives: yield* e.pipe(e.Effect.gen(() => abstracts.jivesPublisher()), e.Effect.catchTag("AbstractUnavailable", unavailable)) });
+    if (e.Option.isSome(maybeOther)) return yield* this.hold(fromDocument({ release, publisher: maybeOther.value }));
 
     const published = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.abstracts.getPublished({ name, maybeVersion: e.Option.some(version) })));
     if (e.Result.isFailure(published)) {
@@ -120,6 +127,13 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
     return { name: abstract.name, version: abstract.version, inputs, hasCreateCode: e.Option.isSome(maybeCreateCode) };
   }
 
+  /** Removes `name` from the cache, and writes the cache file. */
+  private *drop(name: string): EffectGen<void> {
+    const packages = (yield* this.cached()).filter((held) => nameOf(held) !== name);
+    yield* e.Ref.set(this.packages, e.Option.some(packages));
+    yield* this.writeCacheFile(packages);
+  }
+
   /** Puts `cached` in the cache in place of whatever it held for that package, and writes the cache file. */
   private *hold(cached: CachedPackage): EffectGen<CachedPackage> {
     const packages = [...(yield* this.cached()).filter((held) => nameOf(held) !== nameOf(cached)), cached].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
@@ -152,7 +166,7 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
     const partial = `${file}.partial`;
     const written = yield* e.Effect.result(e.pipe(
       fs.makeDirectory(path.dirname(file), { recursive: true }),
-      e.Effect.andThen(fs.writeFileString(partial, `${encodeCacheFile({ packages })}\n`)),
+      e.Effect.andThen(fs.writeFileString(partial, `${encodeCacheFile({ format: 2, packages })}\n`)),
       e.Effect.andThen(fs.rename(partial, file)),
     ));
     if (e.Result.isFailure(written)) yield* e.Effect.logWarning(`Could not write the create cache to ${file}: ${written.failure.message}`);

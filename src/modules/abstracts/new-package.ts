@@ -12,6 +12,10 @@ import { isPackageName } from "@/modules/tool-state/workspace-layout";
 export const ABSTRACT_NAME_PREFIX = "jive-abstract-";
 
 const KIND_WORD = /^[a-z0-9]+$/;
+const ABSTRACT_NAME = new RegExp(`^${ABSTRACT_NAME_PREFIX}[a-z0-9]+(-[a-z0-9]+)*$`);
+
+/** Whether `name` names an abstract `jive create` can use: `jive-abstract-` and kind words joined by single hyphens. */
+export const isAbstractName = (name: string): boolean => ABSTRACT_NAME.test(name);
 const FLAG = /^--([^=]+)(?:=(.*))?$/s;
 
 export interface CreateArguments {

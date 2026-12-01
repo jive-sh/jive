@@ -1,0 +1,64 @@
+import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
+import { ABSTRACT_NAME_PREFIX } from "./new-package";
+
+/**
+ * The words of `jive create <kind words…> [--<input> <value>…]` as the create cache's packages allow them: the kinds
+ * there are, what Tab offers next, and the line that lists one package and its inputs. Pure; the caller reads the cache.
+ */
+
+/** The kind words an abstract's name stands for: `jive-abstract-agentic-workflow` is `agentic workflow`. */
+export function kindWordsOf(abstractName: string): ReadonlyArray<string> {
+  return abstractName.slice(ABSTRACT_NAME_PREFIX.length).split("-");
+}
+
+/** Where the words typed so far have got: naming the kind, or giving the inputs of a kind that names a package. */
+export type CreatePosition =
+  | { readonly _tag: "Kind"; readonly kindWords: ReadonlyArray<string> }
+  | { readonly _tag: "Inputs"; readonly kindWords: ReadonlyArray<string>; readonly flagWords: ReadonlyArray<string> };
+
+/** Reads the words before the one being typed: the kind is every word before the first `--` flag. */
+export function createPosition(input: { readonly typed: ReadonlyArray<string>; readonly current: string }): CreatePosition {
+  const firstFlag = input.typed.findIndex((word) => word.startsWith("--"));
+  if (firstFlag !== -1) return { _tag: "Inputs", kindWords: input.typed.slice(0, firstFlag), flagWords: input.typed.slice(firstFlag) };
+  return input.current.startsWith("-")
+    ? { _tag: "Inputs", kindWords: input.typed, flagWords: [] }
+    : { _tag: "Kind", kindWords: input.typed };
+}
+
+/** The words that can follow `kindWords` in a kind: the next word of every package whose kind starts with them, once each. */
+export function nextKindWords(input: { readonly packages: ReadonlyArray<CreatablePackageVersion>; readonly kindWords: ReadonlyArray<string> }): ReadonlyArray<string> {
+  const next = input.packages
+    .map(({ name }) => kindWordsOf(name))
+    .filter((words) => words.length > input.kindWords.length && input.kindWords.every((word, index) => words[index] === word))
+    .map((words) => words[input.kindWords.length]!);
+  return [...new Set(next)].sort();
+}
+
+/**
+ * What Tab offers among `cached`'s inputs after `flagWords`: a choice's options right after its `--<input>`, otherwise
+ * the inputs not given yet. Nothing where a free-text value is being typed.
+ */
+export function inputCandidates(input: { readonly cached: CreatablePackage; readonly flagWords: ReadonlyArray<string>; readonly current: string }): ReadonlyArray<string> {
+  const given = new Set<string>();
+  for (let index = 0; index < input.flagWords.length; index++) {
+    const word = input.flagWords[index]!;
+    if (!word.startsWith("--")) continue;
+    const equals = word.indexOf("=");
+    const name = equals === -1 ? word.slice(2) : word.slice(2, equals);
+    given.add(name);
+    if (equals !== -1) continue;
+    if (index === input.flagWords.length - 1) {
+      const asked = input.cached.inputs.find((cached) => cached.name === name);
+      return asked !== undefined && asked.input._tag === "Choice" ? asked.input.options : [];
+    }
+    index++;
+  }
+  return input.cached.inputs.filter(({ name }) => !given.has(name)).map(({ name }) => `--${name}`);
+}
+
+/** The line that lists a package and its inputs: the words that create it, each input, and a choice's options. */
+export function listingLine(cached: CreatablePackage): string {
+  const inputs = cached.inputs.map(({ name, input }) => `--${name} <${input._tag === "Choice" ? input.options.join("|") : "text"}>`);
+  const published = cached.otherPublisher !== undefined ? `, published by npm account ${cached.otherPublisher}, not Jive's` : "";
+  return `${kindWordsOf(cached.name).join(" ")} (${cached.name} ${cached.version}${published}): ${inputs.length > 0 ? inputs.join(" ") : "no inputs"}`;
+}

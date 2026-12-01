@@ -55,17 +55,19 @@ Each abstract keeps a real, working sample package of its kind at `src/template/
 `jive.abstract.replacements` names with the inputs `jive create` asks for. An abstract can also supply create code
 (`jive-abstract-abstraction`'s `AbstractCreate`): inputs that are a choice among options it computes when `jive create`
 asks, inputs only its post-template hook uses, and that hook, which runs on the new package's folder after the template
-is written. `jive create` stays jive's command either way. Which abstracts on npm `jive create` can use, and each
-one's inputs and options, come from `jive-daemon`'s create cache (`~/.jive/create-cache.json`): every 5 minutes the
-daemon fetches the registry document of each abstract it knows of and of each one it has cached, and on a new version
-downloads its tarball, unpacks it under `~/.jive/abstracts` with its dependencies installed and no install script run,
-imports its `abstractCreate` export, and caches the inputs and each choice's options; an abstract it has none of is
-loaded the first time `jive create` asks. `jive create` then imports that code itself only to run its hook. A workspace
-build of an abstract skips the cache: its code is imported from `packages/<name>/dist/base` and its options computed
-each time. When the daemon can't be asked, `jive create` loads the abstract from npm itself. Today only
-`jive-abstract-library` and
-`jive-abstract-abstraction` have templates. *Planned:* `jive create` lists every `jive-abstract-*` package as a
-menu, with Tab completion.
+is written. `jive create` stays jive's command either way. `jive create` with no kind lists every abstract on npm with
+its inputs and asks which to use, and Tab completes the kind's words, a kind's inputs and a choice's options; all of it
+comes from `jive-daemon`'s create cache (`~/.jive/create-cache.json`). Every 5 minutes the daemon reads the names of
+every `jive-abstract-*` package from npm's name-sorted listing (`replicate.npmjs.com/registry/_all_docs`; npm's search
+is full text and lags), and of each one's latest version, and no list of abstracts is written in jive. On a new version
+it downloads the tarball, unpacks it under `~/.jive/abstracts` with its dependencies installed and no install script
+run, imports its `abstractCreate` export and caches the inputs and each choice's options; but only when the npm account
+that published that version is the one that publishes jive, whose code already runs on the machine. Anyone can publish
+a `jive-abstract-*`: another account's version is listed with the account's name, from npm's document for it, and
+nothing of it is downloaded until someone runs `jive create` for it, which says who published it before its template
+or its code runs. `jive create` then imports the code itself only to run its hook. A workspace build of an abstract
+skips the cache: its code is imported from `packages/<name>/dist/base` and its options computed each time. When the
+daemon can't be asked, `jive create` loads the abstract from npm itself, and says the same about its publisher.
 
 **Resources** are the same idea for what packages use. A resource kind is an abstract defining a contract
 (`jive-abstract-resource-connector-package-registry`), and an implementation is a package on one system

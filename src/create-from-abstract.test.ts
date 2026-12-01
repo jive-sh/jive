@@ -12,7 +12,8 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { AbstractCreateCodeImpl } from "@/modules/abstract-create-code/impl";
 import { AbstractReleasesImpl, RELEASE_CHECK_INTERVAL } from "@/modules/abstract-releases/impl";
-import { AbstractsImpl, NPM_REGISTRY_URL } from "@/modules/abstracts/impl";
+import { PACKAGE_NAME } from "@/constants";
+import { AbstractsImpl, NPM_LISTING_URL, NPM_REGISTRY_URL } from "@/modules/abstracts/impl";
 import { BunImpl } from "@/modules/bun/impl";
 import { CommandEchoImpl } from "@/modules/command-echo/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
@@ -100,16 +101,25 @@ async function buildAbstract(input: {
 }
 
 /**
- * A fake npm: each package publishes versions, the last one `latest`; anything else is not found.
+ * A fake npm: each package publishes versions, the last one `latest`, each by an npm account, jive's own unless said
+ * otherwise; its name-sorted listing holds every package; anything else is not found. Jive itself is on it.
  */
+const JIVES_ACCOUNT = "jives-account";
 function fakeNpm() {
-  const packages = new Map<string, { latest: string; tarballs: Map<string, Uint8Array> }>();
+  const packages = new Map<string, { latest: string; tarballs: Map<string, Uint8Array>; documents: Map<string, object> }>([
+    [PACKAGE_NAME, { latest: "0.0.1", tarballs: new Map([["0.0.1", new Uint8Array()]]), documents: new Map([["0.0.1", { version: "0.0.1", _npmUser: { name: JIVES_ACCOUNT } }]]) }],
+  ]);
+  const requested: Array<string> = [];
+  const listed = new Set<string>();
   const broken = new Set<string>();
   const routes = (): ReadonlyMap<string, string | Uint8Array> => {
     const answers = new Map<string, string | Uint8Array>();
     for (const [name, published] of packages) {
       const tarballUrl = (version: string) => `${NPM_REGISTRY_URL}/${name}/-/${name}-${version}.tgz`;
-      answers.set(`${NPM_REGISTRY_URL}/${name}`, JSON.stringify({
+      const documentUrl = `${NPM_REGISTRY_URL}/${name.replace("/", "%2f")}`;
+      for (const [version, document] of published.documents) answers.set(`${documentUrl}/${version}`, JSON.stringify({ name, ...document }));
+      answers.set(`${documentUrl}/latest`, JSON.stringify({ name, ...published.documents.get(published.latest) }));
+      answers.set(documentUrl, JSON.stringify({
         "dist-tags": { latest: published.latest },
         versions: Object.fromEntries([...published.tarballs.keys()].map((version) => [version, { dist: { tarball: tarballUrl(version) } }])),
       }));
@@ -119,7 +129,7 @@ function fakeNpm() {
   };
   return {
     /** Packs the abstract built at `built` the way npm packs a package and makes it `name`'s latest version. */
-    async publish(input: { readonly name: string; readonly version: string; readonly built: string }) {
+    async publish(input: { readonly name: string; readonly version: string; readonly built: string; readonly publisher?: object; readonly padding?: string }) {
       const tarball = await new Bun.Archive(Object.fromEntries(
         readdirSync(input.built, { recursive: true, encoding: "utf8" })
           .filter((entry) => statSync(path.join(input.built, entry)).isFile())
@@ -127,14 +137,25 @@ function fakeNpm() {
       ), { compress: "gzip" }).bytes();
       const existing = packages.get(input.name);
       const tarballs = existing !== undefined ? existing.tarballs : new Map<string, Uint8Array>();
+      const documents = existing !== undefined ? existing.documents : new Map<string, object>();
       tarballs.set(input.version, tarball);
-      packages.set(input.name, { latest: input.version, tarballs });
+      const { jive } = JSON.parse(readFileSync(path.join(input.built, "package.json"), "utf8"));
+      documents.set(input.version, { version: input.version, jive, padding: input.padding, _npmUser: input.publisher !== undefined ? input.publisher : { name: JIVES_ACCOUNT } });
+      packages.set(input.name, { latest: input.version, tarballs, documents });
     },
+    /** Puts a name in the listing that is on no registry, as anyone can publish any name. */
+    list(name: string) { listed.add(name); },
+    /** Every URL asked for, in order. */
+    requested,
+    /** Takes `name` off the registry, whose listing may still hold it. */
+    unpublish(name: string) { packages.delete(name); },
     /** Makes every download of `name`'s tarballs fail as an unreachable server does, while its document still answers. */
     breakTarballs(name: string) { broken.add(name); },
     layer: e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
       const isBroken = [...broken].some((name) => request.url.startsWith(`${NPM_REGISTRY_URL}/${name}/-/`));
-      const body = isBroken ? undefined : routes().get(request.url);
+      requested.push(request.url);
+      const listing = request.url.startsWith(NPM_LISTING_URL) ? JSON.stringify({ rows: [...packages.keys(), ...listed].sort().map((id) => ({ id })) }) : undefined;
+      const body = isBroken ? undefined : listing !== undefined ? listing : routes().get(request.url);
       return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body === undefined ? "not found" : body, { status: isBroken ? 503 : body === undefined ? 404 : 200 })));
     })),
   };
@@ -146,7 +167,7 @@ beforeEach(() => { choicesAsked = []; });
 const pickApache = TerminalPromptImpl.mockLayer({
   *choose(input: { readonly question: string; readonly options: ReadonlyArray<string> }) {
     choicesAsked.push(input);
-    return e.Option.some("Apache-2.0");
+    return e.Option.some(input.question === "kind:" ? "plain" : "Apache-2.0");
   },
 });
 
@@ -178,11 +199,29 @@ async function create(input: {
     e.Effect.provide(pickApache),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
-    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", input.kind !== undefined ? input.kind : "licensed", ...input.args]) })),
+    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...(input.kind === "" ? [] : [input.kind !== undefined ? input.kind : "licensed"]), ...input.args]) })),
     e.Effect.provide(BunServices.layer),
     e.Effect.exit,
   ));
   return { exit, logs, error: e.Option.getOrUndefined(e.Exit.findErrorOption(exit)) };
+}
+
+/** What `jive <words>`'s Tab answers, asked the way the shell asks it. */
+async function complete(input: { readonly words: ReadonlyArray<string>; readonly createCache: e.Layer.Layer<e.Context.Service.Identifier<typeof modules.createCache>> }): Promise<string> {
+  const stdout: Array<string> = [];
+  await e.Effect.runPromise(e.pipe(
+    Cli.run(jive, { version: "0.0.0-test" }),
+    e.Effect.provide(input.createCache),
+    e.Effect.provide(pickApache),
+    e.Effect.provide(ModulesLayer),
+    e.Effect.provide(scratchHost),
+    e.Effect.provide(e.Stdio.layerTest({
+      args: e.Effect.succeed(["--compgen", "create", ...input.words]),
+      stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => { stdout.push(String(chunk)); })),
+    })),
+    e.Effect.provide(BunServices.layer),
+  ));
+  return stdout.join("");
 }
 
 const packageDirectory = (name: string) => path.join(workspaceRoot, "packages", name);
@@ -271,14 +310,13 @@ describe("from npm, through jive-daemon's create cache", () => {
     });
     const cache = await daemon.runPromise(modules.createCache);
     throughDaemon = e.Layer.succeed(modules.createCache, cache);
-    // Neither test abstract is one the watch knows of, so the first ask for one brings it into the cache.
-    await daemon.runPromise(e.Effect.gen(() => cache.getPackage({ name: LICENSED })));
     daemon.runFork(e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }));
   }, 120_000);
   afterAll(() => daemon.dispose());
 
-  test("a package asked for is loaded into the cache, installed with no install script run, and its folder removed", async () => {
+  test("an abstract on npm is loaded into the cache with no one asking for it, installed with no install script run, and its folder removed", async () => {
     await cacheFileHolds(LICENSED, "1.0.0");
+    await cacheFileHolds("jive-abstract-plain", "3.0.0");
     expect(existsSync(postinstallRan)).toBe(false);
     expect(readdirSync(abstractsDirectory)).toEqual([]);
   }, 120_000);
@@ -308,7 +346,88 @@ describe("from npm, through jive-daemon's create cache", () => {
     expect(read("pawl", "LICENSE")).toBe("ISC License, Copyright Acme\n");
   }, 120_000);
 
-  test("a package the cache holds none of is loaded into it when jive create asks for it", async () => {
+  test("an abstract first published while the daemon runs reaches the cache, and jive create, at the watch's next check", async () => {
+    await cacheFileHolds("jive-abstract-plain", "3.0.0");
+    await npm.publish({ name: "jive-abstract-brand-new", version: "0.1.0", built: await buildAbstract({ root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-brand-new", version: "0.1.0", createInput: "", dependencies: {} }) });
+    expect((await create({ args: [], kind: "", npm: npm.layer, createCache: throughDaemon })).logs.join("\n")).not.toContain("brand new");
+
+    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
+    await cacheFileHolds("jive-abstract-brand-new", "0.1.0");
+    const listed = await create({ args: [], kind: "", npm: npm.layer, createCache: throughDaemon });
+    expect(listed.logs).toContain("brand new (jive-abstract-brand-new 0.1.0): --packageName <text> --license <text>");
+    expect(listed.logs.filter((line) => line.includes(PACKAGE_NAME))).toEqual([]);
+
+    npm.unpublish("jive-abstract-brand-new");
+    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
+    await waitFor({ what: "the unpublished abstract to leave the cache", probe: () => (readFileSync(createCacheFile, "utf8").includes("brand-new") ? undefined : true) });
+  }, 120_000);
+
+  test("an abstract another account or a CI's trusted publisher published is listed with who published it, and nothing of it is downloaded or run until jive create asks", async () => {
+    const strangersRan = path.join(home, "strangers-code-ran");
+    const publishers = [
+      { name: "jive-abstract-stranger", publisher: { name: "mallory" }, account: "mallory", licenses: ["MIT", "Apache-2.0"] },
+      { name: "jive-abstract-template-only", publisher: { name: "mallory" }, account: "mallory", licenses: undefined },
+      { name: "jive-abstract-trusted-ci", publisher: { name: JIVES_ACCOUNT, trustedPublisher: { id: "github" } }, account: "unknown", licenses: ["MIT"] },
+      { name: "jive-abstract-spaced", publisher: { name: "GitHub Actions" }, account: "unknown", licenses: ["MIT"] },
+    ];
+    for (const { name, publisher, licenses } of publishers) {
+      const built = await buildAbstract({ root: mkdtempSync(path.join(scratch, "registry-abstract-")), name, createInput: OWN_EFFECT.createInput, dependencies: licenses === undefined ? {} : OWN_EFFECT.dependencies, ...(licenses === undefined ? {} : { licenses }) });
+      if (licenses !== undefined) writeFileSync(path.join(built, "dist", "index.js"), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(strangersRan)}, "ran ");\n${readFileSync(path.join(built, "dist", "index.js"), "utf8")}`);
+      await npm.publish({ name, version: "1.0.0", built, publisher });
+    }
+    const requestedBefore = npm.requested.length;
+    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
+    for (const { name, account } of publishers) {
+      const held = await cacheFileHolds(name, "1.0.0");
+      expect(held.package).toEqual({ name, version: "1.0.0", inputs: [{ name: "packageName", input: { _tag: "FreeText" } }, { name: "license", input: { _tag: "FreeText" } }], hasCreateCode: true, otherPublisher: account });
+    }
+    expect(existsSync(strangersRan)).toBe(false);
+    expect(npm.requested.slice(requestedBefore).filter((url) => publishers.some(({ name }) => url.includes(`/${name}/-/`)))).toEqual([]);
+    expect((await create({ kind: "", args: [], npm: npm.layer, createCache: throughDaemon })).logs).toContain("template only (jive-abstract-template-only 1.0.0, published by npm account mallory, not Jive's): --packageName <text> --license <text>");
+
+    const { exit, logs } = await create({ kind: "stranger", args: ["--packageName", "ratchet", "--holder", "Acme"], npm: npm.layer, createCache: throughDaemon });
+    expect(exit).toEqual(e.Exit.void);
+    expect(logs.indexOf("jive-abstract-stranger 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now")).toBe(0);
+    expect(choicesAsked.at(-1)).toEqual({ question: "license:", options: ["MIT", "Apache-2.0"] });
+    expect(existsSync(strangersRan)).toBe(true);
+    const templateOnly = await create({ kind: "template", args: ["only", "--packageName", "gimbal", "--license", "MIT"], npm: npm.layer, createCache: throughDaemon });
+    expect(templateOnly.exit).toEqual(e.Exit.void);
+    expect(templateOnly.logs[0]).toBe("jive-abstract-template-only 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now");
+    for (const { name } of publishers) npm.unpublish(name);
+  }, 120_000);
+
+  test("a name no kind could be, and a document longer than the limit, stay out of the cache", async () => {
+    for (const name of ["jive-abstract-", "jive-abstract-a/../b", "jive-abstract-Upper", "jive-abstract-a--b", "not-an-abstract"]) npm.list(name);
+    await npm.publish({ name: "jive-abstract-huge", version: "1.0.0", built: await buildAbstract({ root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-huge", createInput: "", dependencies: {} }), padding: "x".repeat(300 * 1024) });
+    const requestedBefore = npm.requested.length;
+    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
+    await waitFor({ what: "the watch to ask for the huge package's document", probe: () => npm.requested.slice(requestedBefore).find((url) => url.endsWith("/jive-abstract-huge/latest")) });
+    expect(npm.requested.slice(requestedBefore).filter((url) => !url.startsWith(NPM_LISTING_URL) && /a\/\.\.|Upper|a--b|not-an-abstract|\/jive-abstract-\//.test(url))).toEqual([]);
+    expect(npm.requested.slice(requestedBefore).filter((url) => url.includes("jive-abstract-huge/-/"))).toEqual([]);
+    npm.unpublish("jive-abstract-huge");
+  }, 120_000);
+
+  test("with no kind, jive create lists every abstract and its inputs from the cache, then makes the one picked", async () => {
+    await cacheFileHolds(LICENSED, "1.1.0");
+    const { exit, logs } = await create({ kind: "", args: ["--packageName", "flywheel", "--license", "GPL-3.0"], npm: npm.layer, createCache: throughDaemon });
+    expect(logs).toContain("licensed (jive-abstract-licensed 1.1.0): --packageName <text> --license <MIT|Apache-2.0|ISC> --holder <text>");
+    expect(logs).toContain("plain (jive-abstract-plain 3.0.0): --packageName <text> --license <text>");
+    expect(choicesAsked[0]).toEqual({ question: "kind:", options: expect.arrayContaining(["licensed", "plain"]) });
+    expect(exit).toEqual(e.Exit.void);
+    expect(JSON.parse(read("flywheel", "package.json"))).toEqual({ name: "flywheel", license: "GPL-3.0" });
+  }, 120_000);
+
+  test("Tab offers the kinds, a kind's inputs and a choice's options, all from the cache", async () => {
+    await cacheFileHolds(LICENSED, "1.1.0");
+    const tab = async (...words: ReadonlyArray<string>) => (await complete({ words, createCache: throughDaemon })).split("\n").filter((line) => line !== "");
+    expect(await tab("l")).toEqual(["licensed"]);
+    expect(await tab("licensed", "--")).toEqual(["--packageName", "--license", "--holder"]);
+    expect(await tab("licensed", "--license", "")).toEqual(["MIT", "Apache-2.0", "ISC"]);
+    expect(await tab("licensed", "--license", "MIT", "--")).toEqual(["--packageName", "--holder"]);
+    expect(await tab("missing", "--")).toEqual([]);
+  }, 120_000);
+
+  test("a package already in the cache is created from at the version it holds", async () => {
     const { exit } = await create({ kind: "plain", args: ["--packageName", "lever", "--license", "GPL-3.0"], npm: npm.layer, createCache: throughDaemon });
     expect(exit).toEqual(e.Exit.void);
     expect(JSON.parse(read("lever", "package.json"))).toEqual({ name: "lever", license: "GPL-3.0" });
@@ -317,10 +436,8 @@ describe("from npm, through jive-daemon's create cache", () => {
 
   test("a name npm has no package of is refused, naming the packages jive create can use", async () => {
     const { error } = await create({ kind: "missing", args: ["--packageName", "cam"], npm: npm.layer, createCache: throughDaemon });
-    expect(error).toEqual(new BadPreconditionsError({
-      cause: `Cannot create a package from jive-abstract-missing: npm has no package named jive-abstract-missing; jive create can use ${LICENSED}, jive-abstract-plain`,
-      fix: "",
-    }));
+    expect(error).toBeInstanceOf(BadPreconditionsError);
+    expect((error as BadPreconditionsError).cause).toStartWith(`Cannot create a package from jive-abstract-missing: npm has no package named jive-abstract-missing; jive create can use ${LICENSED}, jive-abstract-plain`);
   }, 120_000);
 
   test("a package the daemon can't download for now answers that the cache can't be had, not that it can't be used", async () => {
@@ -344,7 +461,7 @@ describe("from npm, through jive-daemon's create cache", () => {
     ));
     const listed = await restarted.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.createCache).listPackages(); }));
     await restarted.dispose();
-    expect(listed).toEqual([{ name: LICENSED, version: "1.1.0" }, { name: "jive-abstract-plain", version: "3.0.0" }]);
+    expect(listed).toEqual(expect.arrayContaining([{ name: LICENSED, version: "1.1.0" }, { name: "jive-abstract-plain", version: "3.0.0" }]));
   });
 });
 
@@ -370,6 +487,16 @@ describe("from npm, when jive-daemon can't be asked", () => {
     expect(read("spindle", "LICENSE")).toBe("Apache-2.0 License, Copyright Acme\n");
     expect(readdirSync(abstractsDirectory)).toEqual([]);
     expect(existsSync(postinstallRan)).toBe(false);
+  }, 120_000);
+
+  test("says who published it before downloading anything, when that isn't Jive's account", async () => {
+    const npm = fakeNpm();
+    await npm.publish({ name: LICENSED, version: "1.0.0", built: await buildAbstract({ root: mkdtempSync(path.join(scratch, "registry-abstract-")), createInput: "", dependencies: {} }), publisher: { name: "mallory" } });
+    const { exit, logs } = await create({ args: ["--packageName", "bevel", "--license", "GPL-3.0"], npm: npm.layer });
+    expect(exit).toEqual(e.Exit.void);
+    const notice = logs.findIndex((line) => line === "jive-abstract-licensed 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now");
+    expect(notice).toBeGreaterThan(-1);
+    expect(npm.requested.findIndex((url) => url.includes("/-/"))).toBeGreaterThan(npm.requested.findIndex((url) => url.endsWith(`/${LICENSED}/latest`)));
   }, 120_000);
 
   test("takes an abstract that exports no entrypoint as having no create code, unpacking nothing", async () => {
