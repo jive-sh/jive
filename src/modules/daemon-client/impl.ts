@@ -2,11 +2,12 @@ import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform } from "jive-abstract-library";
 import { createConnection } from "node:net";
+import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
-import { ProvisionAnswer, type NamedPipeline } from "@/modules/jive-server/interface";
+import { ProvisionAnswer, type NamedPipeline, type NewOrganization } from "@/modules/jive-server/interface";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 import { DaemonDidNotAnswer, DaemonNotRunning, DaemonRefused, type IDaemonClient } from "./interface";
@@ -21,7 +22,7 @@ const AWAIT_MARGIN_MS = 30_000;
  */
 const CREATABLE_PACKAGE_TIMEOUT = e.Duration.minutes(2);
 
-/** How long `Provision` waits: the server may create what it provisions on an outside system before answering. */
+/** How long `Provision` and `CreateOrganization` wait: the server may create something on an outside system before answering. */
 const PROVISION_TIMEOUT = e.Duration.minutes(2);
 
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
@@ -88,6 +89,20 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: response.message });
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered Provision with ${response._tag}` });
+    }
+  }
+
+  *createOrganization({ name, convexServer }: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask({ _tag: "CreateOrganization", name, convexServer }, PROVISION_TIMEOUT);
+    switch (response._tag) {
+      case "OrganizationCreated":
+        return { url: response.url };
+      case "OrganizationRefused":
+        return yield* new DaemonRefused({ message: response.reason });
+      case "Failed":
+        return yield* new DaemonRefused({ message: `${response.message}; jive-daemon may be an older version, so run \`${TOOL_NAME} upgrade\`` });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered CreateOrganization with ${response._tag}` });
     }
   }
 

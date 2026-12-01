@@ -79,6 +79,14 @@ for one outside system. An organization configures one implementation per kind, 
 `jive provision connector-package-registry @scope/name` makes sure that package exists on whichever registry the
 organization uses. Public *ecosystem* packages (abstracts, connectors) are shared; a *usage* package consumes them.
 
+`jive create organization --name <package name> --organization <new organization> --hosting managed` also creates
+the Jive organization after rendering. Its abstract offers `managed` and `self-hosted`; jive supplies the hook with
+`JiveAccount.createOrganization`, which asks through the daemon using its saved session. For self-hosting, the CLI
+reads `CONVEX_SELF_HOSTED_URL` and `CONVEX_SELF_HOSTED_ADMIN_KEY`; the key is never a flag or terminal prompt. The
+server decides who may create an organization and rejects an existing name. This does not reconfigure existing
+organizations. The hook receives neither session nor key through this service, but it is arbitrary code in the CLI
+process and can read the environment. On a lost response the outcome may be unknown; check before retrying.
+
 ## No monorepo needed
 
 Jive began as a way to make independent repositories work like a monorepo
@@ -427,8 +435,8 @@ mismatch is refused with which side to upgrade.
 | `ConnectSystem { system: "github", oneTimeCode }` | `SystemConnected { account, previousNotEnded? }` or `SystemNotConnected { reason }`. Jive derives the eligible organizations from the session. |
 | `PrepareSigningPasskey { repositoryOwner, repositoryName }` | `SigningPasskeyPrepared`. Stores that repository in `~/.jive/signing-passkey-repository.json` and uses it after a restart. Sent on the daemon socket by the program that opens npm's page, because the page does not name a repository. |
 | `AnswerSecurityKey { kind, challenge, rpId, origin, crossOrigin }` | `SecurityKeyAnswer` or `SecurityKeyRefused { reason }`. `kind` is `create` or `get`. `challenge` is the page's challenge, base64url. The answer's byte strings are standard base64: `credentialId`, `clientDataJSON`, `authenticatorData`, `signature`, and `attestationObject` on `create` only. The daemon sends `authenticatorData` concatenated with the SHA-256 of `clientDataJSON` to `signingPasskey:sign`. The server returns raw ECDSA `r‖s` and does not interpret those bytes. |
-
 | `Provision { kind, instance, repositoryOwner, repositoryName, environment? }` | `ProvisionReady { instanceId, outputs }`, `ProvisionInProgress { retryAfterSeconds }`, `ProvisionPersonNeeded { reason, url }` or `ProvisionRefused { reason }`. `jive provision` sends it on the daemon socket directly, and the daemon asks the server with this machine's session. `outputs` may hold a credential, so the daemon answers only the `jive` installed beside it, decided from the connected process itself: its executable is that file (device and inode) and its first argument, as the kernel holds it, names `jive` ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). Any other program, the native host and one that can't be read included, is refused before the session is read. A daemon run from source looks for `jive` beside its `bun`, and refuses every program when there is none. Windows refuses every program. |
+| `CreateOrganization { name, convexServer }` | `OrganizationCreated { url }` or `OrganizationRefused { reason }`. The installed jive asks after rendering an organization package. `convexServer` is `{ hosting: "managed" }` or `{ hosting: "selfHosted", url, adminKey }`. The daemon applies the same installed-jive peer check as `Provision`, before reading the session, and calls `organizations:create`. The native host never relays this request. Only the server address comes back; server refusal text is forwarded as given. |
 
 No response carries the session token or the claim secret, and only `ProvisionReady` carries a credential.
 

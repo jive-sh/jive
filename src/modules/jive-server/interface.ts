@@ -73,6 +73,17 @@ export type ProvisionAnswer = e.Data.TaggedEnum<{
 }>;
 export const ProvisionAnswer = e.Data.taggedEnum<ProvisionAnswer>();
 
+/** A new organization's Convex server: one Jive creates and runs, or one the person runs, with the key that lets Jive deploy to it. */
+export type ConvexServerChoice =
+  | { readonly hosting: "managed" }
+  | { readonly hosting: "selfHosted"; readonly url: string; readonly adminKey: string };
+
+/** What creating an organization takes. Its admin key, when it has one, is never logged. */
+export interface NewOrganization {
+  readonly name: string;
+  readonly convexServer: ConvexServerChoice;
+}
+
 /**
  * No answer came from the server at `url`: offline, DNS, TLS or a dropped connection. `transportFailure` is the HTTP
  * client's own name for it (`TransportError`). Never carries a token, claim secret or signature.
@@ -186,4 +197,9 @@ export interface IJiveServer {
     readonly instance: unknown;
     readonly maybePipeline: e.Option.Option<NamedPipeline>;
   }): EffectGen<ProvisionAnswer, JiveServerError>;
+  /**
+   * Creates an organization and its Convex server, owned by the session's account (`organizations:create`), and answers
+   * with the server's address. The server decides whether that account may; a refusal fails with its reason.
+   */
+  createOrganization(input: NewOrganization & { readonly session: Session }): EffectGen<{ readonly url: string }, JiveServerError>;
 }

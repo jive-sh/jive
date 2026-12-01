@@ -1,7 +1,7 @@
 import * as e from "effect";
 import * as path from "node:path";
 import { Cli, OSPlatform, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
-import { CreateInput, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
+import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
@@ -144,9 +144,17 @@ export const jive = Cli.make(TOOL_NAME, {
         }
         if (e.Option.isSome(maybeCreateCode)) {
           const createCode = maybeCreateCode.value;
+          const organizations = yield* modules.organizations;
           yield* e.Effect.log(`Running ${abstract.name}'s post-template hook in ${relativeDestination}`);
           yield* e.pipe(
             e.Effect.gen(() => createCode.afterTemplate({ inputs, packageDirectory: destination })),
+            e.Effect.provideService(JiveAccount, {
+              *createOrganization(organization) {
+                const { url } = yield* e.pipe(e.Effect.gen(() => organizations.create(organization)), e.Effect.mapError(({ reason }) => reason));
+                yield* e.Effect.log(`Created the organization ${organization.name} on Jive; its Convex server is ${url}`);
+                return { url };
+              },
+            }),
             e.Effect.mapError((reason) => new BadPreconditionsError({
               cause: `${abstract.name}'s post-template hook failed: ${reason}`,
               fix: `${relativeDestination} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`,

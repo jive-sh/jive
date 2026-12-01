@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, OSPlatformImpl } from "jive-abstract-library";
-import { CreateInput, encodeTemplate, type AbstractCreate, type AfterTemplateInput } from "jive-abstract-abstraction";
+import { CreateInput, JiveAccount, encodeTemplate, type AbstractCreate, type AfterTemplateInput } from "jive-abstract-abstraction";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError } from "@/errors";
@@ -10,6 +10,8 @@ import { AbstractCreateCodeImpl } from "@/modules/abstract-create-code/impl";
 import { AbstractCreateCodeUnavailable } from "@/modules/abstract-create-code/interface";
 import { AbstractsImpl } from "@/modules/abstracts/impl";
 import { AbstractSource, type Abstract } from "@/modules/abstracts/interface";
+import { OrganizationsImpl } from "@/modules/organizations/impl";
+import { OrganizationNotCreated } from "@/modules/organizations/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
 import { ModulesLayer } from "@/modules/runtime";
@@ -52,7 +54,7 @@ beforeEach(() => {
 
 function licensedCreate(overrides: {
   readonly options?: () => e.Effect.fn.Return<ReadonlyArray<string>, string>;
-  readonly afterTemplate?: () => e.Effect.fn.Return<void, string>;
+  readonly afterTemplate?: () => e.Effect.fn.Return<void, string, JiveAccount>;
 } = {}): AbstractCreate {
   return {
     inputs: {
@@ -85,6 +87,7 @@ async function create(input: {
   readonly args: ReadonlyArray<string>;
   readonly createCode: e.Effect.Effect<e.Option.Option<AbstractCreate>, AbstractCreateCodeUnavailable>;
   readonly prompt?: ReturnType<typeof TerminalPromptImpl.mockLayer>;
+  readonly organizations?: ReturnType<typeof OrganizationsImpl.mockLayer>;
 }) {
   const logs: Array<string> = [];
   const exit = await e.Effect.runPromise(e.pipe(
@@ -96,6 +99,7 @@ async function create(input: {
     e.Effect.provide(AbstractsImpl.mockLayer({ *getWorkspaceBuild() { return e.Option.some(abstract); } })),
     e.Effect.provide(ToolStateImpl.mockLayer({ *assertInWorkspace() { return { workspaceRoot }; } })),
     e.Effect.provide(input.prompt !== undefined ? input.prompt : pickApache),
+    e.Effect.provide(input.organizations !== undefined ? input.organizations : OrganizationsImpl.mockLayer({})),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(OSPlatformImpl.Layer),
     e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", "widget", ...input.args]) })),
@@ -179,6 +183,25 @@ describe("the post-template hook", () => {
       fix: `${path.join("packages", "axle")} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`,
     }));
     expect(manifestOf("axle")).toEqual({ name: "axle", license: "Apache-2.0" });
+  });
+});
+
+describe("a hook that creates an organization", () => {
+  const creating = licensedCreate({ afterTemplate: function* () { yield* (yield* JiveAccount).createOrganization({ name: "acme", hosting: "managed" }); } });
+
+  test("has jive create it, once the template is written, and jive says where its server is", async () => {
+    const asked: Array<unknown> = [];
+    const organizations = OrganizationsImpl.mockLayer({ *create(organization) { asked.push({ ...organization, manifestWritten: existsSync(path.join(packageDirectory("flywheel"), "package.json")) }); return { url: "https://acme.convex.example" }; } });
+    const { exit, logs } = await create({ args: ["--packageName", "flywheel", "--holder", "Acme"], createCode: withCreateCode(creating), organizations });
+    expect(exit).toEqual(e.Exit.void);
+    expect(asked).toEqual([{ name: "acme", hosting: "managed", manifestWritten: true }]);
+    expect(logs).toContain("Created the organization acme on Jive; its Convex server is https://acme.convex.example");
+  });
+
+  test("which jive can't create, is reported as the hook's failure", async () => {
+    const organizations = OrganizationsImpl.mockLayer({ *create() { return yield* new OrganizationNotCreated({ reason: "An organization named acme already exists." }); } });
+    const { error } = await create({ args: ["--packageName", "governor", "--holder", "Acme"], createCode: withCreateCode(creating), organizations });
+    expect(error).toMatchObject({ cause: "jive-abstract-widget's post-template hook failed: An organization named acme already exists." });
   });
 });
 

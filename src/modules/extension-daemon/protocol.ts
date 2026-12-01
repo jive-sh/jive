@@ -106,6 +106,17 @@ export const DaemonRequest = e.Schema.Union([
     repositoryName: e.Schema.NonEmptyString,
     environment: e.Schema.optionalKey(e.Schema.String),
   }),
+  /**
+   * Creates an organization with this machine's session, as `jive create organization` asks. It may carry a self-hosted
+   * server's admin key, so the daemon answers it only to the `jive` installed beside it, and the native host never relays it.
+   */
+  e.Schema.TaggedStruct("CreateOrganization", {
+    name: e.Schema.NonEmptyString,
+    convexServer: e.Schema.Union([
+      e.Schema.Struct({ hosting: e.Schema.Literal("managed") }),
+      e.Schema.Struct({ hosting: e.Schema.Literal("selfHosted"), url: e.Schema.NonEmptyString, adminKey: e.Schema.NonEmptyString }),
+    ]),
+  }),
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
@@ -115,7 +126,7 @@ export type DaemonRequest = typeof DaemonRequest.Type;
 
 /**
  * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
- * the session token or a deploy key. `Provision` is not one, and `PrepareSigningPasskey` and the create cache's come from programs on the
+ * the session token or a deploy key. `Provision` and `CreateOrganization` are not among them, and `PrepareSigningPasskey` and the create cache's come from programs on the
  * socket itself.
  */
 export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey", "ListConnectable", "ConnectSystem"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
@@ -179,6 +190,13 @@ export const ProvisionOutcome = e.Schema.Union([
 ]);
 export type ProvisionOutcome = typeof ProvisionOutcome.Type;
 
+/** What the server answered a `CreateOrganization`: the new organization's Convex server's address, or why there is none. */
+export const CreateOrganizationOutcome = e.Schema.Union([
+  e.Schema.TaggedStruct("OrganizationCreated", { url: e.Schema.String }),
+  e.Schema.TaggedStruct("OrganizationRefused", { reason: e.Schema.String }),
+]);
+export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
+
 export const DaemonResponse = e.Schema.Union([
   ...SessionStatus.members,
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
@@ -190,6 +208,7 @@ export const DaemonResponse = e.Schema.Union([
   ...ProvisionOutcome.members,
   ...ConnectOutcome.members,
   e.Schema.TaggedStruct("Connectables", { organizations: e.Schema.Array(e.Schema.NonEmptyString) }),
+  ...CreateOrganizationOutcome.members,
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),
   e.Schema.TaggedStruct("SigningPasskeyPrepared", {}),

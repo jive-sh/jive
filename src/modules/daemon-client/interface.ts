@@ -1,6 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import type { NamedPipeline, ProvisionAnswer } from "@/modules/jive-server/interface";
+import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/jive-server/interface";
 import type { SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { SignInFailed, SignInPage } from "@/modules/session/interface";
 import type { PackageNotCreatable } from "@/modules/create-cache/interface";
@@ -36,6 +36,11 @@ export interface IDaemonClient {
    * session token never leaves the daemon. The answer's outputs may be secret: never logged.
    */
   provision(input: { readonly kind: string; readonly instance: unknown; readonly pipeline: NamedPipeline }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /**
+   * Asks the daemon to create an organization with this machine's session (`CreateOrganization`), and answers with its
+   * Convex server's address. The session token never leaves the daemon; the server's refusal is a `DaemonRefused`.
+   */
+  createOrganization(organization: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */

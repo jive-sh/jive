@@ -15,6 +15,7 @@ import {
   connectGitHub,
   ConnectableValue,
   ConnectValue,
+  CreatedOrganizationValue,
   MachineOpenValue,
   PipelineSignInValue,
   ProvisionValue,
@@ -26,7 +27,7 @@ import {
 import { bytesToBase64, readBase64 } from "@/modules/security-key/bytes";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
-import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type NamedPipeline, type Session, type SessionAccount, type SignInCaller } from "./interface";
+import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type NamedPipeline, type NewOrganization, type Session, type SessionAccount, type SignInCaller } from "./interface";
 
 /**
  * Calls the server through Convex's HTTP API (`POST <deployment>/api/<query|action>`) in `convex_encoded_json`, the
@@ -216,6 +217,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       case "personNeeded": return ProvisionAnswer.PersonNeeded({ reason: answer.reason, url: answer.url });
       case "refused": return ProvisionAnswer.Refused({ reason: answer.reason });
     }
+  }
+
+  *createOrganization({ session, name, convexServer }: NewOrganization & { readonly session: Session }): EffectGen<{ readonly url: string }, JiveServerError> {
+    const created = yield* this.call("action", api.organizations.create, { sessionToken: session.sessionToken, name, convexServer }, CreatedOrganizationValue);
+    return { url: created.convexServer.url };
   }
 
   /** `kind` is the function's own (`F["_type"]`), passed because `api` only carries it in types. `bearer` goes in the Authorization header, where Convex verifies an ID token itself (the server's auth config). */

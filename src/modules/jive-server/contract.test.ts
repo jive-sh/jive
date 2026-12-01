@@ -9,6 +9,7 @@ import {
   ClaimValue,
   ConnectableValue,
   ConnectValue,
+  CreatedOrganizationValue,
   OpenedSignInRequestValue,
   PipelineSignInValue,
   ProvisionValue,
@@ -33,6 +34,7 @@ const contract: {
   readonly claim: Decodes<typeof ClaimValue, typeof api.signInRequests.claim>;
   readonly pipelineSignIn: Decodes<typeof PipelineSignInValue, typeof api.pipelineSessions.signIn>;
   readonly provision: Decodes<typeof ProvisionValue, typeof api.provision.default>;
+  readonly createOrganization: Decodes<typeof CreatedOrganizationValue, typeof api.organizations.create>;
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
   readonly publicKey: Decodes<typeof PublicKeyValue, typeof api.ssh.publicKey>;
   readonly sign: Decodes<typeof SignatureValue, typeof api.ssh.sign>;
@@ -44,6 +46,7 @@ const contract: {
   claim: true,
   pipelineSignIn: true,
   provision: true,
+  createOrganization: true,
   account: true,
   publicKey: true,
   sign: true,

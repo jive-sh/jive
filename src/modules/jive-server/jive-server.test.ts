@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as e from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { effunct } from "effective-modules";
+import { convexUrl } from "@jive-sh/server-client";
 import { version } from "../../../package.json";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "./impl";
@@ -32,5 +33,28 @@ test("a machine's sign-in request says which version of jive makes it", async ()
     signature: "signature",
     callers: [{ programs: ["jive login"] }],
     jiveVersion: version,
+  }]);
+});
+
+const organizations = [
+  { hosting: "managed", convexServer: { hosting: "managed" }, url: "https://acme.convex.example" },
+  { hosting: "selfHosted", convexServer: { hosting: "selfHosted", url: "http://127.0.0.1:3210", adminKey: "acme|admin-secret" }, url: "http://127.0.0.1:3210" },
+] as const;
+test.each(organizations)("creating a $hosting organization calls organizations:create with the session and the choice", async ({ hosting, convexServer, url }) => {
+  const sent: Array<unknown> = [];
+  const server = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
+    if (request.body._tag === "Uint8Array") sent.push({ url: request.url, body: JSON.parse(new TextDecoder().decode(request.body.body)) });
+    return e.Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ status: "success", value: { name: "acme", convexServer: { hosting, url } } })));
+  }));
+  const created = await e.Effect.runPromise(e.pipe(
+    effunct(function* () {
+      return yield* (yield* modules.jiveServer).createOrganization({ session: { sessionToken: "token", expiresAt: 1 }, name: "acme", convexServer });
+    })(),
+    e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(server))),
+  ));
+  expect(created).toEqual({ url });
+  expect(sent).toEqual([{
+    url: `${convexUrl}/api/action`,
+    body: { path: "organizations:create", args: { sessionToken: "token", name: "acme", convexServer }, format: "convex_encoded_json" },
   }]);
 });

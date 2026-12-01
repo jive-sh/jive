@@ -10,7 +10,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type NamedPipeline, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type NamedPipeline, type NewOrganization, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
@@ -62,6 +62,9 @@ const server = {
   /** What `provision` was asked, and what it answers next. */
   provisioned: [] as Array<{ readonly sessionToken: string; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }>,
   provisionAnswer: ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } }) as ProvisionAnswer,
+  /** The organizations it was asked to create, and why it refuses the next, when it does. */
+  organizationsAsked: [] as Array<NewOrganization & { readonly sessionToken: string }>,
+  organizationRefusal: undefined as string | undefined,
   posted: [] as Array<{ readonly sessionToken: string; readonly credential: NpmCredential }>,
   /** What `connectSystem` was asked, and what it answers next. */
   connected: [] as Array<{ readonly sessionToken: string; readonly oneTimeCode: unknown }>,
@@ -129,6 +132,12 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "connections:connect", url: "https://api.jive.example", transportFailure: "TransportError" });
     server.connected.push({ sessionToken: session.sessionToken, oneTimeCode });
     return server.connection;
+  },
+  *createOrganization({ session, name, convexServer }: NewOrganization & { readonly session: Session }) {
+    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "organizations:create", url: "https://api.jive.example", transportFailure: "TransportError" });
+    server.organizationsAsked.push({ sessionToken: session.sessionToken, name, convexServer });
+    if (server.organizationRefusal !== undefined) return yield* new JiveServerRefused({ call: "organizations:create", reason: server.organizationRefusal });
+    return { url: convexServer.hosting === "managed" ? "https://acme.convex.example" : convexServer.url };
   },
   *ensureSigningPasskey() {
     return { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki };
@@ -519,6 +528,71 @@ describe("provisioning as the person", () => {
       writeFileSync(paths.sessionFile, stored, { mode: 0o600 });
     }
     expect(server.provisioned.length).toBe(asked);
+  });
+});
+
+describe("creating an organization as the person", () => {
+  const selfHosted: NewOrganization = { name: "acme", convexServer: { hosting: "selfHosted", url: "http://127.0.0.1:3210", adminKey: "acme|admin-secret" } };
+  const managed: NewOrganization = { name: "acme", convexServer: { hosting: "managed" } };
+  /** `jive create`'s client, over the daemon's real socket: this test process is the program on its other end. */
+  const ask = (organization: NewOrganization) => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () { return yield* (yield* modules.daemonClient).createOrganization(organization); }),
+    e.Effect.result,
+    e.Effect.provide(DaemonClientImpl.Layer),
+    e.Effect.provide(platformWithHome(scratch)),
+  ));
+  const refusal = (reason: unknown) => e.Result.fail(expect.objectContaining({ _tag: "DaemonRefused", message: reason }));
+
+  test("a managed one is created with the stored session, which stays in the daemon", async () => {
+    const answer = await ask(managed);
+    expect(answer).toEqual(e.Result.succeed({ url: "https://acme.convex.example" }));
+    expect(server.organizationsAsked).toEqual([{ sessionToken: storedSessionToken(), ...managed }]);
+    expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
+  });
+
+  test("a self-hosted one reaches the server with the address and admin key given, and the key never comes back", async () => {
+    const answer = await ask(selfHosted);
+    expect(answer).toEqual(e.Result.succeed({ url: "http://127.0.0.1:3210" }));
+    expect(server.organizationsAsked.at(-1)).toEqual({ sessionToken: storedSessionToken(), ...selfHosted });
+    expect(JSON.stringify(answer)).not.toContain("admin-secret");
+  });
+
+  test("the server's refusal and an unreachable server come back with their reason", async () => {
+    server.organizationRefusal = "This account may not create an organization.";
+    expect(await ask(managed)).toEqual(refusal("This account may not create an organization."));
+    server.organizationRefusal = undefined;
+    server.reachable = false;
+    expect(await ask(selfHosted)).toEqual(refusal("could not reach https://api.jive.example: TransportError"));
+    server.reachable = true;
+  });
+
+  test("any program but the installed jive is refused before the server is asked, decided from the socket", async () => {
+    const asked = server.organizationsAsked.length;
+    peer.isJive = undefined;
+    try {
+      expect(await ask(managed)).toEqual(refusal(expect.stringContaining("only for the jive installed beside it")));
+    } finally {
+      peer.isJive = true;
+    }
+    expect(server.organizationsAsked.length).toBe(asked);
+  });
+
+  test("the native host relays no CreateOrganization: the daemon never sees it, even where it would take the host for jive", async () => {
+    const asked = server.organizationsAsked.length;
+    expect(await host.request({ _tag: "CreateOrganization", ...managed })).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
+    expect(server.organizationsAsked.length).toBe(asked);
+  });
+
+  test("a machine signed out of Jive creates nothing", async () => {
+    const stored = readFileSync(paths.sessionFile, "utf8");
+    const asked = server.organizationsAsked.length;
+    rmSync(paths.sessionFile);
+    try {
+      expect(await ask(managed)).toEqual(refusal("this machine is not signed in to Jive; run `jive login` first"));
+    } finally {
+      writeFileSync(paths.sessionFile, stored, { mode: 0o600 });
+    }
+    expect(server.organizationsAsked.length).toBe(asked);
   });
 });
 
