@@ -23,11 +23,6 @@
     { "label": "jive-agentic-workflow-*", "description": "Workflows", "namePrefix": "jive-agentic-workflow-" }
   ],
   "packagesToDelete": [
-    { "name": "jive-resource-connector-package-registry-npm", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
-    { "name": "jive-abstract-resource", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
-    { "name": "jive-abstract-resource-connector", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
-    { "name": "jive-abstract-resource-connector-package-registry", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
-    { "name": "jive-agentic-skill-refinement", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
     {
       "name": "@ozyman42/test",
       "reason": "Throwaway from testing trusted publishing; @chaine.dance/jive-test-package is the test package now"
