@@ -253,7 +253,7 @@ Thus a library, Slack channel, npm registry connector, agentic workflow, and sof
 
 ### 4.2 Naming options explored
 
-> **Superseded by [§22](#22-decisions-package-model-and-naming-2026-10-22):** the ecosystem prefixes are `jive-abstract-`, `jive-connector-` and `jive-agentic-` (§22.6), and `jive-template-*`, `jive-interface-*` and plain `jive-*` were rejected for the reasons in §22.11.
+> **Superseded by [§22](#22-decisions-package-model-and-naming-2026-10-22):** the ecosystem naming conventions are in §22.6, and `jive-template-*`, `jive-interface-*` and plain `jive-*` were rejected for the reasons in §22.11.
 
 | Scheme | What it emphasizes | Concern discussed |
 | --- | --- | --- |
@@ -1410,7 +1410,7 @@ A GUI should create meaningful code/configuration diffs that can be reviewed, te
 
 **Package semantics and discovery**
 
-1. Final package prefix: `jive-interface-*` or plain `jive-*`? *Settled in [§22](#22-decisions-package-model-and-naming-2026-10-22): neither; the prefixes are `jive-abstract-`, `jive-connector-` and `jive-agentic-`.*
+1. Final package prefix: `jive-interface-*` or plain `jive-*`? *Settled in [§22](#22-decisions-package-model-and-naming-2026-10-22): neither. See §22.6 for the package naming conventions.*
 2. What exactly does `extends` guarantee? Structural type compatibility, shared code, metadata inheritance, or all of these?
 3. Can a package extend multiple interfaces, or does it have a single primary parent?
 4. How are compatible packages discovered: npm name queries, metadata indexing, curated catalog, local registry, or hybrid? *Settled in [§22](#22-decisions-package-model-and-naming-2026-10-22): npm name queries on the three ecosystem prefixes; `jive create` lists `jive-abstract-*`.*
@@ -1545,7 +1545,7 @@ This is a proposed validation sequence, not a claim that it has been selected as
 
 **Connector** — A package that links Jive to an outside system, used by both pipelines and agents. An implementation is a Convex component named `jive-connector-<abstract kind path>-<system>`, e.g. `jive-connector-package-registry-npm`; the contract it implements is an abstract such as `jive-abstract-connector-package-registry` ([§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26)). Compute runtimes are connectors too (§22.6, §22.8).
 
-**Ecosystem package** — A public, reusable package carrying one of the prefixes `jive-abstract-`, `jive-connector-` or `jive-agentic-` so it can be found on npm (§22.7).
+**Ecosystem package** — A public, reusable package named by kind so it can be found on npm (§22.6).
 
 **Usage package** — Someone's private use of the platform, such as `@jive-sh/app` or `@ozyman42/ozy-cli`. It extends an abstract and can be named anything (§22.7).
 
@@ -1575,7 +1575,7 @@ Examples:
 
 - `jive-abstract-library`, renamed from `jive-template-library` and now published on npm.
 - `jive-abstract-app`.
-- `jive-abstract-agentic-workforce-software-factory`, which extends `jive-abstract-agentic-workforce`. A software factory is a kind of workforce you create, so it is an abstract, not a shared `jive-agentic-` package.
+- `jive-abstract-agentic-workforce-software-factory`, which extends `jive-abstract-agentic-workforce`. A software factory is a kind of workforce you create, so it is an abstract, not a shared `jive-agentic-workforce-<name>` package.
 
 ### 22.3 CLI names
 
@@ -1613,19 +1613,22 @@ Because the name prefix marks what `jive create` can create, packages need no `i
 
 ### 22.6 Ecosystem prefixes
 
-Three top-level prefixes make the public ecosystem searchable on npm:
+Package names identify their kind and make the public ecosystem searchable on npm.
 
 | Prefix | Holds | Examples |
 | --- | --- | --- |
 | `jive-abstract-<kind>` | Kinds you create | `jive-abstract-library`, `jive-abstract-app` |
 | `jive-connector-<system>` | A link from Jive to an outside system, used by both pipelines and agents | `jive-connector-npm`, `jive-connector-slack`, `jive-connector-tencentdb` |
+| `jive-agentic-workflow-<name>` | Jive ecosystem workflows | `jive-agentic-workflow-skill-refinement` |
+| `jive-agentic-workforce-<name>` | Jive ecosystem workforces | `jive-agentic-workforce-software-factory` |
+| `jive-agentic-skill-<name>` | Jive ecosystem skills | `jive-agentic-skill-code-review` |
+| `@<org>/agentic-workflow-<name>` | An organization's workflows | `@example-org/agentic-workflow-reports` |
 
 *Amended in [§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26): a connector implementation is named `jive-connector-<abstract kind path>-<system>`, so `jive-connector-npm` becomes `jive-connector-package-registry-npm`.*
-| `jive-agentic-` | Shared agentic packages: workflows, skills and workforces | `jive-agentic-workflow-meeting-summary`, `jive-agentic-skill-code-review` |
 
 ### 22.7 Ecosystem packages and usage packages
 
-An ecosystem package is a contribution to the public, reusable, composable ecosystem. It carries one of the three prefixes in §22.6 so people can find it.
+An ecosystem package is a contribution to the public, reusable, composable ecosystem. Its name follows the convention for its kind in §22.6.
 
 A usage package is someone's private use of the platform. It extends an abstract and can be named anything, with no prefix. Examples are `@jive-sh/app`, `@jive-sh/skill-sync`, `effective-modules` and `@ozyman42/ozy-cli`. `@jive-sh/app`, for instance, is an implementation of the app abstract, `jive-abstract-app`.
 
