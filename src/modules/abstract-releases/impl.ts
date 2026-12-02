@@ -7,7 +7,6 @@ import { jiveHomePaths } from "@/jive-home";
 import { MOST_ABSTRACTS } from "@/modules/abstracts/impl";
 import { modules } from "@/modules";
 import { NotAnAbstract, otherPublisher, type Abstract, type AbstractRelease } from "@/modules/abstracts/interface";
-import { isRetiredAbstract, retiredAbstractReason } from "@/modules/abstracts/new-package";
 import type { CachedCreateInput } from "@/modules/create-cache/schema";
 import { CachedPackage, ReleaseCheckFailed, type IAbstractReleases } from "./interface";
 
@@ -77,15 +76,17 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
     for (const name of [...names].sort()) {
       const refreshed = yield* e.Effect.result(e.Effect.gen(() => this.refresh({ name })));
       if (e.Result.isSuccess(refreshed)) continue;
-      // npm has no package of that name any more, so nothing can be created from it.
-      if (refreshed.failure._tag === "NotAnAbstract" && (yield* this.cached()).some((cached) => nameOf(cached) === name)) yield* this.drop(name);
+      // npm has no package of that name any more, or marks it deprecated, so nothing can be created from it. That is
+      // npm's answer, not a failed check, so it is no warning: a deprecated name stays in npm's listing for good.
+      if (refreshed.failure._tag === "NotAnAbstract") {
+        if ((yield* this.cached()).some((cached) => nameOf(cached) === name)) yield* this.drop(name);
+        continue;
+      }
       yield* e.Effect.logWarning(`Could not check ${name} for a new version: ${refreshed.failure.reason}`);
     }
   }
 
   private *refreshNow(name: string): EffectGen<CachedPackage, ReleaseCheckFailed | NotAnAbstract> {
-    const retired = retiredAbstractReason(name);
-    if (retired !== undefined) return yield* new NotAnAbstract({ reason: retired });
     const failed = (reason: string) => new ReleaseCheckFailed({ name, reason });
     const maybeHeld = (yield* this.cached()).find((cached) => nameOf(cached) === name);
     // npm having no such package is an answer, passed on as it is; npm not answering is a failed check.
@@ -165,10 +166,7 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
       yield* e.Effect.logWarning(`${file} is not a create cache this jive reads; starting it again`);
       return [];
     }
-    const held = maybeDecoded.value.packages;
-    const active = held.filter((cached) => !isRetiredAbstract(nameOf(cached)));
-    if (active.length !== held.length) yield* this.writeCacheFile(active);
-    return active;
+    return maybeDecoded.value.packages;
   }
 
   /** Writes beside the file and renames over it, so a reader never sees half a cache. A failure is logged: the cache in memory still answers. */

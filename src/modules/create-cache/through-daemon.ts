@@ -1,7 +1,6 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { modules } from "@/modules";
-import { isRetiredAbstract } from "@/modules/abstracts/new-package";
 import type { DaemonDidNotAnswer, DaemonNotRunning } from "@/modules/daemon-client/interface";
 import { CreateCacheUnavailable, type ICreateCache, type PackageNotCreatable } from "./interface";
 import type { CreatablePackage, CreatablePackageVersion } from "./schema";
@@ -13,8 +12,7 @@ const unavailable = (error: DaemonNotRunning | DaemonDidNotAnswer) => new Create
 /** The create cache as `jive create` reaches it: it asks `jive-daemon`, which holds the cache, on its socket. */
 export class ThroughDaemonCreateCacheImpl extends implementing(modules.createCache).uses(modules.daemonClient) implements ICreateCache {
   *listPackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, CreateCacheUnavailable> {
-    const packages = yield* e.pipe(e.Effect.gen(() => this.dependencies.daemonClient.listCreatablePackages()), e.Effect.mapError(unavailable));
-    return packages.filter(({ name }) => !isRetiredAbstract(name));
+    return yield* e.pipe(e.Effect.gen(() => this.dependencies.daemonClient.listCreatablePackages()), e.Effect.mapError(unavailable));
   }
 
   *getPackage({ name }: { readonly name: string }): EffectGen<CreatablePackage, CreateCacheUnavailable | PackageNotCreatable> {

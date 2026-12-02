@@ -7,7 +7,7 @@ import { modules } from "@/modules";
 import { isBuildOfCheckout, packageRelativePath } from "@/modules/tool-state/workspace-layout";
 import { PACKAGE_NAME } from "@/constants";
 import { AbstractSource, AbstractUnavailable, NotAnAbstract, type Abstract, type AbstractRelease, type IAbstracts } from "./interface";
-import { ABSTRACT_NAME_PREFIX, isAbstractName, isRetiredAbstract } from "./new-package";
+import { ABSTRACT_NAME_PREFIX, isAbstractName } from "./new-package";
 
 export const NPM_REGISTRY_URL = "https://registry.npmjs.org";
 
@@ -30,7 +30,7 @@ const TARBALL_ROOT = "package/";
 /** The parts of npm's abbreviated package document a download needs. */
 const Packument = e.Schema.Struct({
   "dist-tags": e.Schema.Struct({ latest: e.Schema.String }),
-  versions: e.Schema.Record(e.Schema.String, e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }) })),
+  versions: e.Schema.Record(e.Schema.String, e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }), deprecated: e.Schema.optionalKey(e.Schema.String) })),
 });
 
 const ListingPage = e.Schema.Struct({ rows: e.Schema.Array(e.Schema.Struct({ id: e.Schema.String })) });
@@ -42,10 +42,15 @@ const ListingPage = e.Schema.Struct({ rows: e.Schema.Array(e.Schema.Struct({ id:
  */
 const VersionDocument = e.Schema.Struct({
   version: e.Schema.NonEmptyString,
+  deprecated: e.Schema.optionalKey(e.Schema.String),
   jive: e.Schema.optionalKey(e.Schema.Unknown),
   _npmUser: e.Schema.optionalKey(e.Schema.Struct({ name: e.Schema.String, trustedPublisher: e.Schema.optionalKey(e.Schema.Unknown) })),
 });
 const NPM_ACCOUNT = /^[a-z0-9][a-z0-9._-]*$/i;
+
+/** A version npm marks deprecated is no kind to create from: its publisher has said not to use it. */
+const deprecatedReason = (input: { readonly name: string; readonly version: string; readonly message: string }) =>
+  `npm marks ${input.name} ${input.version} deprecated: ${input.message}`;
 
 const unreachable = (url: string) => (error: { readonly reason: { readonly _tag: string } }) =>
   new AbstractUnavailable({ reason: `could not reach ${url} (${error.reason._tag})` });
@@ -75,6 +80,7 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
     const version = e.Option.isSome(maybeVersion) ? maybeVersion.value : document["dist-tags"].latest;
     const published = document.versions[version];
     if (published === undefined) return yield* new NotAnAbstract({ reason: `${documentUrl} does not list version ${version}` });
+    if (published.deprecated !== undefined) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version, message: published.deprecated }) });
     return yield* this.fromTarball({ name, version, tarballUrl: published.dist.tarball });
   }
 
@@ -87,7 +93,7 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Effect.mapError(() => new AbstractUnavailable({ reason: `could not read npm's listing at ${url}` })),
     );
     // The listing is npm's, but the names in it are anyone's: they reach Tab, logs, URLs and a folder's name.
-    return [...new Set(page.rows.map(({ id }) => id).filter((name) => isAbstractName(name) && !isRetiredAbstract(name)))].sort().slice(0, MOST_ABSTRACTS);
+    return [...new Set(page.rows.map(({ id }) => id).filter((name) => isAbstractName(name)))].sort().slice(0, MOST_ABSTRACTS);
   }
 
   *release({ name, maybeVersion }: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<AbstractRelease, AbstractUnavailable | NotAnAbstract> {
@@ -101,6 +107,7 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(VersionDocument))(body),
       e.Effect.mapError(() => unreadable("answered in an unexpected shape")),
     );
+    if (document.deprecated !== undefined) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version: document.version, message: document.deprecated }) });
     const { _npmUser: publisher } = document;
     const isAccount = publisher !== undefined && publisher.trustedPublisher === undefined && NPM_ACCOUNT.test(publisher.name);
     return {

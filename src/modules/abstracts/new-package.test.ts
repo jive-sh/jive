@@ -22,11 +22,6 @@ describe("abstractNameForKind", () => {
     expect(e.Result.isFailure(result) && result.failure).toContain(message);
   });
 
-  test("direct create refuses retired connector kinds and names their canonical replacements", () => {
-    expect(abstractNameForKind(["resource", "connector"])).toEqual(e.Result.fail("jive-abstract-resource-connector is retired; use jive-abstract-connector"));
-    expect(abstractNameForKind(["resource", "connector", "package", "registry"])).toEqual(e.Result.fail("jive-abstract-resource-connector-package-registry is retired; use jive-abstract-connector-package-registry"));
-    expect(abstractNameForKind(["connector", "package", "registry"])).toEqual(e.Result.succeed("jive-abstract-connector-package-registry"));
-  });
 });
 
 describe("parseCreateArguments", () => {

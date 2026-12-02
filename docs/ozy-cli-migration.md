@@ -17,14 +17,14 @@ purpose), **still to port** (wanted, not built yet).
 | `ozy git hosts` | Lists `github.com` hosts in `~/.ssh/config` | dropped | jive leaves `~/.ssh/config` alone and points each repo at the agent through `core.sshCommand` |
 | `ozy pkg publish` / `package` module | Creates the GitHub repo, first npm publish, trusted publisher | replaced | The pipeline's deploy: `jive login --cicd`, then `jive provision connector-package-registry …` (still to port, below) |
 | `ozy ssh sk-credential` | Reads a credential id from an `sk-` key file | dropped | No key on the machine any more |
-| `ozy cloudflare token` / `cloudflare` module | Drives a browser to create a Cloudflare API token | dropped | jive.sh moved to EAS; DNS will be the proposed `jive-resource-connector-dns-cloudflare`. Its Playwright dependency doesn't bundle into a compiled binary |
+| `ozy cloudflare token` / `cloudflare` module | Drives a browser to create a Cloudflare API token | dropped | jive.sh moved to EAS; DNS is `jive-connector-domain-host-cloudflare`. Its Playwright dependency doesn't bundle into a compiled binary |
 | `ozy daemons` | Lists every registered Jive daemon | ported | `jive daemons` |
 | `ozy upgrade` | Reinstalls the latest version with the installing package manager | ported | `jive upgrade` (jive-abstract-library's `upgrade`) |
 | `ssh-agent` module, `ozy-signing-agent` daemon | SSH agent; key derived from a passkey PRF on a `localhost` page and cached | replaced | `jive-signing-agent` holds no key: it forwards each sign request to `@jive-sh/server`'s `ssh:sign` with the session (Alex: "the ssh key is no longer stored client side") |
 | `ozy-ssh-keygen` | `gpg.ssh.program`: ssh-keygen pointed at the agent's socket | ported | `jive-ssh-sign`, which also checks with `jive-daemon` before signing |
 | `agent-client` module | RPC from the CLI to the agent (`Setup`, `StartSession`) | dropped | The CLI and the agent share `~/.jive/session.json` and `~/.jive/ssh/account.pub`; nothing to call |
 | `ozy-virtual-security-key` | Virtual HID experiment that only logs bytes | dropped | Experiment; no local key |
-| `npm` module | npm login, publish, trusted publishers, placeholders, deprecations | replaced | `@jive-sh/server` with `jive-resource-connector-package-registry-npm`, reached through `jive provision` |
+| `npm` module | npm login, publish, trusted publishers, placeholders, deprecations | replaced | `@jive-sh/server` with `jive-connector-package-registry-npm`, reached through `jive provision` |
 | `npm-web-auth`, `npm-website` modules (uncommitted in ozy-cli's checkout) | Completing npm's web sign-in and registering a security key on npmjs.com | replaced | npm is the server's connector's job; these files belong to another thread and were left untouched |
 | `templates` module (ejs package template) | Scaffolds a package | dropped | Packages are created from abstracts (26e7176) |
 | `crypto`, `kep-map-store` modules | PRF-derived key handling and its cache | dropped | No local key |
@@ -114,8 +114,8 @@ nothing here stops or edits it, so rolling back is only git config (step 5).
 `jive-signing-agent` runs (launchd, `~/.jive/signing-agent.sock`), with no session and no account key. The chaine root
 and its 11 submodules sign through `ozy-ssh-keygen`; 9 more repositories under `packages/` are git repositories the
 root doesn't track (`@jive-sh/server`, `@jive-sh/extension`, `jive-abstract-app-expo`,
-`jive-abstract-backend-convex`, `jive-abstract-resource`, `jive-abstract-resource-connector`,
-`jive-abstract-resource-connector-package-registry`, `jive-resource-connector-package-registry-npm`,
+`jive-abstract-backend-convex`, the four connector packages since folded into `jive-abstract-connector`,
+`jive-abstract-connector-package-registry` and `jive-connector-package-registry-npm`, and
 `@chaine-dance/jive-test-package`). A tenth, a separate extension daemon package, has since moved into jive as
 `jive-extension-daemon` (2026-11-05) and is deleted. The root `.gitmodules` names 12 `git@github.com:` URLs and has a staged change
 from another thread.

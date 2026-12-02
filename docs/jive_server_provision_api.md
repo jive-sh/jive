@@ -68,7 +68,7 @@ right before it uses the instance, so a provisioning that failed is redone by th
 **The caller names the kind, never the implementation** (Alex, 2026-11-01: "it should probably only be
 provisioning the abstract. so `jive provision connector-package-registry` and then it talks to the jive org which
 should have one impl configured"). Each organization configures exactly one implementation per kind; for the
-`jive-sh` organization, kind `connector-package-registry` is `jive-resource-connector-package-registry-npm`. The
+`jive-sh` organization, kind `connector-package-registry` is `jive-connector-package-registry-npm`. The
 server resolves the kind to that implementation and calls it.
 
 - **Args:**
@@ -76,8 +76,8 @@ server resolves the kind to that implementation and calls it.
 ```ts
 {
   sessionToken: string;   // a pipeline session (§1), or a person's session
-  kind: string;           // the abstract's kind path: its name without "jive-abstract-resource-",
-                          // e.g. "connector-package-registry" for jive-abstract-resource-connector-package-registry
+  kind: string;           // a kind the organization configured an implementation for,
+                          // e.g. "connector-package-registry"
   instance: unknown;      // the instance as the package's jive block declares it; the kind's contract defines its shape
   pipeline?: {            // only with a person's session, and then required: the pipeline that will use the instance
     repository: { owner: string; name: string };   // registered to an organization the account owns
@@ -93,7 +93,7 @@ server resolves the kind to that implementation and calls it.
   Jive's own Convex team, in a project whose slug is the name, created if missing and bound to the code repository
   that first provisioned it. `ready` carries `outputs: { url, deployKey }`, a deploy key minted for that call that can
   push code and run functions and expires after an hour. The implementation is
-  `jive-resource-convex-deployment-cloud`, built into `@jive-sh/server` for now (its README).
+  built into `@jive-sh/server` for now (its README).
   For kind `connector-package-registry`, `instance` is `{ "packageName": "@scope/name" }`: the package, created if
   missing, with a trusted publisher for the session's repository, `pipeline.yml` and environment. The kind's
   contract defines the instance shape, so it is the same whichever registry the organization configured.
@@ -143,9 +143,9 @@ server resolves the kind to that implementation and calls it.
    `{ instance, caller: { codeRepository: { id, owner, name }, environment, workflowFile }, account }`. Return its
    answer, which takes the four `value` shapes above.
 
-The component's action is defined by `jive-abstract-resource` for every kind (design page: "each resource kind is a
+The component's action is defined by `jive-abstract-connector` for every kind (design page: "each resource kind is a
 connector abstract with a standard 'make sure this exists' call"; "instances are … held as records in that
-component"). For npm, the steps `packages:provision` ran in the server moved into `jive-resource-connector-package-registry-npm`
+component"). For npm, the steps `packages:provision` ran in the server moved into `jive-connector-package-registry-npm`
 0.2.0:
 - claim the package;
 - create the placeholder;
@@ -188,5 +188,5 @@ organization, then calls the component.
    public answer is `personNeeded` with npm's page.
 5. **How an organization configures its implementation for a kind.** There is no call for it yet. Default in
    effect: `convex run seed:resourceImplementation`, run once by hand on the server, as organizations and code
-   repositories are registered today. `jive-sh` is set to `jive-resource-connector-package-registry-npm` on
+   repositories are registered today. `jive-sh` is set to the npm connector, `jive-connector-package-registry-npm`, on
    production (2026-11-01).

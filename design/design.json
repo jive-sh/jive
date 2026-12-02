@@ -19,18 +19,15 @@
       "description": "How one kind of package builds, tests, deploys. Indent = extends.",
       "namePrefix": "jive-abstract-"
     },
-    { "label": "jive-resource-*", "description": "Resources jive provision installs into an organization", "namePrefix": "jive-resource-" }
+    { "label": "jive-connector-*", "description": "Connectors: one outside system each, installed into an organization", "namePrefix": "jive-connector-" },
+    { "label": "jive-agentic-workflow-*", "description": "Workflows", "namePrefix": "jive-agentic-workflow-" }
   ],
   "packagesToDelete": [
-    { "name": "jive-abstract-connector", "reason": "Renamed to jive-abstract-resource-connector; deprecated on npm, pointing there; repo archived" },
-    {
-      "name": "jive-abstract-connector-package-registry",
-      "reason": "Renamed to jive-abstract-resource-connector-package-registry; deprecated on npm, pointing there; repo archived"
-    },
-    {
-      "name": "jive-connector-package-registry-npm",
-      "reason": "Renamed to jive-resource-connector-package-registry-npm; deprecated on npm, pointing there; repo archived"
-    },
+    { "name": "jive-resource-connector-package-registry-npm", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
+    { "name": "jive-abstract-resource", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
+    { "name": "jive-abstract-resource-connector", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
+    { "name": "jive-abstract-resource-connector-package-registry", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
+    { "name": "jive-agentic-skill-refinement", "reason": "Retired name, deprecated on npm. npm refuses to unpublish it with Jive's token, a granular token that bypasses two-factor authentication" },
     {
       "name": "@ozyman42/test",
       "reason": "Throwaway from testing trusted publishing; @chaine.dance/jive-test-package is the test package now"
@@ -51,49 +48,20 @@
       "purpose": "Expo apps",
       "building": "registers the custom domain via Expo's API, universal links from it"
     },
-    { "name": "jive-abstract-resource", "purpose": "Defines a kind of resource an organization owns, as a Convex component. Decided 2026-11-01: each resource kind is a connector abstract with a standard \"make sure this exists\" call; an implementation is a library shipping the component; instances are declared in the package's jive block and held as records in that component; jive provision lists resource packages by the jive-resource- prefix. Decided 2026-11-01, Alex: \"We have a deploy hook in CI. That should do a `jive login --cicd` then `jive provision` for a given resource\", and \"it should probably only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to the jive org which should have one impl configured\". So a caller names the resource kind and the instance; each organization configures exactly one implementation per kind; this generic call replaces packages:provision on @jive-sh/server" },
-    { "name": "jive-abstract-resource-connector", "purpose": "Resources that connect to one outside system. Decided 2026-11-01, Alex: \"Connectors must expose an API which allows for key rotation\". So every connector whose system holds a copy of a key (e.g. jive-resource-connector-code-repository-github, which holds the account's SSH key) exposes a standard rotation call, and a rotation reaches every system" },
-    { "name": "jive-abstract-resource-connector-package-registry", "purpose": "Calls every package-registry connector supports" },
-    {
-      "name": "jive-abstract-resource-connector-dns",
-      "purpose": "Contract for any DNS provider, declarative (open decision 3): setRecords({ zone, owner, records, account }) makes the records that owner declared exist and removes ones it declared before but no longer does; listRecords({ zone, account })",
-      "proposed": { "extends": "jive-abstract-resource-connector" }
-    },
-    {
-      "name": "jive-abstract-resource-connector-code-repository",
-      "purpose": "Code repositories an organization owns. Decided 2026-11-01, Alex: \"ideally we're using the code-repository connector on an org in order to figure out how to derive the git url of a package\"; so the git URL of a package is one of its calls. .gitmodules always holds https URLs",
-      "proposed": { "extends": "jive-abstract-resource-connector" }
-    },
-    {
-      "name": "jive-abstract-resource-agentic-workflow",
-      "purpose": "Jive workflows. Decided 2026-11-12, Alex, on whether the cloud machine that runs agents needs backups: \"basically it'll be off the server. server will just become responsible for agentic runs of workflow steps\". So a compute machine holds no state of its own: session and thread history and sign-ins live off it, and the machine only runs workflow steps that use agents, so a lost machine is replaced rather than restored. Direction (Alex, same day, \"ideally\"): Jive becomes its own agent provider over ACP (Agent Client Protocol), then its own harness, replacing T3 Code. Until that is built, agents run in T3 Code on a DigitalOcean server, which keeps backups (weekly recommended) because its thread history and sign-ins exist only on its disk",
-      "proposed": { "extends": "jive-abstract-resource" }
-    },
+    { "name": "jive-abstract-connector", "purpose": "Defines a kind of resource an organization owns, as a Convex component. Decided 2026-11-01: each resource kind is a connector abstract with a standard \"make sure this exists\" call; an implementation is a connector shipping the component; instances are declared in the package's jive block and held as records in that component. Decided 2026-11-01, Alex: \"We have a deploy hook in CI. That should do a `jive login --cicd` then `jive provision` for a given resource\", and \"it should probably only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to the jive org which should have one impl configured\". So a caller names the resource kind and the instance; each organization configures exactly one implementation per kind; this generic call replaces packages:provision on @jive-sh/server. What a connection to one outside system is. Decided 2026-11-01, Alex: \"Connectors must expose an API which allows for key rotation\". So every connector whose system holds a copy of a key (e.g. jive-connector-git-host-github, which holds the account's SSH key) exposes a standard rotation call, and a rotation reaches every system" },
+    { "name": "jive-abstract-connector-package-registry", "purpose": "Calls every package-registry connector supports" },
+    { "name": "jive-abstract-connector-domain-host", "purpose": "Contract for any DNS provider, declarative (open decision 3): setRecords({ zone, owner, records, account }) makes the records that owner declared exist and removes ones it declared before but no longer does; listRecords({ zone, account })" },
+    { "name": "jive-abstract-connector-git-host", "purpose": "Code repositories an organization owns. Decided 2026-11-01, Alex: \"ideally we're using the git host connector on an org in order to figure out how to derive the git url of a package\"; so the git URL of a package is one of its calls. .gitmodules always holds https URLs" },
+    { "name": "jive-abstract-agentic-workflow", "purpose": "Jive workflows. Decided 2026-11-12, Alex, on whether the cloud machine that runs agents needs backups: \"basically it'll be off the server. server will just become responsible for agentic runs of workflow steps\". So a compute machine holds no state of its own: session and thread history and sign-ins live off it, and the machine only runs workflow steps that use agents, so a lost machine is replaced rather than restored. Direction (Alex, same day, \"ideally\"): Jive becomes its own agent provider over ACP (Agent Client Protocol), then its own harness, replacing T3 Code. Until that is built, agents run in T3 Code on a DigitalOcean server, which keeps backups (weekly recommended) because its thread history and sign-ins exist only on its disk" },
     { "name": "jive-abstract-docker-image", "purpose": "For jive-sh/jive's Docker images" },
     { "name": "jive-abstract-backend-spacetimedb", "purpose": "SpacetimeDB backends" },
     { "name": "jive-abstract-abstraction", "purpose": "Creates new abstracts (jive create abstraction)" },
 
-    { "name": "jive-resource-connector-package-registry-npm", "purpose": "Creates npm packages, manages trusted publishers" },
-    {
-      "name": "jive-resource-connector-code-repository-github",
-      "purpose": "jive-sh's code-repository implementation, on GitHub",
-      "proposed": { "extends": "jive-abstract-resource-connector-code-repository" }
-    },
-    {
-      "name": "jive-resource-connector-dns-cloudflare",
-      "purpose": "Implements the DNS contract with Cloudflare's API; account is a Cloudflare API token passed on each call, as the npm connector takes its account",
-      "proposed": { "extends": "jive-abstract-resource-connector-dns" }
-    },
-    {
-      "name": "jive-resource-connector-dns-godaddy",
-      "purpose": "Implements the DNS contract with GoDaddy's API",
-      "proposed": { "extends": "jive-abstract-resource-connector-dns" }
-    },
-    {
-      "name": "jive-resource-connector-dns-namecheap",
-      "purpose": "Implements the DNS contract with Namecheap's API",
-      "proposed": { "extends": "jive-abstract-resource-connector-dns" }
-    },
+    { "name": "jive-connector-package-registry-npm", "purpose": "Creates npm packages, manages trusted publishers" },
+    { "name": "jive-connector-git-host-github", "purpose": "jive-sh's git host connector, on GitHub" },
+    { "name": "jive-connector-domain-host-cloudflare", "purpose": "Implements the domain host contract with Cloudflare's API" },
+    { "name": "jive-connector-domain-host-godaddy", "purpose": "Implements the domain host contract with GoDaddy's API", "proposed": { "extends": "jive-abstract-connector-domain-host" } },
+    { "name": "jive-connector-domain-host-namecheap", "purpose": "Implements the domain host contract with Namecheap's API", "proposed": { "extends": "jive-abstract-connector-domain-host" } },
 
     { "name": "@jive-sh/skill-sync", "group": "outside the POC", "purpose": "Keeps one skills folder identical across machines" },
     { "name": "@jive-sh/skill-sync-service", "group": "outside the POC", "purpose": "The service behind skill-sync" },

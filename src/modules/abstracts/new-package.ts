@@ -8,7 +8,7 @@ import { isPackageName } from "@/modules/tool-state/workspace-layout";
  * rendered package.
  */
 
-/** Every abstract's name starts with this; the rest is its kind, one word per menu level. */
+/** Every abstract's name starts with this; the rest is its kind. */
 export const ABSTRACT_NAME_PREFIX = "jive-abstract-";
 
 const KIND_WORD = /^[a-z0-9]+$/;
@@ -16,19 +16,6 @@ const ABSTRACT_NAME = new RegExp(`^${ABSTRACT_NAME_PREFIX}[a-z0-9]+(-[a-z0-9]+)*
 
 /** Whether `name` has the syntax of an abstract: `jive-abstract-` and kind words joined by single hyphens. */
 export const isAbstractName = (name: string): boolean => ABSTRACT_NAME.test(name);
-
-// These tarballs remain on npm for existing dependents. They no longer describe kinds to create.
-const retiredAbstracts: ReadonlyMap<string, string> = new Map([
-  ["jive-abstract-resource-connector", "jive-abstract-connector"],
-  ["jive-abstract-resource-connector-package-registry", "jive-abstract-connector-package-registry"],
-]);
-
-export const isRetiredAbstract = (name: string): boolean => retiredAbstracts.has(name);
-
-export function retiredAbstractReason(name: string): string | undefined {
-  const replacement = retiredAbstracts.get(name);
-  return replacement === undefined ? undefined : `${name} is retired; use ${replacement}`;
-}
 
 const FLAG = /^--([^=]+)(?:=(.*))?$/s;
 
@@ -56,8 +43,8 @@ export function parseCreateArguments(args: ReadonlyArray<string>): e.Result.Resu
 }
 
 /**
- * `jive-abstract-<kind words joined by hyphens>`. A hyphen is always a menu level, never part of a word, so a kind
- * word holds none: `agentic workflow` is `jive-abstract-agentic-workflow`.
+ * `jive-abstract-<kind words joined by hyphens>`, so a kind word holds no hyphen: `agentic workflow` is
+ * `jive-abstract-agentic-workflow`.
  */
 export function abstractNameForKind(kindWords: ReadonlyArray<string>): e.Result.Result<string, string> {
   if (kindWords.length === 0) return e.Result.fail("name the kind of package to create, e.g. `create library`");
@@ -65,9 +52,7 @@ export function abstractNameForKind(kindWords: ReadonlyArray<string>): e.Result.
   if (bad.length > 0) {
     return e.Result.fail(`${bad.map((word) => JSON.stringify(word)).join(", ")}: each word of a kind is lowercase letters and digits; a hyphen separates words, so give them as separate words`);
   }
-  const name = `${ABSTRACT_NAME_PREFIX}${kindWords.join("-")}`;
-  const retired = retiredAbstractReason(name);
-  return retired === undefined ? e.Result.succeed(name) : e.Result.fail(retired);
+  return e.Result.succeed(`${ABSTRACT_NAME_PREFIX}${kindWords.join("-")}`);
 }
 
 /**

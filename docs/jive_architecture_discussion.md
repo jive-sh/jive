@@ -116,7 +116,7 @@ You pointed out that not only broad abstractions, but concrete-looking packages 
 ```text
 jive-chat-slack
 jive-chat-discord
-jive-agentic-workforce-software-factory
+jive-abstract-agentic-workforce-software-factory
 ```
 
 The intended command should be as intuitive as:
@@ -268,10 +268,7 @@ An illustrative plain-name family would be:
 
 ```text
 jive-library
-jive-agentic-skill
 jive-agentic-workflow
-jive-agentic-workforce
-jive-agentic-workforce-software-factory
 jive-connector-package-registry
 jive-connector-package-registry-npm
 jive-connector-chat-slack
@@ -316,8 +313,8 @@ A key clarification from our conversation was:
 For example:
 
 ```text
-jive-agentic-workforce-software-factory
-  extends → jive-agentic-workforce
+jive-abstract-agentic-workforce-software-factory
+  extends → jive-abstract-agentic-workforce
   depends on → source-control connector
   depends on → chat connector
   depends on → coding-agent subscription
@@ -332,9 +329,9 @@ A possible high-level shape, combining the ideas raised, is:
 ```ts
 // Illustrative only: not a settled API.
 defineJivePackage({
-  name: "jive-agentic-workforce-software-factory",
+  name: "jive-abstract-agentic-workforce-software-factory",
 
-  extends: "jive-agentic-workforce",
+  extends: "jive-abstract-agentic-workforce",
 
   initializable: true,
 
@@ -1511,7 +1508,7 @@ This is a proposed validation sequence, not a claim that it has been selected as
 
 **Channel (agent)** — Messaging/event delivery into a running agent session; distinct from the workflow's persistent state.
 
-**Chat connector** — Integration with an external communication system such as Slack or Discord; not necessarily an agent-session channel. Under §22 this is a connector package such as `jive-connector-slack`; under [§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26), `jive-connector-<kind path>-slack`.
+**Chat connector** — Integration with an external communication system such as Slack or Discord; not necessarily an agent-session channel. Under §22 this is a connector package, `jive-connector-*`.
 
 **Jive package** — The proposed universal npm-distributed unit that may specify contracts, specialization, dependencies, initialization, runtime APIs, and code.
 
@@ -1543,7 +1540,7 @@ This is a proposed validation sequence, not a claim that it has been selected as
 
 **`jive-abstract-abstraction`** — The abstract whose CLI, `jive-abstraction`, creates new abstracts. Replaces `jive-template-template` (§22.4).
 
-**Connector** — A package that links Jive to an outside system, used by both pipelines and agents. An implementation is a Convex component named `jive-connector-<abstract kind path>-<system>`, e.g. `jive-connector-package-registry-npm`; the contract it implements is an abstract such as `jive-abstract-connector-package-registry` ([§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26)). Compute runtimes are connectors too (§22.6, §22.8).
+**Connector** — A package that links Jive to an outside system, used by both pipelines and agents. An implementation is a Convex component named `jive-connector-*`, e.g. `jive-connector-package-registry-npm`; the contract it implements, a dependency of it, is an abstract such as `jive-abstract-connector-package-registry` ([§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26)). Compute runtimes are connectors too (§22.6, §22.8).
 
 **Ecosystem package** — A public, reusable package named by kind so it can be found on npm (§22.6).
 
@@ -1575,7 +1572,7 @@ Examples:
 
 - `jive-abstract-library`, renamed from `jive-template-library` and now published on npm.
 - `jive-abstract-app`.
-- `jive-abstract-agentic-workforce-software-factory`, which extends `jive-abstract-agentic-workforce`. A software factory is a kind of workforce you create, so it is an abstract, not a shared `jive-agentic-workforce-<name>` package.
+- `jive-abstract-agentic-workforce-software-factory`: a software factory is a workforce you create, so it is an abstract.
 
 ### 22.3 CLI names
 
@@ -1591,9 +1588,7 @@ This makes a two-package cycle, which Alex judged no different from `jive-abstra
 
 ### 22.5 `jive create`
 
-`jive create` lists every npm package whose name starts with `jive-abstract-` and splits the rest of each name on hyphens into an autocomplete tree. `jive-abstract-agentic-workflow` is typed `jive create agentic workflow`.
-
-A hyphen is always a menu level and never part of a word. A kind for SpacetimeDB is therefore spelled `spacetimedb`, not `spacetime-db`.
+`jive create <kind words…>` creates from the abstract named `jive-abstract-` followed by the words joined with hyphens: `jive-abstract-agentic-workflow` is typed `jive create agentic workflow`. A kind word therefore holds no hyphen: a kind for SpacetimeDB is spelled `spacetimedb`, not `spacetime-db`. Jive reads nothing else from the name: no abstract is a kind of another because their names share words (Alex, 2026-12-02).
 
 Target UX, with the abstract each command resolves to:
 
@@ -1607,24 +1602,19 @@ jive create agentic workforce  # jive-abstract-agentic-workforce
 jive create agentic workforce software factory  # jive-abstract-agentic-workforce-software-factory
 ```
 
-The last line replaces the earlier target `jive create agentic software factory` (§1, §5.2, §17, §19.1), because the hyphen rule makes every word of the package name a menu level.
+The last line replaces the earlier target `jive create agentic software factory` (§1, §5.2, §17, §19.1): the words are the abstract's name.
 
 Because the name prefix marks what `jive create` can create, packages need no `initializable` flag (§5.2).
 
 ### 22.6 Ecosystem prefixes
 
-Package names identify their kind and make the public ecosystem searchable on npm.
+Package names identify their kind and make the public ecosystem searchable on npm. *Decided by Alex, 2026-12-02:* there are exactly three conventions.
 
 | Prefix | Holds | Examples |
 | --- | --- | --- |
-| `jive-abstract-<kind>` | Kinds you create | `jive-abstract-library`, `jive-abstract-app` |
-| `jive-connector-<system>` | A link from Jive to an outside system, used by both pipelines and agents | `jive-connector-npm`, `jive-connector-slack`, `jive-connector-tencentdb` |
-| `jive-agentic-workflow-<name>` | Jive ecosystem workflows | `jive-agentic-workflow-skill-refinement` |
-| `jive-agentic-workforce-<name>` | Jive ecosystem workforces | `jive-agentic-workforce-software-factory` |
-| `jive-agentic-skill-<name>` | Jive ecosystem skills | `jive-agentic-skill-code-review` |
-| `@<org>/agentic-workflow-<name>` | An organization's workflows | `@example-org/agentic-workflow-reports` |
-
-*Amended in [§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26): a connector implementation is named `jive-connector-<abstract kind path>-<system>`, so `jive-connector-npm` becomes `jive-connector-package-registry-npm`.*
+| `jive-abstract-*` | Abstractions: kinds you create | `jive-abstract-library`, `jive-abstract-app-expo` |
+| `jive-connector-*` | Connectors: a link from Jive to an outside system, used by both pipelines and agents | `jive-connector-package-registry-npm`, `jive-connector-domain-host-cloudflare` |
+| `jive-agentic-workflow-*` | Workflows | `jive-agentic-workflow-skill-refinement` |
 
 ### 22.7 Ecosystem packages and usage packages
 
@@ -1638,7 +1628,7 @@ Compute runtimes such as Fly.io Sprites and the local machine are outside system
 
 ### 22.9 Rebuilding `@jive-sh/app`'s integrations on connectors
 
-`@jive-sh/app` currently hardcodes its own integration concept in `packages/@jive-sh/app/docs/db-model.md`, as the tables `external_system_types`, `external_system_integrations` and `external_system_integration_connections`. That concept should be rebuilt on connectors. An org's configured TencentDB, for example, would be an instance of `jive-connector-tencentdb`. *Under [§25](#25-decisions-the-first-connector-a-three-layer-stack-2026-10-26) the name carries its abstract's kind path, `jive-connector-<kind path>-tencentdb`; that kind is not yet chosen.*
+`@jive-sh/app` currently hardcodes its own integration concept in `packages/@jive-sh/app/docs/db-model.md`, as the tables `external_system_types`, `external_system_integrations` and `external_system_integration_connections`. That concept should be rebuilt on connectors. An org's configured TencentDB, for example, would be an instance of `jive-connector-tencentdb`.
 
 ### 22.10 Why "connector" and not "integration"
 
@@ -1672,7 +1662,6 @@ A name for an abstract has four jobs: creating a project, building and deploying
 ### 22.12 Not decided here
 
 - The other questions in §19.3 stay open, including what `extends` guarantees (2), whether a package can have more than one parent (3), and how users trust third-party packages (5).
-- What a shared `jive-agentic-workforce-*` package would hold, now that the software factory is an abstract and not one of them.
 
 ---
 
@@ -1783,9 +1772,7 @@ Two Convex limits apply to every implementation:
 
 ### 25.3 Naming
 
-A connector implementation is named `jive-connector-<abstract kind path>-<system>`. The kind path is its abstract's name after `jive-abstract-connector-`, e.g. `jive-connector-package-registry-npm` for npm implementing `jive-abstract-connector-package-registry`. The name says which contract a package implements, which makes implementations discoverable by searching for that kind. It replaces §22.6's example `jive-connector-npm`.
-
-By §22.5's rule that every hyphen is a menu level, `jive create connector package registry` resolves to `jive-abstract-connector-package-registry` (my inference from §22.5).
+A connector is named `jive-connector-*` (§22.6), e.g. `jive-connector-package-registry-npm` for npm. Which contract it implements is its dependency on that abstract, here `jive-abstract-connector-package-registry`, never read from its name.
 
 ### 25.4 Where it is built
 

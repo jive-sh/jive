@@ -35,8 +35,9 @@ procedures" ([architecture §3.3](docs/jive_architecture_discussion.md#33-arbitr
 are called for bounded tasks rather than kept as long-running conversations
 ([§2.A](docs/jive_architecture_discussion.md#a-workflows-versus-long-lived-claude-channels)). A workforce is a set of
 such workflows, the agents they call, and the connectors they act through
-([§3.2](docs/jive_architecture_discussion.md#32-agentic-workforces)). *Planned:* agentic workflows as a package kind
-(`jive-abstract-resource-agentic-workflow`) and workforces built from them.
+([§3.2](docs/jive_architecture_discussion.md#32-agentic-workforces)). Agentic workflows are a package kind
+(`jive-abstract-agentic-workflow`, whose packages are named `jive-agentic-workflow-<name>`), and workforces are built
+from them.
 
 ## A marketplace of package kinds
 
@@ -45,7 +46,7 @@ Everything in Jive is an npm package, and **every kind of package is itself a pa
 packages of the kind. Extending one gives a package a working pipeline with no CI configuration of its own. Kinds
 published on npm: `jive-abstract-abstraction` (the abstract every abstract extends), `jive-abstract-library` (npm
 libraries and CLIs, this one included), `jive-abstract-backend-convex`, `jive-abstract-app-expo`,
-`jive-abstract-app-github-pages`, and the resource kinds below. Anyone can publish an abstract, so the set of kinds
+`jive-abstract-app-github-pages`, and the connector kinds below. Anyone can publish an abstract, so the set of kinds
 grows like a marketplace. `jive-abstract-docker-image` and `jive-abstract-backend-spacetimedb` are not built yet.
 
 `jive create <kind words…>` makes a new package of a kind from its abstract's template: `jive create library`
@@ -60,8 +61,8 @@ its inputs and asks which to use, and Tab completes the kind's words, a kind's i
 comes from `jive-daemon`'s create cache (`~/.jive/create-cache.json`). Every 5 minutes the daemon reads the names of
 every `jive-abstract-*` package from npm's name-sorted listing (`replicate.npmjs.com/registry/_all_docs`; npm's search
 is full text and lags), and of each one's latest version. New kinds do not need a Jive release to be discovered.
-Jive excludes the retired `jive-abstract-resource-connector` and `jive-abstract-resource-connector-package-registry`
-from discovery and removes their old cache entries. On a new version
+A version npm marks deprecated is no kind to create from: the daemon drops it from the cache and `jive create`
+refuses it, quoting npm's deprecation message. On a new version
 it downloads the tarball, unpacks it under `~/.jive/abstracts` with its dependencies installed and no install script
 run, imports its `abstractCreate` export and caches the inputs and each choice's options; but only when the npm account
 that published that version is the one that publishes jive, whose code already runs on the machine. Anyone can publish

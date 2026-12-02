@@ -121,14 +121,13 @@ so it does not match this yet.
 **Decided (Alex, 2026-11-01):** resource types are open-ended, not a fixed core set: "What we don't have is a
 standard for defining new types of resources that can belong to a jive organization", and "Each resource [type] would
 be a convex component". So a resource type is an abstract (a library); its implementation is a library that ships a Convex component, the way a
-connector does; and its instances are records in that component, in the organization's deployment (Alex's summary, same day). Proposed: `jive-abstract-resource`, so `jive create resource` creates a new
-resource type, as `jive-abstract-library` does for libraries. Open: the standard calls every resource component
+connector does; and its instances are records in that component, in the organization's deployment (Alex's summary, same day). That abstract is `jive-abstract-connector`: each provider
+abstract defines its resource types, as `jive-abstract-library` does for libraries. Open: the standard calls every resource component
 exposes, and how a new type reaches a deployment (today `@jive-sh/server` installs components statically in
 `convex/convex.config.ts`, so a new type needs a server deploy).
 
-**Decided (Alex, 2026-11-01):** names follow the extends path, "resource" included (`jive-abstract-resource-connector`,
-`jive-resource-connector-package-registry-npm`), 'because `jive provision` needs a list of packages to choose from in the
-same way `jive create` looks at the [abstract] prefix'. Also (direction, same day): "there'll be a jive provision command which will have us choose one
+**Decided (Alex, 2026-12-02):** package names follow exactly three conventions, `jive-abstract-*`, `jive-connector-*`
+and `jive-agentic-workflow-*` ([Package names](https://docs.jive.sh/packages/names/)). **Direction (Alex, 2026-11-01):** "there'll be a jive provision command which will have us choose one
 of the packages which is a resource and if that component isn't installed in the convex server for that specific jive
 organization, it'll run an install". So each organization has its own Convex deployment. Convex 1.48.0 has no install
 call: a component is installed by `app.use` in `convex/convex.config.ts` and a deploy, so the install step regenerates

@@ -16,9 +16,7 @@ import { PACKAGE_NAME } from "@/constants";
 import { AbstractsImpl, NPM_LISTING_URL, NPM_REGISTRY_URL } from "@/modules/abstracts/impl";
 import { BunImpl } from "@/modules/bun/impl";
 import { CommandEchoImpl } from "@/modules/command-echo/impl";
-import { ThroughDaemonCreateCacheImpl } from "@/modules/create-cache/through-daemon";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
-import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { ToolStateImpl } from "@/modules/tool-state/impl";
@@ -44,7 +42,6 @@ afterAll(() => {
 
 const LICENSED = "jive-abstract-licensed";
 const replacements = { "example-licensed": "packageName", MIT: "license" };
-const retiredConnectors = ["jive-abstract-resource-connector", "jive-abstract-resource-connector-package-registry"];
 
 /**
  * The abstract's emitted entrypoint, offering `licenses`. Its hook reaches `licenseText` through `this`, so it only
@@ -115,16 +112,18 @@ function fakeNpm() {
   const requested: Array<string> = [];
   const listed = new Set<string>();
   const broken = new Set<string>();
+  const deprecations = new Map<string, string>();
   const routes = (): ReadonlyMap<string, string | Uint8Array> => {
     const answers = new Map<string, string | Uint8Array>();
     for (const [name, published] of packages) {
       const tarballUrl = (version: string) => `${NPM_REGISTRY_URL}/${name}/-/${name}-${version}.tgz`;
       const documentUrl = `${NPM_REGISTRY_URL}/${name.replace("/", "%2f")}`;
-      for (const [version, document] of published.documents) answers.set(`${documentUrl}/${version}`, JSON.stringify({ name, ...document }));
-      answers.set(`${documentUrl}/latest`, JSON.stringify({ name, ...published.documents.get(published.latest) }));
+      const deprecated = deprecations.has(name) ? { deprecated: deprecations.get(name) } : {};
+      for (const [version, document] of published.documents) answers.set(`${documentUrl}/${version}`, JSON.stringify({ name, ...document, ...deprecated }));
+      answers.set(`${documentUrl}/latest`, JSON.stringify({ name, ...published.documents.get(published.latest), ...deprecated }));
       answers.set(documentUrl, JSON.stringify({
         "dist-tags": { latest: published.latest },
-        versions: Object.fromEntries([...published.tarballs.keys()].map((version) => [version, { dist: { tarball: tarballUrl(version) } }])),
+        versions: Object.fromEntries([...published.tarballs.keys()].map((version) => [version, { dist: { tarball: tarballUrl(version) }, ...deprecated }])),
       }));
       for (const [version, tarball] of published.tarballs) answers.set(tarballUrl(version), tarball);
     }
@@ -152,6 +151,8 @@ function fakeNpm() {
     requested,
     /** Takes `name` off the registry, whose listing may still hold it. */
     unpublish(name: string) { packages.delete(name); },
+    /** Marks every version of `name` deprecated, as `npm deprecate` does, leaving its tarballs on the registry. */
+    deprecate(input: { readonly name: string; readonly message: string }) { deprecations.set(input.name, input.message); },
     /** Makes every download of `name`'s tarballs fail as an unreachable server does, while its document still answers. */
     breakTarballs(name: string) { broken.add(name); },
     layer: e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
@@ -230,13 +231,6 @@ async function complete(input: { readonly words: ReadonlyArray<string>; readonly
 const packageDirectory = (name: string) => path.join(workspaceRoot, "packages", name);
 const read = (name: string, file: string) => readFileSync(path.join(packageDirectory(name), file), "utf8");
 const { abstractsDirectory, createCacheFile } = jiveHomePaths(home);
-
-test("Tab hides retired names reported by an older daemon", async () => {
-  const createCache = e.pipe(ThroughDaemonCreateCacheImpl.Layer, e.Layer.provide(DaemonClientImpl.mockLayer({
-    *listCreatablePackages() { return [...retiredConnectors, "jive-abstract-connector-package-registry"].map((name) => ({ name, version: "0.1.0" })); },
-  })));
-  expect(await complete({ words: [""], createCache })).toBe("connector\n");
-});
 
 async function waitFor<A>(input: { readonly probe: () => A | undefined; readonly what: string }): Promise<A> {
   const until = Date.now() + 60_000;
@@ -417,13 +411,26 @@ describe("from npm, through jive-daemon's create cache", () => {
     npm.unpublish("jive-abstract-huge");
   }, 120_000);
 
-  test("npm discovery skips retired connector names and keeps their canonical replacements", async () => {
-    const canonical = ["jive-abstract-connector", "jive-abstract-connector-package-registry"];
-    for (const name of [...retiredConnectors, ...canonical]) npm.list(name);
-    const listed = await daemon.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.abstracts).publishedNames(); }));
-    expect(listed).toEqual(expect.arrayContaining(canonical));
-    expect(listed.filter((name) => retiredConnectors.includes(name))).toEqual([]);
-  });
+  test("an abstract npm marks deprecated leaves the cache at the watch's next check, and jive create refuses it", async () => {
+    await npm.publish({ name: "jive-abstract-obsolete", version: "0.1.0", built: await buildAbstract({ root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-obsolete", version: "0.1.0", createInput: "", dependencies: {} }) });
+    // The watch may be in the middle of a check when the clock moves, so the clock moves on until a check has seen the change.
+    const checkUntil = async (input: { readonly what: string; readonly done: () => boolean }) => {
+      const until = Date.now() + 60_000;
+      while (!input.done()) {
+        if (Date.now() > until) throw new Error(`timed out waiting for ${input.what}`);
+        await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
+        await Bun.sleep(200);
+      }
+    };
+    await checkUntil({ what: "the cache to hold the abstract", done: () => readFileSync(createCacheFile, "utf8").includes("obsolete") });
+
+    npm.deprecate({ name: "jive-abstract-obsolete", message: "use jive-abstract-plain" });
+    await checkUntil({ what: "the deprecated abstract to leave the cache", done: () => !readFileSync(createCacheFile, "utf8").includes("obsolete") });
+    const { error } = await create({ kind: "obsolete", args: ["--packageName", "bolt"], npm: npm.layer, createCache: throughDaemon });
+    expect(error).toBeInstanceOf(BadPreconditionsError);
+    expect((error as BadPreconditionsError).cause).toContain("npm marks jive-abstract-obsolete 0.1.0 deprecated: use jive-abstract-plain");
+    npm.unpublish("jive-abstract-obsolete");
+  }, 120_000);
 
   test("with no kind, jive create lists every abstract and its inputs from the cache, then makes the one picked", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
@@ -467,11 +474,6 @@ describe("from npm, through jive-daemon's create cache", () => {
 
   test("a restarted daemon answers from its cache file before it has reached npm", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
-    const prior = JSON.parse(readFileSync(createCacheFile, "utf8"));
-    writeFileSync(createCacheFile, JSON.stringify({
-      ...prior,
-      packages: [...prior.packages, ...retiredConnectors.map((name) => ({ _tag: "Creatable", package: { name, version: "0.1.0", inputs: [], hasCreateCode: false } }))],
-    }));
     const offline = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })))));
     const restarted = e.ManagedRuntime.make(e.pipe(
       WatchedCreateCacheImpl.Layer,
@@ -485,8 +487,6 @@ describe("from npm, through jive-daemon's create cache", () => {
     try {
       const listed = await restarted.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.createCache).listPackages(); }));
       expect(listed).toEqual(expect.arrayContaining([{ name: LICENSED, version: "1.1.0" }, { name: "jive-abstract-plain", version: "3.0.0" }]));
-      expect(listed.filter(({ name }) => retiredConnectors.includes(name))).toEqual([]);
-      expect(readFileSync(createCacheFile, "utf8")).not.toContain("jive-abstract-resource-connector");
     } finally {
       await restarted.dispose();
     }

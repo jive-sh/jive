@@ -59,7 +59,7 @@ rotation resumes from there on the next run. That makes it a durable workflow wi
 
 ## Where it lives
 
-- **The type:** in `jive-abstract-resource-connector`, exported as `KeyHoldingConnectorApi<Account>`. Kinds of
+- **The type:** in `jive-abstract-connector`, exported as `KeyHoldingConnectorApi<Account>`. Kinds of
   connector whose systems hold keys put it in their contract, so the build checks every implementation. An example
   is the code-repository kind, for GitHub.
 - **Which connectors implement it:** connectors whose systems hold no copy of a Jive key don't expose it. The npm
