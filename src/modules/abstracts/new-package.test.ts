@@ -6,7 +6,7 @@ describe("abstractNameForKind", () => {
   const kinds = [
     { kindWords: ["library"], name: "jive-abstract-library" },
     { kindWords: ["abstraction"], name: "jive-abstract-abstraction" },
-    { kindWords: ["agentic", "workforce", "software", "factory"], name: "jive-abstract-agentic-workforce-software-factory" },
+    { kindWords: ["agentic", "workflow"], name: "jive-abstract-agentic-workflow" },
   ];
   test.each(kinds)("resolves $kindWords to $name", ({ kindWords, name }) => {
     expect(abstractNameForKind(kindWords)).toEqual(e.Result.succeed(name));
