@@ -9,6 +9,10 @@ on:
         type: string
       expected_head:
         type: string
+      prepare_workspace_in_deploy:
+        description: Defer workspace preparation, build, and audit to the main-branch deploy job. Early config and plan hooks must run without installing the package, and no build artifact is transported.
+        type: boolean
+        default: false
     secrets:
       # `secrets: inherit` passes a caller's secrets only when the caller is in the same organization or enterprise as
       # this workflow; otherwise a reusable workflow receives only the secrets it declares by name
@@ -53,6 +57,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
       - name: Install Dependencies
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun install --frozen-lockfile
       - name: Load Context
@@ -77,17 +82,21 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
       - name: Setup Secrets
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         uses: jive-sh/jive/.github/actions/setup-secrets@main
         with:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
           phase: build
       - name: Install Dependencies
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun install --frozen-lockfile
       - name: Build
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun run jive:cicd:build
       - name: Audit
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun run jive:cicd:audit
       - name: Sequence Deploys
@@ -100,6 +109,7 @@ jobs:
           pipeline-context: ${{ needs.context.outputs.pipeline-context }}
           sequential-deployments: ${{ fromJSON(needs.context.outputs.package-config).cicd.deploy.sequentially }}
       - name: Upload Artifacts
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         id: upload-artifacts
         uses: jive-sh/jive/.github/actions/upload-artifacts@main
         with:
@@ -145,7 +155,10 @@ jobs:
   deploy:
     name: ${{ fromJSON(needs.context.outputs.package-config).cicd.deploy.verb }} ${{ matrix.environment.name }}
     needs: [context, build, read-deploy-plan]
-    if: ${{ needs.read-deploy-plan.outputs['will-deploy'] == 'true' }}
+    if: >-
+      needs.read-deploy-plan.outputs['will-deploy'] == 'true'
+      && (!inputs.prepare_workspace_in_deploy || (github.ref == 'refs/heads/main'
+        && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')))
     runs-on: ${{ fromJSON(needs.context.outputs.package-config).cicd.runsOn }}
     environment:
       name: ${{ matrix.environment.name }}
@@ -164,7 +177,14 @@ jobs:
     steps:
       # TODO: In the future, use Jive-controlled runner with persistent state per workflow
       #       such that there is no need to upload or download artifacts.
+      - name: Checkout Deploy Commit
+        if: ${{ inputs.prepare_workspace_in_deploy }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Download Artifacts
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         uses: actions/download-artifact@v4
         with:
           name: build-output
@@ -173,8 +193,32 @@ jobs:
       # The artifact carries build output only, so the dependencies the deploy hook needs — including
       # the template's own CLI — are reinstalled here rather than shipped through the artifact.
       - name: Install Dependencies
+        if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun install --frozen-lockfile
+      - name: Prepare Workspace
+        if: ${{ inputs.prepare_workspace_in_deploy }}
+        id: workspace
+        shell: bash
+        env:
+          JIVE_WORKSPACE_DEPLOYMENT_URL: ${{ matrix.environment.url }}
+        run: |
+          runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
+          package_dir="$(python3 ci/prepare-workspace.py)"
+          package_dir="$(realpath -e -- "$package_dir")"
+          case "$package_dir" in
+            "$runner_temp"/*) ;;
+            *) echo "Workspace package must be inside the runner temp directory" >&2; exit 1 ;;
+          esac
+          test -f "$package_dir/package.json"
+          printf 'package_dir=%s\n' "$package_dir" >> "$GITHUB_OUTPUT"
+      - name: Build and Audit Workspace
+        if: ${{ inputs.prepare_workspace_in_deploy }}
+        working-directory: ${{ steps.workspace.outputs.package_dir }}
+        shell: bash
+        run: |
+          bun run jive:cicd:build
+          bun run jive:cicd:audit
       # Every secret package.json requires that the repository doesn't set, the deploy job asks Jive for, signing in with
       # the ID token below: Jive hands over a connector's credential (NPM_TOKEN) only to this job of this workflow, on
       # main, in a repository of an organization registered with Jive.
@@ -184,6 +228,7 @@ jobs:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
           phase: deploy
       - name: Deploy
+        working-directory: ${{ steps.workspace.outputs.package_dir || github.workspace }}
         shell: bash
         env:
           JIVE_DEPLOY_ENVIRONMENT: ${{ matrix.environment.name }}
