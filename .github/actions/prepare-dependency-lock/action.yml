@@ -1,0 +1,21 @@
+name: Prepare dependency lock
+description: Resolve and verify the Bun lockfile for a single org Add dispatch
+inputs:
+  package:
+    description: Exact indexed package name
+    required: true
+  version:
+    description: Exact package version
+    required: true
+  expected-head:
+    description: Org repository commit to prepare from
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ADD_PACKAGE: ${{ inputs.package }}
+        ADD_VERSION: ${{ inputs.version }}
+        ADD_EXPECTED_HEAD: ${{ inputs.expected-head }}
+      run: bun "$GITHUB_ACTION_PATH/run.ts"

@@ -2,6 +2,13 @@ name: Jive Reusable CI/CD Pipeline
 
 on:
   workflow_call:
+    inputs:
+      package:
+        type: string
+      version:
+        type: string
+      expected_head:
+        type: string
     secrets:
       # `secrets: inherit` passes a caller's secrets only when the caller is in the same organization or enterprise as
       # this workflow; otherwise a reusable workflow receives only the secrets it declares by name
@@ -12,7 +19,26 @@ on:
         required: false
 
 jobs:
+  prepare-dependency:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.package != '' || inputs.version != '' || inputs.expected_head != '') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: jive-sh/jive/.github/actions/prepare-dependency-lock@main
+        with:
+          package: ${{ inputs.package }}
+          version: ${{ inputs.version }}
+          expected-head: ${{ inputs.expected_head }}
+
   context:
+    if: ${{ inputs.package == '' && inputs.version == '' && inputs.expected_head == '' }}
     name: Load Context
     # Fixed runner: nothing is known about the caller's desired runner yet, since that's exactly
     # what this job's job is to determine (it lives in the caller's own package.json, so it can
