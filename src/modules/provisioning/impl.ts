@@ -1,5 +1,6 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
+import { OSPlatform } from "jive-abstract-library";
 import { TOOL_NAME } from "@/constants";
 import { modules } from "@/modules";
 import type { DaemonDidNotAnswer, DaemonNotRunning, DaemonRefused } from "@/modules/daemon-client/interface";
@@ -7,6 +8,7 @@ import { ProvisionAnswer, jiveServerFailure, type NamedPipeline } from "@/module
 import { ProvisionFailed, type IProvisioning } from "./interface";
 
 const IN_PROGRESS_TIMEOUT_MS = 10 * 60 * 1000;
+const NpmInstance = e.Schema.Struct({ packageName: e.Schema.NonEmptyString });
 
 interface Request {
   readonly kind: string;
@@ -22,6 +24,8 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
   modules.jiveServer,
   modules.daemonClient,
   modules.standardOutput,
+  modules.pipelineIdentity,
+  OSPlatform,
 ) implements IProvisioning {
   *ensure(request: Request): EffectGen<{ readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> }, ProvisionFailed> {
     const { kind } = request;
@@ -49,7 +53,21 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
    * only `jive-daemon` uses.
    */
   private *route({ kind, instance, maybePipeline }: Request): EffectGen<Ask, ProvisionFailed> {
-    const { session: sessions, jiveServer, daemonClient, standardOutput } = this.dependencies;
+    const { session: sessions, jiveServer, daemonClient, standardOutput, pipelineIdentity, OSPlatform: os } = this.dependencies;
+    if (kind === "connector-package-registry") {
+      if (e.Option.isSome(maybePipeline)) {
+        return yield* new ProvisionFailed({ reason: "npm provisioning runs in the publishing job; leave out --repository and --environment" });
+      }
+      const decoded = e.Schema.decodeUnknownOption(NpmInstance)(instance);
+      if (e.Option.isNone(decoded)) return yield* new ProvisionFailed({ reason: 'npm provisioning expects an instance with a nonempty "packageName"' });
+      const { packageName } = decoded.value;
+      const maybeOrganization = yield* os.readEnv("JIVE_ORGANIZATION");
+      const maybeRepositoryOwner = yield* os.readEnv("GITHUB_REPOSITORY_OWNER");
+      return e.pipe(
+        e.Effect.gen(() => jiveServer.provisionOrganizationNpm({ packageName, maybeOrganization, maybeRepositoryOwner, idToken: (audience) => pipelineIdentity.idToken(audience) })),
+        e.Effect.mapError((error) => new ProvisionFailed({ reason: `could not provision ${packageName} on the organization's server: ${jiveServerFailure(error)}` })),
+      );
+    }
     const maybeSession = yield* sessions.currentPipeline();
     if (e.Option.isSome(maybeSession)) {
       if (e.Option.isSome(maybePipeline)) {

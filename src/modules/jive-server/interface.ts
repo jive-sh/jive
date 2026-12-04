@@ -117,6 +117,13 @@ export function jiveServerFailure(error: JiveServerError): string {
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
 
 export interface IJiveServer {
+  /** Directs a signed publishing job to its organization's npm provisioning route. */
+  provisionOrganizationNpm(input: {
+    readonly packageName: string;
+    readonly maybeOrganization: e.Option.Option<string>;
+    readonly maybeRepositoryOwner: e.Option.Option<string>;
+    readonly idToken: (audience: string) => EffectGen<string, string>;
+  }): EffectGen<ProvisionAnswer, JiveServerError>;
   workerToken?(input: {
     readonly session: Session;
     readonly organization: "jive-sh";

@@ -243,7 +243,7 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   provision: Cli.command({
-    description: "make sure a resource instance exists, e.g. `provision connector-package-registry @scope/name` or `provision convex-deployment my-app`; the organization's configured implementation does it. Prints the instance's outputs (a convex-deployment's url and deployKey) as one JSON object on stdout, `{}` for a kind with none; every other line goes to stderr. A deploy job asks with the pipeline session `jive login --cicd` opened. Anywhere else you ask as yourself, through jive-daemon, for a pipeline of an organization your account owns: name it with --repository, and pipe the output to the program that uses it, since it may be a credential and is never printed to a terminal or a file. A pipe is all jive can see: an agent's shell tool, a script's capture or a CI step is often one too, and then the credential lands in its transcript or log, so name the program that reads it",
+    description: "make sure a resource instance exists. For connector-package-registry, run in the GitHub Actions publishing job: it sends the job's signed identity directly to its organization's server. Set JIVE_ORGANIZATION when the organization's name differs from its GitHub owner and the directory requires a name. For convex-deployment and other supported kinds, a job uses the session opened by jive login --cicd, and an organization owner names --repository and pipes the result to the program that reads it. Prints one JSON object of instance outputs on stdout, possibly including a credential; other lines go to stderr",
     flags: {
       repository: Cli.flag.string({ description: "<owner>/<name>, the code repository whose pipeline will use the instance, registered to an organization your account owns; left out in a deploy job" }),
       environment: Cli.flag.string({ description: "the GitHub Actions environment that pipeline deploys from, for a kind that needs one, such as connector-package-registry; left out in a deploy job" }),
@@ -324,7 +324,7 @@ const parseInstance = (json: string): e.Effect.Effect<unknown, BadArgumentError>
     catch: () => new BadArgumentError({ argument: "--instance", reason: "is not JSON" }),
   });
 
-/** The instance `./package.json` declares as `jive.resources.<kind>.<name>`, or `{ name }` when there is no such declaration. */
+/** The instance in `jive.resources.<kind>.<name>`, or the kind's name-based default. */
 const DeclaredResources = e.Schema.fromJsonString(e.Schema.Struct({
   jive: e.Schema.Struct({
     resources: e.Schema.Record(e.Schema.String, e.Schema.Record(e.Schema.String, e.Schema.Unknown)),
@@ -333,7 +333,7 @@ const DeclaredResources = e.Schema.fromJsonString(e.Schema.Struct({
 
 const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, never, e.FileSystem.FileSystem> =>
   e.Effect.gen(function* () {
-    const named = { name };
+    const named = kind === "connector-package-registry" ? { packageName: name } : { name };
     const contents = yield* e.Effect.result((yield* e.FileSystem.FileSystem).readFileString("package.json"));
     if (e.Result.isFailure(contents)) return named;
     const declared = yield* e.Effect.result(e.Schema.decodeUnknownEffect(DeclaredResources)(contents.success));

@@ -3,10 +3,8 @@ import type { EffectGen } from "effective-modules";
 import type { NamedPipeline } from "@/modules/jive-server/interface";
 
 /**
- * Making sure a resource instance exists, through `@jive-sh/server`'s `provision`: the one way any caller, a deploy
- * hook included, provisions a resource. A deploy job asks with its pipeline session; anywhere else a person asks through
- * `jive-daemon`, which holds their session, naming the pipeline that will use the instance. The caller names the kind (the abstract, e.g. `connector-package-registry`)
- * and the instance; the organization's one configured implementation does the work.
+ * The publishing job provisions npm through its organization's signed CI gate. For other resource kinds,
+ * a deploy job uses its pipeline session and a person names a pipeline through `jive-daemon`.
  */
 
 /** Provisioning did not finish; nothing that depends on the instance should run. `reason` never holds a token. */

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import * as e from "effect";
+import { OSPlatformImpl } from "jive-abstract-library";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonNotRunning } from "@/modules/daemon-client/interface";
-import { ProvisionAnswer, type NamedPipeline, type Session } from "@/modules/jive-server/interface";
+import { JiveServerRefused, ProvisionAnswer, type NamedPipeline, type Session } from "@/modules/jive-server/interface";
 import { SessionImpl } from "@/modules/session/impl";
+import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { StandardOutputImpl } from "@/modules/standard-output/impl";
 import { ProvisioningImpl } from "./impl";
 
@@ -16,9 +18,10 @@ const session: Session = { sessionToken: "jive_pipeline_session", expiresAt: Dat
 /** A person's stored session, which provisioning must leave to the daemon. */
 const personSession: Session = { sessionToken: "jive_persons_session", expiresAt: Date.now() + 3_600_000 };
 
-function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Session> = e.Option.some(session), maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(), person = { stdoutIsPipe: true, daemonRuns: true }) {
+function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Session> = e.Option.some(session), maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(), person = { stdoutIsPipe: true, daemonRuns: true }, kind = "convex-deployment") {
   const calls: Array<{ sessionToken: string; kind: string; instance: unknown }> = [];
   const daemonCalls: Array<{ kind: string; instance: unknown; pipeline: NamedPipeline }> = [];
+  const orgCalls: Array<{ packageName: string; token: string }> = [];
   const layer = e.pipe(
     ProvisioningImpl.Layer,
     e.Layer.provideMerge(SessionImpl.mockLayer({ *currentPipeline() { return stored; }, *current() { return e.Option.orElseSome(stored, () => personSession); } })),
@@ -26,6 +29,11 @@ function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Se
       *provision({ session: given, kind, instance }: { session: Session; kind: string; instance: unknown }) {
         calls.push({ sessionToken: given.sessionToken, kind, instance });
         return answers[Math.min(calls.length, answers.length) - 1]!;
+      },
+      *provisionOrganizationNpm({ packageName, idToken }) {
+        const token = yield* e.pipe(e.Effect.gen(() => idToken("jive-organization:acme")), e.Effect.mapError((reason) => new JiveServerRefused({ call: "idToken", reason })));
+        orgCalls.push({ packageName, token });
+        return answers[Math.min(orgCalls.length, answers.length) - 1]!;
       },
     })),
     e.Layer.provideMerge(DaemonClientImpl.mockLayer({
@@ -36,22 +44,24 @@ function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Se
       },
     })),
     e.Layer.provideMerge(StandardOutputImpl.mockLayer({ *isPipe() { return person.stdoutIsPipe; } })),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({ *idToken(audience) { return `test-token:${audience}`; } })),
+    e.Layer.provideMerge(OSPlatformImpl.mockLayer({ *readEnv() { return e.Option.none(); } })),
   );
   const outcome = e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
-      return yield* (yield* modules.provisioning).ensure({ kind: "connector-package-registry", instance: { packageName: "@acme/widget" }, maybePipeline });
+      return yield* (yield* modules.provisioning).ensure({ kind, instance: kind === "connector-package-registry" ? { packageName: "@acme/widget" } : { name: "acme" }, maybePipeline });
     }),
     e.Effect.result,
     e.Effect.provide(layer),
   ));
-  return { outcome, calls, daemonCalls };
+  return { outcome, calls, daemonCalls, orgCalls };
 }
 
 test("sends the session, the kind and the instance, and answers the instance id when it is ready", async () => {
   const { outcome, calls } = run([ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget", outputs: {} })]);
   const result = await outcome;
   expect(e.Result.isSuccess(result) && result.success).toEqual({ instanceId: "npm:@acme/widget", outputs: {} });
-  expect(calls).toEqual([{ sessionToken: "jive_pipeline_session", kind: "connector-package-registry", instance: { packageName: "@acme/widget" } }]);
+  expect(calls).toEqual([{ sessionToken: "jive_pipeline_session", kind: "convex-deployment", instance: { name: "acme" } }]);
 });
 
 test("asks again while another deploy provisions the instance", async () => {
@@ -72,7 +82,7 @@ test("gives up rather than wait past 10 minutes", async () => {
 });
 
 test("a refusal fails with the server's reason", async () => {
-  const reason = "the organization jive-sh has no implementation configured for connector-package-registry";
+  const reason = "the organization jive-sh has no implementation configured for convex-deployment";
   const result = await run([ProvisionAnswer.Refused({ reason })]).outcome;
   expect(e.Result.isFailure(result) && result.failure.reason).toContain(reason);
 });
@@ -100,7 +110,7 @@ test("outside a deploy job it asks the daemon for the pipeline named, and never 
   const { outcome, calls, daemonCalls } = run([ProvisionAnswer.InProgress({ retryAfterSeconds: 0 }), ready], e.Option.none(), e.Option.some(pipeline));
   const result = await outcome;
   expect(e.Result.isSuccess(result) && result.success).toEqual({ instanceId: "npm:@acme/widget", outputs: { deployKey: "key" } });
-  const asked = { kind: "connector-package-registry", instance: { packageName: "@acme/widget" }, pipeline };
+  const asked = { kind: "convex-deployment", instance: { name: "acme" }, pipeline };
   expect(daemonCalls).toEqual([asked, asked]);
   expect(calls).toEqual([]);
 });
@@ -129,4 +139,21 @@ test("a deploy job naming a pipeline is refused before anything is asked", async
 test("with no daemon running it says so", async () => {
   const result = await run([ready], e.Option.none(), e.Option.some(pipeline), { stdoutIsPipe: true, daemonRuns: false }).outcome;
   expect(reasonOf(result)).toContain("jive-daemon, which holds your session, is not running");
+});
+
+test("npm goes directly to the organization's CI gate without a pipeline session", async () => {
+  const { outcome, calls, daemonCalls, orgCalls } = run(
+    [ready], e.Option.none(), e.Option.none(), { stdoutIsPipe: false, daemonRuns: false }, "connector-package-registry",
+  );
+  expect(e.Result.isSuccess(await outcome)).toBe(true);
+  expect([...calls, ...daemonCalls]).toEqual([]);
+  expect(orgCalls).toEqual([{ packageName: "@acme/widget", token: "test-token:jive-organization:acme" }]);
+});
+
+test("npm does not send a person's named pipeline to the main server", async () => {
+  const { outcome, calls, daemonCalls, orgCalls } = run(
+    [ready], e.Option.none(), e.Option.some(pipeline), { stdoutIsPipe: true, daemonRuns: true }, "connector-package-registry",
+  );
+  expect(reasonOf(await outcome)).toContain("runs in the publishing job");
+  expect([...calls, ...daemonCalls, ...orgCalls]).toEqual([]);
 });
