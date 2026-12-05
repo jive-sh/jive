@@ -11,7 +11,7 @@ import type { SignInFailed } from "@/modules/session/interface";
  */
 
 export interface AccountKey {
-  /** The OpenSSH public key line, `ssh-ed25519 <base64> <handle>@jive.sh`. */
+  /** The OpenSSH public key line, `ssh-ed25519 <base64> jive.sh`. */
   readonly publicKey: string;
   /** Where the public key is kept, for `user.signingKey` and ssh's `IdentityFile`. */
   readonly publicKeyFile: string;

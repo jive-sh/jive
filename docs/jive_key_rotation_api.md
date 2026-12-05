@@ -27,7 +27,7 @@ It never touches a key it didn't add. The design page decided the same pattern f
     label: string;       // what the outside system shows, e.g. "jive.sh fir-brick-lens"
   };
   keys: Array<{
-    publicKey: string;   // OpenSSH line, e.g. "ssh-ed25519 AAAA… fir-brick-lens@jive.sh"
+    publicKey: string;   // OpenSSH line, e.g. "ssh-ed25519 AAAA… jive.sh"
     usages: Array<"authentication" | "signing">;  // GitHub keeps the two as separate lists
   }>;
   account: ConnectorAccount; // the connection's credential, passed on every call as ensureInstance's is
