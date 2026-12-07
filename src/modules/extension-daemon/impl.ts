@@ -186,8 +186,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
 
   /**
    * Builds the WebAuthn bytes from the page's own challenge, rpId and origin, and asks the server to sign
-   * `authenticatorData || sha256(clientDataJSON)`. The server returns raw `r‖s` and does not read those bytes.
-   * A refusal names no challenge.
+   * `authenticatorData || sha256(clientDataJSON)`. `ensureSigningPasskey` stores the private key in the
+   * organization's keychain. The server returns raw `r‖s` and does not read those bytes. A refusal names no challenge.
    */
   private *answerSecurityKey(request: Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>): EffectGen<DaemonResponse> {
     const prepared = yield* this.prepared();
@@ -265,6 +265,9 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         Ready: ({ instanceId, outputs }): ProvisionOutcome => ({ _tag: "ProvisionReady", instanceId, outputs }),
         InProgress: ({ retryAfterSeconds }): ProvisionOutcome => ({ _tag: "ProvisionInProgress", retryAfterSeconds }),
         PersonNeeded: ({ reason, url }): ProvisionOutcome => ({ _tag: "ProvisionPersonNeeded", reason, url }),
+        PasskeyApproval: ({ reason, url, rpId, passkeyId }): ProvisionOutcome => ({
+          _tag: "ProvisionPasskeyApproval", reason, url, rpId, ...(passkeyId === undefined ? {} : { passkeyId }),
+        }),
         Refused: ({ reason }): ProvisionOutcome => ({ _tag: "ProvisionRefused", reason }),
       })),
       e.Effect.catchTags({

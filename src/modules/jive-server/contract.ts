@@ -46,6 +46,13 @@ export const ProvisionValue = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("ready"), instanceId: e.Schema.String, instance: e.Schema.Unknown, outputs: e.Schema.optionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)) }),
   e.Schema.Struct({ status: e.Schema.Literal("inProgress"), retryAfterSeconds: e.Schema.Number }),
   e.Schema.Struct({ status: e.Schema.Literal("personNeeded"), reason: e.Schema.String, url: e.Schema.String }),
+  e.Schema.Struct({
+    status: e.Schema.Literal("passkeyApproval"),
+    reason: e.Schema.String,
+    url: e.Schema.String,
+    rpId: e.Schema.String,
+    passkeyId: e.Schema.optionalKey(e.Schema.String),
+  }),
   e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String }),
 ]);
 

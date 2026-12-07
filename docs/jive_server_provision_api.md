@@ -183,9 +183,11 @@ organization, then calls the component.
    2026-11-29): "I've told you 1k+ times that jive provision APIs take a session token or a pipeline OIDC token". The
    refusal was an agent's default, because publisher-style resources need a pipeline's identity. So a person names that
    pipeline (the `pipeline` argument above) and provisions what it will use.
-4. **How `provision` answers npm's second factor.** Decided by the auto npm work (Grok's and Alex's): whether it
-   polls npm's doneUrl, signs with the organization's passkey, or retries with a one-time password. Until then the
-   public answer is `personNeeded` with npm's page.
+4. **How `provision` answers npm's second factor.** The connector fetches npm's security-key page, asks the installing
+   deployment to sign with the organization's passkey (`POST /org-passkey/npm`), posts npm's WebAuthn form, polls
+   `doneUrl`, and retries the write with `npm-otp`. When the page is a challenge or the deployment has no passkey,
+   the answer stays `passkeyApproval` with npm's page. Creating or removing an npm organization, and unpublishing a
+   package, stay `personNeeded`.
 5. **How an organization configures its implementation for a kind.** There is no call for it yet. Default in
    effect: `convex run seed:resourceImplementation`, run once by hand on the server, as organizations and code
    repositories are registered today. `jive-sh` is set to the npm connector, `jive-connector-package-registry-npm`, on

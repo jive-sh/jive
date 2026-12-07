@@ -222,6 +222,39 @@ export const jive = Cli.make(TOOL_NAME, {
     },
   }),
 
+  "npm-passkey": Cli.command({
+    description: "name the repository whose organization passkey answers npm, and open npm's sign-in page. Sign in there, then Account, Two-Factor Authentication, Add security key. The Jive extension answers that prompt; the private key stays on the organization's server",
+    flags: {
+      repository: Cli.flag.string({ description: "<owner>/<name>, a code repository registered to the organization. It selects that organization's passkey" }),
+    },
+    *run({ flags }) {
+      if (e.Option.isNone(flags.repository)) {
+        return yield* new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, the repository whose organization owns the passkey" });
+      }
+      const [owner, name, ...rest] = flags.repository.value.split("/");
+      if (owner === undefined || owner === "" || name === undefined || name === "" || rest.length > 0) {
+        return yield* new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, e.g. acme/widget" });
+      }
+      const daemonClient = yield* modules.daemonClient;
+      const session = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession()));
+      if (e.Result.isFailure(session)) return yield* new BadPreconditionsError(daemonProblem(session.failure));
+      if (session.success._tag !== "SignedIn") return yield* BadPreconditionsError.fromNotLoggedInError(new NotLoggedInError({}));
+      const prepared = yield* e.Effect.result(e.Effect.gen(() => daemonClient.prepareSigningPasskey({ repositoryOwner: owner, repositoryName: name })));
+      if (e.Result.isFailure(prepared)) {
+        const error = prepared.failure;
+        if (error._tag === "DaemonRefused") return yield* new BadPreconditionsError({ cause: error.message, fix: "run the command again" });
+        return yield* new BadPreconditionsError(daemonProblem(error));
+      }
+      const page = "https://www.npmjs.com/login";
+      yield* e.Effect.log(`The passkey for ${owner}/${name}'s organization will answer npm. Sign in at ${page} if you are not already, then open Account, Two-Factor Authentication, and Add security key.`);
+      const browser = yield* modules.browser;
+      yield* e.pipe(
+        e.Effect.gen(() => browser.open(page)),
+        e.Effect.catch((reason) => e.Effect.logWarning(`${reason}; open the page yourself`)),
+      );
+    },
+  }),
+
   whoami: Cli.command({
     description: "print the handle of the Jive account this machine is signed in as, as jive-daemon reports it",
     *run() {

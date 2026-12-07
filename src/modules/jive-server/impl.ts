@@ -345,6 +345,9 @@ function provisionAnswer(answer: typeof ProvisionValue.Type): ProvisionAnswer {
     case "ready": return ProvisionAnswer.Ready({ instanceId: answer.instanceId, outputs: answer.outputs ?? {} });
     case "inProgress": return ProvisionAnswer.InProgress({ retryAfterSeconds: answer.retryAfterSeconds });
     case "personNeeded": return ProvisionAnswer.PersonNeeded({ reason: answer.reason, url: answer.url });
+    case "passkeyApproval": return ProvisionAnswer.PasskeyApproval({
+      reason: answer.reason, url: answer.url, rpId: answer.rpId, passkeyId: answer.passkeyId,
+    });
     case "refused": return ProvisionAnswer.Refused({ reason: answer.reason });
   }
 }

@@ -496,7 +496,7 @@ describe("provisioning as the person", () => {
   });
 
   test("the server's other answers and an unreachable server come back as they are", async () => {
-    for (const answer of [ProvisionAnswer.Refused({ reason: "not yours" }), ProvisionAnswer.InProgress({ retryAfterSeconds: 3 }), ProvisionAnswer.PersonNeeded({ reason: "npm asks", url: "https://npm.example" })]) {
+    for (const answer of [ProvisionAnswer.Refused({ reason: "not yours" }), ProvisionAnswer.InProgress({ retryAfterSeconds: 3 }), ProvisionAnswer.PersonNeeded({ reason: "npm asks", url: "https://npm.example" }), ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://npm.example", rpId: "www.npmjs.com", passkeyId: "org-passkey" })]) {
       server.provisionAnswer = answer;
       expect(await ask()).toEqual(answer);
     }

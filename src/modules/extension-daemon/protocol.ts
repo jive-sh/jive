@@ -189,6 +189,12 @@ export const ProvisionOutcome = e.Schema.Union([
   e.Schema.TaggedStruct("ProvisionReady", { instanceId: e.Schema.String, outputs: e.Schema.Record(e.Schema.String, e.Schema.String) }),
   e.Schema.TaggedStruct("ProvisionInProgress", { retryAfterSeconds: e.Schema.Number }),
   e.Schema.TaggedStruct("ProvisionPersonNeeded", { reason: e.Schema.String, url: e.Schema.String }),
+  e.Schema.TaggedStruct("ProvisionPasskeyApproval", {
+    reason: e.Schema.String,
+    url: e.Schema.String,
+    rpId: e.Schema.String,
+    passkeyId: e.Schema.optionalKey(e.Schema.String),
+  }),
   e.Schema.TaggedStruct("ProvisionRefused", { reason: e.Schema.String }),
 ]);
 export type ProvisionOutcome = typeof ProvisionOutcome.Type;

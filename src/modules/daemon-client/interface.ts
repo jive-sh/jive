@@ -45,4 +45,9 @@ export interface IDaemonClient {
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */
   getCreatablePackage(input: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable>;
+  /**
+   * Stores which repository's passkey answers the next npm security-key prompt (`PrepareSigningPasskey`). The npm
+   * page does not name a repository. The private key stays on the organization's server; this only names the repository.
+   */
+  prepareSigningPasskey(input: { readonly repositoryOwner: string; readonly repositoryName: string }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
 }

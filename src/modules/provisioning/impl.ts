@@ -40,6 +40,14 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
       if (ProvisionAnswer.$is("PersonNeeded")(answer)) {
         return yield* new ProvisionFailed({ reason: `${kind} needs a person first: ${answer.reason} (${answer.url})` });
       }
+      if (ProvisionAnswer.$is("PasskeyApproval")(answer)) {
+        const withPasskey = answer.passkeyId === undefined
+          ? `register the organization's passkey for ${answer.rpId}`
+          : `approve with the organization's passkey ${answer.passkeyId}`;
+        return yield* new ProvisionFailed({
+          reason: `${kind} needs the organization's passkey to ${withPasskey}: ${answer.reason} (${answer.url}). Run \`${TOOL_NAME} npm-passkey --repository <owner>/<name>\` first, so the extension answers that page with the organization's passkey`,
+        });
+      }
       if ((yield* e.Clock.currentTimeMillis) + answer.retryAfterSeconds * 1000 > deadline) {
         return yield* new ProvisionFailed({ reason: `another deploy was still provisioning this ${kind} instance after 10 minutes` });
       }

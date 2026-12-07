@@ -83,6 +83,8 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return ProvisionAnswer.InProgress({ retryAfterSeconds: response.retryAfterSeconds });
       case "ProvisionPersonNeeded":
         return ProvisionAnswer.PersonNeeded({ reason: response.reason, url: response.url });
+      case "ProvisionPasskeyApproval":
+        return ProvisionAnswer.PasskeyApproval({ reason: response.reason, url: response.url, rpId: response.rpId, passkeyId: response.passkeyId });
       case "ProvisionRefused":
         return ProvisionAnswer.Refused({ reason: response.reason });
       case "Failed":
@@ -110,6 +112,18 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     const response = yield* this.ask({ _tag: "ListCreatablePackages" });
     if (response._tag === "CreatablePackages") return response.packages;
     return yield* new DaemonDidNotAnswer({ detail: response._tag === "Failed" ? response.message : `it answered ListCreatablePackages with ${response._tag}` });
+  }
+
+  *prepareSigningPasskey({ repositoryOwner, repositoryName }: { readonly repositoryOwner: string; readonly repositoryName: string }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask({ _tag: "PrepareSigningPasskey", repositoryOwner, repositoryName });
+    switch (response._tag) {
+      case "SigningPasskeyPrepared":
+        return;
+      case "Failed":
+        return yield* new DaemonRefused({ message: response.message });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered PrepareSigningPasskey with ${response._tag}` });
+    }
   }
 
   *getCreatablePackage({ name }: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable> {
