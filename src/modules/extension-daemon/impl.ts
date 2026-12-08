@@ -4,7 +4,7 @@ import { OSPlatform } from "jive-abstract-library";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { jiveServerFailure, ProvisionAnswer, SystemConnection, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
+import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
@@ -74,12 +74,16 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         const server = this.dependencies.jiveServer;
         const ask = server.workerToken?.bind(server);
         if (e.Option.isNone(current) || ask === undefined) return { _tag: "Refused", reason: "worker grants are unavailable" };
-        const signedAt = Date.now();
-        const sessionHash = new Bun.CryptoHasher("sha256").update(current.value.sessionToken).digest("hex");
-        const message = ["jive-worker-token", request.organization, request.purpose, signedAt, sessionHash].join("\n");
-        const result = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.machineIdentity.sign(message)));
-        if (e.Result.isFailure(result)) return { _tag: "Refused", reason: "this machine could not sign its worker request" };
-        const grant = yield* e.Effect.result(e.Effect.gen(() => ask({ session: current.value, organization: request.organization, purpose: request.purpose, signedAt, signature: result.success })));
+        const identity = this.dependencies.machineIdentity;
+        const grant = yield* e.Effect.result(e.Effect.gen(() => ask({
+          session: current.value, organization: request.organization, purpose: request.purpose,
+          *sign(message) {
+            return yield* e.pipe(
+              e.Effect.gen(() => identity.sign(message)),
+              e.Effect.mapError(() => new JiveServerRefused({ call: "/worker/token", reason: "This machine could not sign its worker request." })),
+            );
+          },
+        })));
         if (e.Result.isFailure(grant)) return { _tag: "Refused", reason: "worker grants are unavailable" };
         return { _tag: "WorkerToken", organization: request.organization, purpose: request.purpose, ...grant.success };
       }

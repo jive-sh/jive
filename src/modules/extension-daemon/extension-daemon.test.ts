@@ -90,8 +90,8 @@ let signingSpki = "";
 
 const fakeServer = JiveServerImpl.mockLayer({
   *workerToken(input) {
-    if (input.session.sessionToken !== storedSessionToken() || !input.signature) throw new Error("fixture did not receive a machine-signed request");
-    return { deployment: "https://fixture.convex.cloud", token: "fixture.worker.token", expiresAt: input.signedAt + 600_000 };
+    if (input.session.sessionToken !== storedSessionToken() || !(yield* input.sign("fixture organization proof"))) throw new Error("fixture did not receive a machine-signed request");
+    return { deployment: "https://fixture.convex.cloud", token: "fixture.worker.token", expiresAt: Date.now() + 180_000 };
   },
   *openMachineSignInRequest(input: { readonly machine: MachineDescription; readonly callers: ReadonlyArray<SignInCaller>; readonly signedAt: number; readonly signature: string }) {
     if (server.refuseToOpen) return yield* new JiveServerRefused({ call: "POST /sign-in-requests", reason: "the test's server refused" });

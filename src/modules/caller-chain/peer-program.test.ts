@@ -9,6 +9,8 @@ test("the worker credential caller must match both the installed binary and daem
   const executable = { device: 1n, inode: 2n };
   expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync-daemon" } })).toBe(true);
   expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync" } })).toBe(false);
+  expect(isInstalledSkillSync({ executable, command: "skill-sync-managed-worker", peer: { executable, argument0: "/scope/bin/skill-sync-managed-worker" } })).toBe(true);
+  expect(isInstalledSkillSync({ executable, command: "skill-sync-managed-worker", peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-managed-worker" } })).toBe(false);
   expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
   expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, device: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
 });

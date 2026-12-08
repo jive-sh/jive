@@ -101,10 +101,30 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return provisionAnswer(body);
   }
 
-  *workerToken({ session, ...proof }: Parameters<NonNullable<IJiveServer["workerToken"]>>[0]) {
-    return yield* this.call("action", makeFunctionReference<"action">("organizations:workerToken"), {
-      ...proof, sessionToken: session.sessionToken,
-    }, e.Schema.Struct({ deployment: e.Schema.String, token: e.Schema.NonEmptyString, expiresAt: e.Schema.Number }));
+  *workerToken({ session, organization, purpose, sign }: Parameters<NonNullable<IJiveServer["workerToken"]>>[0]) {
+    const call = "/worker/token";
+    const refused = () => new JiveServerRefused({ call, reason: "The organization could not grant worker access." });
+    const access = yield* this.call("action", makeFunctionReference<"action">("organizations:accessToken"), {
+      organization, sessionToken: session.sessionToken, deviceBound: true,
+    }, e.Schema.Struct({ workerDeployment: e.Schema.String, token: e.Schema.NonEmptyString, expiresAt: e.Schema.Number }));
+    if (!/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(access.workerDeployment)) return yield* refused();
+    const url = organizationActionsOrigin(access.workerDeployment) + call;
+    const signedAt = Date.now();
+    const tokenHash = new Bun.CryptoHasher("sha256").update(access.token).digest("hex");
+    const signature = yield* sign(["jive-organization-worker", organization, purpose, signedAt, tokenHash].join("\n"));
+    const request = e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe({ purpose, signedAt, signature }), HttpClientRequest.bearerToken(access.token));
+    const response = yield* e.pipe(
+      this.getDependency(HttpClient.HttpClient).execute(request),
+      e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      e.Effect.mapError(() => refused()),
+    );
+    if (response.status !== 200) return yield* refused();
+    const grant = yield* e.pipe(
+      HttpClientResponse.schemaBodyJson(e.Schema.Struct({ token: e.Schema.NonEmptyString, expiresAt: e.Schema.Number }))(response),
+      e.Effect.mapError(() => refused()),
+    );
+    if (grant.expiresAt <= Date.now() || grant.expiresAt > access.expiresAt) return yield* refused();
+    return { deployment: access.workerDeployment, ...grant };
   }
 
   *openMachineSignInRequest(input: {

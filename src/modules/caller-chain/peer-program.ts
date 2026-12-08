@@ -37,11 +37,15 @@ export const isInstalledJive = (input: { readonly peer: PeerProgram; readonly ji
   && path.basename(input.peer.argument0) === TOOL_NAME;
 
 const SKILL_SYNC_DAEMON = "skill-sync-daemon";
+const SKILL_SYNC_MANAGED_WORKER = "skill-sync-managed-worker";
 
-export const isInstalledSkillSync = ({ peer, executable }: { readonly peer: PeerProgram; readonly executable: FileIdentity }): boolean =>
+export const isInstalledSkillSync = ({ peer, executable, command = SKILL_SYNC_DAEMON }: {
+  readonly peer: PeerProgram; readonly executable: FileIdentity;
+  readonly command?: typeof SKILL_SYNC_DAEMON | typeof SKILL_SYNC_MANAGED_WORKER;
+}): boolean =>
   peer.executable.device === executable.device
   && peer.executable.inode === executable.inode
-  && path.basename(peer.argument0) === SKILL_SYNC_DAEMON;
+  && path.basename(peer.argument0) === command;
 
 /** Both daemons must come from the same package installation scope. */
 export function peerIsInstalledSkillSync(fd: unknown): boolean {
@@ -49,8 +53,11 @@ export function peerIsInstalledSkillSync(fd: unknown): boolean {
   try {
     const jive = realpathSync(process.execPath);
     if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return false;
-    const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", SKILL_SYNC_DAEMON));
-    return isInstalledSkillSync({ peer: peerProgramOfPid(getPeerPidFromFd(fd)), executable });
+    const peer = peerProgramOfPid(getPeerPidFromFd(fd));
+    const command = path.basename(peer.argument0);
+    if (command !== SKILL_SYNC_DAEMON && command !== SKILL_SYNC_MANAGED_WORKER) return false;
+    const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", command));
+    return isInstalledSkillSync({ peer, executable, command });
   } catch {
     return false;
   }

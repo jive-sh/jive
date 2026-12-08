@@ -130,8 +130,7 @@ export interface IJiveServer {
     readonly session: Session;
     readonly organization: "jive-sh";
     readonly purpose: "work" | "intake";
-    readonly signedAt: number;
-    readonly signature: string;
+    readonly sign: (message: string) => EffectGen<string, JiveServerError>;
   }): EffectGen<{ readonly deployment: string; readonly token: string; readonly expiresAt: number }, JiveServerError>;
   /**
    * Opens this machine's sign-in request (`POST <site>/sign-in-requests`), naming the machine and the programs asking.
