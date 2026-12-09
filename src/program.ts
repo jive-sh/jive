@@ -262,7 +262,11 @@ export const jive = Cli.make(TOOL_NAME, {
       const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession({ renew: true })));
       if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
       const status = answer.success;
-      if (status._tag !== "SignedIn") return yield* BadPreconditionsError.fromNotLoggedInError(new NotLoggedInError({}));
+      if (status._tag === "SignedOut") return yield* new NotLoggedInError({});
+      if (status._tag === "SigningIn") return yield* new BadPreconditionsError({
+        cause: "Jive sign-in is in progress",
+        fix: "Finish the sign-in, then run the command again",
+      });
       const account = status.username !== undefined ? status.username : "an account whose name this machine has not saved yet";
       yield* e.Effect.log(status.confirmedByServer ? account : `${account} (not confirmed: can't reach Jive's server)`);
     },

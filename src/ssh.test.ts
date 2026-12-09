@@ -14,7 +14,7 @@ import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
-import { JiveServerUnreachable, type Session } from "@/modules/jive-server/interface";
+import { JiveServerUnreachable, type OpenedSignInRequest, type Session } from "@/modules/jive-server/interface";
 import { NpmCredentialPosterNotDecidedImpl } from "@/modules/npm-credential-poster/not-decided";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { SessionImpl } from "@/modules/session/impl";
@@ -66,8 +66,9 @@ const fakeServer = JiveServerImpl.mockLayer({
 });
 /** A sign-in would show the person a page; no case here may start one. */
 let signInsShown = 0;
+let maybePendingSignIn = e.Option.none<OpenedSignInRequest>();
 const countingSignIn = MachineSignInImpl.mockLayer({
-  *waiting() { return e.Option.none(); },
+  *waiting() { return maybePendingSignIn; },
   *startOrJoin() {
     signInsShown += 1;
     return yield* new SignInFailed({ reason: "no case here signs in" });
@@ -328,11 +329,32 @@ describe("jive whoami asks the same daemon", () => {
     }
   });
 
-  test("signed out, says so with the fix", async () => {
+  test("exits 3 when signed out and prints the sign-in command", async () => {
     rmSync(paths.sessionFile);
     try {
-      expect(await whoami()).toEqual({ exitCode: 1, stdout: "", stderr: "ERROR: You are not logged in\nERROR: Fix: Run `jive login`\n" });
+      expect(await whoami()).toEqual({ exitCode: 3, stdout: "", stderr: "ERROR: You are not logged in\nERROR: Fix: Run `jive login`\n" });
     } finally {
+      signIn();
+    }
+  });
+
+  test("exits 1 when a sign-in is already in progress", async () => {
+    rmSync(paths.sessionFile);
+    maybePendingSignIn = e.Option.some({
+      requestId: "pending",
+      claimSecret: "fixture",
+      loginUrl: "https://jive.example/login",
+      expiresAt: Date.now() + 60_000,
+      approvalDevices: 0,
+    });
+    try {
+      expect(await whoami()).toEqual({
+        exitCode: 1,
+        stdout: "",
+        stderr: "ERROR: Jive sign-in is in progress\nERROR: Fix: Finish the sign-in, then run the command again\n",
+      });
+    } finally {
+      maybePendingSignIn = e.Option.none();
       signIn();
     }
   });

@@ -24,6 +24,7 @@ BunRuntime.runMain(e.pipe(
   e.Effect.catchTags({
     BadArgumentError: error => error.report(),
     BadPreconditionsError: error => error.report(),
+    NotLoggedInError: error => error.report(),
     UsageError: error => e.Effect.andThen(helpOnStderr(error.command), error.report()),
   }),
   e.Effect.provide(ModulesLayer),

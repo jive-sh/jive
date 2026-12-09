@@ -6,7 +6,11 @@ import type { NotInWorkspaceError } from "@/modules/tool-state/interface";
 /** No Jive session on this machine, or the server no longer honours it. */
 export class NotLoggedInError extends e.Data.TaggedError("NotLoggedInError")<{
   readonly reason?: string;
-}> {}
+}> {
+  public report(): e.Effect.Effect<never, Cli.CliError> {
+    return BadPreconditionsError.fromNotLoggedInError(this).report({ exitCode: 3 });
+  }
+}
 
 export class BadArgumentError extends e.Data.TaggedError("BadArgumentError")<{
   readonly argument: string;
@@ -67,9 +71,9 @@ export class BadPreconditionsError extends e.Data.TaggedError("BadPreconditionsE
       fix: `Install \`${command}\` and ensure it is on PATH.`,
     });
   }
-  /** Prints the cause and, when there is one, the fix, then stops the CLI with exit code 1. */
-  public report(): e.Effect.Effect<never, Cli.CliError> {
+  /** Prints the cause and fix, then stops the CLI with exit code 1 by default. */
+  public report({ exitCode = 1 }: { readonly exitCode?: number } = {}): e.Effect.Effect<never, Cli.CliError> {
     const message = this.fix ? `${this.cause}\nFix: ${this.fix}` : this.cause;
-    return e.Effect.andThen(e.Effect.logError(message), e.Effect.fail(new Cli.CliError({ message, exitCode: 1 })));
+    return e.Effect.andThen(e.Effect.logError(message), e.Effect.fail(new Cli.CliError({ message, exitCode })));
   }
 }
