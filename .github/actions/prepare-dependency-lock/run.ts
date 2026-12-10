@@ -1,7 +1,7 @@
 import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { preparationArtifacts } from "./preparation-artifacts.js"
+import { preparationArtifacts, preparationSourceFiles } from "./preparation-artifacts.js"
 
 const registry = "https://registry.npmjs.org"
 const lockLimit = 700_000
@@ -47,21 +47,22 @@ export async function prepare(root: string, input: { package: string; version: s
       throw new Error("Expected registry versions in the organization manifest")
     }
   }
-  const files: Record<string, string> = {
-    "package.json": text,
-    "src/convex/installed.ts": await regular(join(root, "src/convex/installed.ts"), 100_000),
-  }
-  if (input.package.startsWith("jive-connector-")) {
-    files["src/convex/convex.config.ts"] = await regular(join(root, "src/convex/convex.config.ts"), 100_000)
+  // The files the organization's server reads and edits for this package's kind, so both write the same edits.
+  const files: Record<string, string> = {}
+  for (const path of preparationSourceFiles(input.package)) {
+    files[path] = path === "package.json" ? text : await regular(join(root, path), 100_000)
   }
   const registryResponse = await fetch(`${registry}/${encodeURIComponent(input.package)}/${encodeURIComponent(input.version)}`, {
     redirect: "error", signal: AbortSignal.timeout(10_000),
   })
   if (!registryResponse.ok) throw new Error("The pinned package could not be read")
-  // npm's document of the pinned version: its manifest's `jive` block says how a connector is installed.
-  const published = await registryResponse.json() as { name?: string; version?: string; dependencies?: Record<string, string>; jive?: unknown }
+  // npm's document of the pinned version: its manifest's `jive` block says how a connector is installed, and its
+  // `exports` whether a workflow package publishes its workflows' names.
+  const published = await registryResponse.json() as { name?: string; version?: string; dependencies?: Record<string, string>; jive?: unknown; exports?: unknown }
   if (published.name !== input.package || published.version !== input.version) throw new Error("The registry returned another package or version")
-  const artifacts = preparationArtifacts(files, { name: input.package, version: input.version, dependencies: published.dependencies ?? {}, jive: published.jive })
+  const artifacts = preparationArtifacts(files, {
+    name: input.package, version: input.version, dependencies: published.dependencies ?? {}, jive: published.jive, exports: published.exports,
+  })
   const { manifest: pinned, config: editedConfig } = artifacts
   const artifactBytes = Buffer.byteLength(pinned) + Object.values(editedConfig).reduce((count, text) => count + Buffer.byteLength(text as string), 0)
   if (artifactBytes > 100_000) throw new Error("Prepared manifest and config exceed the result limit")
