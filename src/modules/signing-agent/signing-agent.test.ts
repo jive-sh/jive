@@ -252,8 +252,11 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
   ].join("\n"));
   const sshdLog = path.join(sshdDir, "sshd.log");
   expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", sshdLog]).exitCode).toBe(0);
-  for (let attempt = 0; attempt < 50 && !existsSync(path.join(sshdDir, "sshd.pid")); attempt += 1) await Bun.sleep(100);
-  const sshdPid = Number.parseInt(readFileSync(path.join(sshdDir, "sshd.pid"), "utf8"), 10);
+  const sshdPidFile = path.join(sshdDir, "sshd.pid");
+  // The pid file can exist before sshd has written its pid into it, so wait for the number, not only the file.
+  const sshdPidOf = (): number => (existsSync(sshdPidFile) ? Number.parseInt(readFileSync(sshdPidFile, "utf8"), 10) : Number.NaN);
+  for (let attempt = 0; attempt < 50 && !Number.isInteger(sshdPidOf()); attempt += 1) await Bun.sleep(100);
+  const sshdPid = sshdPidOf();
   try {
     // The README's command, with absolute paths for the scratch home, and no ~/.ssh read on either side.
     const loggedIn = await run([
