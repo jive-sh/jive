@@ -58,9 +58,10 @@ export async function prepare(root: string, input: { package: string; version: s
     redirect: "error", signal: AbortSignal.timeout(10_000),
   })
   if (!registryResponse.ok) throw new Error("The pinned package could not be read")
-  const published = await registryResponse.json() as { name?: string; version?: string; dependencies?: Record<string, string> }
+  // npm's document of the pinned version: its manifest's `jive` block says how a connector is installed.
+  const published = await registryResponse.json() as { name?: string; version?: string; dependencies?: Record<string, string>; jive?: unknown }
   if (published.name !== input.package || published.version !== input.version) throw new Error("The registry returned another package or version")
-  const artifacts = preparationArtifacts(files, { name: input.package, version: input.version, dependencies: published.dependencies ?? {} })
+  const artifacts = preparationArtifacts(files, { name: input.package, version: input.version, dependencies: published.dependencies ?? {}, jive: published.jive })
   const { manifest: pinned, config: editedConfig } = artifacts
   const artifactBytes = Buffer.byteLength(pinned) + Object.values(editedConfig).reduce((count, text) => count + Buffer.byteLength(text as string), 0)
   if (artifactBytes > 100_000) throw new Error("Prepared manifest and config exceed the result limit")
