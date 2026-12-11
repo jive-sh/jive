@@ -1,0 +1,28 @@
+name: Daemon authorization
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Exercise synthetic peers and version 1 clients
+        shell: bash
+        run: |
+          set -o pipefail
+          bun test src/modules/caller-chain/peer-program.test.ts 2>&1 | tee roles.log
+          bun test src/modules/extension-daemon/extension-daemon.test.ts -t 'each listener binds|each its own process' 2>&1 | tee listeners.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: daemon-authorization-${{ matrix.os }}
+          path: |
+            roles.log
+            listeners.log

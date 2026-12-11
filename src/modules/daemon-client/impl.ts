@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
+import { PROTOCOL_VERSION, ResponseEnvelope, usesPrivilegedSocket, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import { ProvisionAnswer, type NamedPipeline, type NewOrganization } from "@/modules/jive-server/interface";
@@ -153,7 +153,8 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
 
   /** One request on a connection of its own: one line out, the first line back, within `timeout`. */
   private *ask(request: DaemonRequest, timeout: e.Duration.Duration = ANSWER_TIMEOUT): EffectGen<DaemonResponse, DaemonNotRunning | DaemonDidNotAnswer> {
-    const { daemonSocket } = jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
+    const paths = jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
+    const daemonSocket = usesPrivilegedSocket(request._tag) ? paths.privilegedSocket : paths.daemonSocket;
     const line = yield* e.Effect.timeoutOrElse(
       e.Effect.callback<string, DaemonNotRunning | DaemonDidNotAnswer>((resume) => {
         const socket = createConnection(daemonSocket);

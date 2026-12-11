@@ -47,33 +47,32 @@ export const isInstalledSkillSync = ({ peer, executable, command = SKILL_SYNC_DA
   && peer.executable.inode === executable.inode
   && path.basename(peer.argument0) === command;
 
-/** Both daemons must come from the same package installation scope. */
-export function peerIsInstalledSkillSync(fd: unknown): boolean {
-  if (typeof fd !== "number") return false;
+export type PrivilegedRole = "jive" | "skill-sync" | undefined;
+
+/** Classify a single connect-time peer snapshot against this daemon's installation. */
+export function installedRole(peer: PeerProgram, runningExecutable: string): PrivilegedRole {
+  const command = path.basename(peer.argument0);
+  if (command === TOOL_NAME) {
+    const jive = fileIdentity(installedCommandPath(runningExecutable, TOOL_NAME));
+    return isInstalledJive({ peer, jive }) ? "jive" : undefined;
+  }
+  if (command !== SKILL_SYNC_DAEMON && command !== SKILL_SYNC_MANAGED_WORKER) return undefined;
+  const jive = realpathSync(runningExecutable);
+  if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return undefined;
+  const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", command));
+  return isInstalledSkillSync({ peer, executable, command }) ? "skill-sync" : undefined;
+}
+
+export function privilegedRoleOf(fd: unknown): PrivilegedRole {
+  if (typeof fd !== "number") return undefined;
   try {
-    const jive = realpathSync(process.execPath);
-    if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return false;
-    const peer = peerProgramOfPid(getPeerPidFromFd(fd));
-    const command = path.basename(peer.argument0);
-    if (command !== SKILL_SYNC_DAEMON && command !== SKILL_SYNC_MANAGED_WORKER) return false;
-    const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", command));
-    return isInstalledSkillSync({ peer, executable, command });
+    return installedRole(peerProgramOfPid(getPeerPidFromFd(fd)), process.execPath);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-/** The same for the process on the socket `fd`; false when anything about it, or the installed `jive`, can't be read. */
-export function peerIsInstalledJive(fd: unknown): boolean {
-  if (typeof fd !== "number") return false;
-  try {
-    return isInstalledJive({ peer: peerProgramOfPid(getPeerPidFromFd(fd)), jive: fileIdentity(installedCommandPath(process.execPath, TOOL_NAME)) });
-  } catch {
-    return false;
-  }
-}
-
-export function peerProgramOfPid(pid: number): PeerProgram {
+function peerProgramOfPid(pid: number): PeerProgram {
   if (process.platform === "linux") {
     return {
       executable: fileIdentity(`/proc/${pid}/exe`),
