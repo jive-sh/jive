@@ -320,7 +320,7 @@ describe("registration with Chrome", () => {
   });
 
   test("startup secures fresh and existing directories and cleans up a partial bind", async () => {
-    const home = mkdtempSync(path.join(scratch, "s"));
+    const home = mkdtempSync("/tmp/jive-start-");
     const local = jiveHomePaths(home);
     const start = () => e.Effect.runPromise(e.pipe(
       runExtensionDaemon({ paths: local, manifestDirs: [], identifyPrivilegedPeer: () => undefined }),
