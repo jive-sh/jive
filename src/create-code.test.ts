@@ -88,7 +88,11 @@ async function create(input: {
   readonly createCode: e.Effect.Effect<e.Option.Option<AbstractCreate>, AbstractCreateCodeUnavailable>;
   readonly prompt?: ReturnType<typeof TerminalPromptImpl.mockLayer>;
   readonly organizations?: ReturnType<typeof OrganizationsImpl.mockLayer>;
+  /** `--repository`'s value, `acme/widgets` unless given; none leaves the flag out. */
+  readonly maybeRepository?: e.Option.Option<string>;
 }) {
+  const maybeRepository = input.maybeRepository !== undefined ? input.maybeRepository : e.Option.some("acme/widgets");
+  const repositoryFlag = e.Option.isSome(maybeRepository) ? ["--repository", maybeRepository.value] : [];
   const logs: Array<string> = [];
   const exit = await e.Effect.runPromise(e.pipe(
     Cli.run(jive, { version: "0.0.0-test" }),
@@ -102,7 +106,7 @@ async function create(input: {
     e.Effect.provide(input.organizations !== undefined ? input.organizations : OrganizationsImpl.mockLayer({})),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(OSPlatformImpl.Layer),
-    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", "widget", ...input.args]) })),
+    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", "widget", ...input.args, ...repositoryFlag]) })),
     e.Effect.provide(BunServices.layer),
     e.Effect.exit,
   ));
@@ -208,7 +212,43 @@ describe("a hook that creates an organization", () => {
 describe("the inputs jive asks for", () => {
   test("include those only the create code names, so a flag for one is taken and any other flag is refused", async () => {
     const { error } = await create({ args: ["--packageName", "gimbal", "--holder", "Acme", "--colour", "red"], createCode: withCreateCode(licensedCreate()) });
-    expect(error).toEqual(new BadArgumentError({ argument: "--colour", reason: "jive-abstract-widget asks for --packageName, --license, --holder" }));
+    expect(error).toEqual(new BadArgumentError({ argument: "--colour", reason: "jive-abstract-widget asks for --packageName, --license, --holder, and jive for --repository" }));
+  });
+
+  test("include the GitHub repository, its own input: the package is named by the abstract's inputs, and the last line names the repository and the load command", async () => {
+    const { exit, logs } = await create({ args: ["--packageName", "trunnion", "--holder", "Acme"], createCode: withCreateCode(licensedCreate()), maybeRepository: e.Option.some("acme-corp/anything-at-all") });
+    expect(exit).toEqual(e.Exit.void);
+    expect(manifestOf("trunnion").name).toBe("trunnion");
+    expect(logs.at(-1)).toBe(`Created trunnion at ${path.join("packages", "trunnion")} (1 files). It is not a repository yet: create the GitHub repository acme-corp/anything-at-all, then \`jive load acme-corp anything-at-all\` adds it to this workspace`);
+  });
+
+  test("refuse a repository that is not <owner>/<name> before asking anything, writing nothing", async () => {
+    const cases = [
+      { repository: "widgets", packageName: "detent-no-owner" },
+      { repository: "acme/widgets/extra", packageName: "detent-extra-part" },
+      { repository: "/widgets", packageName: "detent-empty-owner" },
+      { repository: "acme/", packageName: "detent-empty-name" },
+    ];
+    for (const { repository, packageName } of cases) {
+      const { error } = await create({ args: ["--packageName", packageName, "--holder", "Acme"], createCode: withCreateCode(licensedCreate()), maybeRepository: e.Option.some(repository) });
+      expect(error).toEqual(new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, e.g. acme/widget" }));
+      expect(existsSync(packageDirectory(packageName))).toBe(false);
+    }
+    // No --license was given, so the license choice would have been asked had the refusal come after it.
+    expect(choicesAsked).toEqual([]);
+  });
+
+  test("ask on the terminal for the repository when it is not a flag, and refuse to go on without an answer", async () => {
+    const { error } = await create({ args: ["--packageName", "pallet", "--holder", "Acme"], createCode: withCreateCode(licensedCreate()), maybeRepository: e.Option.none() });
+    expect(error).toEqual(new BadArgumentError({ argument: "--repository", reason: "not given, and the terminal gave no answer" }));
+    expect(existsSync(packageDirectory("pallet"))).toBe(false);
+  });
+
+  test("are refused when the abstract names an input repository, which jive asks for itself", async () => {
+    const naming = { ...licensedCreate(), inputs: { ...licensedCreate().inputs, repository: CreateInput.FreeText() } };
+    const { error } = await create({ args: ["--packageName", "escapement"], createCode: withCreateCode(naming) });
+    expect(error).toEqual(new BadPreconditionsError({ cause: "Cannot create a package from jive-abstract-widget: it names an input repository, which jive asks for itself on every create", fix: "" }));
+    expect(existsSync(packageDirectory("escapement"))).toBe(false);
   });
 
   test("are refused, naming the abstract, when the create code names one that can't be a flag", async () => {

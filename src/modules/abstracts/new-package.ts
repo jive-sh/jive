@@ -8,6 +8,13 @@ import { isPackageName } from "@/modules/tool-state/workspace-layout";
  * rendered package.
  */
 
+/**
+ * The input jive asks for on every `jive create`, whatever the abstract: the GitHub repository the new package goes in,
+ * `<owner>/<name>`. It is its own input, never derived from a name the abstract asks for (Alex, 2026-12-11: "jive
+ * create is supposed to take a separate input for defining the GitHub org/repo name"), so no abstract may name one.
+ */
+export const REPOSITORY_INPUT = "repository";
+
 /** Every abstract's name starts with this; the rest is its kind. */
 export const ABSTRACT_NAME_PREFIX = "jive-abstract-";
 

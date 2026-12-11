@@ -59,7 +59,10 @@ export function decodeDeployPlan(environment: string, stdout: string): e.Effect.
 }
 
 export interface IPlanHook {
-  /** Runs `jive:cicd:deploy:plan` for one environment and returns its stdout; its stderr goes to the job log. */
+  /**
+   * Runs `jive:cicd:deploy:plan` for one environment and returns its stdout; its stderr goes to the job log. A
+   * nonzero exit fails with its exit code and what it printed on stdout, since a hook may explain the failure there.
+   */
   run(environment: string): e.Effect.fn.Return<string, string>;
 }
 export class PlanHook extends e.Context.Service<PlanHook, IPlanHook>()("PlanHook") {}
@@ -72,10 +75,12 @@ export const planHookLayer = (pipelineContext: string) => e.Layer.succeed(PlanHo
       stdout: "pipe",
       stderr: "inherit",
     }));
+    const stdout = result.stdout.toString();
     if (result.exitCode !== 0) {
-      return yield* e.Effect.fail(`${PLAN_HOOK} exited with code ${result.exitCode} for ${environment}`);
+      return yield* e.Effect.fail(`${PLAN_HOOK} exited with code ${result.exitCode} for ${environment}; `
+        + (stdout === "" ? "it printed nothing on stdout" : `it printed on stdout:\n${stdout}`));
     }
-    return result.stdout.toString();
+    return stdout;
   },
 });
 

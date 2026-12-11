@@ -95,10 +95,10 @@ describe("planDeployments", () => {
 });
 
 describe("the action's script", () => {
-  /** Runs the script as the action does, in a package whose plan hook prints `plan`, returning its exit code and outputs. */
-  const runAction = (plan: string) => {
+  /** Runs the script as the action does, in a package whose plan hook runs the shell command `hook`, returning its exit code and outputs. */
+  const runAction = (hook: string) => {
     const dir = mkdtempSync(join(tmpdir(), "sequence-deploys-test-"));
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "jive:cicd:deploy:plan": `echo '${plan}'` } }));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "jive:cicd:deploy:plan": hook } }));
     const result = Bun.spawnSync(["bun", SCRIPT], {
       cwd: dir,
       env: {
@@ -116,14 +116,35 @@ describe("the action's script", () => {
     return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   };
 
+  const printPlan = (plan: string) => `echo '${plan}'`;
+
   test("schedules no deploy job when the only environment has nothing to deploy", () => {
-    const { exitCode, stdout, stderr } = runAction('{"deploy":false}');
+    const { exitCode, stdout, stderr } = runAction(printPlan('{"deploy":false}'));
     expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "environments=[]\nwill-deploy=false\n" });
     expect(stderr).toContain("latest: nothing to deploy");
   });
 
+  test("passes the hook's stderr to the log and parses only its stdout as the plan", () => {
+    const { exitCode, stdout, stderr } = runAction(`echo 'checking the registry' >&2; ${printPlan('{"deploy":false}')}`);
+    expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "environments=[]\nwill-deploy=false\n" });
+    expect(stderr).toContain("checking the registry\n");
+  });
+
+  test("fails the step when the hook exits nonzero, logging its exit code, its stderr and its stdout", () => {
+    const { exitCode, stdout, stderr } = runAction("echo 'cause printed on stdout'; echo 'cause printed on stderr' >&2; exit 3");
+    expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: "" });
+    expect(stderr).toContain("cause printed on stderr\n");
+    expect(stderr).toContain("✗ jive:cicd:deploy:plan exited with code 3 for latest; it printed on stdout:\ncause printed on stdout\n");
+  });
+
+  test("says the failing hook printed nothing on stdout when it printed nothing there", () => {
+    const { exitCode, stderr } = runAction("exit 1");
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("✗ jive:cicd:deploy:plan exited with code 1 for latest; it printed nothing on stdout\n");
+  });
+
   test("schedules the deploy job with the planned URL", () => {
-    const { exitCode, stdout } = runAction('{"deploy":true,"url":"https://www.npmjs.com/package/x/v/1.0.1"}');
+    const { exitCode, stdout } = runAction(printPlan('{"deploy":true,"url":"https://www.npmjs.com/package/x/v/1.0.1"}'));
     expect({ exitCode, stdout }).toEqual({
       exitCode: 0,
       stdout: 'environments=[{"name":"latest","url":"https://www.npmjs.com/package/x/v/1.0.1"}]\nwill-deploy=true\n',
@@ -131,7 +152,7 @@ describe("the action's script", () => {
   });
 
   test("fails the step when the hook prints the old plain URL", () => {
-    const { exitCode, stdout, stderr } = runAction("https://www.npmjs.com/package/x");
+    const { exitCode, stdout, stderr } = runAction(printPlan("https://www.npmjs.com/package/x"));
     expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: "" });
     expect(stderr).toContain("✗ jive:cicd:deploy:plan printed an invalid plan for latest");
   });

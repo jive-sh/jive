@@ -7,9 +7,10 @@ import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError }
 import { modules } from "@/modules";
 import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
 import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
-import { ABSTRACT_NAME_PREFIX, abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
+import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT, abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
+import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
 import { LoadOutcome } from "@/modules/git/interface";
 import { accountKeyFailure } from "@/modules/account-key/interface";
 import { jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
@@ -83,7 +84,7 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   create: Cli.passThroughCommand({
-    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
+    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, and the GitHub repository it will be in as --repository <owner>/<name>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
     *complete({ typed, current }) {
       const position = createPosition({ typed, current });
       const cache = yield* modules.createCache;
@@ -106,15 +107,22 @@ export const jive = Cli.make(TOOL_NAME, {
         );
         const { abstract, askedInputs, maybeCreateCode, optionsFromCache } = yield* createSource({ abstractName, workspaceRoot });
         const inputNames = askedInputs.map(({ name }) => name);
+        if (inputNames.includes(REPOSITORY_INPUT)) {
+          return yield* new BadPreconditionsError({ cause: `Cannot create a package from ${abstract.name}: it names an input ${REPOSITORY_INPUT}, which jive asks for itself on every create`, fix: "" });
+        }
         yield* e.Effect.log(`Creating from ${abstract.name} ${abstract.version}, ${e.pipe(abstract.source, AbstractSource.$match({
           Workspace: ({ directory }) => `the workspace's build at ${path.relative(workspaceRoot, directory)}`,
           Registry: ({ tarballUrl }) => `downloaded from ${tarballUrl}`,
-        }))}; it asks for ${inputNames.join(", ")}${optionsFromCache ? ", as jive-daemon's create cache holds them" : ""}`);
+        }))}; it asks for ${inputNames.join(", ")}${optionsFromCache ? ", as jive-daemon's create cache holds them" : ""}, and jive for ${REPOSITORY_INPUT}`);
 
-        const unknownFlags = Object.keys(flags).filter((name) => !inputNames.includes(name));
+        const unknownFlags = Object.keys(flags).filter((name) => !inputNames.includes(name) && name !== REPOSITORY_INPUT);
         if (unknownFlags.length > 0) {
-          return yield* new BadArgumentError({ argument: unknownFlags.map((name) => `--${name}`).join(", "), reason: `${abstract.name} asks for ${inputNames.map((name) => `--${name}`).join(", ")}` });
+          return yield* new BadArgumentError({ argument: unknownFlags.map((name) => `--${name}`).join(", "), reason: `${abstract.name} asks for ${inputNames.map((name) => `--${name}`).join(", ")}, and jive for --${REPOSITORY_INPUT}` });
         }
+        // A --repository in the wrong shape is refused before anything is asked.
+        const maybeGivenRepository = Object.hasOwn(flags, REPOSITORY_INPUT)
+          ? e.Option.some(yield* repositoryArgument(flags[REPOSITORY_INPUT]!))
+          : e.Option.none<GitHubRepositoryName>();
         const inputs: Record<string, string> = {};
         for (const { name, input } of askedInputs) {
           const maybeFlag = Object.hasOwn(flags, name) ? e.Option.some(flags[name]!) : e.Option.none<string>();
@@ -123,7 +131,8 @@ export const jive = Cli.make(TOOL_NAME, {
             Choice: ({ options }) => chooseInput({ abstractName: abstract.name, inputName: name, options, maybeFlag }),
           }));
         }
-  
+        const repository = e.Option.isSome(maybeGivenRepository) ? maybeGivenRepository.value : yield* repositoryArgument(yield* askFor(REPOSITORY_INPUT));
+
         const rendered = yield* e.pipe(
           renderTemplate({ files: abstract.templateFiles, inputs }),
           e.Effect.mapError((reason) => BadPreconditionsError.withoutFix(`Cannot render ${abstract.name}'s template`, reason)),
@@ -161,7 +170,7 @@ export const jive = Cli.make(TOOL_NAME, {
             })),
           );
         }
-        yield* e.Effect.log(`Created ${packageName} at ${relativeDestination} (${files.length} files). It is not a repository yet: create its GitHub repo, then \`${TOOL_NAME} load <org> <repo>\` adds it to this workspace`);
+        yield* e.Effect.log(`Created ${packageName} at ${relativeDestination} (${files.length} files). It is not a repository yet: create the GitHub repository ${repository.owner}/${repository.name}, then \`${TOOL_NAME} load ${repository.owner} ${repository.name}\` adds it to this workspace`);
       }));
     },
   }),
@@ -231,10 +240,7 @@ export const jive = Cli.make(TOOL_NAME, {
       if (e.Option.isNone(flags.repository)) {
         return yield* new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, the repository whose organization owns the passkey" });
       }
-      const [owner, name, ...rest] = flags.repository.value.split("/");
-      if (owner === undefined || owner === "" || name === undefined || name === "" || rest.length > 0) {
-        return yield* new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, e.g. acme/widget" });
-      }
+      const { owner, name } = yield* repositoryArgument(flags.repository.value);
       const daemonClient = yield* modules.daemonClient;
       const session = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession()));
       if (e.Result.isFailure(session)) return yield* new BadPreconditionsError(daemonProblem(session.failure));
@@ -348,11 +354,8 @@ const namedPipeline = (flags: { readonly repository: e.Option.Option<string>; re
       ? e.Effect.fail(new BadArgumentError({ argument: "--environment", reason: "goes with --repository <owner>/<name>, the repository whose pipeline it is" }))
       : e.Effect.succeed(e.Option.none());
   }
-  const [owner, name, ...rest] = flags.repository.value.split("/");
-  if (owner === undefined || owner === "" || name === undefined || name === "" || rest.length > 0) {
-    return e.Effect.fail(new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, e.g. acme/widget" }));
-  }
-  return e.Effect.succeed(e.Option.some({ repository: { owner, name }, maybeEnvironment: flags.environment }));
+  const environment = flags.environment;
+  return e.Effect.map(repositoryArgument(flags.repository.value), (repository) => e.Option.some({ repository, maybeEnvironment: environment }));
 };
 
 const parseInstance = (json: string): e.Effect.Effect<unknown, BadArgumentError> =>
@@ -382,6 +385,10 @@ const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, 
 /** A step's result, its failure being the person's argument `argument` that it names. */
 const fromResult = <A>(result: e.Result.Result<A, string>, argument: string): e.Effect.Effect<A, BadArgumentError> =>
   e.Result.isSuccess(result) ? e.Effect.succeed(result.success) : e.Effect.fail(new BadArgumentError({ argument, reason: result.failure }));
+
+/** A `--repository <owner>/<name>` value, as `jive create`, `jive provision` and `jive npm-passkey` take it. */
+const repositoryArgument = (text: string): e.Effect.Effect<GitHubRepositoryName, BadArgumentError> =>
+  fromResult(parseRepositoryName(text), "--repository");
 
 /** Asks on the terminal for an input the person did not give as a flag. */
 const askFor = (inputName: string): e.Effect.Effect<string, BadArgumentError | BadPreconditionsError, e.Terminal.Terminal> =>

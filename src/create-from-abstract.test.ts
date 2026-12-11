@@ -183,7 +183,8 @@ const scratchHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
 
 /**
  * Runs `jive create <kind> <args>` the way the entrypoint does. `npm` answers npm's requests when given, and
- * `createCache` stands in for the daemon's socket; without it jive finds no daemon and loads the abstract itself.
+ * `createCache` stands in for the daemon's socket; without it jive finds no daemon and loads the abstract itself. Every
+ * run names the repository `acme/widgets`.
  */
 async function create(input: {
   readonly kind?: string;
@@ -203,7 +204,7 @@ async function create(input: {
     e.Effect.provide(pickApache),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
-    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...(input.kind === "" ? [] : [input.kind !== undefined ? input.kind : "licensed"]), ...input.args]) })),
+    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...(input.kind === "" ? [] : [input.kind !== undefined ? input.kind : "licensed"]), ...input.args, "--repository", "acme/widgets"]) })),
     e.Effect.provide(BunServices.layer),
     e.Effect.exit,
   ));
@@ -329,7 +330,7 @@ describe("from npm, through jive-daemon's create cache", () => {
     await cacheFileHolds(LICENSED, "1.0.0");
     const { exit, logs } = await create({ args: ["--packageName", "pinion", "--holder", "Acme"], npm: npm.layer, createCache: throughDaemon });
     expect(exit).toEqual(e.Exit.void);
-    expect(logs).toContain(`Creating from ${LICENSED} 1.0.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.0.0.tgz; it asks for packageName, license, holder, as jive-daemon's create cache holds them`);
+    expect(logs).toContain(`Creating from ${LICENSED} 1.0.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.0.0.tgz; it asks for packageName, license, holder, as jive-daemon's create cache holds them, and jive for repository`);
     expect(choicesAsked).toEqual([{ question: "license:", options: ["MIT", "Apache-2.0"] }]);
     expect(read("pinion", "LICENSE")).toBe("Apache-2.0 License, Copyright Acme\n");
   }, 120_000);
@@ -358,7 +359,7 @@ describe("from npm, through jive-daemon's create cache", () => {
     await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
     await cacheFileHolds("jive-abstract-brand-new", "0.1.0");
     const listed = await create({ args: [], kind: "", npm: npm.layer, createCache: throughDaemon });
-    expect(listed.logs).toContain("brand new (jive-abstract-brand-new 0.1.0): --packageName <text> --license <text>");
+    expect(listed.logs).toContain("brand new (jive-abstract-brand-new 0.1.0): --packageName <text> --license <text> --repository <owner>/<name>");
     expect(listed.logs.filter((line) => line.includes(PACKAGE_NAME))).toEqual([]);
 
     npm.unpublish("jive-abstract-brand-new");
@@ -387,7 +388,7 @@ describe("from npm, through jive-daemon's create cache", () => {
     }
     expect(existsSync(strangersRan)).toBe(false);
     expect(npm.requested.slice(requestedBefore).filter((url) => publishers.some(({ name }) => url.includes(`/${name}/-/`)))).toEqual([]);
-    expect((await create({ kind: "", args: [], npm: npm.layer, createCache: throughDaemon })).logs).toContain("template only (jive-abstract-template-only 1.0.0, published by npm account mallory, not Jive's): --packageName <text> --license <text>");
+    expect((await create({ kind: "", args: [], npm: npm.layer, createCache: throughDaemon })).logs).toContain("template only (jive-abstract-template-only 1.0.0, published by npm account mallory, not Jive's): --packageName <text> --license <text> --repository <owner>/<name>");
 
     const { exit, logs } = await create({ kind: "stranger", args: ["--packageName", "ratchet", "--holder", "Acme"], npm: npm.layer, createCache: throughDaemon });
     expect(exit).toEqual(e.Exit.void);
@@ -435,8 +436,8 @@ describe("from npm, through jive-daemon's create cache", () => {
   test("with no kind, jive create lists every abstract and its inputs from the cache, then makes the one picked", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
     const { exit, logs } = await create({ kind: "", args: ["--packageName", "flywheel", "--license", "GPL-3.0"], npm: npm.layer, createCache: throughDaemon });
-    expect(logs).toContain("licensed (jive-abstract-licensed 1.1.0): --packageName <text> --license <MIT|Apache-2.0|ISC> --holder <text>");
-    expect(logs).toContain("plain (jive-abstract-plain 3.0.0): --packageName <text> --license <text>");
+    expect(logs).toContain("licensed (jive-abstract-licensed 1.1.0): --packageName <text> --license <MIT|Apache-2.0|ISC> --holder <text> --repository <owner>/<name>");
+    expect(logs).toContain("plain (jive-abstract-plain 3.0.0): --packageName <text> --license <text> --repository <owner>/<name>");
     expect(choicesAsked[0]).toEqual({ question: "kind:", options: expect.arrayContaining(["licensed", "plain"]) });
     expect(exit).toEqual(e.Exit.void);
     expect(JSON.parse(read("flywheel", "package.json"))).toEqual({ name: "flywheel", license: "GPL-3.0" });
@@ -446,9 +447,11 @@ describe("from npm, through jive-daemon's create cache", () => {
     await cacheFileHolds(LICENSED, "1.1.0");
     const tab = async (...words: ReadonlyArray<string>) => (await complete({ words, createCache: throughDaemon })).split("\n").filter((line) => line !== "");
     expect(await tab("l")).toEqual(["licensed"]);
-    expect(await tab("licensed", "--")).toEqual(["--packageName", "--license", "--holder"]);
+    expect(await tab("licensed", "--")).toEqual(["--packageName", "--license", "--holder", "--repository"]);
     expect(await tab("licensed", "--license", "")).toEqual(["MIT", "Apache-2.0", "ISC"]);
-    expect(await tab("licensed", "--license", "MIT", "--")).toEqual(["--packageName", "--holder"]);
+    expect(await tab("licensed", "--license", "MIT", "--")).toEqual(["--packageName", "--holder", "--repository"]);
+    expect(await tab("licensed", "--repository", "")).toEqual([]);
+    expect(await tab("licensed", "--repository", "acme/widgets", "--")).toEqual(["--packageName", "--license", "--holder"]);
     expect(await tab("missing", "--")).toEqual([]);
   }, 120_000);
 

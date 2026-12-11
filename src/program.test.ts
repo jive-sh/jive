@@ -272,6 +272,12 @@ describe("jive in a workspace", () => {
     expect(provisioned).toHaveLength(2);
   });
 
+  test("npm-passkey refuses a --repository that is not <owner>/<name> before asking jive-daemon anything", async () => {
+    for (const repository of ["widget", "acme/widget/x", "/widget", "acme/"]) {
+      expect(errorOf((await runJive(["npm-passkey", "--repository", repository])).exit)).toEqual(new BadArgumentError({ argument: "--repository", reason: "is <owner>/<name>, e.g. acme/widget" }));
+    }
+  });
+
   test("provision prints only the outputs, as one JSON object, on stdout", async () => {
     const convexDeployment = await runJive(["provision", "convex-deployment", "acme-app"]);
     expect(convexDeployment.exit).toEqual(e.Exit.void);

@@ -2,6 +2,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import type { GitIdentity } from "@/modules/git/identity";
+import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 
 /**
@@ -52,7 +53,7 @@ export const SignInClaim = e.Data.taggedEnum<SignInClaim>();
  * their account owns, and the GitHub Actions environment, which a kind that needs none leaves out.
  */
 export interface NamedPipeline {
-  readonly repository: { readonly owner: string; readonly name: string };
+  readonly repository: GitHubRepositoryName;
   readonly maybeEnvironment: e.Option.Option<string>;
 }
 

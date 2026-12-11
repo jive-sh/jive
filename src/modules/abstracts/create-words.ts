@@ -1,5 +1,5 @@
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
-import { ABSTRACT_NAME_PREFIX } from "./new-package";
+import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT } from "./new-package";
 
 /**
  * The words of `jive create <kind words…> [--<input> <value>…]` as the create cache's packages allow them: the kinds
@@ -53,12 +53,15 @@ export function inputCandidates(input: { readonly cached: CreatablePackage; read
     }
     index++;
   }
-  return input.cached.inputs.filter(({ name }) => !given.has(name)).map(({ name }) => `--${name}`);
+  return [...input.cached.inputs.map(({ name }) => name), REPOSITORY_INPUT].filter((name) => !given.has(name)).map((name) => `--${name}`);
 }
 
 /** The line that lists a package and its inputs: the words that create it, each input, and a choice's options. */
 export function listingLine(cached: CreatablePackage): string {
-  const inputs = cached.inputs.map(({ name, input }) => `--${name} <${input._tag === "Choice" ? input.options.join("|") : "text"}>`);
+  const inputs = [
+    ...cached.inputs.map(({ name, input }) => `--${name} <${input._tag === "Choice" ? input.options.join("|") : "text"}>`),
+    `--${REPOSITORY_INPUT} <owner>/<name>`,
+  ];
   const published = cached.otherPublisher !== undefined ? `, published by npm account ${cached.otherPublisher}, not Jive's` : "";
-  return `${kindWordsOf(cached.name).join(" ")} (${cached.name} ${cached.version}${published}): ${inputs.length > 0 ? inputs.join(" ") : "no inputs"}`;
+  return `${kindWordsOf(cached.name).join(" ")} (${cached.name} ${cached.version}${published}): ${inputs.join(" ")}`;
 }
