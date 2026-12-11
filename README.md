@@ -274,9 +274,8 @@ extension and any program that runs one of them ask the daemon on its socket, `~
 (`StartSignIn`), and the daemon:
 
 1. Reads which program asked from the socket itself: the kernel gives the connecting process (`SO_PEERCRED` on Linux,
-   `LOCAL_PEERPID` on macOS), and the daemon walks up its parents and keeps each one's program name, plus its first
-   argument when that is a plain word (`agenticloud-connect › jive login`). Nothing else of a command line leaves
-   the machine ([`src/modules/caller-chain`](src/modules/caller-chain)).
+   `LOCAL_PEERPID` on macOS), and the daemon walks up its parents and keeps the basename of each executable. A script run by
+   an interpreter appears under the interpreter's name ([`src/modules/caller-chain`](src/modules/caller-chain)).
 2. When a request is already waiting, adds that program to it on the server and answers with the same page, so the
    person gets one prompt naming every program. Otherwise it opens a request at `@jive-sh/server`'s
    `POST /sign-in-requests`, naming the machine by its key and the name its operating system gives it, and signing the

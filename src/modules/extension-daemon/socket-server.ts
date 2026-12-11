@@ -1,9 +1,9 @@
 import * as e from "effect";
 import { chmodSync, rmSync } from "node:fs";
 import { modules, type Module } from "@/modules";
-import { resolveCallerChainUnix } from "@/modules/caller-chain/peer-process";
+import { getPeerPidFromFd } from "@/modules/caller-chain/peer-process";
 import { peerIsInstalledJive, peerIsInstalledSkillSync } from "@/modules/caller-chain/peer-program";
-import { programNamesOf } from "@/modules/caller-chain/program-names";
+import { executableNamesOf } from "@/modules/caller-chain/program-names";
 import type { SignInCaller } from "@/modules/jive-server/interface";
 import { ResponseEnvelope } from "./protocol";
 
@@ -15,12 +15,15 @@ const encodeResponseLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseE
  */
 function callerOf(socket: object): SignInCaller {
   const fd: unknown = Reflect.get(socket, "fd");
-  if (typeof fd !== "number") return { programs: ["an unidentified program"] };
-  try {
-    return { programs: programNamesOf(resolveCallerChainUnix(fd).map(({ command }) => command)) };
-  } catch {
-    return { programs: ["an unidentified program"] };
+  let names: string[] = [];
+  if (typeof fd === "number") {
+    try {
+      names = executableNamesOf(getPeerPidFromFd(fd));
+    } catch {
+      // An unidentified peer can still ask to sign in.
+    }
   }
+  return { programs: names, executableNames: names };
 }
 
 /**

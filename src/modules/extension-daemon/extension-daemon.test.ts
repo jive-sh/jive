@@ -341,9 +341,9 @@ describe("signing in", () => {
     const opened = server.opened.at(-1)!;
     expect(response).toEqual({ _tag: "SigningIn", loginUrl: opened.loginUrl, expiresAt: new Date(opened.expiresAt).toISOString(), approvalDevices: 0 });
     const openedFor = server.openedFor.at(-1)!;
-    // The native host relays the extension, so it is the program on the socket's other end.
+    // The fixture runs the native host script using Bun.
     expect(openedFor.callers).toHaveLength(1);
-    expect(openedFor.callers[0]!.programs.at(-1)).toContain("jive-native-host");
+    expect(openedFor.callers[0]!.executableNames?.at(-1)).toBe(path.basename(realpathSync(process.execPath)));
     expect(openedFor.machine.keyStorage).toBe("file");
     const stored = JSON.parse(readFileSync(paths.machineKeyFile, "utf8"));
     expect(stored.publicKey).toBe(openedFor.machine.publicKey);
@@ -442,7 +442,7 @@ describe("two programs signing in at once", () => {
     await host.request({ _tag: "SignOut" });
     const openedBefore = server.opened.length;
     const joinedBefore = server.joined.length;
-    const start = () => Bun.spawn(["bun", SIGN_IN_FIXTURE], { env: { ...process.env, HOME: scratch }, stdout: "pipe", stderr: "pipe" });
+    const start = () => Bun.spawn([process.execPath, SIGN_IN_FIXTURE, "synthetic-credential"], { env: { ...process.env, HOME: scratch }, stdout: "pipe", stderr: "pipe" });
     const programs = [start(), start()];
     const request = await waitFor({
       probe: async () => server.opened.length === openedBefore + 1 && server.joined.length === joinedBefore + 1 ? server.opened.at(-1) : undefined,
@@ -460,9 +460,14 @@ describe("two programs signing in at once", () => {
       stderr: "",
     })));
     expect(server.opened.length).toBe(openedBefore + 1);
-    const fixtureName = path.basename(SIGN_IN_FIXTURE).replace(/\.ts$/, "");
-    expect(server.openedFor.at(-1)!.callers.map(({ programs: names }) => names.at(-1))).toEqual([fixtureName]);
-    expect(server.joined.at(-1)).toEqual({ requestId: request.requestId, caller: expect.objectContaining({ programs: expect.arrayContaining([fixtureName]) }) });
+    const first = server.openedFor.at(-1)!.callers[0]!;
+    const second = server.joined.at(-1)!.caller;
+    for (const caller of [first, second]) {
+      expect(caller.executableNames?.at(-1)).toBe(path.basename(realpathSync(process.execPath)));
+      expect(caller.executableNames).toEqual(caller.programs);
+      expect(JSON.stringify(caller)).not.toContain("synthetic-credential");
+      expect(JSON.stringify(caller)).not.toContain(path.basename(SIGN_IN_FIXTURE));
+    }
     expect(storedSessionToken()).toBe(`jive_session_${request.requestId}`);
   });
 });

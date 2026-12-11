@@ -128,7 +128,7 @@ function macOSLibrary() {
   return macOS;
 }
 
-function executablePathMacOS(pid: number): string {
+export function executablePathMacOS(pid: number): string {
   const buffer = new Uint8Array(MAX_PATH_BYTES);
   const length = macOSLibrary().proc_pidpath(pid, ptr(buffer), buffer.byteLength);
   if (length <= 0) throw new Error("proc_pidpath gave no path");
