@@ -13,6 +13,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Classify synthetic peers from installed release packages
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/peer packages"
+          npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund @jive-sh/jive@0.29.0 @jive-sh/skill-sync@0.19.3
+          for package in jive skill-sync; do
+            node "$prefix/node_modules/@jive-sh/$package/postinstall.cjs" --repair-only
+          done
+          bun scripts/check-installed-peers.ts "$prefix/node_modules"
       - name: Exercise synthetic peers and version 1 clients
         shell: bash
         run: |

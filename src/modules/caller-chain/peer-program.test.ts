@@ -9,8 +9,6 @@ test("the worker credential caller must match both the installed binary and daem
   const executable = { device: 1n, inode: 2n };
   expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync-daemon" } })).toBe(true);
   expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync" } })).toBe(false);
-  expect(isInstalledSkillSync({ executable, command: "skill-sync-managed-worker", peer: { executable, argument0: "/scope/bin/skill-sync-managed-worker" } })).toBe(true);
-  expect(isInstalledSkillSync({ executable, command: "skill-sync-managed-worker", peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-managed-worker" } })).toBe(false);
   expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
   expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, device: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
 });
@@ -36,11 +34,10 @@ test("only installed files in the daemon's scope can assume their named roles", 
     symlinkSync(daemon, alias);
     expect(role(alias, "/a b/jive")).toBe("jive");
     for (const name of ["jive-native-host", "jive-daemon", "jive ", "skill-sync"]) expect(role(daemon, name)).toBeUndefined();
-    for (const name of ["skill-sync-daemon", "skill-sync-managed-worker"]) {
-      expect(role(worker, name)).toBe("skill-sync");
-      expect(role(elsewhere, name)).toBeUndefined();
-      expect(role(daemon, name)).toBeUndefined();
-    }
+    expect(role(worker, "skill-sync-daemon")).toBe("skill-sync");
+    expect(role(elsewhere, "skill-sync-daemon")).toBeUndefined();
+    expect(role(daemon, "skill-sync-daemon")).toBeUndefined();
+    expect(role(worker, "skill-sync-managed-worker")).toBeUndefined();
     expect(role(elsewhere, "jive")).toBeUndefined();
     expect(role(worker, "jive")).toBeUndefined();
     // Fixed XNU layouts: "jive" needs three padding bytes after its terminator
@@ -55,7 +52,7 @@ test("only installed files in the daemon's scope can assume their named roles", 
       return result;
     };
     for (const platform of ["linux", "darwin"] as const) {
-      for (const name of ["jive", "skill-sync-daemon", "skill-sync-managed-worker"]) {
+      for (const name of ["jive", "skill-sync-daemon"]) {
         const identify = (argv: string) => roleOfPeerPid(7, daemon, {
           platform, executable: () => fileIdentity(name === "jive" ? daemon : worker),
           arguments: () => platform === "darwin" ? mac(name, argv) : bytes(argv),

@@ -37,15 +37,13 @@ export const isInstalledJive = (input: { readonly peer: PeerProgram; readonly ji
   && path.basename(input.peer.argument0) === TOOL_NAME;
 
 const SKILL_SYNC_DAEMON = "skill-sync-daemon";
-const SKILL_SYNC_MANAGED_WORKER = "skill-sync-managed-worker";
 
-export const isInstalledSkillSync = ({ peer, executable, command = SKILL_SYNC_DAEMON }: {
+export const isInstalledSkillSync = ({ peer, executable }: {
   readonly peer: PeerProgram; readonly executable: FileIdentity;
-  readonly command?: typeof SKILL_SYNC_DAEMON | typeof SKILL_SYNC_MANAGED_WORKER;
 }): boolean =>
   peer.executable.device === executable.device
   && peer.executable.inode === executable.inode
-  && path.basename(peer.argument0) === command;
+  && path.basename(peer.argument0) === SKILL_SYNC_DAEMON;
 
 export type PrivilegedRole = "jive" | "skill-sync" | undefined;
 
@@ -56,11 +54,11 @@ export function installedRole(peer: PeerProgram, runningExecutable: string): Pri
     const jive = fileIdentity(installedCommandPath(runningExecutable, TOOL_NAME));
     return isInstalledJive({ peer, jive }) ? "jive" : undefined;
   }
-  if (command !== SKILL_SYNC_DAEMON && command !== SKILL_SYNC_MANAGED_WORKER) return undefined;
+  if (command !== SKILL_SYNC_DAEMON) return undefined;
   const jive = realpathSync(runningExecutable);
   if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return undefined;
   const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", command));
-  return isInstalledSkillSync({ peer, executable, command }) ? "skill-sync" : undefined;
+  return isInstalledSkillSync({ peer, executable }) ? "skill-sync" : undefined;
 }
 
 export function privilegedRoleOf(fd: unknown): PrivilegedRole {

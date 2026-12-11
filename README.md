@@ -450,15 +450,15 @@ socket. It never reads launch arguments there.
 
 `Provision`, `CreateOrganization`, `ChooseOrganizationRepository` and `GetWorkerToken` use
 `~/.jive/jive-priv.sock` (mode 0600). At connection time the daemon checks the peer's executable device,
-inode and invocation name. The installed CLI can request the first three operations. The installed
-`skill-sync-daemon` and `skill-sync-managed-worker` from the same package scope can request worker grants.
+inode and invocation name. The installed CLI can request the first three operations. Only the installed
+`skill-sync-daemon` from the same package scope can request worker grants. Its managed worker runs inside the daemon.
 The daemon applies that connection's role to every request. Before binding its sockets it opens the
 owned `~/.jive` directory, rejects symlinks and directories writable by other users, and sets mode 0700.
 On 64-bit macOS it checks the saved executable name and the first argument at XNU's aligned offset.
 An empty first argument or conflicting names leave the connection without a privileged role.
 
 **Upgrading privileged clients.** Upgrade the CLI and restart its matching daemon together. Coordinate the
-skill-sync update so both worker-grant callers open `jive-priv.sock` before resuming work. During a mixed-version
+skill-sync update so the skill-sync daemon opens `jive-priv.sock` for initial grants and renewals before resuming work. During a mixed-version
 rollout an old privileged client receives a refusal on the ordinary socket and a new one cannot connect to
 an old daemon's privileged socket. Pause privileged jobs until the matching versions are installed. Keep
 ordinary clients on their existing socket.
