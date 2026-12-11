@@ -1,5 +1,6 @@
 import * as e from "effect";
 import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
+import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
 
 /**
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
@@ -120,6 +121,8 @@ export const DaemonRequest = e.Schema.Union([
       e.Schema.Struct({ hosting: e.Schema.Literal("selfHosted"), url: e.Schema.NonEmptyString, adminKey: e.Schema.NonEmptyString }),
     ]),
   }),
+  /** A separate installed-jive request after the CLI has received confirmation of creation. */
+  e.Schema.TaggedStruct("ChooseOrganizationRepository", OrganizationRepositoryRequest.fields),
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
@@ -129,8 +132,8 @@ export type DaemonRequest = typeof DaemonRequest.Type;
 
 /**
  * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
- * the session token or a deploy key. `Provision` and `CreateOrganization` are not among them, and `PrepareSigningPasskey` and the create cache's come from programs on the
- * socket itself.
+ * the session token or a deploy key. Provisioning, organization creation and repository selection require the installed
+ * CLI on the socket. `PrepareSigningPasskey` and the create cache's requests also come from programs on the socket.
  */
 export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey", "ListConnectable", "ConnectSystem"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
 
@@ -222,6 +225,7 @@ export const DaemonResponse = e.Schema.Union([
   ...ConnectOutcome.members,
   e.Schema.TaggedStruct("Connectables", { organizations: e.Schema.Array(e.Schema.NonEmptyString) }),
   ...CreateOrganizationOutcome.members,
+  e.Schema.TaggedStruct("OrganizationRepositorySelection", { selection: RepositorySelection }),
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),
   e.Schema.TaggedStruct("SigningPasskeyPrepared", {}),

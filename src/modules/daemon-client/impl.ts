@@ -7,6 +7,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
+import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import { ProvisionAnswer, type NamedPipeline, type NewOrganization } from "@/modules/jive-server/interface";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
@@ -105,6 +106,16 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: `${response.message}; jive-daemon may be an older version, so run \`${TOOL_NAME} upgrade\`` });
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered CreateOrganization with ${response._tag}` });
+    }
+  }
+
+  *chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask({ _tag: "ChooseOrganizationRepository", ...input }, PROVISION_TIMEOUT);
+    switch (response._tag) {
+      case "OrganizationRepositorySelection": return response.selection;
+      case "Refused": return yield* new DaemonRefused({ message: response.reason });
+      case "Failed": return yield* new DaemonRefused({ message: response.message });
+      default: return yield* new DaemonDidNotAnswer({ detail: `it answered ChooseOrganizationRepository with ${response._tag}` });
     }
   }
 

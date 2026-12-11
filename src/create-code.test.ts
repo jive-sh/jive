@@ -11,6 +11,9 @@ import { AbstractCreateCodeUnavailable } from "@/modules/abstract-create-code/in
 import { AbstractsImpl } from "@/modules/abstracts/impl";
 import { AbstractSource, type Abstract } from "@/modules/abstracts/interface";
 import { OrganizationsImpl } from "@/modules/organizations/impl";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import { DaemonDidNotAnswer, DaemonRefused } from "@/modules/daemon-client/interface";
+import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import { OrganizationNotCreated } from "@/modules/organizations/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
@@ -85,9 +88,11 @@ const pickApache = TerminalPromptImpl.mockLayer({
 /** Runs `jive create widget <args>` the way the entrypoint does, with the abstract, its create code and the prompt replaced. */
 async function create(input: {
   readonly args: ReadonlyArray<string>;
+  readonly kind?: "organization" | "widget";
   readonly createCode: e.Effect.Effect<e.Option.Option<AbstractCreate>, AbstractCreateCodeUnavailable>;
   readonly prompt?: ReturnType<typeof TerminalPromptImpl.mockLayer>;
   readonly organizations?: ReturnType<typeof OrganizationsImpl.mockLayer>;
+  readonly daemon?: ReturnType<typeof DaemonClientImpl.mockLayer>;
   /** `--repository`'s value, `acme/widgets` unless given; none leaves the flag out. */
   readonly maybeRepository?: e.Option.Option<string>;
 }) {
@@ -100,13 +105,14 @@ async function create(input: {
       logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
     })])),
     e.Effect.provide(AbstractCreateCodeImpl.mockLayer({ *load() { return yield* input.createCode; } })),
-    e.Effect.provide(AbstractsImpl.mockLayer({ *getWorkspaceBuild() { return e.Option.some(abstract); } })),
+    e.Effect.provide(AbstractsImpl.mockLayer({ *getWorkspaceBuild({ name }) { return e.Option.some({ ...abstract, name }); } })),
     e.Effect.provide(ToolStateImpl.mockLayer({ *assertInWorkspace() { return { workspaceRoot }; } })),
     e.Effect.provide(input.prompt !== undefined ? input.prompt : pickApache),
     e.Effect.provide(input.organizations !== undefined ? input.organizations : OrganizationsImpl.mockLayer({})),
+    e.Effect.provide(input.daemon ?? DaemonClientImpl.mockLayer({})),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(OSPlatformImpl.Layer),
-    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", "widget", ...input.args, ...repositoryFlag]) })),
+    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", input.kind ?? "widget", ...input.args, ...repositoryFlag]) })),
     e.Effect.provide(BunServices.layer),
     e.Effect.exit,
   ));
@@ -206,6 +212,62 @@ describe("a hook that creates an organization", () => {
     const organizations = OrganizationsImpl.mockLayer({ *create() { return yield* new OrganizationNotCreated({ reason: "An organization named acme already exists." }); } });
     const { error } = await create({ args: ["--packageName", "governor", "--holder", "Acme"], createCode: withCreateCode(creating), organizations });
     expect(error).toMatchObject({ cause: "jive-abstract-widget's post-template hook failed: An organization named acme already exists." });
+  });
+
+  const created = OrganizationsImpl.mockLayer({ *create() { return { url: "https://org.convex.cloud" }; } });
+  test("a lost creation reply points to the organizations list without attempting selection or claiming creation", async () => {
+    const { error, logs } = await create({
+      kind: "organization", args: ["--packageName", "unknown-creation", "--holder", "Other"], createCode: withCreateCode(creating),
+      organizations: OrganizationsImpl.mockLayer({ *create() { return yield* new OrganizationNotCreated({ reason: "whether acme was created is unknown" }); } }),
+    });
+    if (!(error instanceof BadPreconditionsError)) throw new Error("Expected an unconfirmed creation error");
+    expect(error.cause).toContain("whether acme was created is unknown");
+    expect(error.fix).toContain("https://jive.sh/organizations before retrying creation");
+    expect(logs.some((line) => line.startsWith("Created the organization"))).toBe(false);
+    expect(manifestOf("unknown-creation").name).toBe("unknown-creation");
+  });
+
+  test.each([
+    { packageName: "bound-infra", outcome: { status: "recorded", repository: { owner: "Acme", name: "Widgets" } }, message: "Selected Acme/Widgets as the infrastructure repository for acme." },
+    { packageName: "pending-infra", outcome: { status: "needsChoice", reason: "No eligible connection lists acme/widgets." }, message: "https://jive.sh/organizations?name=acme" },
+    { packageName: "awaiting-setup", outcome: { status: "needsChoice", reason: "The organization's connector is available after server setup finishes." }, message: "after server setup finishes. Open https://jive.sh/organizations?name=acme" },
+    { packageName: "existing-choice", outcome: { status: "satisfied" }, message: "no outstanding required resources" },
+  ] satisfies Array<{ packageName: string; outcome: RepositorySelection; message: string }>)("$packageName finishes with the selection outcome and keeps the rendered files", async ({ packageName, outcome, message }) => {
+    const requests: Array<OrganizationRepositoryRequest> = [];
+    const { exit, logs } = await create({
+      kind: "organization", args: ["--packageName", packageName, "--holder", "Other"], createCode: withCreateCode(creating), organizations: created,
+      daemon: DaemonClientImpl.mockLayer({ *chooseOrganizationRepository(request) { requests.push(request); return outcome; } }),
+    });
+    expect(exit).toEqual(e.Exit.void);
+    expect(requests).toEqual([{ name: "acme", repository: { owner: "acme", name: "widgets" } }]);
+    expect(logs).toContain("Created the organization acme on Jive; its Convex server is https://org.convex.cloud");
+    expect(logs.at(-1)).toContain(message);
+    expect(logs.join("\n")).not.toContain("create the GitHub repository");
+    expect(manifestOf(packageName).name).toBe(packageName);
+  });
+
+  test.each([
+    { packageName: "refused-binding", error: new DaemonRefused({ message: "That repository belongs to another organization." }), reason: "That repository belongs to another organization." },
+    { packageName: "lost-reply", error: new DaemonDidNotAnswer({ detail: "no answer within 2m" }), reason: "no answer within 2m" },
+  ])("$packageName reports confirmed creation and how to resume without running the hook again", async ({ packageName, error: failure, reason }) => {
+    const { error, logs } = await create({
+      kind: "organization", args: ["--packageName", packageName, "--holder", "Other"], createCode: withCreateCode(creating), organizations: created,
+      daemon: DaemonClientImpl.mockLayer({ *chooseOrganizationRepository() { return yield* failure; } }),
+    });
+    if (!(error instanceof BadPreconditionsError)) throw new Error("Expected a recoverable selection error");
+    expect(error.cause).toContain("acme was created");
+    expect(error.cause).toContain(reason);
+    expect(error.fix).toContain(`Keep packages/${packageName}`);
+    expect(error.fix).toContain("https://jive.sh/organizations?name=acme");
+    expect(logs).toContain("Created the organization acme on Jive; its Convex server is https://org.convex.cloud");
+    expect(manifestOf(packageName).name).toBe(packageName);
+  });
+
+  test("self-hosted creation finishes without asking the daemon to choose a managed deployment's repository", async () => {
+    const selfHosted = licensedCreate({ afterTemplate: function* () { yield* (yield* JiveAccount).createOrganization({ name: "acme", hosting: "selfHosted" }); } });
+    const { exit, logs } = await create({ kind: "organization", args: ["--packageName", "self-hosted", "--holder", "Other"], createCode: withCreateCode(selfHosted), organizations: created });
+    expect(exit).toEqual(e.Exit.void);
+    expect(logs.at(-1)).toContain("jive load acme widgets");
   });
 });
 

@@ -9,7 +9,7 @@ import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { IExtensionDaemon } from "./interface";
-import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type CreateOrganizationOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
+import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
@@ -169,7 +169,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       case "Provision":
         return yield* this.provision({ request, isInstalledJive });
       case "CreateOrganization":
-        return yield* this.createOrganization({ request, isInstalledJive });
+      case "ChooseOrganizationRepository":
+        return yield* this.organizationRequest({ request, isInstalledJive });
       case "ListCreatablePackages":
         return yield* e.pipe(
           e.Effect.gen(() => this.dependencies.createCache.listPackages()),
@@ -303,18 +304,25 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
   }
 
   /**
-   * Creates an organization with this machine's session: the server decides whether that account may. Only the installed
-   * `jive` may ask, as for `provision`: it acts as the person, and a managed organization's server is billed to Jive's team.
+   * Both creating an organization and choosing its deploy repository act as the person. Check the installed CLI's
+   * socket peer before reading the saved session. The server decides which operations that person may perform.
    */
-  private *createOrganization({ request, isInstalledJive }: { readonly request: Extract<DaemonRequest, { readonly _tag: "CreateOrganization" }>; readonly isInstalledJive: boolean }): EffectGen<CreateOrganizationOutcome> {
-    const refuse = (reason: string): CreateOrganizationOutcome => ({ _tag: "OrganizationRefused", reason });
-    if (!isInstalledJive) return refuse("jive-daemon creates organizations only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon");
+  private *organizationRequest({ request, isInstalledJive }: { readonly request: Extract<DaemonRequest, { readonly _tag: "CreateOrganization" | "ChooseOrganizationRepository" }>; readonly isInstalledJive: boolean }): EffectGen<DaemonResponse> {
+    const refuse = (reason: string): DaemonResponse => ({ _tag: request._tag === "CreateOrganization" ? "OrganizationRefused" : "Refused", reason });
+    if (!isInstalledJive) return refuse("jive-daemon handles organization requests only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon");
     const maybeSession = yield* this.dependencies.session.current();
     if (e.Option.isNone(maybeSession)) return refuse("this machine is not signed in to Jive; run `jive login` first");
-    const { name, convexServer } = request;
+    const session = maybeSession.value;
+    const { jiveServer } = this.dependencies;
     return yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.jiveServer.createOrganization({ session: maybeSession.value, name, convexServer })),
-      e.Effect.map(({ url }): CreateOrganizationOutcome => ({ _tag: "OrganizationCreated", url })),
+      e.Effect.gen(function* (): EffectGen<DaemonResponse, JiveServerError> {
+        if (request._tag === "ChooseOrganizationRepository") {
+          const selection = yield* jiveServer.chooseOrganizationRepository({ session, name: request.name, repository: request.repository });
+          return { _tag: "OrganizationRepositorySelection", selection };
+        }
+        const { url } = yield* jiveServer.createOrganization({ session, name: request.name, convexServer: request.convexServer });
+        return { _tag: "OrganizationCreated", url };
+      }),
       e.Effect.catchTag(["JiveServerUnreachable", "JiveServerRefused"], (error) => e.Effect.succeed(refuse(jiveServerFailure(error)))),
     );
   }

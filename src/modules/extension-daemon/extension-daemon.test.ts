@@ -25,6 +25,7 @@ import type { CreatablePackage } from "@/modules/create-cache/schema";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { peerIsInstalledJive } from "@/modules/caller-chain/peer-program";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
 import { ExtensionDaemonImpl } from "./impl";
 import { extensionIdOf } from "./native-messaging/extension-id";
@@ -64,6 +65,7 @@ const server = {
   provisionAnswer: ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } }) as ProvisionAnswer,
   /** The organizations it was asked to create, and why it refuses the next, when it does. */
   organizationsAsked: [] as Array<NewOrganization & { readonly sessionToken: string }>,
+  repositoriesAsked: [] as Array<OrganizationRepositoryRequest & { readonly sessionToken: string }>,
   organizationRefusal: undefined as string | undefined,
   posted: [] as Array<{ readonly sessionToken: string; readonly credential: NpmCredential }>,
   /** What `connectSystem` was asked, and what it answers next. */
@@ -144,6 +146,10 @@ const fakeServer = JiveServerImpl.mockLayer({
     server.organizationsAsked.push({ sessionToken: session.sessionToken, name, convexServer });
     if (server.organizationRefusal !== undefined) return yield* new JiveServerRefused({ call: "organizations:create", reason: server.organizationRefusal });
     return { url: convexServer.hosting === "managed" ? "https://acme.convex.example" : convexServer.url };
+  },
+  *chooseOrganizationRepository({ session, ...request }: OrganizationRepositoryRequest & { readonly session: Session }) {
+    server.repositoriesAsked.push({ ...request, sessionToken: session.sessionToken });
+    return { status: "recorded" as const, repository: request.repository };
   },
   *ensureSigningPasskey() {
     return { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki };
@@ -560,6 +566,25 @@ describe("creating an organization as the person", () => {
     e.Effect.provide(platformWithHome(scratch)),
   ));
   const refusal = (reason: unknown) => e.Result.fail(expect.objectContaining({ _tag: "DaemonRefused", message: reason }));
+
+  test("only the installed CLI can choose a repository through the daemon's saved session", async () => {
+    const input = { name: "acme", repository: { owner: "another-owner", name: "infra" } };
+    const choose = () => e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () { return yield* (yield* modules.daemonClient).chooseOrganizationRepository(input); }),
+      e.Effect.result, e.Effect.provide(DaemonClientImpl.Layer), e.Effect.provide(platformWithHome(scratch)),
+    ));
+    const before = server.repositoriesAsked.length;
+    peer.isJive = undefined;
+    try {
+      expect(await choose()).toEqual(refusal(expect.stringContaining("only for the jive installed beside it")));
+    } finally {
+      peer.isJive = true;
+    }
+    expect(await host.request({ _tag: "ChooseOrganizationRepository", ...input })).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
+    expect(server.repositoriesAsked.length).toBe(before);
+    expect(await choose()).toEqual(e.Result.succeed({ status: "recorded", repository: input.repository }));
+    expect(server.repositoriesAsked.slice(before)).toEqual([{ ...input, sessionToken: storedSessionToken() }]);
+  });
 
   test("a managed one is created with the stored session, which stays in the daemon", async () => {
     const answer = await ask(managed);

@@ -1,4 +1,5 @@
 import * as e from "effect";
+import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { EffectGen } from "effective-modules";
 import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/jive-server/interface";
 import type { SessionStatus } from "@/modules/extension-daemon/protocol";
@@ -41,6 +42,7 @@ export interface IDaemonClient {
    * Convex server's address. The session token never leaves the daemon; the server's refusal is a `DaemonRefused`.
    */
   createOrganization(organization: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */

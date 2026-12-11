@@ -4,6 +4,10 @@ import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import type { api } from "@jive-sh/server-client";
 import {
+  ChosenResource, ConnectorGroups, OrganizationAccess, OrganizationRole, OrganizationServers, RepositoryChoices,
+  RequiredResources, connectorGroups, repositoryChoices,
+} from "./organization-repository";
+import {
   AccountValue,
   AddCallerValue,
   ClaimValue,
@@ -35,6 +39,13 @@ const contract: {
   readonly pipelineSignIn: Decodes<typeof PipelineSignInValue, typeof api.pipelineSessions.signIn>;
   readonly provision: Decodes<typeof ProvisionValue, typeof api.provision.default>;
   readonly createOrganization: Decodes<typeof CreatedOrganizationValue, typeof api.organizations.create>;
+  readonly requiredResources: Decodes<typeof RequiredResources, typeof api.organizations.requiredResources>;
+  readonly organizationRole: Decodes<typeof OrganizationRole, typeof api.organizationMemberships.list>;
+  readonly organizationServers: Decodes<typeof OrganizationServers, typeof api.organizations.list>;
+  readonly organizationAccess: Decodes<typeof OrganizationAccess, typeof api.organizations.accessToken>;
+  readonly chooseRequiredResource: Decodes<typeof ChosenResource, typeof api.organizations.chooseRequiredResource>;
+  readonly organizationConnectorGroups: Decodes<typeof ConnectorGroups, typeof connectorGroups>;
+  readonly organizationRepositoryChoices: Decodes<typeof RepositoryChoices, typeof repositoryChoices>;
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
   readonly publicKey: Decodes<typeof PublicKeyValue, typeof api.ssh.publicKey>;
   readonly sign: Decodes<typeof SignatureValue, typeof api.ssh.sign>;
@@ -47,6 +58,13 @@ const contract: {
   pipelineSignIn: true,
   provision: true,
   createOrganization: true,
+  requiredResources: true,
+  organizationRole: true,
+  organizationServers: true,
+  organizationAccess: true,
+  chooseRequiredResource: true,
+  organizationConnectorGroups: true,
+  organizationRepositoryChoices: true,
   account: true,
   publicKey: true,
   sign: true,

@@ -4,6 +4,7 @@ import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
+import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 
 /**
  * The calls jive makes to `@jive-sh/server`, Jive's Convex backend. Every call that acts for a person takes a session
@@ -221,4 +222,6 @@ export interface IJiveServer {
    * with the server's address. The server decides whether that account may; a refusal fails with its reason.
    */
   createOrganization(input: NewOrganization & { readonly session: Session }): EffectGen<{ readonly url: string }, JiveServerError>;
+  /** Records the requested infrastructure repository only when one authorized connection lists one matching instance. */
+  chooseOrganizationRepository(input: OrganizationRepositoryRequest & { readonly session: Session }): EffectGen<RepositorySelection, JiveServerError>;
 }

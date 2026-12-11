@@ -11,6 +11,7 @@ import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT, abstractNameForKind, checkChoic
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
+import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import { LoadOutcome } from "@/modules/git/interface";
 import { accountKeyFailure } from "@/modules/account-key/interface";
 import { jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
@@ -151,6 +152,8 @@ export const jive = Cli.make(TOOL_NAME, {
           yield* e.pipe(fs.makeDirectory(path.dirname(target), { recursive: true }), e.Effect.mapError(fsFailure));
           yield* e.pipe(fs.writeFileString(target, file.contents), e.Effect.mapError(fsFailure));
         }
+        const isOrganization = abstractName === "jive-abstract-organization";
+        let maybeManagedOrganization = e.Option.none<string>();
         if (e.Option.isSome(maybeCreateCode)) {
           const createCode = maybeCreateCode.value;
           const organizations = yield* modules.organizations;
@@ -160,15 +163,25 @@ export const jive = Cli.make(TOOL_NAME, {
             e.Effect.provideService(JiveAccount, {
               *createOrganization(organization) {
                 const { url } = yield* e.pipe(e.Effect.gen(() => organizations.create(organization)), e.Effect.mapError(({ reason }) => reason));
+                if (isOrganization && organization.hosting === "managed") maybeManagedOrganization = e.Option.some(organization.name);
                 yield* e.Effect.log(`Created the organization ${organization.name} on Jive; its Convex server is ${url}`);
                 return { url };
               },
             }),
             e.Effect.mapError((reason) => new BadPreconditionsError({
               cause: `${abstract.name}'s post-template hook failed: ${reason}`,
-              fix: `${relativeDestination} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`,
+              fix: e.Option.match(maybeManagedOrganization, {
+                onSome: (name) => `Keep ${relativeDestination}. ${name} already exists. ${organizationRepositoryGuidance({ name, repository })}`,
+                onNone: () => isOrganization
+                  ? `The rendered package is at ${relativeDestination}. Check https://jive.sh/organizations before retrying creation.`
+                  : `${relativeDestination} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`,
+              }),
             })),
           );
+        }
+        if (e.Option.isSome(maybeManagedOrganization)) {
+          yield* e.Effect.log(`Created ${packageName} at ${relativeDestination} (${files.length} files). Once the repository exists, \`${TOOL_NAME} load ${repository.owner} ${repository.name}\` adds it to this workspace.`);
+          return yield* finishOrganizationRepository({ name: maybeManagedOrganization.value, repository, relativeDestination });
         }
         yield* e.Effect.log(`Created ${packageName} at ${relativeDestination} (${files.length} files). It is not a repository yet: create the GitHub repository ${repository.owner}/${repository.name}, then \`${TOOL_NAME} load ${repository.owner} ${repository.name}\` adds it to this workspace`);
       }));
@@ -385,6 +398,32 @@ const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, 
 /** A step's result, its failure being the person's argument `argument` that it names. */
 const fromResult = <A>(result: e.Result.Result<A, string>, argument: string): e.Effect.Effect<A, BadArgumentError> =>
   e.Result.isSuccess(result) ? e.Effect.succeed(result.success) : e.Effect.fail(new BadArgumentError({ argument, reason: result.failure }));
+
+const organizationPage = (name: string) => `https://jive.sh/organizations?name=${encodeURIComponent(name)}`;
+
+function organizationRepositoryGuidance({ name, repository }: OrganizationRepositoryRequest): string {
+  return `Open ${organizationPage(name)} as an owner to finish setup. If Infrastructure repository is listed, choose a git host connector, connect an account with repositories enabled, and choose ${repository.owner}/${repository.name}.`;
+}
+
+function* finishOrganizationRepository(input: OrganizationRepositoryRequest & { readonly relativeDestination: string }) {
+  const { name, repository, relativeDestination } = input;
+  const daemon = yield* modules.daemonClient;
+  const selection = yield* e.pipe(
+    e.Effect.gen(() => daemon.chooseOrganizationRepository({ name, repository })),
+    e.Effect.mapError((error) => new BadPreconditionsError({
+      cause: `${name} was created, but Jive could not confirm the infrastructure repository selection: ${error._tag === "DaemonRefused" ? error.message : daemonProblem(error).cause}`,
+      fix: `Keep ${relativeDestination}. ${organizationRepositoryGuidance(input)}`,
+    })),
+  );
+  switch (selection.status) {
+    case "recorded":
+      yield* e.Effect.log(`Selected ${selection.repository.owner}/${selection.repository.name} as the infrastructure repository for ${name}.`);
+      if (selection.remaining?.length) yield* e.Effect.log(`Open ${organizationPage(name)} as an owner to choose ${selection.remaining.join(", ")}.`);
+      return;
+    case "satisfied": return yield* e.Effect.log(`Jive reports no outstanding required resources for ${name}.`);
+    case "needsChoice": return yield* e.Effect.log(`${selection.reason} ${organizationRepositoryGuidance(input)}`);
+  }
+}
 
 /** A `--repository <owner>/<name>` value, as `jive create`, `jive provision` and `jive npm-passkey` take it. */
 const repositoryArgument = (text: string): e.Effect.Effect<GitHubRepositoryName, BadArgumentError> =>
