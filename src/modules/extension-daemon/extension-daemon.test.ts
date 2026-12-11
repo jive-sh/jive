@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -317,6 +317,36 @@ describe("registration with Chrome", () => {
     const manifest = JSON.parse(readFileSync(path.join(manifestDir, `${NATIVE_HOST_NAME}.json`), "utf8"));
     expect(manifest).toMatchObject({ name: NATIVE_HOST_NAME, type: "stdio", allowed_origins: [ORIGIN] });
     expect(statSync(manifest.path).mode & 0o111).not.toBe(0);
+  });
+
+  test("startup secures fresh and existing directories and cleans up a partial bind", async () => {
+    const home = mkdtempSync(path.join(scratch, "s"));
+    const local = jiveHomePaths(home);
+    const start = () => e.Effect.runPromise(e.pipe(
+      runExtensionDaemon({ paths: local, manifestDirs: [], identifyPrivilegedPeer: () => undefined }),
+      e.Effect.tap(() => e.Effect.sync(() => {
+        expect(statSync(local.jiveHome).uid).toBe(process.geteuid!());
+        expect(statSync(local.jiveHome).mode & 0o777).toBe(0o700);
+        for (const socket of [local.daemonSocket, local.privilegedSocket]) {
+          expect(statSync(socket).mode & 0o777).toBe(0o600);
+        }
+      })),
+      e.Effect.scoped,
+      e.Effect.provide(daemonLayer(recordingPoster)),
+    ));
+    try {
+      await start();
+      chmodSync(local.jiveHome, 0o755);
+      await start();
+      mkdirSync(local.daemonSocket);
+      await expect(start()).rejects.toThrow();
+      expect(existsSync(local.privilegedSocket)).toBe(false);
+      chmodSync(local.jiveHome, 0o777);
+      await expect(start()).rejects.toThrow("unsafe daemon directory");
+      expect(existsSync(local.privilegedSocket)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("keeps the socket owner-only", () => {

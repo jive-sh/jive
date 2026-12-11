@@ -18,7 +18,7 @@ jobs:
         run: |
           set -o pipefail
           bun test src/modules/caller-chain/peer-program.test.ts 2>&1 | tee roles.log
-          bun test src/modules/extension-daemon/extension-daemon.test.ts -t 'each listener binds|each its own process' 2>&1 | tee listeners.log
+          bun test src/modules/extension-daemon/extension-daemon.test.ts -t 'each listener binds|each its own process|startup secures' 2>&1 | tee listeners.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

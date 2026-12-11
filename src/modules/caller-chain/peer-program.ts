@@ -66,26 +66,24 @@ export function installedRole(peer: PeerProgram, runningExecutable: string): Pri
 export function privilegedRoleOf(fd: unknown): PrivilegedRole {
   if (typeof fd !== "number") return undefined;
   try {
-    return installedRole(peerProgramOfPid(getPeerPidFromFd(fd)), process.execPath);
+    return roleOfPeerPid(getPeerPidFromFd(fd), process.execPath);
   } catch {
     return undefined;
   }
 }
 
-function peerProgramOfPid(pid: number): PeerProgram {
-  if (process.platform === "linux") {
-    return {
-      executable: fileIdentity(`/proc/${pid}/exe`),
-      argument0: e.Option.getOrThrow(firstOfNulSeparated(readFileSync(`/proc/${pid}/cmdline`))),
-    };
-  }
-  if (process.platform === "darwin") {
-    return {
-      executable: fileIdentity(executablePathMacOS(pid)),
-      argument0: e.Option.getOrThrow(argument0OfProcessArguments(processArgumentsMacOS(pid))),
-    };
-  }
-  throw new Error(`which program a process runs can't be read on ${process.platform}`);
+/** Keep PID and file lookup behind the socket boundary. CI supplies synthetic OS records here. */
+export function roleOfPeerPid(pid: number, runningExecutable: string, os = {
+  platform: process.platform,
+  executable: (pid: number) => fileIdentity(process.platform === "linux" ? `/proc/${pid}/exe` : executablePathMacOS(pid)),
+  arguments: (pid: number): Uint8Array => process.platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`) : processArgumentsMacOS(pid),
+}): PrivilegedRole {
+  if (os.platform !== "linux" && os.platform !== "darwin") return undefined;
+  const executable = os.executable(pid);
+  const bytes = os.arguments(pid);
+  const name = os.platform === "linux" ? firstOfNulSeparated(bytes) : argument0OfProcessArguments(bytes);
+  if (e.Option.isNone(name)) return undefined;
+  return installedRole({ executable, argument0: name.value }, runningExecutable);
 }
 
 const decodeText = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -104,10 +102,24 @@ export function argument0OfProcessArguments(bytes: Uint8Array): e.Option.Option<
   if (bytes.byteLength < 4) return e.Option.none();
   const count = new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, true);
   const pathEnd = bytes.indexOf(0, 4);
-  if (count < 1 || pathEnd < 0) return e.Option.none();
-  let start = pathEnd;
-  while (start < bytes.byteLength && bytes[start] === 0) start += 1;
-  return firstOfNulSeparated(bytes.subarray(start));
+  if (count < 1 || pathEnd <= 4) return e.Option.none();
+  // XNU exec_extract_strings aligns the saved path (including "executable_path=" and its
+  // terminator) to the new image's pointer width. Both supported macOS packages are 64-bit.
+  // kern.procargs2 strips the prefix and prepends sizeof(argc). Never scan past an empty argv[0].
+  const prefixLength = "executable_path=".length;
+  const pathBytes = pathEnd - 4 + 1;
+  const start = 4 + Math.ceil((prefixLength + pathBytes) / 8) * 8 - prefixLength;
+  if (bytes.subarray(pathEnd, start).some(byte => byte !== 0)) return e.Option.none();
+  const name = firstOfNulSeparated(bytes.subarray(start));
+  const invoked = decodeText(bytes.subarray(4, pathEnd));
+  if (e.Option.isNone(name) || path.basename(name.value) !== path.basename(invoked)) return e.Option.none();
+  let cursor = start;
+  for (let index = 0; index < count; index++) {
+    const end = bytes.indexOf(0, cursor);
+    if (end < 0) return e.Option.none();
+    cursor = end + 1;
+  }
+  return name;
 }
 
 const CTL_KERN = 1;
