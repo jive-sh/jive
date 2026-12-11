@@ -6,8 +6,8 @@ import * as e from "effect";
 /**
  * The process on the other end of a local socket and its ancestors, read from the kernel: the peer's pid comes from the
  * socket itself (`LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux, a named pipe's client pid on Windows), so a caller
- * cannot claim to be another program. `jive-daemon` uses it to name the programs asking it to sign in, and ozy-cli's
- * agent to name what asks it to sign; it moved here from ozy-cli so both read the same chain.
+ * cannot claim to be another program. The sign-in path uses only getPeerPidFromFd from this module. Its display names
+ * come from the kernel executable paths in program-names.ts.
  */
 
 export interface CallerProcess {

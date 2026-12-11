@@ -37,56 +37,51 @@ export const isInstalledJive = (input: { readonly peer: PeerProgram; readonly ji
   && path.basename(input.peer.argument0) === TOOL_NAME;
 
 const SKILL_SYNC_DAEMON = "skill-sync-daemon";
-const SKILL_SYNC_MANAGED_WORKER = "skill-sync-managed-worker";
 
-export const isInstalledSkillSync = ({ peer, executable, command = SKILL_SYNC_DAEMON }: {
+export const isInstalledSkillSync = ({ peer, executable }: {
   readonly peer: PeerProgram; readonly executable: FileIdentity;
-  readonly command?: typeof SKILL_SYNC_DAEMON | typeof SKILL_SYNC_MANAGED_WORKER;
 }): boolean =>
   peer.executable.device === executable.device
   && peer.executable.inode === executable.inode
-  && path.basename(peer.argument0) === command;
+  && path.basename(peer.argument0) === SKILL_SYNC_DAEMON;
 
-/** Both daemons must come from the same package installation scope. */
-export function peerIsInstalledSkillSync(fd: unknown): boolean {
-  if (typeof fd !== "number") return false;
+export type PrivilegedRole = "jive" | "skill-sync" | undefined;
+
+/** Classify a single connect-time peer snapshot against this daemon's installation. */
+export function installedRole(peer: PeerProgram, runningExecutable: string): PrivilegedRole {
+  const command = path.basename(peer.argument0);
+  if (command === TOOL_NAME) {
+    const jive = fileIdentity(installedCommandPath(runningExecutable, TOOL_NAME));
+    return isInstalledJive({ peer, jive }) ? "jive" : undefined;
+  }
+  if (command !== SKILL_SYNC_DAEMON) return undefined;
+  const jive = realpathSync(runningExecutable);
+  if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return undefined;
+  const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", command));
+  return isInstalledSkillSync({ peer, executable }) ? "skill-sync" : undefined;
+}
+
+export function privilegedRoleOf(fd: unknown): PrivilegedRole {
+  if (typeof fd !== "number") return undefined;
   try {
-    const jive = realpathSync(process.execPath);
-    if (path.basename(path.dirname(path.dirname(jive))) !== "jive") return false;
-    const peer = peerProgramOfPid(getPeerPidFromFd(fd));
-    const command = path.basename(peer.argument0);
-    if (command !== SKILL_SYNC_DAEMON && command !== SKILL_SYNC_MANAGED_WORKER) return false;
-    const executable = fileIdentity(path.resolve(path.dirname(jive), "..", "..", "skill-sync", "bin", command));
-    return isInstalledSkillSync({ peer, executable, command });
+    return roleOfPeerPid(getPeerPidFromFd(fd), process.execPath);
   } catch {
-    return false;
+    return undefined;
   }
 }
 
-/** The same for the process on the socket `fd`; false when anything about it, or the installed `jive`, can't be read. */
-export function peerIsInstalledJive(fd: unknown): boolean {
-  if (typeof fd !== "number") return false;
-  try {
-    return isInstalledJive({ peer: peerProgramOfPid(getPeerPidFromFd(fd)), jive: fileIdentity(installedCommandPath(process.execPath, TOOL_NAME)) });
-  } catch {
-    return false;
-  }
-}
-
-export function peerProgramOfPid(pid: number): PeerProgram {
-  if (process.platform === "linux") {
-    return {
-      executable: fileIdentity(`/proc/${pid}/exe`),
-      argument0: e.Option.getOrThrow(firstOfNulSeparated(readFileSync(`/proc/${pid}/cmdline`))),
-    };
-  }
-  if (process.platform === "darwin") {
-    return {
-      executable: fileIdentity(executablePathMacOS(pid)),
-      argument0: e.Option.getOrThrow(argument0OfProcessArguments(processArgumentsMacOS(pid))),
-    };
-  }
-  throw new Error(`which program a process runs can't be read on ${process.platform}`);
+/** Keep PID and file lookup behind the socket boundary. CI supplies synthetic OS records here. */
+export function roleOfPeerPid(pid: number, runningExecutable: string, os = {
+  platform: process.platform,
+  executable: (pid: number) => fileIdentity(process.platform === "linux" ? `/proc/${pid}/exe` : executablePathMacOS(pid)),
+  arguments: (pid: number): Uint8Array => process.platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`) : processArgumentsMacOS(pid),
+}): PrivilegedRole {
+  if (os.platform !== "linux" && os.platform !== "darwin") return undefined;
+  const executable = os.executable(pid);
+  const bytes = os.arguments(pid);
+  const name = os.platform === "linux" ? firstOfNulSeparated(bytes) : argument0OfProcessArguments(bytes);
+  if (e.Option.isNone(name)) return undefined;
+  return installedRole({ executable, argument0: name.value }, runningExecutable);
 }
 
 const decodeText = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -105,10 +100,24 @@ export function argument0OfProcessArguments(bytes: Uint8Array): e.Option.Option<
   if (bytes.byteLength < 4) return e.Option.none();
   const count = new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, true);
   const pathEnd = bytes.indexOf(0, 4);
-  if (count < 1 || pathEnd < 0) return e.Option.none();
-  let start = pathEnd;
-  while (start < bytes.byteLength && bytes[start] === 0) start += 1;
-  return firstOfNulSeparated(bytes.subarray(start));
+  if (count < 1 || pathEnd <= 4) return e.Option.none();
+  // XNU exec_extract_strings aligns the saved path (including "executable_path=" and its
+  // terminator) to the new image's pointer width. Both supported macOS packages are 64-bit.
+  // kern.procargs2 strips the prefix and prepends sizeof(argc). Never scan past an empty argv[0].
+  const prefixLength = "executable_path=".length;
+  const pathBytes = pathEnd - 4 + 1;
+  const start = 4 + Math.ceil((prefixLength + pathBytes) / 8) * 8 - prefixLength;
+  if (bytes.subarray(pathEnd, start).some(byte => byte !== 0)) return e.Option.none();
+  const name = firstOfNulSeparated(bytes.subarray(start));
+  const invoked = decodeText(bytes.subarray(4, pathEnd));
+  if (e.Option.isNone(name) || path.basename(name.value) !== path.basename(invoked)) return e.Option.none();
+  let cursor = start;
+  for (let index = 0; index < count; index++) {
+    const end = bytes.indexOf(0, cursor);
+    if (end < 0) return e.Option.none();
+    cursor = end + 1;
+  }
+  return name;
 }
 
 const CTL_KERN = 1;
@@ -128,7 +137,7 @@ function macOSLibrary() {
   return macOS;
 }
 
-function executablePathMacOS(pid: number): string {
+export function executablePathMacOS(pid: number): string {
   const buffer = new Uint8Array(MAX_PATH_BYTES);
   const length = macOSLibrary().proc_pidpath(pid, ptr(buffer), buffer.byteLength);
   if (length <= 0) throw new Error("proc_pidpath gave no path");

@@ -28,6 +28,7 @@ export interface OpenedSignInRequest {
 /** One program that asked to sign in: its process chain as program names, oldest ancestor first, the direct caller last. */
 export interface SignInCaller {
   readonly programs: ReadonlyArray<string>;
+  readonly executableNames?: ReadonlyArray<string>;
 }
 
 export interface Session {

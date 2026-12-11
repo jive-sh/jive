@@ -274,9 +274,8 @@ extension and any program that runs one of them ask the daemon on its socket, `~
 (`StartSignIn`), and the daemon:
 
 1. Reads which program asked from the socket itself: the kernel gives the connecting process (`SO_PEERCRED` on Linux,
-   `LOCAL_PEERPID` on macOS), and the daemon walks up its parents and keeps each one's program name, plus its first
-   argument when that is a plain word (`agenticloud-connect › jive login`). Nothing else of a command line leaves
-   the machine ([`src/modules/caller-chain`](src/modules/caller-chain)).
+   `LOCAL_PEERPID` on macOS), and the daemon walks up its parents and keeps the basename of each executable. A script run by
+   an interpreter appears under the interpreter's name ([`src/modules/caller-chain`](src/modules/caller-chain)).
 2. When a request is already waiting, adds that program to it on the server and answers with the same page, so the
    person gets one prompt naming every program. Otherwise it opens a request at `@jive-sh/server`'s
    `POST /sign-in-requests`, naming the machine by its key and the name its operating system gives it, and signing the
@@ -445,6 +444,25 @@ from Jive to the daemon and never passes through the browser or the extension.
 extension imports it from jive's source (jive exports no library yet). Every request carries `protocolVersion`, and a
 mismatch is refused with which side to upgrade.
 
+Ordinary clients, including previously deployed native hosts and SSH wrappers, continue using
+`~/.jive/jive-daemon.sock` and protocol version 1. The daemon reads executable names for sign-in on this
+socket. It never reads launch arguments there.
+
+`Provision`, `CreateOrganization`, `ChooseOrganizationRepository` and `GetWorkerToken` use
+`~/.jive/jive-priv.sock` (mode 0600). At connection time the daemon checks the peer's executable device,
+inode and invocation name. The installed CLI can request the first three operations. Only the installed
+`skill-sync-daemon` from the same package scope can request worker grants. Its managed worker runs inside the daemon.
+The daemon applies that connection's role to every request. Before binding its sockets it opens the
+owned `~/.jive` directory, rejects symlinks and directories writable by other users, and sets mode 0700.
+On 64-bit macOS it checks the saved executable name and the first argument at XNU's aligned offset.
+An empty first argument or conflicting names leave the connection without a privileged role.
+
+**Upgrading privileged clients.** Upgrade the CLI and restart its matching daemon together. Coordinate the
+skill-sync update so the skill-sync daemon opens `jive-priv.sock` for initial grants and renewals before resuming work. During a mixed-version
+rollout an old privileged client receives a refusal on the ordinary socket and a new one cannot connect to
+an old daemon's privileged socket. Pause privileged jobs until the matching versions are installed. Keep
+ordinary clients on their existing socket.
+
 | Request | Response |
 | --- | --- |
 | `GetSession` | `SignedOut`, `SigningIn { loginUrl, expiresAt, approvalDevices }`, `SignedIn { username, expiresAt, confirmedByServer, unreachableServerUrl }`, or `Failed { message }` when the server refused to check the session. `confirmedByServer` is false when the server could not be reached: `username` and `expiresAt` are then the ones saved at the last check, and `unreachableServerUrl` names the server. `jive-ssh` and `jive-ssh-sign` send it on the daemon socket directly. |
@@ -458,7 +476,7 @@ mismatch is refused with which side to upgrade.
 | `ConnectSystem { system: "github", oneTimeCode }` | `SystemConnected { account, previousNotEnded? }` or `SystemNotConnected { reason }`. Jive derives the eligible organizations from the session. |
 | `PrepareSigningPasskey { repositoryOwner, repositoryName }` | `SigningPasskeyPrepared`. Stores that repository in `~/.jive/signing-passkey-repository.json` and uses it after a restart. `jive npm-passkey --repository <owner>/<name>` sends it, then opens npm's sign-in page. The page does not name a repository. Sign in, then Account, Two-Factor Authentication, Add security key. The extension answers that prompt with the organization's passkey. |
 | `AnswerSecurityKey { kind, challenge, rpId, origin, crossOrigin }` | `SecurityKeyAnswer` or `SecurityKeyRefused { reason }`. `kind` is `create` or `get`. `challenge` is the page's challenge, base64url. The answer's byte strings are standard base64: `credentialId`, `clientDataJSON`, `authenticatorData`, `signature`, and `attestationObject` on `create` only. The daemon sends `authenticatorData` concatenated with the SHA-256 of `clientDataJSON` to `signingPasskey:sign`. The server returns raw ECDSA `r‖s` and does not interpret those bytes. |
-| `Provision { kind, instance, repositoryOwner, repositoryName, environment? }` | `ProvisionReady { instanceId, outputs }`, `ProvisionInProgress { retryAfterSeconds }`, `ProvisionPersonNeeded { reason, url }`, `ProvisionPasskeyApproval { reason, url, rpId, passkeyId? }` or `ProvisionRefused { reason }`. `jive provision` sends it on the daemon socket directly, and the daemon asks the server with this machine's session. `outputs` may hold a credential, so the daemon answers only the `jive` installed beside it, decided from the connected process itself: its executable is that file (device and inode) and its first argument, as the kernel holds it, names `jive` ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). Any other program, the native host and one that can't be read included, is refused before the session is read. A daemon run from source looks for `jive` beside its `bun`, and refuses every program when there is none. Windows refuses every program. |
+| `Provision { kind, instance, repositoryOwner, repositoryName, environment? }` | `ProvisionReady { instanceId, outputs }`, `ProvisionInProgress { retryAfterSeconds }`, `ProvisionPersonNeeded { reason, url }`, `ProvisionPasskeyApproval { reason, url, rpId, passkeyId? }` or `ProvisionRefused { reason }`. `jive provision` sends it on the privileged socket, and the daemon asks the server with this machine's session. `outputs` may hold a credential, so the daemon answers only the `jive` installed beside it, decided from the connected process itself: its executable is that file (device and inode) and its first argument, as the kernel holds it, names `jive` ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). Any other program, the native host and one that can't be read included, is refused before the session is read. A daemon run from source looks for `jive` beside its `bun`, and refuses every program when there is none. Windows refuses every program. |
 | `CreateOrganization { name, convexServer }` | `OrganizationCreated { url }` or `OrganizationRefused { reason }`. The installed jive asks after rendering an organization package. `convexServer` is `{ hosting: "managed" }` or `{ hosting: "selfHosted", url, adminKey }`. The daemon applies the same installed-jive peer check as `Provision`, before reading the session, and calls `organizations:create`. The native host never relays this request. A successful reply contains the server address. If the reply echoes a submitted credential, the daemon returns a generic refusal. |
 | `ChooseOrganizationRepository { name, repository: { owner, name } }` | The installed CLI asks after managed creation succeeds. The daemon reads `organizations:requiredResources`, resolves the organization's server through Jive, and uses an organization access token for `connectors:groups` and `connectors:repositoryChoices` on that server. It sends the matching connection and instance ID to `organizations:chooseRequiredResource` on Jive. `OrganizationRepositorySelection` reports the recorded repository, a choice to finish in the app, or that all requirements are satisfied. `Refused` carries the error. The same installed-jive peer check protects both requests. |
 

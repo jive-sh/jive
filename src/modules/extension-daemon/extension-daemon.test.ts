@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -23,7 +24,7 @@ import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage } from "@/modules/create-cache/schema";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
-import { peerIsInstalledJive } from "@/modules/caller-chain/peer-program";
+import type { PrivilegedRole } from "@/modules/caller-chain/peer-program";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
@@ -82,8 +83,8 @@ const server = {
   explicitRenewals: [] as string[],
 };
 
-/** Whether the daemon takes whoever connects for the installed jive; undefined to decide as it does for real. */
-const peer: { isJive: boolean | undefined } = { isJive: true };
+let role: PrivilegedRole = "jive";
+let roleReads = 0;
 
 const CREDENTIAL_ID = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
 let signingKey: CryptoKey | undefined;
@@ -205,7 +206,7 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
 );
 
 /** Starts the daemon in this process; the returned function stops it, as a restart or a stopped daemon would. */
-async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "isInstalledJive"> = { isInstalledJive: (fd) => peer.isJive ?? peerIsInstalledJive(fd) }): Promise<() => Promise<void>> {
+async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "identifyPrivilegedPeer"> = { identifyPrivilegedPeer: () => { roleReads++; return role; } }): Promise<() => Promise<void>> {
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(
     // This test process stands in for the installed jive, unless a test says otherwise.
@@ -318,7 +319,38 @@ describe("registration with Chrome", () => {
     expect(statSync(manifest.path).mode & 0o111).not.toBe(0);
   });
 
+  test("startup secures fresh and existing directories and cleans up a partial bind", async () => {
+    const home = mkdtempSync("/tmp/jive-start-");
+    const local = jiveHomePaths(home);
+    const start = () => e.Effect.runPromise(e.pipe(
+      runExtensionDaemon({ paths: local, manifestDirs: [], identifyPrivilegedPeer: () => undefined }),
+      e.Effect.tap(() => e.Effect.sync(() => {
+        expect(statSync(local.jiveHome).uid).toBe(process.geteuid!());
+        expect(statSync(local.jiveHome).mode & 0o777).toBe(0o700);
+        for (const socket of [local.daemonSocket, local.privilegedSocket]) {
+          expect(statSync(socket).mode & 0o777).toBe(0o600);
+        }
+      })),
+      e.Effect.scoped,
+      e.Effect.provide(daemonLayer(recordingPoster)),
+    ));
+    try {
+      await start();
+      chmodSync(local.jiveHome, 0o755);
+      await start();
+      mkdirSync(local.daemonSocket);
+      await expect(start()).rejects.toThrow();
+      expect(existsSync(local.privilegedSocket)).toBe(false);
+      chmodSync(local.jiveHome, 0o777);
+      await expect(start()).rejects.toThrow("unsafe daemon directory");
+      expect(existsSync(local.privilegedSocket)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("keeps the socket owner-only", () => {
+    expect(statSync(paths.privilegedSocket).mode & 0o777).toBe(0o600);
     expect(statSync(paths.daemonSocket).mode & 0o777).toBe(0o600);
   });
 });
@@ -341,9 +373,9 @@ describe("signing in", () => {
     const opened = server.opened.at(-1)!;
     expect(response).toEqual({ _tag: "SigningIn", loginUrl: opened.loginUrl, expiresAt: new Date(opened.expiresAt).toISOString(), approvalDevices: 0 });
     const openedFor = server.openedFor.at(-1)!;
-    // The native host relays the extension, so it is the program on the socket's other end.
+    // The fixture runs the native host script using Bun.
     expect(openedFor.callers).toHaveLength(1);
-    expect(openedFor.callers[0]!.programs.at(-1)).toContain("jive-native-host");
+    expect(openedFor.callers[0]!.executableNames?.at(-1)).toBe(path.basename(realpathSync(process.execPath)));
     expect(openedFor.machine.keyStorage).toBe("file");
     const stored = JSON.parse(readFileSync(paths.machineKeyFile, "utf8"));
     expect(stored.publicKey).toBe(openedFor.machine.publicKey);
@@ -440,9 +472,10 @@ describe("signing in", () => {
 describe("two programs signing in at once", () => {
   test("each its own process: one request names both, and both get the session once it is approved", { timeout: 60_000 }, async () => {
     await host.request({ _tag: "SignOut" });
+    const readsBefore = roleReads;
     const openedBefore = server.opened.length;
     const joinedBefore = server.joined.length;
-    const start = () => Bun.spawn(["bun", SIGN_IN_FIXTURE], { env: { ...process.env, HOME: scratch }, stdout: "pipe", stderr: "pipe" });
+    const start = () => Bun.spawn([process.execPath, SIGN_IN_FIXTURE, "synthetic-credential"], { env: { ...process.env, HOME: scratch }, stdout: "pipe", stderr: "pipe" });
     const programs = [start(), start()];
     const request = await waitFor({
       probe: async () => server.opened.length === openedBefore + 1 && server.joined.length === joinedBefore + 1 ? server.opened.at(-1) : undefined,
@@ -460,9 +493,15 @@ describe("two programs signing in at once", () => {
       stderr: "",
     })));
     expect(server.opened.length).toBe(openedBefore + 1);
-    const fixtureName = path.basename(SIGN_IN_FIXTURE).replace(/\.ts$/, "");
-    expect(server.openedFor.at(-1)!.callers.map(({ programs: names }) => names.at(-1))).toEqual([fixtureName]);
-    expect(server.joined.at(-1)).toEqual({ requestId: request.requestId, caller: expect.objectContaining({ programs: expect.arrayContaining([fixtureName]) }) });
+    expect(roleReads).toBe(readsBefore);
+    const first = server.openedFor.at(-1)!.callers[0]!;
+    const second = server.joined.at(-1)!.caller;
+    for (const caller of [first, second]) {
+      expect(caller.executableNames?.at(-1)).toBe(path.basename(realpathSync(process.execPath)));
+      expect(caller.executableNames).toEqual(caller.programs);
+      expect(JSON.stringify(caller)).not.toContain("synthetic-credential");
+      expect(JSON.stringify(caller)).not.toContain(path.basename(SIGN_IN_FIXTURE));
+    }
     expect(storedSessionToken()).toBe(`jive_session_${request.requestId}`);
   });
 });
@@ -486,11 +525,11 @@ describe("provisioning as the person", () => {
     expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
   });
 
-  test("with nothing passed to it, as jive-daemon starts it, the daemon refuses a program that isn't the installed jive", { timeout: 30_000 }, async () => {
+  test("an unidentified connection cannot provision", { timeout: 30_000 }, async () => {
     const asked = server.provisioned.length;
     host.close();
     await stopDaemon();
-    stopDaemon = await startDaemon({});
+    stopDaemon = await startDaemon({ identifyPrivilegedPeer: () => undefined });
     try {
       expect(await ask()).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("only for the jive installed beside it") });
       expect(server.provisioned.length).toBe(asked);
@@ -533,11 +572,11 @@ describe("provisioning as the person", () => {
 
   test("a real connection from a program that isn't the installed jive is refused, decided from the socket", async () => {
     const asked = server.provisioned.length;
-    peer.isJive = undefined;
+    role = undefined;
     try {
       expect(await ask()).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("only for the jive installed beside it") });
     } finally {
-      peer.isJive = true;
+      role = "jive";
     }
     expect(server.provisioned.length).toBe(asked);
   });
@@ -574,11 +613,11 @@ describe("creating an organization as the person", () => {
       e.Effect.result, e.Effect.provide(DaemonClientImpl.Layer), e.Effect.provide(platformWithHome(scratch)),
     ));
     const before = server.repositoriesAsked.length;
-    peer.isJive = undefined;
+    role = undefined;
     try {
       expect(await choose()).toEqual(refusal(expect.stringContaining("only for the jive installed beside it")));
     } finally {
-      peer.isJive = true;
+      role = "jive";
     }
     expect(await host.request({ _tag: "ChooseOrganizationRepository", ...input })).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
     expect(server.repositoriesAsked.length).toBe(before);
@@ -611,11 +650,11 @@ describe("creating an organization as the person", () => {
 
   test("any program but the installed jive is refused before the server is asked, decided from the socket", async () => {
     const asked = server.organizationsAsked.length;
-    peer.isJive = undefined;
+    role = undefined;
     try {
       expect(await ask(managed)).toEqual(refusal(expect.stringContaining("only for the jive installed beside it")));
     } finally {
-      peer.isJive = true;
+      role = "jive";
     }
     expect(server.organizationsAsked.length).toBe(asked);
   });
@@ -654,6 +693,54 @@ test("only the installed skill-sync daemon receives a worker grant, even when th
   const answer = await ask(true);
   expect(answer.response).toMatchObject({ _tag: "WorkerToken", organization: "jive-sh", purpose: "work", token: "fixture.worker.token" });
   expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
+});
+
+test("each listener binds authorization at open and checks every request on the connection", async () => {
+  const requests: DaemonRequest[] = [
+    { _tag: "GetSession" },
+    { _tag: "Provision", kind: "fixture", instance: {}, repositoryOwner: "fixture", repositoryName: "fixture" },
+    { _tag: "CreateOrganization", name: "fixture", convexServer: { hosting: "managed" } },
+    { _tag: "ChooseOrganizationRepository", name: "fixture", repository: { owner: "fixture", name: "fixture" } },
+    { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" },
+  ];
+  const refused = ["ProvisionRefused", "OrganizationRefused", "Refused"];
+  const cases = [
+    { socketPath: paths.daemonSocket, role: "jive", expected: ["SignedIn", ...refused, "Refused"] },
+    { socketPath: paths.privilegedSocket, role: undefined, expected: ["Refused", ...refused, "Refused"] },
+    { socketPath: paths.privilegedSocket, role: "skill-sync", expected: ["Refused", ...refused, "WorkerToken"] },
+    { socketPath: paths.privilegedSocket, role: "jive", expected: ["Refused", "ProvisionReady", "OrganizationCreated", "OrganizationRepositorySelection", "Refused"] },
+  ] as const;
+  const previousSession = existsSync(paths.sessionFile) ? readFileSync(paths.sessionFile) : undefined;
+  const sessionToken = "jive_session_boundary_fixture";
+  const previousAnswer = server.provisionAnswer;
+  server.provisionAnswer = ProvisionAnswer.Ready({ instanceId: "fixture", outputs: {} });
+  server.honoured.add(sessionToken);
+  writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: server.sessionEndsAt }), { mode: 0o600 });
+  try {
+    for (const fixture of cases) {
+      role = fixture.role;
+      const before = roleReads;
+      const socket = createConnection(fixture.socketPath);
+      const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
+      try {
+        for (const [index, request] of requests.entries()) {
+          socket.write(JSON.stringify({ requestId: String(index), protocolVersion: 1, request }) + "\n");
+          const line = await lines.next();
+          expect(JSON.parse(line.value)).toMatchObject({ requestId: String(index), response: { _tag: fixture.expected[index] } });
+          role = fixture.role === "jive" ? "skill-sync" : "jive";
+        }
+        expect(roleReads - before).toBe(fixture.socketPath === paths.daemonSocket ? 0 : 1);
+      } finally {
+        socket.destroy();
+      }
+    }
+  } finally {
+    role = "jive";
+    server.provisionAnswer = previousAnswer;
+    server.honoured.delete(sessionToken);
+    if (previousSession) writeFileSync(paths.sessionFile, previousSession);
+    else rmSync(paths.sessionFile, { force: true });
+  }
 });
 
 describe("the npm credential", () => {

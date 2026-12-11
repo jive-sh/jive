@@ -1,27 +1,30 @@
-import * as path from "node:path";
+import { execFileSync } from "node:child_process";
+import { readFileSync, readlinkSync } from "node:fs";
+import { basename } from "node:path";
+import { executablePathMacOS } from "./peer-program";
 
-/**
- * The names a sign-in request shows for a caller's process chain, oldest ancestor first and the direct caller last:
- * each process by its program's name, plus its first argument when that is a plain word (`jive login`, `git push`).
- * Nothing else of a command line leaves the machine, since arguments can hold secrets.
- */
-
-/** Programs that run a script: the script names the program (`bun …/agenticloud-connect.js` is `agenticloud-connect`). */
-const SCRIPT_RUNNERS = new Set(["bun", "node", "deno", "python", "python3", "ruby", "perl", "sh", "bash", "zsh"]);
-const PLAIN_WORD = /^[a-z][a-z0-9-]{0,30}$/;
-const SCRIPT_EXTENSION = /\.(c|m)?(js|ts)x?$|\.(py|rb|pl|sh)$/;
-
-export function programNameOf(command: string): string {
-  const [first = "", ...rest] = command.trim().split(/\s+/);
-  // A login shell's name starts with "-" (`-zsh`).
-  const executable = path.basename(first).replace(/^-/, "");
-  const maybeScript = rest.find((argument) => !argument.startsWith("-"));
-  if (SCRIPT_RUNNERS.has(executable) && maybeScript !== undefined && maybeScript.includes("/")) {
-    return path.basename(maybeScript).replace(SCRIPT_EXTENSION, "");
+/** Executable basenames from the kernel, oldest ancestor first and the direct caller last. */
+export function executableNamesOf(initialPid: number): string[] {
+  const names: string[] = [];
+  const visited = new Set<number>();
+  let pid = initialPid;
+  while (pid > 0 && !visited.has(pid)) {
+    visited.add(pid);
+    try {
+      if (process.platform === "linux") {
+        names.push(basename(readlinkSync(`/proc/${pid}/exe`)));
+        const status = readFileSync(`/proc/${pid}/status`, "utf8");
+        pid = Number(status.match(/^PPid:\s+(\d+)$/m)?.[1]);
+      } else if (process.platform === "darwin") {
+        names.push(basename(executablePathMacOS(pid)));
+        pid = Number(execFileSync("/bin/ps", ["-p", String(pid), "-o", "ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());
+      } else {
+        break;
+      }
+    } catch {
+      // A parent may have exited or belong to another user. Keep the descendants we could identify.
+      break;
+    }
   }
-  const firstArgument = rest[0];
-  return firstArgument !== undefined && PLAIN_WORD.test(firstArgument) ? `${executable} ${firstArgument}` : executable;
+  return names.reverse();
 }
-
-export const programNamesOf = (commands: ReadonlyArray<string>): ReadonlyArray<string> =>
-  commands.map(programNameOf).filter((name) => name !== "");
