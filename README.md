@@ -244,9 +244,13 @@ the selected organization's managed deployment. Each action must report version 
 operation. Tab completion grants no access. The daemon repeats the checks when you run the command.
 If Jive cannot confirm a change, check the repository or resource before trying again.
 
-**Connector changes.** Both `dependencies:connectorIndex` and `dependencies:changeConnector` must support
-the requested operation, `Install` or `Uninstall`. The organization must already have one Git host connection
-selected for its source repository with `read` and `write-source` permissions. Removal also requires proof
+**Connector changes.** Before installing a connector, an owner must select one Git host account for the
+organization's source repository. CI jobs that use this setting share the selection. Selecting an account
+grants no permissions. The organization's server must already have `read` and `write-source` permissions
+for that repository through the selected account.
+
+Both `dependencies:connectorIndex` and `dependencies:changeConnector` must support
+the requested operation, `Install` or `Uninstall`. Removal also requires proof
 that the connector is unused and will stay unused through deployment. An accepted change updates the
 organization's repository. Its pipeline still has to deploy the change.
 
@@ -263,9 +267,26 @@ Repositories allow only `get`. For a Git host organization or a static site, `ge
 `remove` require `Operation` on `namedResources:call`. The connector must implement the operation and
 allow you to perform it on that instance.
 
-Named provisioning also requires `Provision` on `namedResources:call`. None of the bundled providers
-(`git-host`, `static-site-host` and `object-store`) declares an idempotent `provision` operation. Tab omits it and the CLI
-rejects it if you type it. The CLI never substitutes `create` or the deployment command `jive provision`.
+**Provision a GitHub Pages site (unreleased CLI v2 preview).**
+
+```sh
+jive org acme resource static-site-host.docs provision
+```
+
+Use this command to enable GitHub Pages for an existing repository. In this example, `acme` registered
+`static-site-host.docs` for `team/handbook`. You must already have `administer` permission on that site
+through the registered connection. Omit `--input` or pass `--input '{}'`.
+
+For a new site, the GitHub connector selects GitHub Actions as the publishing source. It leaves an
+existing site unchanged. In either case, the command prints `{"status":"ready","resource":{"id":"team/handbook"}}`.
+The command publishes no files and does not check publication status.
+Jive's branch-based publisher requires the root of `gh-pages` as the site's source.
+
+This example requires matching preview versions of the CLI, daemon, organization server, static site
+provider and GitHub connector. The server must support `Index` on `namedResources:index` and `Provision`
+on `namedResources:call`. With the dependencies pinned in `bun.lock`, Tab omits `provision` and the CLI
+rejects it. The CLI never substitutes `create` or `jive provision`. Keep
+[`jive provision <kind> <name>` in deployment jobs](#deployment-jobs-and-personal-provisioning).
 
 **List objects in a bound bucket (unreleased CLI v2 proposal).** The published
 `jive-abstract-resource-provider-object-store@0.2.0` defines `listObjects`. The proposed CLI command
@@ -378,6 +399,11 @@ With organization support enabled, an owner can select a default for a single co
 JIVE_SSH_ORG=acme jive-ssh user@host
 JIVE_SSH_ORG=acme jive-ssh-sign -Y sign -n file release.tar
 ```
+
+For direct SSH with an organization key, `~/.ssh/known_hosts` must already contain exactly one distinct
+Ed25519 host key for the destination host and port. Jive looks up `host` for port 22 and `[host]:port`
+for other ports. Jive refuses the username `git` on any host. It also refuses direct SSH to `github.com`
+and `ssh.github.com` for any username.
 
 To sign standard input, omit the filename or use `-`. The signature goes to standard output.
 Save it separately from the original bytes. The `git` namespace requires repository authorization.
