@@ -1,4 +1,5 @@
 import { BunServices } from "@effect/platform-bun";
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
@@ -33,8 +34,38 @@ function fixture() {
   return { home, sessionFile, run };
 }
 
+test("a reader releases its locks before retrying so another process can commit during schema upgrade", async () => {
+  const { home, sessionFile } = fixture();
+  const writer = new Database(sessionFile + ".sqlite");
+  try {
+    writeFileSync(sessionFile, JSON.stringify({ sessionToken: "fixture", expiresAt: 1 }), { mode: 0o600 });
+    writer.run("PRAGMA busy_timeout = 0");
+    writer.run("CREATE TABLE session_generation (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL)");
+    // A reserved lock permits a shared reader but prevents it from upgrading to an exclusive lock.
+    writer.run("BEGIN IMMEDIATE");
+    writer.run("INSERT INTO session_generation (id, generation) VALUES (1, 0)");
+    const child = Bun.spawn(["bun", path.join(import.meta.dir, "paused-writer.fixture.ts"), "lock-retry"], {
+      env: { ...process.env, HOME: home }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    });
+    try {
+      expect((await child.stdout.getReader().read()).value).toEqual(new TextEncoder().encode("!"));
+      // The reader is paused inside the retry delay. Its old connection would block this commit.
+      writer.run("COMMIT");
+      child.stdin.end();
+      expect(await child.exited).toBe(0);
+      expect(writer.query("SELECT personal_logout, binding FROM session_generation").get()).toEqual({ personal_logout: 0, binding: null });
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  } finally {
+    writer.close(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 15_000);
+
 test.each([{ pipeline: false }, { pipeline: true }])(
-  "old logins survive upgrade but a delayed 0.29.0 rename cannot undo logout (pipeline: $pipeline)",
+  "personal logout preserves only a legacy job and rejects a delayed personal refresh (pipeline: $pipeline)",
   async ({ pipeline }) => {
     const { home, sessionFile, run } = fixture();
     try {
@@ -45,9 +76,10 @@ test.each([{ pipeline: false }, { pipeline: true }])(
       });
       expect(await active()).toBe(true);
       const staged = sessionFile + ".legacy";
-      writeFileSync(staged, JSON.stringify({ ...old, expiresAt: 2 }), { mode: 0o600 });
+      writeFileSync(staged, JSON.stringify({ sessionToken: old.sessionToken, expiresAt: 2 }), { mode: 0o600 });
       await run((session) => session.forget());
-      expect(existsSync(sessionFile)).toBe(false);
+      expect(existsSync(sessionFile)).toBe(pipeline);
+      expect(await active()).toBe(pipeline);
       renameSync(staged, sessionFile);
       expect(await active()).toBe(false);
       await run(function* (session) {

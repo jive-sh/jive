@@ -6,7 +6,7 @@ import type { SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { RepositoryAnswer, RepositoryRead } from "@/modules/organizations/repository-read";
 import type { IConnectorClient } from "./connectors";
 import type { IWorkflowClient } from "./workflows";
-import type { SessionCheck, SignInFailed, SignInPage } from "@/modules/session/interface";
+import type { SessionCheck, SignInAttempt, SignInFailed } from "@/modules/session/interface";
 import type { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 
@@ -28,15 +28,15 @@ export class DaemonRefused extends e.Data.TaggedError("DaemonRefused")<{ readonl
 export interface IDaemonClient extends IConnectorClient, IWorkflowClient {
   /** The daemon's `GetSession` answer: signed out, waiting for a sign-in, or signed in and as whom. */
   getSession(input?: SessionCheck): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
-  /** Cancels the machine's pending sign-in and removes its saved session. */
+  /** Cancels the machine's pending sign-in and removes only its personal session. */
   signOut(): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this
    * program to the one waiting. Answers with the page to approve it on and when it expires (epoch milliseconds).
    */
-  startSignIn(): EffectGen<SignInPage & { readonly expiresAt: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
-  /** Waits, until `until` (epoch milliseconds) and a little after, for the daemon's sign-in to store its session (`AwaitSignIn`). */
-  awaitSignIn(input: { readonly until: number }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
+  startSignIn(): EffectGen<SignInAttempt, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
+  /** Wait for this attempt's publication, with a short margin after its expiry (epoch milliseconds). */
+  awaitSignIn(input: { readonly attemptId: string; readonly until: number }): EffectGen<{ readonly generation: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
   /**
    * Asks the daemon to provision with this machine's session, a person's, for the pipeline named (`Provision`). The
    * session token never leaves the daemon. The answer's outputs may be secret: never logged.

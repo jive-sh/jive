@@ -1,7 +1,7 @@
 import type * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import type { OpenedSignInRequest, Session, SignInCaller } from "@/modules/jive-server/interface";
-import type { SignInFailed } from "@/modules/session/interface";
+import type { OpenedSignInRequest, SignInCaller } from "@/modules/jive-server/interface";
+import type { PublishedSession, SignInAttempt, SignInFailed } from "@/modules/session/interface";
 
 /**
  * \`jive-daemon\`'s sign-in, the only one on the machine: one request at a time, opened with the machine's key
@@ -14,11 +14,11 @@ export interface IMachineSignIn {
    * Opens a request for \`caller\`, or, while one waits, adds \`caller\` to it; answers with the request once it is open.
    * Claiming runs in the background until the request is approved, expires or is cancelled.
    */
-  startOrJoin(caller: SignInCaller): EffectGen<OpenedSignInRequest, SignInFailed>;
+  startOrJoin(caller: SignInCaller): EffectGen<SignInAttempt, SignInFailed>;
   /** The request still waiting for the person, if one is and it hasn't expired. */
   waiting(): EffectGen<e.Option.Option<OpenedSignInRequest>>;
-  /** Waits for the sign-in under way to end with its session, or why it didn't; fails at once when none is under way. */
-  awaitEnd(): EffectGen<Session, SignInFailed>;
-  /** Cancels any pending claim and removes the saved session before another sign-in can start. */
+  /** Only legacy protocol v1 callers may omit the attempt ID. A replaced attempt cannot join its successor. */
+  awaitEnd(attemptId?: string): EffectGen<PublishedSession, SignInFailed>;
+  /** Cancels any pending claim and removes the personal session before another sign-in can start. */
   signOut(): EffectGen<void, string>;
 }

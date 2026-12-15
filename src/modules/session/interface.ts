@@ -41,10 +41,15 @@ export type SignedInAccount = e.Data.TaggedEnum<{
 }>;
 export const SignedInAccount = e.Data.taggedEnum<SignedInAccount>();
 
+/** The generation is assigned under the session lock when this login is published. */
+export interface PublishedSession extends Session {
+  readonly generation: number;
+}
+
 /** A machine sign-in may finish only if no logout or other sign-in has superseded it. */
 export interface PendingSignIn {
   readonly previousSession: e.Option.Option<Session>;
-  adopt(session: Session): EffectGen<void, SignInFailed>;
+  adopt(session: Session): EffectGen<PublishedSession, SignInFailed>;
 }
 
 export interface ISession {
@@ -57,6 +62,11 @@ export interface ISession {
   readCurrent(): EffectGen<e.Option.Option<Session>, SignInFailed>;
   /** Recheck the original personal session, including its local generation, before using a delayed response. */
   isCurrent(session: Session): EffectGen<boolean>;
+  /** Publish a staged local file under the session lock. Network calls and preparation belong outside the lock. */
+  publishIfCurrent(input: {
+    readonly session: Session;
+    readonly publish: () => EffectGen<void, e.PlatformError.PlatformError>;
+  }): EffectGen<void, SignInFailed | e.PlatformError.PlatformError>;
   /** The stored session when it is a CI/CD job's, opened with `signInAsPipeline`; none for a person's. */
   currentPipeline(): EffectGen<e.Option.Option<Session>>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
@@ -83,7 +93,7 @@ export interface ISession {
   checkWithServer(session: Session, input?: { readonly renew?: boolean }): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
   /** The stored session checked with the server as `checkWithServer` does; an unreachable server leaves it unconfirmed. */
   whoIsSignedIn(input?: SessionCheck): EffectGen<SignedInAccount, JiveServerRefused | SessionChanged | SignInFailed>;
-  /** Drops the stored session: signing out. */
+  /** Invalidate pending personal sign-ins and remove only the person's session. */
   forget(): EffectGen<void, string>;
 }
 
@@ -91,6 +101,11 @@ export interface ISession {
 export interface SignInPage {
   readonly loginUrl: string;
   readonly approvalDevices: number;
+}
+
+export interface SignInAttempt extends SignInPage {
+  readonly attemptId: string;
+  readonly expiresAt: number;
 }
 
 /** How the CLI shows the person a sign-in: it prints the page and opens it. */
@@ -103,5 +118,5 @@ export interface ISignInPrompt {
  * session; inside the daemon, nothing signs in through `ISession`, so its route refuses.
  */
 export interface ISignInRoute {
-  signIn(): EffectGen<void, SignInFailed>;
+  signIn(): EffectGen<{ readonly generation: number }, SignInFailed>;
 }

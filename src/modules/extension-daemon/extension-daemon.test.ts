@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
+import { FetchHttpClient } from "effect/http";
 import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -275,7 +276,8 @@ const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
   },
 });
 
-const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) => e.pipe(
+type Poster = typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer;
+const daemonWithServer = ({ poster, serverLayer }: { readonly poster: Poster; readonly serverLayer: typeof fakeServer }) => e.pipe(
   ExtensionDaemonImpl.Layer,
   e.Layer.provideMerge(heldCreateCache),
   e.Layer.provideMerge(poster),
@@ -284,11 +286,12 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
-  e.Layer.provideMerge(fakeServer),
+  e.Layer.provideMerge(serverLayer),
   // Bun reads HOME once at startup, so the scratch home reaches the modules through the platform they ask.
   e.Layer.provideMerge(platformWithHome(scratch)),
   e.Layer.provideMerge(BunServices.layer),
 );
+const daemonLayer = (poster: Poster) => daemonWithServer({ poster, serverLayer: fakeServer });
 
 /** Starts the daemon in this process; the returned function stops it, as a restart or a stopped daemon would. */
 async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "isInstalledJive"> = { isInstalledJive: (fd) => peer.isJive ?? peerIsInstalledJive(fd) }): Promise<() => Promise<void>> {
@@ -1085,6 +1088,79 @@ describe("refusals", () => {
     }, 30_000,
   );
 
+  const connectors = { _tag: "ListConnectors", name: "studio" } as const;
+  const workflows = { _tag: "ListWorkflows", name: "studio" } as const;
+  const tasks = { _tag: "ReadWorkflow", read: { _tag: "Tasks", name: "studio", workflow: "release" } } as const;
+  const directory = "organizations:list";
+  const issue = "organizations:accessToken";
+  const page = "workflowView:taskIds";
+  test.each([
+    { step: "renewal", request: { _tag: "WhoAmI", includeOrganizations: true }, change: "logout", expected: ["sessions:renew"] },
+    { step: "directory refusal", request: { _tag: "WhoAmI", includeOrganizations: true }, change: "account switch", expected: ["sessions:renew", directory] },
+    { step: "connector directory", request: connectors, change: "account switch", expected: [directory] },
+    { step: "workflow directory", request: workflows, change: "logout", expected: [directory] },
+    { step: "connector token", request: connectors, change: "reissue", expected: [directory, issue] },
+    { step: "workflow token", request: workflows, change: "account switch", expected: [directory, issue] },
+    { step: "first page", request: tasks, change: "logout", expected: [directory, issue, page] },
+    { step: "second page", request: tasks, change: "account switch", expected: [directory, issue, page, page] },
+    { step: "split page", request: tasks, change: "reissue", expected: [directory, issue, page] },
+  ] as const)("no further authenticated call after $change during $step", async ({ step, request, change, expected }) => {
+    const original = { sessionToken: "fixture-interrupted", expiresAt: server.sessionEndsAt };
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const fetch: typeof globalThis.fetch = Object.assign(async (target: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => {
+      const http = target instanceof Request ? new Request(target, init) : new Request(String(target), init);
+      const { path } = e.Schema.decodeUnknownSync(e.Schema.Struct({ path: e.Schema.String }))(await http.json());
+      calls.push(path);
+      if (calls.length === expected.length) {
+        started.resolve();
+        await resume.promise;
+      }
+      if (calls.length > expected.length) return Response.json({ status: "error", errorMessage: "unexpected follow-up" });
+      if (path === directory && step === "directory refusal") return Response.json({ status: "error", errorMessage: "refused" });
+      const success = (value: unknown) => Response.json({ status: "success", value });
+      switch (path) {
+        case "sessions:renew": return success({ username: "previous", sessionExpiresAt: server.sessionEndsAt });
+        case directory: return success([{ name: "studio", convexServer: { hosting: "managed", url: "https://studio.convex.cloud" }, codeRepositories: [] }]);
+        case issue: return success({ token: "fixture-scoped", expiresAt: Date.now() + 60_000 });
+        case page: return success({
+          page: ["previous-task"], isDone: false, continueCursor: `next-${calls.length}`,
+          ...(step === "split page" ? { pageStatus: "SplitRequired" } : {}),
+        });
+        default: return Response.json({ status: "error", errorMessage: "unexpected request" });
+      }
+    }, { preconnect: globalThis.fetch.preconnect });
+    await e.Effect.runPromise(saveSession(original));
+    const pending = e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.extensionDaemon).answerLine({
+          caller: TEST_CALLER, isInstalledJive: true,
+          line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "delayed", request }),
+        });
+      }),
+      e.Effect.provide(daemonWithServer({ poster: recordingPoster, serverLayer: e.Layer.provide(JiveServerImpl.Layer, FetchHttpClient.layer) })),
+      e.Effect.provideService(FetchHttpClient.Fetch, fetch),
+    ));
+    try {
+      try {
+        expect(await Promise.race([started.promise.then(() => true), pending.then(() => false)])).toBe(true);
+        if (change === "logout") expect(await onSocket({ _tag: "SignOutAndConfirm" })).toEqual({ _tag: "SessionRemoved" });
+        else await e.Effect.runPromise(saveSession(change === "reissue" ? original : { ...original, sessionToken: whoamiSessions.replacement }));
+      } finally {
+        resume.resolve();
+      }
+      const { response } = await pending;
+      expect(calls).toEqual([...expected]);
+      if (request._tag === "WhoAmI" && change === "logout") expect(response).toEqual({ _tag: "SignedOut" });
+      else expect(response).toEqual({
+        _tag: "Refused", reason: change === "logout" ? "this machine is not signed in to Jive; run `jive login` first" : "the Jive session changed",
+      });
+    } finally {
+      await onSocket({ _tag: "SignOutAndConfirm" });
+    }
+  }, 30_000);
+
   test("connector list checks typed names even after completion and only prints mount names", { timeout: 60_000 }, async () => {
     const sessionToken = "jive_session_connector_commands";
     server.honoured.add(sessionToken);
@@ -1163,6 +1239,42 @@ describe("refusals", () => {
 
   const signedOut = { exitCode: 3, stdout: "", stderr: "ERROR: You are not logged in\nERROR: Fix: Run `jive login`\n" };
   const signedIn = (message: string) => ({ exitCode: 0, stdout: `tester\n\n${message}\n`, stderr: "" });
+
+  test.each([
+    { failure: "lock", file: paths.sessionFile + ".sqlite" },
+    { failure: "read", file: paths.sessionFile },
+  ])("both whoami commands ask for a retry on a local $failure failure", async ({ failure, file }) => {
+    const sessionToken = "fixture-check-unavailable";
+    const message = `Could not ${failure} the saved Jive session on this machine`;
+    const checks = accountChecks.length;
+    server.honoured.add(sessionToken);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: server.sessionEndsAt }));
+    const backup = file + ".held";
+    try {
+      // A directory in place of the file fails even when the test runner can bypass permission bits.
+      renameSync(file, backup);
+      try {
+        mkdirSync(file);
+        expect(await onSocket({ _tag: "GetSession" })).toEqual({ _tag: "Failed", message });
+        for (const args of [["whoami"], ["user", "whoami"]]) {
+          expect(await command(...args)).toEqual({
+            exitCode: 1, stdout: "",
+            stderr: `ERROR: jive's daemon could not check your session: ${message}\nERROR: Fix: run the command again\n`,
+          });
+        }
+        expect(await onSocket({ _tag: "ListMemberOrganizations" })).toEqual({ _tag: "Refused", reason: message });
+        expect(accountChecks).toHaveLength(checks);
+      } finally {
+        rmdirSync(file);
+        renameSync(backup, file);
+      }
+      expect(storedSessionToken() === sessionToken).toBe(true);
+      expect(await command("whoami")).toEqual({ exitCode: 0, stdout: "tester\n", stderr: "" });
+    } finally {
+      server.honoured.delete(sessionToken);
+      await onSocket({ _tag: "SignOutAndConfirm" });
+    }
+  }, 30_000);
 
   test("only the installed user whoami gets Jive names, and legacy whoami never asks for them", { timeout: 30_000 }, async () => {
     const sessionToken = whoamiSessions.multiple;

@@ -8,7 +8,7 @@ import { SessionImpl } from "./impl";
 import { InsideDaemonSignInRouteImpl } from "./sign-in-route";
 
 // The socket tests close stdin to release the writer. The only byte sent to the test is the barrier.
-const pauseAt = e.Schema.decodeUnknownSync(e.Schema.Literals(["refresh", "pipeline", "rename", "renamed", "removed"]))(process.argv[2]);
+const pauseAt = e.Schema.decodeUnknownSync(e.Schema.Literals(["refresh", "pipeline", "rename", "renamed", "removed", "lock-retry"]))(process.argv[2]);
 const pause = e.Effect.promise(async () => {
   await Bun.write(Bun.stdout, "!");
   await Bun.stdin.text();
@@ -34,6 +34,19 @@ const layer = e.pipe(
 const expectedOutcome = await e.Effect.runPromise(e.pipe(
   e.Effect.gen(function* () {
     const session = yield* modules.session;
+    if (pauseAt === "lock-retry") {
+      const current = yield* e.pipe(
+        e.Effect.gen(() => session.readCurrent()),
+        e.Effect.updateService(e.Clock.Clock, (clock) => ({
+          ...clock,
+          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+          sleep: () => pause,
+        })),
+      );
+      return e.Option.exists(current, (stored) => stored.expiresAt === 1);
+    }
     if (pauseAt === "renamed") {
       yield* session.adopt({ sessionToken: "unpublished", expiresAt: 2 });
       return false;

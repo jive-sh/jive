@@ -2,7 +2,7 @@ import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { modules } from "@/modules";
 import { SignInClaim, jiveServerFailure, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
-import { SignInFailed } from "@/modules/session/interface";
+import { SignInFailed, type PublishedSession, type SignInAttempt } from "@/modules/session/interface";
 import type { IMachineSignIn } from "./interface";
 
 const CLAIM_INTERVAL = e.Duration.seconds(2);
@@ -15,8 +15,9 @@ const openMessage = (input: { readonly publicKey: string; readonly signedAt: num
 const claimMessage = (requestId: string): string => `jive-sign-in-claim\n${requestId}`;
 
 interface Attempt {
+  readonly attemptId: string;
   readonly opened: e.Deferred.Deferred<OpenedSignInRequest, SignInFailed>;
-  readonly ended: e.Deferred.Deferred<Session, SignInFailed>;
+  readonly ended: e.Deferred.Deferred<PublishedSession, SignInFailed>;
   readonly cancelled: e.Deferred.Deferred<never, SignInFailed>;
 }
 
@@ -29,7 +30,7 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
   /** Serialize registration and logout. No request to the server runs inside this permit. */
   private readonly changing = e.Semaphore.makeUnsafe(1);
 
-  *startOrJoin(caller: SignInCaller): EffectGen<OpenedSignInRequest, SignInFailed> {
+  *startOrJoin(caller: SignInCaller): EffectGen<SignInAttempt, SignInFailed> {
     const { attempt, joining } = yield* this.changing.withPermit(
       e.Effect.uninterruptible(e.Effect.gen(() => this.register(caller))),
     );
@@ -43,7 +44,8 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
       yield* e.Effect.log(`${caller.programs.join(" › ")} joined the sign-in waiting at ${request.loginUrl}`);
     }
     if (yield* e.Deferred.isDone(attempt.cancelled)) return yield* e.Deferred.await(attempt.cancelled);
-    return request;
+    const { loginUrl, expiresAt, approvalDevices } = request;
+    return { attemptId: attempt.attemptId, loginUrl, expiresAt, approvalDevices };
   }
 
   private *register(caller: SignInCaller): EffectGen<{ readonly attempt: Attempt; readonly joining: boolean }> {
@@ -54,8 +56,9 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
     }
     yield* this.cancelAttempt();
     const attempt: Attempt = {
+      attemptId: crypto.randomUUID(),
       opened: yield* e.Deferred.make<OpenedSignInRequest, SignInFailed>(),
-      ended: yield* e.Deferred.make<Session, SignInFailed>(),
+      ended: yield* e.Deferred.make<PublishedSession, SignInFailed>(),
       cancelled: yield* e.Deferred.make<never, SignInFailed>(),
     };
     yield* e.Ref.set(this.attempt, e.Option.some(attempt));
@@ -79,10 +82,17 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
     return e.Option.filter(yield* e.Effect.option(opened.value), (request) => request.expiresAt > Date.now());
   }
 
-  *awaitEnd(): EffectGen<Session, SignInFailed> {
+  *awaitEnd(attemptId?: string): EffectGen<PublishedSession, SignInFailed> {
     const maybeAttempt = yield* e.Ref.get(this.attempt);
     if (e.Option.isNone(maybeAttempt)) return yield* new SignInFailed({ reason: "no sign-in is under way; start one first" });
-    return yield* e.Deferred.await(maybeAttempt.value.ended);
+    if (attemptId !== undefined && attemptId !== maybeAttempt.value.attemptId) {
+      return yield* new SignInFailed({ reason: "the sign-in was cancelled or replaced" });
+    }
+    const published = yield* e.Deferred.await(maybeAttempt.value.ended);
+    if (!(yield* this.dependencies.session.isCurrent(published))) {
+      return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
+    }
+    return published;
   }
 
   *signOut(): ReturnType<IMachineSignIn["signOut"]> {
@@ -104,7 +114,7 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
     yield* e.Deferred.fail(ended, failure);
   }
 
-  private *openAndClaim({ attempt, caller }: { readonly attempt: Attempt; readonly caller: SignInCaller }): EffectGen<Session, SignInFailed> {
+  private *openAndClaim({ attempt, caller }: { readonly attempt: Attempt; readonly caller: SignInCaller }): EffectGen<PublishedSession, SignInFailed> {
     const { session, jiveServer, machineIdentity } = this.dependencies;
     const pending = yield* session.beginSignIn();
     const keyFailure = (error: { readonly detail: string }) => new SignInFailed({ reason: `this machine's key: ${error.detail}` });
@@ -121,9 +131,9 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
     if (!(yield* e.Deferred.succeed(attempt.opened, request))) return yield* e.Deferred.await(attempt.cancelled);
     const claimed = yield* this.claimWhenApproved({ request, signature: claimSignature });
     if (yield* e.Deferred.isDone(attempt.cancelled)) return yield* e.Deferred.await(attempt.cancelled);
-    yield* pending.adopt(claimed);
+    const published = yield* pending.adopt(claimed);
     yield* e.Effect.log(`Signed in to Jive until ${new Date(claimed.expiresAt).toISOString()}`);
-    return claimed;
+    return published;
   }
 
   private *claimWhenApproved(input: { readonly request: OpenedSignInRequest; readonly signature: string }): EffectGen<Session, SignInFailed> {
