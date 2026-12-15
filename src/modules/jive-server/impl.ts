@@ -191,7 +191,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const added = yield* this.call("action", api.signInRequests.addCaller, {
       requestId: request.requestId,
       claimSecret: request.claimSecret,
-      caller: { programs: [...caller.programs] },
+      caller: { programs: [...caller.programs], ...(caller.executableNames === undefined ? {} : { executableNames: [...caller.executableNames] }) },
     }, AddCallerValue);
     return added === "added";
   }

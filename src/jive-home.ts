@@ -40,6 +40,7 @@ export const jiveHomePaths = (homeDirectory: string) => {
      * extension's, and `jive-ssh`, `jive-ssh-sign` and `jive whoami` ask who is signed in. Owner-only.
      */
     daemonSocket: path.join(jiveHome, "jive-daemon.sock"),
+    privilegedSocket: path.join(jiveHome, "jive-priv.sock"),
     extensionDaemonPidFile: path.join(jiveHome, "extension-daemon.pid"),
     /**
      * Where `jive create` unpacks an abstract it downloaded from npm and installs its dependencies, one folder per run,

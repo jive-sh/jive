@@ -130,6 +130,9 @@ export const DaemonRequest = e.Schema.Union([
 ]);
 export type DaemonRequest = typeof DaemonRequest.Type;
 
+export const usesPrivilegedSocket = (tag: DaemonRequest["_tag"]): boolean =>
+  tag === "Provision" || tag === "CreateOrganization" || tag === "ChooseOrganizationRepository" || tag === "GetWorkerToken";
+
 /**
  * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
  * the session token or a deploy key. Provisioning, organization creation and repository selection require the installed

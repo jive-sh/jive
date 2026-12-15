@@ -4,6 +4,7 @@ import { OSPlatform, OSPlatformImpl, exitWhenUninstalled } from "jive-abstract-l
 import { homedir } from "node:os";
 import { DAEMON_NAME } from "@/constants";
 import { holdPidFile, standDownIfAnotherServes, standDownIfStillServedAfter } from "@/daemon-pid-file";
+import { prepareDaemonDirectory } from "@/private-daemon-directory";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { defaultNativeMessagingDirs } from "@/modules/extension-daemon/native-messaging/host-registration";
@@ -24,6 +25,7 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
  */
 
 const paths = jiveHomePaths(homedir());
+prepareDaemonDirectory(paths.jiveHome);
 /** How long an upgrade gives the daemons jive 0.7.0 ran to exit after their registrations are removed. */
 const LEGACY_DAEMON_EXIT_WAIT_MS = 10_000;
 

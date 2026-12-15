@@ -22,7 +22,7 @@ test("a machine's sign-in request says which version of jive makes it", async ()
         machine: { publicKey: "key", osName: "This computer", keyStorage: "file" },
         signedAt: 1,
         signature: "signature",
-        callers: [{ programs: ["jive login"] }],
+        callers: [{ programs: ["jive"], executableNames: ["jive"] }],
       });
     })(),
     e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(server))),
@@ -31,8 +31,29 @@ test("a machine's sign-in request says which version of jive makes it", async ()
     machine: { publicKey: "key", osName: "This computer", keyStorage: "file" },
     signedAt: 1,
     signature: "signature",
-    callers: [{ programs: ["jive login"] }],
+    callers: [{ programs: ["jive"], executableNames: ["jive"] }],
     jiveVersion: version,
+  }]);
+});
+
+test("joining a pending sign-in forwards the executable names to the server", async () => {
+  const sent: unknown[] = [];
+  const server = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
+    if (request.body._tag === "Uint8Array") sent.push(JSON.parse(new TextDecoder().decode(request.body.body)));
+    return e.Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ status: "success", value: "added" })));
+  }));
+  const caller = { programs: ["bash", "bun"], executableNames: ["bash", "bun"] };
+  await e.Effect.runPromise(e.pipe(
+    effunct(function* () {
+      return yield* (yield* modules.jiveServer).addSignInCaller({
+        request: { requestId: "r", claimSecret: "c", loginUrl: "https://jive.example/r", expiresAt: 1, approvalDevices: 0 },
+        caller,
+      });
+    })(),
+    e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(server))),
+  ));
+  expect(sent).toEqual([{
+    path: "signInRequests:addCaller", args: { requestId: "r", claimSecret: "c", caller }, format: "convex_encoded_json",
   }]);
 });
 

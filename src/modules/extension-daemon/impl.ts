@@ -9,7 +9,7 @@ import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { IExtensionDaemon } from "./interface";
-import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
+import { PROTOCOL_VERSION, usesPrivilegedSocket, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
@@ -41,7 +41,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
    */
   private readonly preparedRepository = e.Ref.makeUnsafe(e.Option.none<PreparedRepository>());
 
-  *answerLine({ line, caller, isInstalledJive, isInstalledSkillSync }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
+  *answerLine({ privilegedListener, line, caller, isInstalledJive, isInstalledSkillSync }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
     const maybeEnvelope = decodeRequestLine(line);
     if (e.Option.isNone(maybeEnvelope)) {
@@ -51,6 +51,9 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     if (protocolVersion !== PROTOCOL_VERSION) {
       const older = protocolVersion < PROTOCOL_VERSION ? "the extension" : "jive";
       return { requestId, response: { _tag: "Failed", message: `the extension speaks protocol ${protocolVersion} and jive-daemon ${PROTOCOL_VERSION}; upgrade ${older}` } };
+    }
+    if (privilegedListener && !usesPrivilegedSocket(request._tag)) {
+      return { requestId, response: { _tag: "Refused", reason: "use the ordinary daemon socket for this request" } };
     }
     return {
       requestId,
