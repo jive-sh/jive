@@ -1,3 +1,4 @@
+import type { GenericValidator, PropertyValidators } from "convex/values";
 import * as e from "effect";
 import { Cli } from "jive-abstract-library";
 import { objectStore } from "jive-abstract-resource-provider-object-store";
@@ -5,7 +6,7 @@ import { BadPreconditionsError, UsageError } from "@/errors";
 import { modules } from "@/modules";
 import { boundRepositoryRead, resourceDirectory, type IResourceDirectory } from "./resource-directory";
 import { resourceInput, resourceTarget, validResourceFunction, validResourceOrganization } from "./resource-input";
-import { boundResourceCall, callableOperation, idempotentProvision, resourceOperations, validResourceArguments } from "./resource-operations";
+import { boundResourceCall, callableOperation, idempotentProvision, operationsForType, resourceOperations, validResourceArguments } from "./resource-operations";
 import { resourceResult } from "./resource-protocol";
 
 const unsupported = () => new BadPreconditionsError({
@@ -17,6 +18,65 @@ const unavailable = () => new BadPreconditionsError({
   fix: "Check your organization membership, resource binding and current access",
 });
 const disabled = (cause: string) => new BadPreconditionsError({ cause, fix: "" });
+
+function inputType(validator: GenericValidator): string {
+  switch (validator.kind) {
+    case "object": return `object {${inputFields(validator.fields).join(", ")}}`;
+    case "union": return validator.members.map(inputType).join(" or ");
+    case "array": return `array of ${inputType(validator.element)}`;
+    case "record": return `object with ${inputType(validator.key)} keys and ${inputType(validator.value)} values`;
+    case "literal": return typeof validator.value === "string" ? JSON.stringify(validator.value) : String(validator.value);
+    case "float64": return "number";
+    case "any": return "JSON value";
+    case "boolean": case "null": case "string": return validator.kind;
+    default: return "unavailable in JSON";
+  }
+}
+
+function inputFields(args: PropertyValidators): string[] {
+  return Object.entries(args).map(([key, validator]) => `${key} (${validator.isOptional} ${inputType(validator)})`);
+}
+
+function inputHelp(args: PropertyValidators) {
+  const fields = inputFields(args);
+  if (!fields.length) return "No input is required. Omit --input or pass '{}'.";
+  const required = Object.values(args).some(validator => validator.isOptional === "required");
+  return [required ? "Pass one JSON object with --input <json>." : "Optionally pass one JSON object with --input <json>.",
+    ...fields.map(field => "  " + field)].join("\n");
+}
+
+const discoveryHint = "Sign in and press Tab after the resource name to see available operations.";
+
+function resourceHelp({ providers, provider }: {
+  readonly providers: IResourceDirectory["providers"];
+  readonly provider: string;
+}) {
+  const matches = providers.filter(candidate => candidate.kind === provider);
+  const [match] = matches;
+  const types = match && matches.length === 1 ? Object.entries(match.resourceTypes).map(([type, definition]) => ({
+    type, operations: operationsForType({ provider, type, definition }),
+  })) : [];
+  // The name after the dot is an alias, not the resource type. Only Tab resolves that alias.
+  const [first] = types;
+  const common = first ? [...first.operations.keys()].filter(key => types.every(entry => entry.operations.has(key))) : [];
+  return {
+    description: types.length > 1
+      ? `These operations are common to all ${provider} resource types. ${discoveryHint}`
+      : `Choose an operation for a named resource. ${discoveryHint}`,
+    common,
+    operation(operation: string) {
+      const variants = types.flatMap(({ type, operations }) => {
+        const declared = operations.get(operation);
+        return declared ? [{ type, help: inputHelp(declared.args) }] : [];
+      });
+      const [variant] = variants;
+      if (!variant) return `This CLI does not support that operation for this provider. ${discoveryHint}`;
+      if (variants.length === types.length && variants.every(entry => entry.help === variant.help)) return variant.help;
+      return [`This operation depends on the resource type. ${discoveryHint}`,
+        ...variants.map(({ type, help }) => `For resource type ${type} only\n${help}`)].join("\n\n");
+    },
+  };
+}
 
 export function resourceCommands({ name, directory }: { readonly name: string; readonly directory: IResourceDirectory }) {
   const validOrganization = validResourceOrganization(name);
@@ -43,6 +103,9 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
     },
     next(word) {
       const maybeTarget = resourceTarget(word);
+      const help = resourceHelp({
+        providers: directory.providers, provider: e.Option.isSome(maybeTarget) ? maybeTarget.value.provider : "",
+      });
       const resolve = e.Effect.gen(function* () {
         if (e.Option.isNone(maybeTarget)) return e.Option.none();
         const maybeResources = yield* resources;
@@ -50,8 +113,11 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
         return e.Option.flatMap(maybeResources, (entries) => e.Option.fromUndefinedOr(entries.get(word)));
       });
       return Cli.choose({
-        description: "provision or choose an operation declared by the resource provider",
+        description: help.description,
         *choices() {
+          // Cli.choose lists choices for both help and completion. Help must work without a daemon.
+          const args = yield* (yield* e.Stdio.Stdio).args;
+          if (args[0] !== "--compgen") return help.common;
           const maybeSelected = yield* resolve;
           if (maybeSelected === "unsupported" || e.Option.isNone(maybeSelected)) return [];
           const selected = maybeSelected.value;
@@ -73,7 +139,7 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
         },
         next(operation) {
           return Cli.command({
-            description: "give the provider's arguments as one JSON object with --input <json>",
+            description: help.operation(operation),
             flags: { input: Cli.flag.string() },
             *run({ args, flags }) {
               if (!validOrganization || e.Option.isNone(maybeTarget) || !validResourceFunction(operation) || args.length) {

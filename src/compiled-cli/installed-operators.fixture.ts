@@ -59,11 +59,28 @@ await e.Effect.runPromise(e.pipe(
       const output = yield* run({ args: ["--compgen", ...words, ""] });
       return output.split("\n").filter(Boolean).map(line => line.split("\t")[0]);
     };
+    // Exercise focused help before the first sign-in, with no daemon socket.
+    const bucket = [...resource, "object-store.build-artifacts"];
+    if (bucketScenario) {
+      assert.match(yield* run({ args: [...bucket, "-h"] }), /Choices:\n  listObjects\n$/);
+      const listing = yield* run({ args: [...bucket, "listObjects", "--help"] });
+      assert.match(listing, /--input <json>/);
+      assert.match(listing, /prefix \(required string\)/);
+      assert.match(listing, /cursor \(optional string\)/);
+    } else {
+      const choices = yield* run({ args: [...site, "--help"] });
+      assert.match(choices, /Choices:\n  get\n$/);
+      assert.doesNotMatch(choices, /provision/);
+      const denied = yield* run({ args: [...site, "provision", "--help"] });
+      assert.match(denied, /does not support that operation/);
+      assert.doesNotMatch(denied, /--input <json>/);
+      assert.match(yield* run({ args: [...site, "get", "-h"] }), /No input is required/);
+    }
+    assert.deepEqual(fixture.history, []);
     yield* sessions.adopt(fixture.session);
     yield* serveExtensionDaemon(jiveHomePaths(home).daemonSocket);
 
     if (bucketScenario) {
-      const bucket = [...resource, "object-store.build-artifacts"];
       const list = [...bucket, "listObjects", "--input"];
       const input = { prefix: "releases/" };
       const args = [...list, JSON.stringify(input)];

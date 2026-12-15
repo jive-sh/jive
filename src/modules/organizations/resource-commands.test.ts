@@ -1,12 +1,15 @@
+import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { v } from "convex/values";
 import * as e from "effect";
-import { Cli } from "jive-abstract-library";
+import { Cli, OSPlatformImpl } from "jive-abstract-library";
 import { gitHost } from "jive-abstract-resource-provider-git-host";
 import { objectStore, type ListObjectsResult } from "jive-abstract-resource-provider-object-store";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonRefused } from "@/modules/daemon-client/interface";
 import { Groups } from "@/modules/git/registered-repositories";
+import { ModulesLayer } from "@/modules/runtime";
+import { installedJive, organizationJive } from "@/program";
 import type { ObservedConnection, RepositoryRead } from "./repository-read";
 import { resourceCommands } from "./resource-commands";
 import { installedResourceProviders, ResourceIndex, type IResourceDirectory } from "./resource-directory";
@@ -153,6 +156,85 @@ const artifacts = {
   provider: objectStore.kind, name: "build-artifacts", type: "bucket", instance: "acme/default/assets", connection,
 };
 const artifactsWord = "object-store.build-artifacts";
+
+test.each([
+  { tree: "installed", program: installedJive },
+  { tree: "organization", program: organizationJive },
+])("the $tree tree explains named resources while signed out without contacting the daemon", ({ program }) => {
+  const calls: string[] = [];
+  return e.Effect.runPromise(e.pipe(e.Effect.gen(function* () {
+    const cli = yield* program;
+    const help = function* (words: readonly string[]) {
+      const output: string[] = [];
+      yield* e.pipe(Cli.run(cli, { version: "0.0.0-test" }), e.Effect.provide(e.Stdio.layerTest({
+        args: e.Effect.succeed(["org", name, "resource", ...words]),
+        stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => { output.push(String(chunk)); })),
+      })));
+      return output.join("");
+    };
+    for (const flag of ["--help", "-h"]) {
+      const choices = yield* help(["git-host.site", flag]);
+      expect(choices).toEndWith("Choices:\n  get\n");
+      expect(choices).not.toContain("provision");
+      expect(choices).toContain("common to all git-host resource types");
+      const get = yield* help(["git-host.site", "get", flag]);
+      expect(get).toStartWith("Usage: jive org acme resource git-host.site get [flags]");
+      expect(get).toContain("No input is required");
+      const create = yield* help(["git-host.site", "create", flag]);
+      expect(create).toContain("For resource type organization only");
+      expect(create).toContain("spec (required object {name (required string)})");
+      expect(create).not.toContain("defaultBranch");
+      expect(yield* help([artifactsWord, flag])).toEndWith("Choices:\n  listObjects\n");
+      const list = yield* help([artifactsWord, "listObjects", flag]);
+      expect(list).toContain("Pass one JSON object with --input <json>");
+      expect(list).toContain("prefix (required string)");
+      expect(list).toContain("cursor (optional string)");
+      for (const words of [
+        ["git-host.site", "provision"], ["git-host.site", "checkRuns"], [artifactsWord, "getObject"],
+        [artifactsWord, "get"], ["static-site-host.docs", "publish"], ["static-site-host.docs", "publication"],
+      ]) {
+        const denied = yield* help([...words, flag]);
+        expect(denied).toContain("does not support that operation");
+        expect(denied).not.toContain("--input <json>");
+      }
+    }
+    expect(calls).toEqual([]);
+  }), e.Effect.provide(DaemonClientImpl.mockLayer({
+    *memberOrganizations() {
+      calls.push("memberOrganizations");
+      return yield* new DaemonRefused({ message: "signed out" });
+    },
+    *operate(request) {
+      calls.push(request._tag);
+      return { _tag: "Failure", reason: "refused" } as const;
+    },
+  })), e.Effect.provide(ModulesLayer),
+  e.Effect.provide(OSPlatformImpl.mockLayer({ *getExecutablePath() { return "/fixture/jive"; } })),
+  e.Effect.provide(BunServices.layer)));
+});
+
+test("offline help follows injected argument definitions and exposes only repeatable instance provisioning", async () => {
+  const directory = new CallingDirectory();
+  directory.member = false;
+  const help = await run({ directory, words: [word, "provision", "--help"] });
+  expect(help.stdout).toContain("region (required string)");
+  expect((await run({ directory, words: [word, "-h"] })).stdout).toContain("  provision\n");
+  expect(directory.queries).toEqual([]);
+  expect(directory.probes).toEqual([]);
+  expect(directory.calls).toEqual([]);
+  for (const restricted of [new CallingDirectory({ idempotent: false }), new CallingDirectory({ provisionAtParent: true })]) {
+    expect((await run({ directory: restricted, words: [word, "--help"] })).stdout).not.toContain("provision");
+    for (const operation of ["provision", "list", "inspectParent"]) {
+      const denied = await run({ directory: restricted, words: [word, operation, "-h"] });
+      expect(denied.stdout).toContain("does not support that operation");
+      expect(denied.stdout).not.toContain("region");
+    }
+    expect(restricted.queries).toEqual([]);
+    expect(restricted.probes).toEqual([]);
+    expect(restricted.calls).toEqual([]);
+  }
+});
+
 const listing = {
   _tag: "Operation", binding: artifacts, operation: "listObjects", input: { prefix: "releases/" },
 } as const satisfies ResourceCall;

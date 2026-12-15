@@ -1,6 +1,7 @@
 import type { GenericValidator, PropertyValidators } from "convex/values";
 import * as e from "effect";
 import type { OperationDefinition, ResourceTypeDefinition } from "jive-abstract-connector";
+import { gitHost } from "jive-abstract-resource-provider-git-host";
 import { objectStore } from "jive-abstract-resource-provider-object-store";
 import { validResourceFunction } from "./resource-input";
 import type { ResolvedResource } from "./resource-directory";
@@ -42,16 +43,39 @@ export function callableOperation({ selected, operation }: {
   readonly selected: ResolvedResource;
   readonly operation: string;
 }) {
+  const { provider, type, repository } = selected.binding;
+  return allowedOperation({ provider, type, module: selected.type.module, repository: !!repository, operation });
+}
+
+function allowedOperation({ provider, type, module, repository, operation }: {
+  readonly provider: string;
+  readonly type: string;
+  readonly module: string;
+  readonly repository: boolean;
+  readonly operation: string;
+}) {
   // The bucket provider also maps mutations and signed downloads to read.
-  if (selected.binding.provider === objectStore.kind) {
-    return selected.binding.type === "bucket" && selected.type.module === objectStore.resourceTypes.bucket.module &&
+  if (provider === objectStore.kind) {
+    return type === "bucket" && module === objectStore.resourceTypes.bucket.module &&
       operation === "listObjects";
   }
-  if (selected.binding.repository) return operation === "get";
-  if (operation === "list" || (selected.type.module === "sites" && (operation === "publish" || operation === "publication"))) {
+  if (repository) return operation === "get";
+  if (operation === "list" || (module === "sites" && (operation === "publish" || operation === "publication"))) {
     return false;
   }
   return true;
+}
+
+/** Offline help has a provider and its possible types, but no organization's binding or grants. */
+export function operationsForType({ provider, type, definition }: {
+  readonly provider: string;
+  readonly type: string;
+  readonly definition: ResourceTypeDefinition;
+}) {
+  const repository = provider === gitHost.kind && type === "repository";
+  return new Map([...resourceOperations(definition)].filter(([operation, declared]) =>
+    allowedOperation({ provider, type, module: definition.module, repository, operation }) &&
+    (operation !== "provision" || idempotentProvision(declared))));
 }
 
 /** Match the provider contract before sending a request. The organization repeats these checks on its own definitions. */
