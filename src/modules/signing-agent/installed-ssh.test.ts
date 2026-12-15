@@ -16,9 +16,8 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
       directory: process.env["RUNNER_TEMP"] ?? path.dirname(root), prefix: "js-",
     }));
     const home = path.join(scratch, "h");
-    const sshdDir = path.join(scratch, "sshd");
+    const sshdDir = home;
     yield* fs.makeDirectory(home, { mode: 0o700 });
-    yield* fs.makeDirectory(sshdDir, { mode: 0o700 });
     const env = { HOME: home, TMPDIR: home, CI: "true", PATH: process.env["PATH"] };
     const runtime = path.join(home, "bun");
     const wrapper = path.join(home, SSH_COMMAND_NAME);
@@ -66,6 +65,12 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
       });
     }));
     const log = yield* fs.readFileString(path.join(sshdDir, "sshd.log"));
+    // Isolated check only. Retain function names and error words from the final server phase.
+    if (result.exitCode !== 0) {
+      const tail = log.split("\n").slice(-22).filter(row => !/key |password|command |environment|SHA256:|fingerprint|cookie|token/i.test(row));
+      console.log(tail.map(row => row.replace(/\S*[/@=]\S*|\S{42,}|\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "[...]")
+        .replaceAll(process.env["USER"] ?? "runner", "[user]")).join("\n"));
+    }
     // Only fixed event names and protocol numbers may leave the private fixture.
     const events = log.match(new RegExp([
       /Connection from|Accepted publickey|Failed publickey|monitor_child_preauth|monitor_child_postauth|privsep_postauth/,
