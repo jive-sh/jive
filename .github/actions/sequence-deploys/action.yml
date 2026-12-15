@@ -14,12 +14,15 @@ inputs:
       Ignored on PR runs.
     required: true
   pipeline-context:
-    description: JSON describing this run, passed to the jive:cicd:deploy:plan hook as JIVE_PIPELINE_CONTEXT.
+    description: >-
+      JSON describing this run, passed to the jive:cicd:deploy:plan hook as JIVE_PIPELINE_CONTEXT. Its event type
+      (PULL_REQUEST, COMMIT or DIRECT_WORKFLOW_RUN) decides which environments are considered.
     required: true
   previews:
     description: >-
-      If true, a pull-request run (or a "null" deploy-environments, e.g. workflow_dispatch on a branch not in
-      deploy.branches) resolves to a "Preview" environment. If false, those cases resolve to no deploy at all.
+      If true, a pull-request run, or a manual run with a "null" deploy-environments (a branch not in
+      deploy.branches), resolves to a "Preview" environment. A push with a "null" deploy-environments never
+      deploys, previews or not. If false, every one of those cases resolves to no deploy at all.
     required: true
   sequential-deployments:
     description: >-
@@ -53,7 +56,6 @@ runs:
         BRANCH: ${{ inputs.branch }}
         DEPLOY_ENVIRONMENTS: ${{ inputs.deploy-environments }}
         PREVIEWS: ${{ inputs.previews }}
-        IS_PR: ${{ github.event_name == 'pull_request' }}
         PIPELINE_CONTEXT: ${{ inputs['pipeline-context'] }}
         SEQUENTIAL_DEPLOYMENTS: ${{ inputs['sequential-deployments'] }}
       run: bun "$GITHUB_ACTION_PATH/sequence-deploys.ts" >> "$GITHUB_OUTPUT"

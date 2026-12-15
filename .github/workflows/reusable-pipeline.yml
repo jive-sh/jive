@@ -70,7 +70,7 @@ jobs:
     if: >-
       (fromJSON(needs.context.outputs.package-config).cicd.runsOnPullRequests && github.event_name == 'pull_request')
       || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'push' && fromJSON(needs.context.outputs.package-config).cicd.deploy.branches[github.ref_name] != null)
+      || github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.context.outputs.package-config).cicd.runsOn }}
     # Base64, decoded by the read-deploy-plan job: see the Encode Outputs step.
     outputs:

@@ -164,7 +164,7 @@ against the installed package rather than the source tree. `jive-abstract-librar
 building every platform but installing only the host's.
 
 The current pipeline runs this job for enabled PRs, manual (`workflow_dispatch`) runs,
-and pushes whose branch has a non-null entry in `cicd.deploy.branches`.
+and every push, whether or not its branch has an entry in `cicd.deploy.branches`.
 
 ## `jive:cicd:audit`
 
@@ -221,6 +221,7 @@ Selection uses these rules:
 
 - PR runs select only `Preview` when preview deployments are enabled; otherwise none.
 - An unmapped branch on a manual run also selects `Preview` when enabled; otherwise none.
+- An unmapped branch on a push selects none, even when preview deployments are enabled.
 - A mapped branch uses its configured names, in order. Each mapped branch must name at least one environment; to stop a branch deploying, remove its entry rather than mapping it to an empty array.
 
 ## `jive:cicd:upload-artifacts`
