@@ -80,13 +80,21 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
     const target = { name, workflow };
     const read = commandFor({ daemon, target, maybeWriter });
     const writes = e.Option.isSome(maybeWriter);
+    const supports = e.Option.isSome(maybeWriter) ? maybeWriter.value.supports?.bind(maybeWriter.value) : undefined;
+    function* available(command: "Create" | "MoveTo") {
+      return supports ? yield* supports({ name, command }) : writes;
+    }
+    function* taskActions() {
+      return (yield* available("MoveTo")) ? ["get", "move-to", "notes"] : ["get", "notes"];
+    }
     const taskChoices = function* () {
-      const base = writes ? ["list", "create"] : ["list"];
+      const base = (yield* available("Create")) ? ["list", "create"] : ["list"];
       const client = yield* daemon;
       const listed = yield* e.Effect.result(e.Effect.gen(() => client.readWorkflow({ _tag: "Tasks", ...target })));
       return e.Result.isSuccess(listed) && listed.success._tag === "Tasks" ? [...new Set([...base, ...listed.success.value])] : base;
     };
     function* graphChoices(kind: "event" | "step") {
+      if (kind === "step" && !(yield* available("MoveTo"))) return [];
       const client = yield* daemon;
       const answer = yield* e.Effect.result(e.Effect.gen(() => client.readWorkflow({ _tag: "Workflow", ...target })));
       if (e.Result.isFailure(answer) || answer.success._tag !== "Workflow") return [];
@@ -96,7 +104,7 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
       return entries.map(({ id }) => id).filter(validWorkflowWord);
     }
     function* createChoices(typed: ReadonlyArray<string>) {
-      if (typed.at(-1) === "--fields") return [];
+      if (typed.at(-1) === "--fields" || !(yield* available("Create"))) return [];
       if (typed.at(-1) === "--event") return yield* graphChoices("event");
       return ["--fields", "--event"].filter((flag) => !typed.some((word) => word === flag || word.startsWith(flag + "=")));
     }
@@ -106,13 +114,25 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
         notes: Cli.command(read(["task", task, "notes"], "show the task's retained step-run notes, oldest first")),
       };
       if (!writes) return reads;
-      return {
-        ...reads,
-        "move-to": Cli.passThroughCommand({
-          ...read(["task", task, "move-to"], "move this task directly to <step> without replaying its event"),
-          *complete({ typed }) { return typed.length ? [] : yield* graphChoices("step"); },
-        }),
-      };
+      const move = Cli.passThroughCommand({
+        ...read(["task", task, "move-to"], "move this task directly to <step> without replaying its event"),
+        *complete({ typed }) { return typed.length ? [] : yield* graphChoices("step"); },
+      });
+      if (!supports) return { ...reads, "move-to": move };
+      return Cli.choose({
+        description: "inspect a task or request a move",
+        choices: taskActions,
+        next(action) {
+          if (action === "get" || action === "notes") return reads[action];
+          if (action === "move-to") return move;
+          return Cli.command({
+            description: "choose a task operation",
+            *run() {
+              return yield* new UsageError({ command: ["org", name, "workflow", workflow, "task", task], problems: ["Unknown task operation."] });
+            },
+          });
+        },
+      });
     };
     const commands = {
       get: Cli.command(read(["get"], "show the registered workflow graph and version")),
@@ -139,7 +159,7 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
         if (typed.length === 1) return yield* taskChoices();
         if (writes && typed[1] === "create") return yield* createChoices(typed.slice(2));
         if (typed[1] === "list" || !isTaskId(typed[1])) return [];
-        if (typed.length === 2) return Object.keys(taskCommands(typed[1])).sort();
+        if (typed.length === 2) return yield* taskActions();
         if (writes && typed.length === 3 && typed[2] === "move-to") return yield* graphChoices("step");
         return [];
       },

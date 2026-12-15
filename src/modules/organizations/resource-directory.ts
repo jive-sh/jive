@@ -3,11 +3,15 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { isSafeId, type ProviderDefinition, type ResourceTypeDefinition } from "jive-abstract-connector";
 import { gitHost } from "jive-abstract-resource-provider-git-host";
+import { staticSiteHost } from "jive-abstract-resource-provider-static-site-host";
 import { Groups } from "@/modules/git/registered-repositories";
 import { MemberOrganizationName } from "./repository";
+import type { ResourceCall, ResourceResult } from "./resource-protocol";
 import { GitHubId, RepositoryRead, type ObservedConnection } from "./repository-read";
 import { repositoryId } from "./resolve-repositories";
 import { ProviderName, ResourceName, validResourceFunction, type ResourceTarget } from "./resource-input";
+
+export const installedResourceProviders: ReadonlyArray<ProviderDefinition> = [gitHost, staticSiteHost];
 
 const NamedResource = e.Schema.Struct({
   name: ResourceName,
@@ -31,10 +35,19 @@ export type ResourceIndex = typeof ResourceIndex.Type;
  * binding, its grants, CI account assignments and required-resource choices confer no access here.
  */
 export interface IResourceDirectory {
+  /** Discovery only. Execution must always recheck the exact mounted action and current authorization. */
+  supports?(input: { readonly name: string; readonly command: "GetRepository" | ResourceCall["_tag"] }): EffectGen<boolean>;
+  /** Consume the daemon selection once. A denied or lost answer cannot be retried with another account. */
+  call?(input: { readonly organization: string; readonly request: ResourceCall }): EffectGen<ResourceResult, "refused" | "unavailable" | "unsupported">;
   readonly providers: ReadonlyArray<ProviderDefinition>;
-  index(organization: string): EffectGen<ResourceIndex, "refused" | "unavailable">;
+  index(organization: string): EffectGen<ResourceIndex, "refused" | "unavailable" | "unsupported">;
   /** A session-bound daemon observation for this exact name, never a persisted observation or a new grant. */
-  observedRepository(target: ResourceTarget & { readonly organization: string }): EffectGen<ObservedConnection, "refused" | "unavailable">;
+  observedRepository(target: ResourceTarget & { readonly organization: string }): EffectGen<ObservedConnection, "refused" | "unavailable" | "unsupported">;
+  /** A declared repository can belong to multiple organizations. Recheck through its own named binding. */
+  recheckRepository?(input: {
+    readonly target: ResourceTarget & { readonly organization: string };
+    readonly candidate: ObservedConnection;
+  }): EffectGen<void, "refused" | "unavailable" | "unsupported">;
 }
 
 export interface ResolvedResource {

@@ -3,6 +3,8 @@ import type { MemberOrganizations, OrganizationRepositoryRequest, RepositorySele
 import type { EffectGen } from "effective-modules";
 import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/jive-server/interface";
 import type { SessionStatus } from "@/modules/extension-daemon/protocol";
+import type { DeclaredGitAnswer, DeclaredGitRead } from "@/modules/jive-server/declared-git-protocol";
+import type { OperatorReply, OperatorRequest } from "@/modules/jive-server/operator-protocol";
 import type { RepositoryAnswer, RepositoryRead } from "@/modules/organizations/repository-read";
 import type { IConnectorClient } from "./connectors";
 import type { IWorkflowClient } from "./workflows";
@@ -48,6 +50,8 @@ export interface IDaemonClient extends IConnectorClient, IWorkflowClient {
    */
   createOrganization(organization: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   memberOrganizations(): EffectGen<MemberOrganizations, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  readDeclaredGit(read: DeclaredGitRead): EffectGen<DeclaredGitAnswer, "refused" | "unavailable">;
+  operate(operation: OperatorRequest): EffectGen<OperatorReply>;
   readRegisteredRepositories(read: RepositoryRead): EffectGen<RepositoryAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */

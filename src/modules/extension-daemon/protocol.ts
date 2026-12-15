@@ -2,6 +2,8 @@ import * as e from "effect";
 import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
 import { ConnectorMounts } from "../organizations/connector-list";
 import { MemberOrganizationName, MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
+import { DeclaredGitAnswer, DeclaredGitRead } from "../jive-server/declared-git-protocol";
+import { OperatorReply, OperatorRequest } from "../jive-server/operator-protocol";
 import { RepositoryAnswer, RepositoryRead } from "../organizations/repository-read";
 import { WorkflowAnswer, WorkflowRead } from "../organizations/workflow-read";
 import { OpenOrganizationAgent, OrganizationAgentKey, OrganizationAgentOpened, ReadOrganizationAgentKey } from "../signing-agent/organization-protocol";
@@ -140,6 +142,8 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("ChooseOrganizationRepository", OrganizationRepositoryRequest.fields),
   /** Installed CLI only. The daemon resolves the server and keeps both session and organization credentials. */
   e.Schema.TaggedStruct("ListMemberOrganizations", {}),
+  e.Schema.TaggedStruct("ReadDeclaredGit", { read: DeclaredGitRead }),
+  e.Schema.TaggedStruct("OrganizationOperation", { operation: OperatorRequest }),
   e.Schema.TaggedStruct("ReadRegisteredRepositories", { read: RepositoryRead }),
   e.Schema.TaggedStruct("ListConnectors", { name: e.Schema.NonEmptyString }),
   e.Schema.TaggedStruct("ListWorkflows", { name: e.Schema.NonEmptyString }),
@@ -259,6 +263,8 @@ export const DaemonResponse = e.Schema.Union([
   e.Schema.TaggedStruct("Connectables", { organizations: e.Schema.Array(e.Schema.NonEmptyString) }),
   ...CreateOrganizationOutcome.members,
   e.Schema.TaggedStruct("MemberOrganizations", { organizations: MemberOrganizations }),
+  e.Schema.TaggedStruct("DeclaredGitAnswer", { answer: DeclaredGitAnswer }),
+  e.Schema.TaggedStruct("OperatorReply", { answer: OperatorReply }),
   e.Schema.TaggedStruct("RepositoryAnswer", { answer: RepositoryAnswer }),
   e.Schema.TaggedStruct("Connectors", { mounts: ConnectorMounts }),
   e.Schema.TaggedStruct("Workflows", { names: e.Schema.Array(e.Schema.NonEmptyString) }),

@@ -57,7 +57,7 @@ test("no browser or unverified peer can read organization keys or issue a scoped
     ]) {
       const result = await e.Effect.runPromise(organizationResponse({
         homeDirectory, request, peer: { ...identity, caller: { programs: [SIGNING_COMMAND_NAME] } },
-        server: { readRegisteredRepositories: unexpected },
+        server: { readDeclaredGit: unexpected },
         sessions: { readCurrent: unexpected, checkWithServer: unexpected, isCurrent: unexpected, currentOrganizationKey: unexpected },
       }).pipe(e.Effect.provide(BunServices.layer)));
       expect(result).toEqual(agentRefusal);

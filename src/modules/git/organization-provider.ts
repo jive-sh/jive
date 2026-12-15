@@ -242,7 +242,9 @@ class Discovery {
     yield* this.current();
     const maybeAnswer = decodeAuthorization(yield* e.pipe(
       e.Effect.gen(() => this.session.recheckGitSetupMatch(match)),
-      e.Effect.mapError(unavailable),
+      e.Effect.mapError(reason => reason === "readOnly"
+        ? gitConflict("Jive confirmed repository read access but could not confirm Git signing and SSH transport permissions")
+        : unavailable()),
     ));
     yield* this.current();
     if (e.Option.isNone(maybeAnswer) || !e.Equal.equals(maybeAnswer.value.match, match)) return yield* unavailable();

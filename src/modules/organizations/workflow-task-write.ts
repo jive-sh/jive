@@ -15,8 +15,10 @@ export type TaskWrite = e.Data.TaggedEnum<{
  * Creation returns the public task ID. A confirmed move returns null.
  */
 export interface IWorkflowTaskWriter {
+  /** Discovery only. Execution must always recheck the exact mounted action and current authorization. */
+  supports?(input: { readonly name: string; readonly command: TaskWrite["_tag"] }): EffectGen<boolean>;
   write(input: { readonly name: string; readonly request: TaskWrite }): EffectGen<
-    string | null, "refused" | "unavailable" | "active" | "ambiguous"
+    string | null, "refused" | "unavailable" | "unsupported" | "active" | "ambiguous"
   >;
 }
 
@@ -72,6 +74,10 @@ export function* writeTask(input: {
   const request = maybeRequest.value;
   const result = yield* e.Effect.result(e.Effect.gen(() => input.writer.write({ name: input.name, request })));
   if (e.Result.isFailure(result)) {
+    if (result.failure === "unsupported") return yield* new BadPreconditionsError({
+      cause: "This organization deployment does not support the requested task change.",
+      fix: "Check the organization's deployed workflow actions",
+    });
     if (result.failure === "active") return yield* new BadPreconditionsError({
       cause: "The task has an active run.", fix: "Inspect the run before requesting a move",
     });

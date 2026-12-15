@@ -13,7 +13,7 @@ export const agentRefusal = { _tag: "Refused", reason: "Cannot confirm this orga
 export const organizationResponse = (input: {
   readonly request: Request;
   readonly peer: DaemonPeer;
-  readonly server: Pick<IJiveServer, "readRegisteredRepositories" | "organizationSsh">;
+  readonly server: Pick<IJiveServer, "readDeclaredGit" | "organizationSsh">;
   readonly sessions: AgentDependencies["sessions"];
   readonly homeDirectory: string;
 }) => e.Effect.gen(function* () {

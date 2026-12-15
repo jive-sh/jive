@@ -1,5 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { GitCommit } from "@/modules/jive-server/declared-git-protocol";
 import { RepositoryRead } from "@/modules/organizations/repository-read";
 import { validGitIdentity } from "@/modules/organizations/resolve-repositories";
 import { OrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
@@ -42,7 +43,7 @@ export const decodeAuthor = e.Schema.decodeUnknownOption(e.Schema.Struct({
   status: e.Schema.Literal("found"), gitIdentity: Author,
 }), strict);
 
-export const Commit = e.Schema.String.check(e.Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+export const Commit = GitCommit;
 const Tree = e.Schema.Struct({
   status: e.Schema.Literal("complete"),
   match: Match,
@@ -91,5 +92,5 @@ export interface IOrganizationGitSession {
    * prior binding can return revoked. A refusal, stale observation or unavailable check is a failed read.
    * This setup check never authorizes a subsequent signature or SSH operation.
    */
-  recheckGitSetupMatch(match: GitSetupMatch): Read;
+  recheckGitSetupMatch(match: GitSetupMatch): EffectGen<unknown, "unavailable" | "refused" | "readOnly">;
 }

@@ -1,11 +1,8 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { organizationPublicKeyFile } from "@/jive-home";
-import { repoOfGitHubRemote } from "@/modules/git/github-remote";
-import { validRepositoryContext } from "@/modules/git/organization-config";
+import { observeDeclaredGit } from "@/modules/jive-server/declared-git-signing";
 import type { IJiveServer, JiveServerError } from "@/modules/jive-server/interface";
-import type { ObservedConnection } from "@/modules/organizations/repository-read";
-import { repositoryId, validGitIdentity } from "@/modules/organizations/resolve-repositories";
 import type { ISession, PublishedSession } from "@/modules/session/interface";
 import { canonicalOrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
 import { currentOrganizationKey } from "@/modules/ssh-wrappers/organization-key";
@@ -31,6 +28,18 @@ interface Grant {
   readonly hostKey?: Uint8Array;
   /** The Git host resource provider's current account for the selected connection. */
   readonly providerAccountId?: string;
+}
+
+/** Proposal for the independent Git grant source. Check both registrations live on the selected host account.
+ * The Git setup actions cannot issue this evidence. Never retry another connection after a conflict or refusal. */
+interface GitGrant extends Grant {
+  readonly providerAccountId: string;
+  readonly registration: {
+    readonly status: "registered";
+    readonly accountId: string;
+    readonly organizationId: string;
+    readonly publicKey: string;
+  };
 }
 
 type Operation =
@@ -61,7 +70,7 @@ export interface OrganizationSsh {
   currentMember(input: Selection & { readonly organization: string }): EffectGen<{
     readonly accountId: string; readonly organizationId: string; readonly organization: string;
   }, JiveServerError>;
-  repository?(input: Selection & { readonly target: Target<GitUse> }): EffectGen<Grant, JiveServerError>;
+  repository?(input: Selection & { readonly target: Target<GitUse> }): EffectGen<GitGrant, JiveServerError>;
   host?(input: Selection & { readonly target: Target<Extract<OrganizationUse, { _tag: "Ssh" }>> }): EffectGen<Grant, JiveServerError>;
   file?(input: Selection & { readonly target: Target<Extract<OrganizationUse, { _tag: "SignFile" }>> }): EffectGen<Grant, JiveServerError>;
   /**
@@ -74,7 +83,7 @@ export interface OrganizationSsh {
 
 export interface AgentDependencies {
   readonly sessions: Pick<ISession, "readCurrent" | "checkWithServer" | "isCurrent" | "currentOrganizationKey">;
-  readonly server: Pick<IJiveServer, "readRegisteredRepositories">;
+  readonly server: Pick<IJiveServer, "readDeclaredGit">;
   readonly ssh: OrganizationSsh;
   readonly homeDirectory: string;
   readonly active: () => boolean;
@@ -84,30 +93,6 @@ export const denied = () => e.Effect.fail("Organization SSH access is unavailabl
 const published = e.Schema.is(e.Schema.Struct({ generation: e.Schema.Int }));
 const decodeUse = e.Schema.decodeUnknownOption(OpenOrganizationAgent.fields.use, { onExcessProperty: "error" });
 const live = (grant: Grant) => Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > Date.now();
-
-function* observe(input: Login & Pick<AgentDependencies, "server"> & { readonly target: Target<GitUse> }) {
-  const { target, session, isCurrent, server } = input;
-  const remote = repoOfGitHubRemote(target.url);
-  if (!validRepositoryContext(target) || !validGitIdentity(target.gitIdentity) || e.Option.isNone(remote)) return yield* denied();
-  const repository = { owner: remote.value.org, name: remote.value.repo };
-  const result = yield* server.readRegisteredRepositories({
-    session, isCurrent, read: { _tag: "Inventory", repositories: [repository] },
-  });
-  if (result._tag !== "Inventory") return yield* denied();
-  const selected = result.connections.filter((candidate) =>
-    candidate.organization === target.organization && candidate.connectionId === target.connectionId &&
-    repositoryId(candidate.repository) === repositoryId(repository));
-  const candidate = selected[0];
-  if (!candidate || selected.length !== 1 || candidate.immutableId !== target.immutableId ||
-      candidate.ownerImmutableId !== target.ownerImmutableId) return yield* denied();
-  return candidate;
-}
-
-function* recheck(input: Login & Pick<AgentDependencies, "server"> & { readonly candidate: ObservedConnection }) {
-  const { session, isCurrent, server, candidate } = input;
-  const result = yield* server.readRegisteredRepositories({ session, isCurrent, read: { _tag: "Recheck", candidate } });
-  if (result._tag !== "Recheck" || result.observationId !== candidate.observationId) return yield* denied();
-}
 
 function* loginFor(input: AgentDependencies & { readonly organization: string }) {
   const { organization, sessions, ssh, homeDirectory, active } = input;
@@ -162,14 +147,20 @@ export function* authorizeInvocation(input: AgentDependencies & { readonly use: 
   if (cached.organizationId !== target.organizationId || cached.accountId !== target.accountId) return yield* denied();
   const selection = { ...login, organizationId: cached.organizationId };
   const git = target._tag === "GitSign" || target._tag === "GitTransport";
-  const observed = git ? e.Option.some(yield* observe({ ...login, server, target })) : e.Option.none<ObservedConnection>();
+  const observed = git ? e.Option.some(yield* observeDeclaredGit({ ...login, server, target })) : e.Option.none();
   const authorize = function* () {
     if (!(yield* isCurrent())) return yield* denied();
     switch (target._tag) {
       case "GitSign":
-      case "GitTransport":
+      case "GitTransport": {
         if (!ssh.repository) return yield* denied();
-        return yield* ssh.repository({ ...selection, target });
+        const grant = yield* ssh.repository({ ...selection, target });
+        const { registration } = grant;
+        if (registration?.status !== "registered" || !grant.providerAccountId?.trim() ||
+            registration.organizationId !== target.organizationId || registration.accountId !== grant.providerAccountId ||
+            !e.Option.contains(canonicalOrganizationPublicKey(registration.publicKey), cached.publicKey)) return yield* denied();
+        return grant;
+      }
       case "Ssh":
         if (!ssh.host || /^(?:ssh\.)?github\.com\.?$/i.test(target.host)) return yield* denied();
         return yield* ssh.host({ ...selection, target });
@@ -184,21 +175,21 @@ export function* authorizeInvocation(input: AgentDependencies & { readonly use: 
   if (e.Option.isNone(identity) || !grant.accountId.trim() ||
       grant.organizationId !== cached.organizationId || !e.Equal.equals(grant.target, target) ||
       !e.Option.contains(canonicalOrganizationPublicKey(grant.publicKey), cached.publicKey) ||
-      grant.accountId !== target.accountId || (git && !grant.providerAccountId?.trim()) ||
+      grant.accountId !== target.accountId ||
       (transport && !grant.hostKey?.length) || !(yield* isCurrent()) || !live(grant)) return yield* denied();
 
   const operation = (): Operation => {
     if (target._tag === "Ssh") return { operation: "ssh", user: target.user };
     if (target._tag === "SignFile") return { operation: "file", namespace: target.namespace };
-    const { repository, immutableId, ownerImmutableId, connectionId } = e.Option.getOrThrow(observed);
+    const { repository, connectionId } = e.Option.getOrThrow(observed);
     return {
       operation: target._tag === "GitSign" ? "sign" : target.operation, connectionId,
-      repository: { id: repositoryId(repository), immutableId, ownerImmutableId },
+      repository,
     };
   };
   const check = function* () {
     yield* checkSession();
-    if (e.Option.isSome(observed)) yield* recheck({ ...login, server, candidate: observed.value });
+    if (e.Option.isSome(observed)) yield* observed.value.recheck();
     if (!e.Equal.equals(yield* key(), cached)) return yield* denied();
     const next = yield* authorize();
     if (next.accountId !== grant.accountId || next.organizationId !== grant.organizationId ||

@@ -9,6 +9,10 @@ import {
   type ConnectorChange, type ConnectorIndex, type ConnectorQuery, type IConnectorManagement,
 } from "./connector-management";
 
+const unsupported = () => new BadPreconditionsError({
+  cause: "This organization deployment does not support the requested connector operation.",
+  fix: "Check the organization's deployed connector actions",
+});
 const unavailable = () => new BadPreconditionsError({
   cause: "Jive could not confirm this connector change.",
   fix: "Check your sign-in, organization access and the connector's current status",
@@ -22,9 +26,10 @@ export function connectorCommandsFor({ name, maybeManagement }: {
   if (e.Option.isNone(maybeManagement)) return listed;
   const management = maybeManagement.value;
 
-  function* read(query: ConnectorQuery): EffectGen<e.Option.Option<ConnectorIndex>> {
+  function* read(query: ConnectorQuery): EffectGen<e.Option.Option<ConnectorIndex> | "unsupported"> {
     if (!validOrganization(name)) return e.Option.none();
     const result = yield* e.Effect.result(e.Effect.gen(() => management.index(query)));
+    if (e.Result.isFailure(result) && result.failure === "unsupported") return "unsupported";
     return e.Result.isFailure(result) ? e.Option.none() : matchingIndex({ query, reply: result.success });
   }
 
@@ -35,7 +40,7 @@ export function connectorCommandsFor({ name, maybeManagement }: {
     *complete({ typed }) {
       if (typed.length > 0) return [];
       const maybeIndex = yield* read(query);
-      if (e.Option.isNone(maybeIndex)) return [];
+      if (maybeIndex === "unsupported" || e.Option.isNone(maybeIndex)) return [];
       const index = maybeIndex.value;
       return index._tag === "Install" ? index.available.map(({ connector }) => connector) : index.mounts;
     },
@@ -50,6 +55,7 @@ export function connectorCommandsFor({ name, maybeManagement }: {
 
       // A typed name and a previous completion both need a fresh organization index.
       const maybeIndex = yield* read(query);
+      if (maybeIndex === "unsupported") return yield* unsupported();
       if (e.Option.isNone(maybeIndex)) return yield* unavailable();
       const index = maybeIndex.value;
       const { revision } = index;
@@ -80,13 +86,36 @@ export function connectorCommandsFor({ name, maybeManagement }: {
         request = { _tag: "Uninstall", name, revision, mount: connector };
       }
       const result = yield* e.Effect.result(e.Effect.gen(() => management.change(request)));
+      if (e.Result.isFailure(result) && result.failure === "unsupported") return yield* unsupported();
       if (e.Result.isFailure(result) || result.success !== "accepted") return yield* unavailable();
     },
   });
 
-  return {
+  const commands = {
     ...listed,
     install: command({ _tag: "Install", name }),
     uninstall: command({ _tag: "Uninstall", name }),
   };
+  const supports = management.supports?.bind(management);
+  if (!supports) return commands;
+  return Cli.choose({
+    description: "list or change the organization's connectors",
+    *choices() {
+      const choices = ["list"];
+      if (validOrganization(name)) {
+        if (yield* supports({ name, command: "Install" })) choices.push("install");
+        if (yield* supports({ name, command: "Uninstall" })) choices.push("uninstall");
+      }
+      return choices.sort();
+    },
+    next(action) {
+      if (action === "install" || action === "uninstall" || action === "list") return commands[action];
+      return Cli.command({
+        description: "choose a connector operation",
+        *run() {
+          return yield* new UsageError({ command: ["org", name, "connector"], problems: ["Unknown connector operation."] });
+        },
+      });
+    },
+  });
 }
