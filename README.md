@@ -179,8 +179,9 @@ next step without replaying an event. If several queues lead to `review`, Jive u
 queue. If the task is running, Jive names the running step and refuses the move. The task stays in place.
 Jive schedules no move for later.
 
-Use `jive pkg create library --help` or `jive create library --help` to see usage before creating a package.
-Neither command prompts for inputs, runs template code or writes files.
+Run `jive pkg create library --help` or `jive create library --help` from any directory.
+Both show usage and any cached template input names. Neither command contacts npm, prompts for inputs,
+runs template code or writes files.
 
 Existing scripts can still use `jive create`, `jive load`, `jive unload`, `jive on`, `jive login` and `jive whoami`.
 Keep each deployment job's pinned CLI, sign-in steps, `jive provision` arguments and JSON output handling.
@@ -206,7 +207,7 @@ Keep each deployment job's pinned CLI, sign-in steps, `jive provision` arguments
 | `jive org <organization> workflow <workflow> task list` | Prints retained task IDs once each, oldest first, one per line. Includes tasks at places removed from the graph. Listing and ID completion require `workflowView:taskIds`. If that query is missing, listing fails and Tab offers no IDs. Tasks can be created or removed between pages. |
 | `jive org <organization> workflow <workflow> task <task-id> get` | Prints the task's fields, file references, places and retained step runs as JSON. |
 | `jive org <organization> workflow <workflow> task <task-id> notes` | Prints notes from retained step runs as a JSON array, oldest first. The member task view omits separate requeue reasons and notes from pruned runs. |
-| `jive provision <kind> <name>` | Makes sure a resource instance exists, e.g. `jive provision connector-package-registry @scope/name` or `jive provision convex-deployment my-app`. The instance is `--instance '<json>'`, else `./package.json`'s `jive.resources.<kind>.<name>`, else `{ "name": <name> }`. Prints the instance's outputs as one JSON object on stdout (`{"url","deployKey"}` for a `convex-deployment`, `{}` for a kind with none) and every other line on stderr, so a deploy hook reads stdout through a pipe; the outputs may be secret, so never let them reach a log. A deploy job asks with the pipeline session `jive login --cicd` opened. Anywhere else you ask as yourself: `jive-daemon` asks with your session, for a pipeline you name with `--repository <owner>/<name>` (registered to an organization your account owns) and, for a kind that needs one, `--environment <name>`. Then the outputs go only to a pipe: with standard output a terminal, a file or a socket it asks nothing and exits 1. A pipe is all it can see: an agent's shell tool, a script's capture or a CI step is often one too, and then the credential lands in its transcript or log. Whoever holds your session can do the same for each organization your account owns, and what they deploy with a one-hour key outlasts the hour. |
+| `jive provision <kind> <name>` | Ensures a resource exists for a deployment. Reads `--instance '<json>'` first, then `jive.resources.<kind>.<name>` in `package.json`. The default is `{"packageName":"<name>"}` for `connector-package-registry` and `{"name":"<name>"}` for `convex-deployment`. See [deployment jobs and personal provisioning](#deployment-jobs-and-personal-provisioning) for access and output handling. |
 | `jive daemons` | Lists every Jive daemon registered on this machine, with its state, executable and log. First it deletes any broken registration record, and for one whose package is still installed it warns, naming that package, that it must be reinstalled to register its daemon again. |
 | `jive upgrade` | Upgrades jive with the package manager that installed it. |
 
@@ -240,7 +241,8 @@ its commits fail until `jive init` runs in it.
 For connector changes and named resources, use the CLI installed alongside a matching `jive-daemon`.
 Sign in as a person. Jive's `organizations:currentMember` must confirm your session, membership, role and
 the selected organization's managed deployment. Each action must report version 1 support for the exact
-operation. The daemon repeats the checks when you run the command. Tab completion grants no access.
+operation. Tab completion grants no access. The daemon repeats the checks when you run the command.
+If Jive cannot confirm a change, check the repository or resource before trying again.
 
 **Connector changes.** Both `dependencies:connectorIndex` and `dependencies:changeConnector` must support
 the requested operation, `Install` or `Uninstall`. The organization must already have one Git host connection
@@ -257,12 +259,28 @@ jive org acme resource git-host.site get
 ```
 
 The deployment must support `Index` on `namedResources:index` and `GetRepository` on `namedResources:call`.
-Repositories allow only `get`. Other resource types require `Operation` on `namedResources:call` and a
-matching provider operation. The connector checks your access to the instance on each call.
+Repositories allow only `get`. For a Git host organization or a static site, `get`, `create`, `update` and
+`remove` require `Operation` on `namedResources:call`. The connector must implement the operation and
+allow you to perform it on that instance.
 
 Named provisioning also requires `Provision` on `namedResources:call`. The bundled providers `git-host`
 and `static-site-host` do not declare an idempotent `provision` operation. Tab omits it and the CLI
-rejects it if typed. The CLI never substitutes `create` or the deployment command `jive provision`.
+rejects it if you type it. The CLI never substitutes `create` or the deployment command `jive provision`.
+
+### Deployment jobs and personal provisioning
+
+Keep `jive provision <kind> <name>` in existing deploy hooks. A Convex deploy job uses the session from
+`jive login --cicd`. An npm publishing job that uses GitHub Actions OIDC directly requires an existing
+npm connection and publish permission. Keep the sign-in step in older hooks that require it.
+Deploy jobs omit `--repository` and `--environment`.
+
+For personal Convex provisioning, use `--repository <owner>/<repo>` for a repository registered to an
+organization you own. Add `--environment <name>` when required. The daemon uses your personal session.
+Your session can obtain a one-hour deploy key. Code deployed with it stays in place after the key expires.
+
+The command prints one JSON object on stdout and logs to stderr. It prints `{}` when there are no outputs.
+**Treat stdout as secret.** Pipe it directly to the program that uses it. For a personal request, the CLI
+exits with status 1 if stdout is a terminal, file or socket. A pipe can still lead to a transcript or log.
 
 ## Workspace layout
 
