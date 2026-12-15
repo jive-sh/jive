@@ -5,14 +5,19 @@ import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCr
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
+import { userWhoamiOutput } from "./whoami";
 import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
 import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
 import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT, abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
-import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
+import { memberOrganizationNames, type OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import { LoadOutcome } from "@/modules/git/interface";
+import { accountGit, prepareOrganizationCheckout, validRepository, type CheckoutAccess, type GitAuthority } from "@/modules/git/organization-access";
+import { repositoryId } from "@/modules/organizations/resolve-repositories";
+import { connectorCommands } from "@/modules/organizations/connector-commands";
+import { workflowCommands } from "@/modules/organizations/workflow-commands";
 import { accountKeyFailure } from "@/modules/account-key/interface";
 import { jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
@@ -38,13 +43,15 @@ const workspaceOrgChoice = (description: string, next: (org: string) => Cli.Node
     next,
   });
 
-export const jive = Cli.make(TOOL_NAME, {
-  load: Cli.choose({
-    description: `\`${TOOL_NAME} load <org> <repo>\`: in a git repository, add the GitHub repo <org>/<repo> to the workspace, the nearest git repository from here up, as a submodule at packages/<its package name>, install it and link it with the workspace's packages; in no repository, clone it into ./<repo>. Either way it ends by running \`${TOOL_NAME} init\` in the repo it loaded`,
+const loadCommand = ({ command, authority }: { readonly command: ReadonlyArray<string>; readonly authority: GitAuthority }) => {
+  const invocation = [TOOL_NAME, ...command].join(" ");
+  const owner = command.length === 1 ? "<org>" : "<owner>";
+  return Cli.choose({
+    description: `\`${invocation} ${owner} <repo>\`: in a git repository, add the GitHub repo ${owner}/<repo> to the workspace, the nearest git repository from here up, as a submodule at packages/<its package name>, install it and link it with the workspace's packages; in no repository, clone it into ./<repo>. ${authority._tag === "Account" ? "Either way it ends by running `jive init` in the repo it loaded" : "Choose a Git host connection for each repository with more than one eligible connection."}`,
     *choices() { return yield* (yield* modules.git).localOrgs(); },
     // The repo is a word of the command, not a choice: listing an org's repos needs a GitHub sign-in, which jive doesn't have.
     next: (org) => Cli.command({
-      description: `add the GitHub repo <repo> of ${org}: \`${TOOL_NAME} load ${org} <repo>\``,
+      description: `add the GitHub repo <repo> of ${org}: \`${invocation} ${org} <repo>\``,
       *run({ args }) {
         const [repo, ...extra] = args;
         if (repo === undefined || extra.length > 0) {
@@ -52,40 +59,56 @@ export const jive = Cli.make(TOOL_NAME, {
           const orgAnswer = yield* e.Effect.result(e.Effect.gen(() => github.accountExists(org)));
           // GitHub not answering leaves it unknown, so only its definite "no such account" is said.
           const githubHasNoSuchOrg = e.Result.isSuccess(orgAnswer) && !orgAnswer.success;
-          return yield* new UsageError({ command: ["load"], problems: githubHasNoSuchOrg ? [`No access to an org named ${org}`] : [] });
+          const missing = command.length === 1 ? `No access to an org named ${org}` : `No GitHub account named ${org}`;
+          return yield* new UsageError({ command, problems: githubHasNoSuchOrg ? [missing] : [] });
         }
         const chosenRepo = new RepoIdentifier(org, repo);
+        const repository = { owner: org, name: repo };
+        if (!validRepository(repository)) return yield* new UsageError({ command, problems: ["Give a GitHub owner and repository name"] });
         const currentDirectory = yield* (yield* OSPlatform).getCurrentDirectory();
-        if (e.Option.isNone(yield* (yield* modules.toolState).findWorkspaceRoot(currentDirectory))) {
+        const root = yield* (yield* modules.toolState).findWorkspaceRoot(currentDirectory);
+        const access = authority._tag === "Account" ? authority : yield* prepareOrganizationCheckout({
+          authority, request: { _tag: "Load", root, repo: chosenRepo },
+        });
+        if (access._tag === "Organization" && !access.bindings.has(repositoryId(repository))) return;
+        if (e.Option.isNone(root)) {
           const destination = path.join(currentDirectory, repo);
           // The echoed `git clone` shows where it goes.
-          yield* (yield* modules.git).clone({ repo: chosenRepo, directory: destination });
-          return yield* initialize({ directory: destination, maybeGitIdentity: e.Option.none() });
+          yield* (yield* modules.git).clone({ repo: chosenRepo, directory: destination, access });
+          yield* initialize({ directory: destination, maybeGitIdentity: e.Option.none(), source: { _tag: "Load", access } });
+          return;
         }
-        // The identity and the sign-in come before anything is written, so either failing leaves the workspace as it was.
-        const gitIdentity = yield* workspaceGitIdentity();
-        yield* accountKey();
+        // Only the legacy command copies the workspace identity.
+        const maybeGitIdentity = access._tag === "Account" ? e.Option.some(yield* workspaceGitIdentity()) : e.Option.none<GitIdentity>();
+        if (access._tag === "Account") yield* accountKey();
         const git = yield* modules.git;
-        const { packageName, location, outcome } = yield* git.loadAsSubmodule(chosenRepo);
+        const { packageName, location, outcome } = yield* git.loadAsSubmodule({ repo: chosenRepo, access });
         yield* e.Effect.log(e.pipe(outcome, LoadOutcome.$match({
           Cloned: () => `Cloned ${org}/${repo} and staged it as a submodule`,
           Adopted: () => `Added the checkout of ${org}/${repo} already there as a submodule and staged it`,
           AlreadyLoaded: () => `${org}/${repo} is already the submodule there`,
         })));
-        const { workspaceRoot, repositories } = yield* workspaceRepositories();
-        // The workspace's .gitmodules, which the new entry joined: its other GitHub URLs move to https too, unstaged.
-        const rewritten = yield* git.useHttpsSubmoduleUrls(workspaceRoot);
+        const setup = { directory: location.absolutePath, maybeGitIdentity, source: { _tag: "Load", access, deferLinks: access._tag === "Organization" } } as const;
+        // Install scripts can invoke Git in the package or any nested checkout.
+        const initialized = access._tag === "Organization" ? yield* initialize(setup) : [];
+        const { workspaceRoot, repositories: workspace } = yield* workspaceRepositories();
+        const repositories = workspace.filter(repo => access._tag === "Account" || !access.skippedDirectories.has(repo));
+        // Only the account command normalizes unrelated workspace entries.
+        const rewritten = access._tag === "Account" ? yield* git.useHttpsSubmoduleUrls(workspaceRoot) : 0;
         if (rewritten > 0) yield* e.Effect.log(`Moved ${rewritten} other submodule URL${rewritten === 1 ? "" : "s"} in ${path.join(workspaceRoot, ".gitmodules")} to https`);
         const bun = yield* modules.bun;
         yield* bun.install({ directory: location.absolutePath, packageName });
         yield* logLinks({ workspaceRoot, links: yield* bun.linkWorkspace({ repositories, scope: LinkScope.Touching({ directory: location.absolutePath }) }) });
-        yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity) });
+        if (access._tag === "Account") yield* initialize(setup);
+        else yield* logLinks({ workspaceRoot: location.absolutePath, links: yield* bun.linkWorkspace({ repositories: initialized, scope: LinkScope.Workspace() }) });
       },
     }),
-  }),
+  });
+};
 
+const packageCommands = (prefix: ReadonlyArray<string>) => ({
   create: Cli.passThroughCommand({
-    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, and the GitHub repository it will be in as --repository <owner>/<name>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
+    description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `jive pkg create library` uses jive-abstract-library's, `jive pkg create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, and the GitHub repository it will be in as --repository <owner>/<name>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
     *complete({ typed, current }) {
       const position = createPosition({ typed, current });
       const cache = yield* modules.createCache;
@@ -190,11 +213,12 @@ export const jive = Cli.make(TOOL_NAME, {
 
   unload: workspaceOrgChoice("remove a loaded repo from this workspace", loadedRepoChoice("a repo loaded in this workspace", (repo) => Cli.command({
     description: `remove ${repo.packageName()} from this workspace`,
-    *run() {
-      const { location: { absolutePath } } = yield* (yield* modules.git).loadedRepository(repo);
-      const { repositories } = yield* workspaceRepositories();
-      const reinstalled = yield* (yield* modules.bun).unlinkPackage({ repositories, packageDirectory: absolutePath });
-      if (reinstalled.length > 0) yield* e.Effect.log(`${repo.packageName()} unlinked from ${reinstalled.join(", ")}, which have their registry copy back`);
+    *run({ args }) {
+      // The parser consumes a final bare separator. Refuse that unfinished invocation too.
+      if (args.length !== 0 || (yield* (yield* e.Stdio.Stdio).args).at(-1) === "--") return yield* new UsageError({
+        command: [...prefix, "unload", repo.org, repo.repo],
+        problems: ["unload takes only a GitHub owner and repository"],
+      });
       yield* (yield* modules.git).removeSubmodule(repo);
     },
   }))),
@@ -210,7 +234,9 @@ export const jive = Cli.make(TOOL_NAME, {
       yield* runInThisTerminal({ command, args: commandArgs, cwd: absolutePath });
     },
   }))),
+});
 
+const accountCommands = ({ includeOrganizations }: { readonly includeOrganizations: boolean }) => ({
   login: Cli.command({
     description: "sign in to Jive with your jive.sh passkey and fetch your account's public key, which git signing and pushes use",
     flags: {
@@ -237,12 +263,77 @@ export const jive = Cli.make(TOOL_NAME, {
       // A person's machine signs with the account key, which lives on the server; this keeps its public half.
       const accountKeys = yield* modules.accountKey;
       const { publicKeyFile } = yield* e.pipe(
-        e.Effect.gen(() => accountKeys.ensure()),
+        e.Effect.gen(() => accountKeys.ensure(session)),
         e.Effect.mapError((error) => BadPreconditionsError.withoutFix("Could not fetch your account's SSH key", accountKeyFailure(error))),
       );
       yield* e.Effect.log(`Your account's public key is at ${publicKeyFile}`);
     },
   }),
+
+  whoami: Cli.command({
+    description: includeOrganizations
+      ? "print your handle and the Jive organization names you can use with `jive org`"
+      : "print the handle of the Jive account this machine is signed in as, as jive-daemon reports it",
+    *run() {
+      const daemonClient = yield* modules.daemonClient;
+      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession({ renew: true, includeOrganizations })));
+      if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
+      const status = answer.success;
+      if (status._tag === "SignedOut") return yield* new NotLoggedInError({});
+      if (status._tag === "SigningIn") return yield* new BadPreconditionsError({
+        cause: "Jive sign-in is in progress",
+        fix: "Finish the sign-in, then run the command again",
+      });
+      const account = status.username !== undefined ? status.username : "an account whose name this machine has not saved yet";
+      const handle = status.confirmedByServer ? account : `${account} (not confirmed: can't reach Jive's server)`;
+      if (!includeOrganizations) return yield* e.Effect.log(handle);
+      const maybeOrganizations = status.confirmedByServer ? e.Option.fromUndefinedOr(status.organizations) : e.Option.none();
+      yield* e.Effect.log(userWhoamiOutput({ handle, maybeOrganizations }));
+    },
+  }),
+});
+
+export const commandsForGit = (authority: GitAuthority) => Cli.make(TOOL_NAME, {
+  // A new pkg load must never silently use the personal key. Keep the existing load until the signer is ready.
+  pkg: authority._tag === "Organization"
+    ? { ...packageCommands(["pkg"]), load: loadCommand({ command: ["pkg", "load"], authority }) }
+    : packageCommands(["pkg"]),
+  user: {
+    ...accountCommands({ includeOrganizations: true }),
+    logout: Cli.command({
+      description: "sign out on this machine and cancel any pending sign-in",
+      *run({ args }) {
+        if (args.length > 0) return yield* new UsageError({ command: ["user", "logout"], problems: ["logout takes no arguments"] });
+        const client = yield* modules.daemonClient;
+        const result = yield* e.Effect.result(e.Effect.gen(() => client.signOut()));
+        if (e.Result.isFailure(result)) {
+          const error = result.failure;
+          if (error._tag === "DaemonRefused") return yield* new BadPreconditionsError({ cause: error.message, fix: "Check access to the saved session and try again" });
+          return yield* new BadPreconditionsError(daemonProblem(error));
+        }
+        yield* e.Effect.log("Signed out of Jive on this machine");
+      },
+    }),
+  },
+
+  org: Cli.choose({
+    description: "a Jive organization you belong to",
+    *choices() {
+      const client = yield* modules.daemonClient;
+      const members = yield* e.Effect.result(e.Effect.gen(() => client.memberOrganizations()));
+      if (e.Result.isFailure(members)) return [];
+      return memberOrganizationNames(members.success);
+    },
+    next: (name) => ({
+      connector: connectorCommands({ name, daemon: modules.daemonClient }),
+      workflow: workflowCommands({ name, daemon: modules.daemonClient }),
+    }),
+  }),
+
+  // Keep existing workspaces and pinned deployment jobs working during the migration.
+  ...packageCommands([]),
+  load: loadCommand({ command: ["load"], authority }),
+  ...accountCommands({ includeOrganizations: false }),
 
   "npm-passkey": Cli.command({
     description: "name the repository whose organization passkey answers npm, and open npm's sign-in page. Sign in there, then Account, Two-Factor Authentication, Add security key. The Jive extension answers that prompt; the private key stays on the organization's server",
@@ -274,27 +365,12 @@ export const jive = Cli.make(TOOL_NAME, {
     },
   }),
 
-  whoami: Cli.command({
-    description: "print the handle of the Jive account this machine is signed in as, as jive-daemon reports it",
-    *run() {
-      const daemonClient = yield* modules.daemonClient;
-      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession({ renew: true })));
-      if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
-      const status = answer.success;
-      if (status._tag === "SignedOut") return yield* new NotLoggedInError({});
-      if (status._tag === "SigningIn") return yield* new BadPreconditionsError({
-        cause: "Jive sign-in is in progress",
-        fix: "Finish the sign-in, then run the command again",
-      });
-      const account = status.username !== undefined ? status.username : "an account whose name this machine has not saved yet";
-      yield* e.Effect.log(status.confirmedByServer ? account : `${account} (not confirmed: can't reach Jive's server)`);
-    },
-  }),
-
   init: Cli.command({
-    description: "set up the nearest git repository as a Jive workspace, or create one on main. Use the complete Git identity from your Account Profile, the root's local Git config, or the terminal. Configure signing and SSH through Jive, check out missing submodules, normalize existing .gitmodules URLs, and link workspace packages",
+    description: authority._tag === "Organization"
+      ? "set up a Jive workspace. Choose a Git host connection for each repository with multiple matches. Each connection supplies the author name and email. The organization supplies signing and SSH access"
+      : "set up the nearest git repository as a Jive workspace, or create one on main. Use the complete Git identity from your Account Profile, the root's local Git config, or the terminal. Configure signing and SSH through Jive, check out missing submodules, normalize existing .gitmodules URLs, and link workspace packages",
     *run() {
-      yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity: e.Option.none(), useAccountGitIdentity: true });
+      yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity: e.Option.none(), source: { _tag: "Init", authority } });
     },
   }),
 
@@ -359,6 +435,9 @@ export const jive = Cli.make(TOOL_NAME, {
     },
   }),
 });
+
+// Keep the installed CLI on its existing checkout authority until the organization signer is available.
+export const jive = commandsForGit(accountGit);
 
 /** The pipeline a person names with `--repository <owner>/<name>` and `--environment`; none in a deploy job. */
 const namedPipeline = (flags: { readonly repository: e.Option.Option<string>; readonly environment: e.Option.Option<string> }): e.Effect.Effect<e.Option.Option<NamedPipeline>, BadArgumentError> => {
@@ -591,45 +670,64 @@ function workspaceGitIdentityOrAsk(root: string) {
 
 /**
  * `jive init` in `directory`: sets up the nearest git repository from there up, or makes `directory` a new one on
- * main when it is in none. An explicit init prefers the signed-in account's complete Git identity. Otherwise it
- * uses the identity supplied by load, the root's own identity, or the terminal. It writes local Git config and
+ * main when it is in none. Only the legacy authority uses a workspace identity. Organization mode takes both
+ * author fields from the selected connection for each repository. It writes local Git config and
  * checks out submodules; the only working-tree files it changes
  * are the .gitmodules already there, whose GitHub URLs it moves to https (Alex, 2026-11-25: "init only if .gitmodules
  * already exists").
  */
-function initialize({ directory, maybeGitIdentity, useAccountGitIdentity = false }: {
+function initialize({ directory, maybeGitIdentity, source }: {
   readonly directory: string;
   readonly maybeGitIdentity: e.Option.Option<GitIdentity>;
-  readonly useAccountGitIdentity?: boolean;
+  readonly source: { readonly _tag: "Load"; readonly access: CheckoutAccess; readonly deferLinks?: boolean } | { readonly _tag: "Init"; readonly authority: GitAuthority };
 }) {
   return e.Effect.gen(function* () {
     const git = yield* modules.git;
     const maybeRoot = yield* (yield* modules.toolState).findWorkspaceRoot(directory);
     const root = e.Option.isSome(maybeRoot) ? maybeRoot.value : directory;
-    const accountKeys = yield* modules.accountKey;
-    const profile = useAccountGitIdentity ? yield* e.Effect.result(e.Effect.gen(() => accountKeys.forWorkspace())) : undefined;
+    const profile = source._tag === "Init" && source.authority._tag === "Account"
+      ? yield* e.Effect.result(e.Effect.gen(function* () { return yield* (yield* modules.accountKey).forWorkspace(); }))
+      : undefined;
     const profileIdentity = profile !== undefined && e.Result.isSuccess(profile) ? profile.success.gitIdentity : e.Option.none<GitIdentity>();
+    const scope = {
+      includeUnconfiguredNested: e.Option.isNone(profileIdentity),
+      organization: (source._tag === "Load" ? source.access : source.authority)._tag === "Organization",
+    };
+    const access = source._tag === "Load" ? source.access : source.authority._tag === "Account"
+      ? source.authority
+      : yield* prepareOrganizationCheckout({
+        authority: source.authority,
+        request: { _tag: "Init", root: maybeRoot, scope },
+      });
     const selectedIdentity = e.Option.orElse(profileIdentity, () => maybeGitIdentity);
-    const gitIdentity = e.Option.isSome(selectedIdentity) ? selectedIdentity.value : yield* workspaceGitIdentityOrAsk(root);
-    const key = profile === undefined
-      ? yield* accountKey()
-      : (yield* e.pipe(e.Effect.fromResult(profile), e.Effect.mapError(accountKeyError))).key;
+    const settings = access._tag === "Organization" ? access : {
+      _tag: "Account" as const,
+      gitIdentity: e.Option.isSome(selectedIdentity) ? selectedIdentity.value : yield* workspaceGitIdentityOrAsk(root),
+      accountKey: profile === undefined
+        ? yield* accountKey()
+        : (yield* e.pipe(e.Effect.fromResult(profile), e.Effect.mapError(accountKeyError))).key,
+    };
     if (e.Option.isNone(maybeRoot)) {
       yield* git.createRepository(directory);
       yield* e.Effect.log(`Made ${directory} a git repository on branch main`);
     }
     yield* e.Effect.log(`Setting up the workspace at ${root}`);
-    const scope = { includeUnconfiguredNested: e.Option.isNone(profileIdentity) };
-    const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps(root, scope);
-    const repositories = yield* git.repositoriesUnder(root, scope);
+    const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps({ root, scope, access });
+    const repositories = (yield* git.repositoriesUnder(root, scope))
+      .filter(repo => access._tag === "Account" || !access.skippedDirectories.has(repo));
     for (const repository of repositories) {
-      yield* git.configureRepository({ repository, settings: { accountKey: key, gitIdentity } });
+      yield* git.configureRepository({ repository, settings });
     }
-    const identityDescription = e.Option.isSome(profileIdentity)
-      ? "the Git identity from your Jive Account Profile"
-      : `${gitIdentity.name} <${gitIdentity.email}>`;
-    yield* e.Effect.log(`${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${identityDescription}, sign${repositories.length === 1 ? "s" : ""} with your Jive account key and fetch and push over SSH through jive's agent`);
-    yield* logLinks({ workspaceRoot: root, links: yield* (yield* modules.bun).linkWorkspace({ repositories, scope: LinkScope.Workspace() }) });
+    if (settings._tag === "Account") {
+      const identityDescription = e.Option.isSome(profileIdentity)
+        ? "the Git identity from your Jive Account Profile"
+        : `${settings.gitIdentity.name} <${settings.gitIdentity.email}>`;
+      yield* e.Effect.log(`${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${identityDescription}, sign${repositories.length === 1 ? "s" : ""} with your Jive account key and fetch and push over SSH through jive's agent`);
+    }
+    if (source._tag === "Init" || !source.deferLinks) {
+      yield* logLinks({ workspaceRoot: root, links: yield* (yield* modules.bun).linkWorkspace({ repositories, scope: LinkScope.Workspace() }) });
+    }
+    return repositories;
   });
 }
 

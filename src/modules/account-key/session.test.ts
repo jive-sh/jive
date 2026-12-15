@@ -1,0 +1,151 @@
+import { BunServices } from "@effect/platform-bun";
+import { expect, test } from "bun:test";
+import * as e from "effect";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { jiveHomePaths } from "@/jive-home";
+import { modules } from "@/modules";
+import { JiveServerImpl } from "@/modules/jive-server/impl";
+import { JiveServerRefused } from "@/modules/jive-server/interface";
+import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
+import { SessionImpl } from "@/modules/session/impl";
+import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
+import { SigningAgentImpl } from "@/modules/signing-agent/impl";
+import { AgentMessageType, failure, sshString } from "@/modules/signing-agent/protocol";
+import { platformWithHome } from "@/test-platform";
+import { AccountKeyImpl } from "./impl";
+
+const blob = (fill: number) => new Uint8Array([
+  ...sshString(new TextEncoder().encode("ssh-ed25519")), ...sshString(new Uint8Array(32).fill(fill)),
+]);
+const key = (fill: number) => `ssh-ed25519 ${Buffer.from(blob(fill)).toString("base64")} jive.sh`;
+const request = new Uint8Array([
+  AgentMessageType.SignRequest, ...sshString(blob(1)), ...sshString(Uint8Array.of(1)), 0, 0, 0, 0,
+]);
+const original = { sessionToken: "fixture-a", expiresAt: 1 };
+const replacement = { sessionToken: "fixture-b", expiresAt: 2 };
+
+test.each([
+  { name: "the cached key belongs to a previous account", stage: "mismatch", change: "none", signatures: 0 },
+  { name: "another account signs in during key lookup", stage: "key", change: "replace", signatures: 0 },
+  { name: "the same token is reissued during key lookup", stage: "key", change: "reissue", signatures: 0 },
+  { name: "logout during key lookup", stage: "key", change: "logout", signatures: 0 },
+  { name: "an account switch during signing", stage: "signature", change: "replace", signatures: 1 },
+  { name: "an account switch during a refusal check", stage: "refusal", change: "replace", signatures: 1 },
+  { name: "logout during a refusal check", stage: "refusal", change: "logout", signatures: 1 },
+])("the agent refuses without retrying after $name", async ({ stage, change, signatures }) => {
+  const home = mkdtempSync(path.join(process.env["HOME"]!, "sign-"));
+  const { accountPublicKeyFile } = jiveHomePaths(home);
+  mkdirSync(path.dirname(accountPublicKeyFile), { recursive: true });
+  writeFileSync(accountPublicKeyFile, key(1));
+  const paused = e.Deferred.makeUnsafe<void>();
+  const resume = e.Deferred.makeUnsafe<void>();
+  const pause = e.Effect.andThen(e.Deferred.succeed(paused, undefined), e.Deferred.await(resume));
+  const calls: string[] = [];
+  const layer = e.pipe(
+    SigningAgentImpl.Layer,
+    e.Layer.provideMerge(AccountKeyImpl.Layer),
+    e.Layer.provideMerge(SessionImpl.Layer),
+    e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(JiveServerImpl.mockLayer({
+      *sshPublicKey(session) {
+        calls.push(session.sessionToken === original.sessionToken ? "key A" : "key B");
+        if (stage === "key") yield* pause;
+        return key(session.sessionToken === original.sessionToken ? 1 : 2);
+      },
+      *signWithSshKey(session) {
+        calls.push(session.sessionToken === original.sessionToken ? "sign A" : "sign B");
+        if (stage === "signature") yield* pause;
+        if (stage === "refusal") return yield* new JiveServerRefused({ call: "ssh:sign", reason: "Session ended." });
+        return Uint8Array.of(1);
+      },
+      *accountOf() {
+        if (stage === "refusal") yield* pause;
+        return e.Option.none();
+      },
+    })),
+    e.Layer.provideMerge(platformWithHome(home)),
+    e.Layer.provideMerge(BunServices.layer),
+  );
+  await e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      const session = yield* modules.session;
+      const agent = yield* modules.signingAgent;
+      yield* session.adopt(stage === "mismatch" ? replacement : original);
+      const answer = yield* e.Effect.forkChild(e.Effect.gen(() => agent.answer(request)));
+      if (change !== "none") {
+        yield* e.Deferred.await(paused);
+        yield* session.forget();
+        if (change !== "logout") yield* session.adopt(change === "replace" ? replacement : original);
+        yield* e.Deferred.succeed(resume, undefined);
+      }
+      expect(yield* e.Fiber.join(answer)).toEqual(failure());
+      expect(calls).toEqual(signatures === 1 ? ["key A", "sign A"] : [stage === "mismatch" ? "key B" : "key A"]);
+      expect(e.Option.isNone(yield* session.current())).toBe(change === "logout");
+    }),
+    e.Effect.provide(layer),
+    e.Effect.ensuring(e.Effect.sync(() => rmSync(home, { recursive: true, force: true }))),
+  ));
+});
+
+test.each([
+  { operation: "sign", change: "replace" },
+  { operation: "ensure", change: "logout" },
+  { operation: "workspaceIdentity", change: "replace" },
+])("$operation never reacquires a session after refusal ($change)", async ({ operation, change }) => {
+  let invalidated = false;
+  let acquisitions = 0;
+  let signatures = 0;
+  let prompts = 0;
+  // Make the change at the old guard itself. Any subsequent session read would get B or prompt after logout.
+  const layer = e.pipe(
+    AccountKeyImpl.Layer,
+    e.Layer.provideMerge(SessionImpl.mockLayer({
+      *ensureSignedIn() {
+        acquisitions++;
+        if (invalidated && change === "logout") prompts++;
+        return invalidated ? replacement : original;
+      },
+      *current() {
+        acquisitions++;
+        return e.Option.some(invalidated ? replacement : original);
+      },
+      *isCurrent() { return !invalidated; },
+      *checkWithServer() {
+        invalidated = true;
+        return e.Option.none();
+      },
+      *lastIssued() { return e.Option.some(original); },
+    })),
+    e.Layer.provideMerge(JiveServerImpl.mockLayer({
+      *sshPublicKey() {
+        if (operation === "ensure") return yield* new JiveServerRefused({ call: "ssh:publicKey", reason: "Session ended." });
+        return key(1);
+      },
+      *gitIdentityOf() { return yield* new JiveServerRefused({ call: "accounts:gitIdentity", reason: "Session ended." }); },
+      *signWithSshKey() {
+        signatures++;
+        return yield* new JiveServerRefused({ call: "ssh:sign", reason: "Session ended." });
+      },
+    })),
+    e.Layer.provideMerge(platformWithHome(process.env["HOME"]!)),
+    e.Layer.provideMerge(BunServices.layer),
+  );
+  await e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      const accountKey = yield* modules.accountKey;
+      const outcome = yield* e.Effect.result(e.Effect.gen(function* () {
+        if (operation === "ensure") yield* accountKey.ensure();
+        else if (operation === "workspaceIdentity") yield* accountKey.workspaceIdentity();
+        else yield* accountKey.sign({ keyBlob: blob(1), data: Uint8Array.of(1) });
+      }));
+      expect(e.Result.isFailure(outcome)).toBe(true);
+      expect(invalidated).toBe(true);
+      expect(acquisitions).toBe(1);
+      expect(signatures).toBe(operation === "sign" ? 1 : 0);
+      expect(prompts).toBe(0);
+    }),
+    e.Effect.provide(layer),
+  ));
+});

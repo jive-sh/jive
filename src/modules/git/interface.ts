@@ -5,6 +5,9 @@ import type { AccountKey } from "@/modules/account-key/interface";
 import type { RepoLocation } from "@/modules/tool-state/interface";
 import type { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
+import type { GitHubRepositoryName } from "@/modules/github/repository-name";
+import type { CheckoutAccess, OrganizationAccess } from "./organization-access";
+import type { GitLocation } from "./organization-config";
 
 /** A GitHub repo the workspace's root `.gitmodules` lists. */
 export interface LoadedRepository {
@@ -25,11 +28,20 @@ export type LoadOutcome = e.Data.TaggedEnum<{
 }>;
 export const LoadOutcome = e.Data.taggedEnum<LoadOutcome>();
 
-/** What `configureRepository` sets a repository up with: the account's signing key and the workspace's git identity. */
-export interface RepositorySettings {
-  readonly accountKey: AccountKey;
-  readonly gitIdentity: GitIdentity;
+/** Only legacy account access carries a workspace-wide author identity. */
+export type RepositorySettings =
+  | { readonly _tag: "Account"; readonly accountKey: AccountKey; readonly gitIdentity: GitIdentity }
+  | OrganizationAccess;
+
+export interface CheckoutInventory {
+  readonly repositories: ReadonlyArray<GitHubRepositoryName>;
+  readonly existing: ReadonlyArray<{ readonly location: GitLocation; readonly maybeOrigin: e.Option.Option<GitHubRepositoryName> }>;
+  readonly fetches: ReadonlyArray<{ readonly directory: string; readonly repository: GitHubRepositoryName }>;
 }
+
+export type CheckoutRequest =
+  | { readonly _tag: "Init"; readonly root: e.Option.Option<string>; readonly scope: WorkspaceRepositoryScope }
+  | { readonly _tag: "Load"; readonly root: e.Option.Option<string>; readonly repo: RepoIdentifier };
 
 export interface LoadedSubmodule {
   readonly packageName: string;
@@ -40,6 +52,8 @@ export interface LoadedSubmodule {
 export interface WorkspaceRepositoryScope {
   /** Include stand-alone repositories discovered inside the workspace before Jive has configured them. */
   readonly includeUnconfiguredNested?: boolean;
+  /** Inspect gitlinks and nested checkouts without invoking hooks before organization selection. */
+  readonly organization?: boolean;
 }
 
 export interface IGit {
@@ -47,20 +61,21 @@ export interface IGit {
   localOrgs(): EffectGen<string[], BadPreconditionsError>;
   localRepos(org: string): EffectGen<RepoIdentifier[], BadArgumentError | BadPreconditionsError>;
   /** Where a loaded repo is, failing when the workspace's `.gitmodules` doesn't list it or it isn't checked out. */
-  loadedRepository(repo: RepoIdentifier): EffectGen<LoadedRepository, BadArgumentError | BadPreconditionsError>;
+  loadedRepository(repo: RepoIdentifier, purpose?: "on" | "unload"): EffectGen<LoadedRepository, BadArgumentError | BadPreconditionsError>;
   /**
-   * Makes the repo a submodule of the workspace at `packages/<its package.json name>`: cloned by its https URL, or a
+   * Makes the repo a submodule of the workspace at `packages/<its package.json name>`: cloned through the chosen transport, or a
    * checkout of it already there adopted as it is. Only its own `.gitmodules` entry and its gitlink are staged; nothing
-   * else in the index changes, so uncommitted edits to `.gitmodules` stay unstaged. It logs where the repo goes, and
-   * leaves its submodules and its config to `jive init`, which `jive load` runs in it afterwards. On a repo already
-   * loaded it changes nothing.
+   * else in the index changes, so uncommitted edits to `.gitmodules` stay unstaged. Organization access is checked
+   * for adoption as well as for a fresh fetch. An existing submodule keeps its HEAD.
    */
-  loadAsSubmodule(repo: RepoIdentifier): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
-  /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive-ssh`, as `git clone` would. */
-  clone(input: { readonly repo: RepoIdentifier; readonly directory: string }): EffectGen<void, BadPreconditionsError>;
+  loadAsSubmodule(input: { readonly repo: RepoIdentifier; readonly access: CheckoutAccess }): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
+  /** Clones the repo into `directory` through the selected transport. */
+  clone(input: { readonly repo: RepoIdentifier; readonly directory: string; readonly access: CheckoutAccess }): EffectGen<void, BadPreconditionsError>;
   removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError>;
   /** The top of the git repository `directory` is in. */
   repositoryRoot(directory: string): EffectGen<string, BadPreconditionsError>;
+  /** Collect existing checkouts and retained Git directories before asking for any organization choices. */
+  checkoutInventory(request: CheckoutRequest): EffectGen<CheckoutInventory, BadPreconditionsError>;
   /** The name and email `repository`'s own git config sets (`git config --local`); none unless it sets both. */
   localIdentity(repository: string): EffectGen<e.Option.Option<GitIdentity>, BadPreconditionsError>;
   /** Makes `directory` a new git repository whose first branch is `main` (`git init -b main`). */
@@ -73,14 +88,10 @@ export interface IGit {
    */
   useHttpsSubmoduleUrls(repository: string): EffectGen<number, BadPreconditionsError>;
   /**
-   * Does `useHttpsSubmoduleUrls` in `root` and every repository under it, syncs the URLs into git config, and checks out
-   * every submodule not yet checked out, at any depth, fetching over SSH through `jive-ssh`. A submodule already checked
-   * out keeps its HEAD and working tree. Returns how many URLs it rewrote and how many submodules it checked out.
+   * Normalize tracked GitHub URLs and check out missing submodules through the active authority. In organization
+   * mode each submodule needs its own binding. A checkout already present keeps its HEAD and working tree.
    */
-  checkOutSubmodulesOverHttps(root: string, scope?: WorkspaceRepositoryScope): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
-  /**
-   * Sets exactly what jive needs in `repository`: commits made as the workspace's git identity and signed with the
-   * account key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed over SSH through `jive-ssh`.
-   */
+  checkOutSubmodulesOverHttps(input: { readonly root: string; readonly scope: WorkspaceRepositoryScope; readonly access: CheckoutAccess }): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
+  /** Apply local Git settings for one checkout only. */
   configureRepository(input: { readonly repository: string; readonly settings: RepositorySettings }): EffectGen<void, BadPreconditionsError>;
 }

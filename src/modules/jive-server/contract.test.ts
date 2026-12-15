@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as e from "effect";
 import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import { MemberOrganizations } from "@/modules/organizations/repository";
 import type { api } from "@jive-sh/server-client";
 import {
   ChosenResource, ConnectorGroups, OrganizationAccess, OrganizationRole, OrganizationServers, RepositoryChoices,
@@ -41,6 +42,7 @@ const contract: {
   readonly createOrganization: Decodes<typeof CreatedOrganizationValue, typeof api.organizations.create>;
   readonly requiredResources: Decodes<typeof RequiredResources, typeof api.organizations.requiredResources>;
   readonly organizationRole: Decodes<typeof OrganizationRole, typeof api.organizationMemberships.list>;
+  readonly memberOrganizations: Decodes<typeof MemberOrganizations, typeof api.organizations.list>;
   readonly organizationServers: Decodes<typeof OrganizationServers, typeof api.organizations.list>;
   readonly organizationAccess: Decodes<typeof OrganizationAccess, typeof api.organizations.accessToken>;
   readonly chooseRequiredResource: Decodes<typeof ChosenResource, typeof api.organizations.chooseRequiredResource>;
@@ -60,6 +62,7 @@ const contract: {
   createOrganization: true,
   requiredResources: true,
   organizationRole: true,
+  memberOrganizations: true,
   organizationServers: true,
   organizationAccess: true,
   chooseRequiredResource: true,

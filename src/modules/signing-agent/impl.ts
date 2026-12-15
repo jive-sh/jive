@@ -23,7 +23,7 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
       yield* e.Effect.logWarning("Refused a sign request for a key this agent does not hold");
       return failure();
     }
-    const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(request.data)));
+    const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(request)));
     if (e.Result.isFailure(signed)) {
       yield* e.Effect.logError(`Could not sign: ${accountKeyFailure(signed.failure)}`);
       return failure();

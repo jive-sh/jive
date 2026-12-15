@@ -19,6 +19,6 @@ export interface IMachineSignIn {
   waiting(): EffectGen<e.Option.Option<OpenedSignInRequest>>;
   /** Waits for the sign-in under way to end with its session, or why it didn't; fails at once when none is under way. */
   awaitEnd(): EffectGen<Session, SignInFailed>;
-  /** Stops the sign-in under way, if any: signing out. */
-  cancel(): EffectGen<void>;
+  /** Cancels any pending claim and removes the saved session before another sign-in can start. */
+  signOut(): EffectGen<void, string>;
 }

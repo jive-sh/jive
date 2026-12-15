@@ -4,7 +4,11 @@ import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
-import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { ConnectorMounts } from "@/modules/organizations/connector-list";
+import type { RepositoryAnswer } from "@/modules/organizations/repository-read";
+import type { MemberRepositoryRead } from "./repository-inventory";
+import type { MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { WorkflowAnswer, WorkflowRead } from "@/modules/organizations/workflow-read";
 
 /**
  * The calls jive makes to `@jive-sh/server`, Jive's Convex backend. Every call that acts for a person takes a session
@@ -33,6 +37,12 @@ export interface SignInCaller {
 export interface Session {
   readonly sessionToken: string;
   readonly expiresAt: number;
+}
+
+/** A daemon read stays bound to its original login. A standalone server session has no local generation. */
+export interface MemberRead {
+  readonly session: Session;
+  readonly isCurrent?: (() => EffectGen<boolean>) | undefined;
 }
 
 /** Whose a live session is, and when it ends unless used before then: each use moves its end a day on. */
@@ -203,6 +213,13 @@ export interface IJiveServer {
    * e.g. `connector-package-registry`, never the implementation: the organization has one configured. A person's session
    * names the pipeline it provisions for; a pipeline's names none, since its own claims say which it is.
    */
+  /** The session account's memberships and registered repositories, independent of connector installation privileges. */
+  memberOrganizations(session: Session): EffectGen<MemberOrganizations, JiveServerError>;
+  /** Checks registration and repository metadata only. A readable connection cannot authorize checkout or signing. */
+  readRegisteredRepositories(input: MemberRepositoryRead): EffectGen<RepositoryAnswer, JiveServerError>;
+  listConnectors(input: MemberRead & { readonly name: string }): EffectGen<ConnectorMounts, JiveServerError>;
+  listWorkflows(input: MemberRead & { readonly name: string }): EffectGen<ReadonlyArray<string>, JiveServerError>;
+  readWorkflow(input: MemberRead & { readonly read: WorkflowRead }): EffectGen<WorkflowAnswer, JiveServerError>;
   /** The organizations the session account can connect to GitHub. */
   connectable(input: { readonly session: Session; readonly system: "github" }): EffectGen<ReadonlyArray<string>, JiveServerError>;
   /** Connects the session account to GitHub with the one-time code its sign-in page gave. The server exchanges it. */

@@ -76,10 +76,13 @@ const fakeServer = JiveServerImpl.mockLayer({
   },
   *signInPipeline(idToken: string) {
     server.pipelineIdTokens.push(idToken);
-    server.liveTokens.add("jive_pipeline_session");
     return { sessionToken: "jive_pipeline_session", expiresAt: Date.now() + 3_600_000 };
   },
-  *sshPublicKey() { return publicKeyLine; },
+  *sshPublicKey(session) {
+    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "ssh:publicKey", url: "https://api.jive.example", transportFailure: "TransportError" });
+    if (!server.liveTokens.has(session.sessionToken)) return yield* new JiveServerRefused({ call: "ssh:publicKey", reason: "Session ended." });
+    return publicKeyLine;
+  },
   *signWithSshKey(session: Session, data: Uint8Array) {
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "ssh:sign", url: "https://api.jive.example", transportFailure: "TransportError" });
     if (!server.liveTokens.has(session.sessionToken)) {
@@ -178,8 +181,10 @@ async function signRefused(): Promise<string> {
   return signed.stderr;
 }
 
-const storeSession = (sessionToken: string) =>
-  writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken, expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
+const storeSession = (sessionToken: string, expiresAt = Date.now() + 3_600_000) => e.Effect.runPromise(e.pipe(
+  e.Effect.gen(function* () { yield* (yield* modules.session).adopt({ sessionToken, expiresAt }); }),
+  e.Effect.provide(agentLayer),
+));
 
 test("with no session, a sign request is refused without opening a sign-in or asking the server", async () => {
   expect(await signRefused()).toContain("agent refused operation");
@@ -190,7 +195,7 @@ test("with no session, a sign request is refused without opening a sign-in or as
 
 test("a stored session signs without asking the person", async () => {
   server.liveTokens.add("jive_session_1");
-  storeSession("jive_session_1");
+  await storeSession("jive_session_1");
   await signAndVerify();
   await signAndVerify();
   expect(server.promptsShown).toBe(0);
@@ -206,7 +211,7 @@ test("a session the server has ended (unused for a day, or revoked) is dropped, 
 
 test("an unreachable server refuses the sign request at once, without asking it again whether the session holds", async () => {
   server.liveTokens.add("jive_session_2");
-  storeSession("jive_session_2");
+  await storeSession("jive_session_2");
   const checks = server.accountChecks;
   server.reachable = false;
   try {
@@ -302,6 +307,11 @@ test("the stored session is a CI/CD job's only when the job signed in, never whe
     e.Effect.gen(function* () { return yield* (yield* modules.session).currentPipeline(); }),
     e.Effect.provide(agentLayer),
   ));
+  const checks = server.accountChecks;
+  const signatures = server.signedWith.length;
+  expect(await signRefused()).toContain("agent refused operation");
+  expect(server.accountChecks).toBe(checks);
+  expect(server.signedWith).toHaveLength(signatures);
   expect(e.Option.map(await currentPipeline(), ({ sessionToken }) => sessionToken)).toEqual(e.Option.some("jive_pipeline_session"));
   await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () { return yield* (yield* modules.session).adopt({ sessionToken: "jive_persons_session", expiresAt: Date.now() + 1000 }); }),
@@ -314,7 +324,7 @@ test("the stored session is a CI/CD job's only when the job signed in, never whe
 
 test("a stored session past its saved end still signs, without asking the person, while the server honours it", async () => {
   server.liveTokens.add("jive_session_used_daily");
-  writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_used_daily", expiresAt: Date.now() - 1000 })}\n`);
+  await storeSession("jive_session_used_daily", Date.now() - 1000);
   const prompts = server.promptsShown;
   await signAndVerify();
   expect(server.promptsShown).toBe(prompts);
@@ -322,7 +332,7 @@ test("a stored session past its saved end still signs, without asking the person
 });
 
 test("a sign-in after the server ended the stored session names that session, so the server can ask the account's phones", async () => {
-  writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_ended_session", expiresAt: Date.now() - 1000 })}\n`);
+  await storeSession("jive_ended_session", Date.now() - 1000);
   expect(await signRefused()).toContain("agent refused operation");
   server.previousSessionTokens.length = 0;
   const session = await e.Effect.runPromise(e.pipe(

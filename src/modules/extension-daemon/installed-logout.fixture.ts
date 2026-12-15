@@ -1,0 +1,66 @@
+import { BunServices } from "@effect/platform-bun";
+import * as e from "effect";
+import { OSPlatformImpl } from "jive-abstract-library";
+import { homedir } from "node:os";
+import * as path from "node:path";
+import { jiveHomePaths } from "@/jive-home";
+import { modules } from "@/modules";
+import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
+import { JiveServerImpl } from "@/modules/jive-server/impl";
+import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
+import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
+import { NpmCredentialPosterNotDecidedImpl } from "@/modules/npm-credential-poster/not-decided";
+import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
+import { SessionImpl } from "@/modules/session/impl";
+import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
+import { ExtensionDaemonImpl } from "./impl";
+import type { IExtensionDaemon } from "./interface";
+import { RequestEnvelope } from "./protocol";
+import { serveExtensionDaemon } from "./socket-server";
+
+// Run only the API socket. The full daemon also polls npm and checks this device in with Jive.
+const home = homedir();
+if (home !== process.cwd() || path.dirname(process.execPath) !== path.join(home, "bin")) {
+  throw new Error("The logout fixture must run from its private installation and home");
+}
+const layer = e.pipe(
+  ExtensionDaemonImpl.Layer,
+  e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer({})),
+  e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
+  e.Layer.provideMerge(MachineSignInImpl.Layer),
+  e.Layer.provideMerge(MachineIdentityImpl.mockLayer({})),
+  e.Layer.provideMerge(SessionImpl.Layer),
+  e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+  e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+  e.Layer.provideMerge(JiveServerImpl.mockLayer({})),
+  e.Layer.provideMerge(OSPlatformImpl.Layer),
+  e.Layer.provideMerge(BunServices.layer),
+);
+
+const decodeRequest = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(RequestEnvelope));
+const exchanges: Array<{
+  readonly cli: boolean; readonly host: boolean; readonly request: string; readonly response: string; readonly matched: boolean;
+}> = [];
+await e.Effect.runPromise(e.pipe(
+  e.Effect.gen(function* () {
+    yield* serveExtensionDaemon(jiveHomePaths(home).daemonSocket);
+    yield* e.Effect.promise(() => Bun.write(Bun.stdout, "!"));
+    yield* e.Effect.promise(() => Bun.stdin.text());
+  }),
+  // Observe the socket's decision and the real handler's reply without replacing either one.
+  e.Effect.updateService(modules.extensionDaemon, (daemon): IExtensionDaemon => ({
+    *answerLine(input) {
+      const answer = yield* daemon.answerLine(input);
+      const { requestId, request } = decodeRequest(input.line);
+      exchanges.push({
+        cli: input.isInstalledJive, host: input.isInstalledNativeHost === true,
+        request: request._tag, response: answer.response._tag, matched: requestId === answer.requestId,
+      });
+      return answer;
+    },
+  })),
+  e.Effect.scoped,
+  e.Effect.provide(layer),
+  e.Effect.provideService(e.References.MinimumLogLevel, "None"),
+));
+await Bun.write(path.join(home, "exchanges.json"), JSON.stringify(exchanges));
