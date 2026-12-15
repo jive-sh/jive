@@ -247,10 +247,10 @@ test.each([
   { name: "named repository", words: ["resource", "git-host.site", ""], command: "GetRepository", enabled: ["get"], disabled: [] },
 ])("completion discovers $name independently and never performs the command", async ({ words, command, enabled, disabled }) => {
   for (const entry of [{ fault: "", expected: enabled }, { fault: "unsupported " + command, expected: disabled }]) {
-    const answer = await run({ words, complete: true, fault: entry.fault });
+    const answer = await run({ words: [...words], complete: true, fault: entry.fault });
     expect(e.Result.isSuccess(answer.result)).toBe(true);
     const choices = answer.stdout.trim().split("\n").filter(Boolean).map((line) => line.split("\t")[0]);
-    expect(choices).toEqual(entry.expected);
+    expect(choices).toEqual([...entry.expected]);
     expect(answer.fixture.prompts).toEqual([]);
     expect(answer.fixture.commands.filter(({ path }) => path !== "namedResources:index")).toEqual([]);
     expect(answer.fixture.calls.some(({ request }) => request["_tag"] === "Support" && request["operation"] === command)).toBe(true);
