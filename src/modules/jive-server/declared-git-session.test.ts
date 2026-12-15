@@ -32,6 +32,9 @@ function* refused(client: IDaemonClient, read: DeclaredGitRead) {
   expect(result).toEqual(e.Result.fail("refused"));
 }
 
+// These scenarios make several authenticated round trips over the real daemon socket.
+const multiRequestTimeoutMs = 15_000;
+
 test("the installed session resolves shared declarations, current authors and pinned gitlinks before one prompt", () =>
   runDeclaredGit(function* ({ client, directory }) {
     const maybe = yield* new DeclaredGit("/fixture/jive").open(client);
@@ -65,7 +68,7 @@ test("the installed session resolves shared declarations, current authors and pi
     expect(directory.checkedConnections).toEqual([studio.connectionId]);
     expect(directory.calls).not.toContain("connectors:call");
     expect(directory.calls).not.toContain("organizations:registeredRepositoryOwners");
-  }));
+  }), multiRequestTimeoutMs);
 
 test.each([
   { name: "init", args: ["init"], inventory: "Init" },
@@ -81,7 +84,7 @@ test.each([
     expect(directory.calls).toContain("gitSetup:access");
     expect(directory.calls).not.toContain("ssh:sign");
     expect(JSON.stringify(result)).not.toContain(directory.session.sessionToken);
-  }));
+  }), multiRequestTimeoutMs);
 
 test.each([{ name: "no matching declarations" }, { name: "no memberships" }])(
   "pkg load warns once and never clones with $name", ({ name }) =>
@@ -141,7 +144,7 @@ test("a valid observation cannot be replayed for a different repo, login, stable
       yield* refused(client, read);
     }
     expect(directory.calls).not.toContain("gitSetup:identity");
-  }));
+  }), multiRequestTimeoutMs);
 
 test.each(["offline", "partial", "revoked while waiting", "misdirected"].map(name => ({ name })))(
   "a failed or changing directory cannot become a partial prompt or a no-match warning ($name)", ({ name }) =>
