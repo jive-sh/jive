@@ -8,6 +8,10 @@ import type { GitIdentity } from "./identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { CheckoutAccess, OrganizationAccess } from "./organization-access";
 import type { GitLocation } from "./organization-config";
+import type { CheckoutRevision } from "./organization-provider";
+
+/** Use the same recursion limit for inventory and checkout. */
+export const MAX_SUBMODULE_DEPTH = 16;
 
 /** A GitHub repo the workspace's root `.gitmodules` lists. */
 export interface LoadedRepository {
@@ -36,7 +40,7 @@ export type RepositorySettings =
 export interface CheckoutInventory {
   readonly repositories: ReadonlyArray<GitHubRepositoryName>;
   readonly existing: ReadonlyArray<{ readonly location: GitLocation; readonly maybeOrigin: e.Option.Option<GitHubRepositoryName> }>;
-  readonly fetches: ReadonlyArray<{ readonly directory: string; readonly repository: GitHubRepositoryName }>;
+  readonly fetches: ReadonlyArray<CheckoutRevision & { readonly directory: string }>;
 }
 
 export type CheckoutRequest =

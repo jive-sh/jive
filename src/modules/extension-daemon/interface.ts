@@ -1,9 +1,11 @@
 import type { EffectGen } from "effective-modules";
 import type { SignInCaller } from "@/modules/jive-server/interface";
+import type { OrganizationAgentOwner } from "@/modules/signing-agent/organization-peer";
 import type { ResponseEnvelope } from "./protocol";
 
 /** Derived from the connected process, never from the request envelope or the displayed caller name. */
 export interface DaemonPeer {
+  readonly organizationAgentOwner?: OrganizationAgentOwner;
   readonly caller: SignInCaller;
   readonly isInstalledJive: boolean;
   readonly isInstalledSkillSync?: boolean;

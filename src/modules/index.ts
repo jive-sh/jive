@@ -21,6 +21,7 @@ import type { IPipelineIdentity } from "./pipeline-identity/interface";
 import type { IPrompt } from "./prompt/interface";
 import type { IProvisioning } from "./provisioning/interface";
 import type { ISession, ISignInPrompt, ISignInRoute } from "./session/interface";
+import type { IOrganizationKeyDirectory } from "./session/org-key-cache/interface";
 import type { ISigningAgent } from "./signing-agent/interface";
 import type { IStandardOutput } from "./standard-output/interface";
 import type { IToolState } from "./tool-state/interface";
@@ -43,6 +44,7 @@ export enum Module {
   machineIdentity = "machineIdentity",
   machineSignIn = "machineSignIn",
   npmCredentialPoster = "npmCredentialPoster",
+  organizationKeyDirectory = "organizationKeyDirectory",
   organizations = "organizations",
   pipelineIdentity = "pipelineIdentity",
   prompt = "prompt",
@@ -73,6 +75,7 @@ export const modules = interfaces<Module, {
   [Module.machineIdentity]: IMachineIdentity;
   [Module.machineSignIn]: IMachineSignIn;
   [Module.npmCredentialPoster]: INpmCredentialPoster;
+  [Module.organizationKeyDirectory]: IOrganizationKeyDirectory;
   [Module.organizations]: IOrganizations;
   [Module.pipelineIdentity]: IPipelineIdentity;
   [Module.prompt]: IPrompt;

@@ -3,49 +3,41 @@ import * as path from "node:path";
 import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
-import type { MemberOrganizations } from "@/modules/organizations/repository";
+import type { OrganizationCheckout, OrganizationGit } from "./organization-provider";
+export type { OrganizationGit } from "./organization-provider";
 import {
   repositoryChoices, repositoryId, resolveRepositoryOrganizations, sameGitIdentity, validGitIdentity,
-  type GitConnectionSelection, type RepositoryConnection, type RepositoryInventory,
+  type RepositoryConnection,
 } from "@/modules/organizations/resolve-repositories";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
+import { canonicalOrganizationPublicKey, validateOrganizationKeys, type OrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
+import { currentOrganizationKey } from "@/modules/ssh-wrappers/organization-key";
+import { organizationPublicKeyFile } from "@/jive-home";
 import { repoOfGitHubRemote } from "./github-remote";
-import { jiveHomePaths } from "@/jive-home";
 import { OSPlatform } from "jive-abstract-library";
-import type { CheckoutRequest } from "./interface";
-import { gitConflict, OrganizationConfig } from "./organization-config";
+import { MAX_SUBMODULE_DEPTH, type CheckoutRequest } from "./interface";
+import { gitConflict, OrganizationConfig, repositoryContext, validRepositoryContext } from "./organization-config";
 
-/** Public settings bound by the local credential provider. No private key or token belongs in Git config. */
-export interface AuthorizedRepository extends RepositoryConnection {
-  readonly signing: { readonly publicKeyFile: string };
-  readonly transport: {
-    readonly url: string;
-    readonly publicKeyFile: string;
-  };
+/** Proposed local integration. Only the live authority supplies stable IDs and the organization's public key. */
+export interface RepositoryBinding extends RepositoryConnection {
+  readonly accountId: string;
+  readonly organizationId: string;
+  readonly transport: { readonly url: string };
+}
+
+export interface AuthorizedRepository extends RepositoryBinding {
+  readonly publicKey: string;
+}
+
+export interface ConfiguredRepository extends RepositoryBinding {
+  readonly publicKeyFile: string;
 }
 
 /** Only the authority can confirm revocation of an existing binding, including both immutable IDs. */
 export class RepositoryAccessRevoked extends e.Data.TaggedError("RepositoryAccessRevoked")<{
-  readonly binding: AuthorizedRepository;
+  readonly binding: RepositoryBinding;
 }> {}
 
-/**
- * Supplied by the local signing integration, never by a repository or a server response. Its SSH executable
- * must offer just the specified public identity. The account-only jive-ssh does not support this contract.
- */
-export interface OrganizationGit {
-  readonly _tag: "Organization";
-  readonly sshProgram: string;
-  /** Include nested repositories that will only appear on disk after a clone or submodule checkout. */
-  checkoutDependencies(roots: ReadonlyArray<GitHubRepositoryName>): e.Effect.Effect<ReadonlyArray<GitHubRepositoryName>, BadPreconditionsError>;
-  /** Return every eligible connection. A partial read, including registration-only evidence, must fail. */
-  inventory(input: {
-    readonly repositories: ReadonlyArray<GitHubRepositoryName>;
-    readonly directory: MemberOrganizations;
-  }): e.Effect.Effect<RepositoryInventory, BadPreconditionsError>;
-  /** Recheck this exact selection. A failed lookup or a denial of only a new choice cannot revoke an existing binding. */
-  authorize(selection: GitConnectionSelection): e.Effect.Effect<AuthorizedRepository, BadPreconditionsError | RepositoryAccessRevoked>;
-}
 
 export interface AccountGit {
   readonly _tag: "Account";
@@ -57,7 +49,8 @@ export type GitAuthority = AccountGit | OrganizationGit;
 export interface OrganizationAccess {
   readonly _tag: "Organization";
   readonly sshProgram: string;
-  readonly bindings: ReadonlyMap<string, AuthorizedRepository>;
+  readonly bindings: ReadonlyMap<string, ConfiguredRepository>;
+  readonly maybeCheckout: e.Option.Option<OrganizationCheckout>;
   /** Includes registered repositories with no eligible connection. */
   readonly unowned: ReadonlySet<string>;
   readonly skippedDirectories: ReadonlySet<string>;
@@ -82,11 +75,11 @@ export const prepareOrganizationCheckout = (input: {
     if (e.Option.isSome(yield* os.readEnv(name))) return yield* gitConflict(`${name} overrides organization Git settings`);
   }
   const { repositories, existing, fetches } = yield* (yield* modules.git).checkoutInventory(request);
-  const bindings = new Map<string, AuthorizedRepository>();
+  const bindings = new Map<string, ConfiguredRepository>();
   const skipped = new Set<string>();
   const skippedDirectories = new Set<string>();
   const access = { _tag: "Organization", sshProgram: authority.sshProgram, bindings, unowned: skipped, skippedDirectories } as const;
-  const disableRevoked = ({ id, binding }: { readonly id: string; readonly binding?: AuthorizedRepository }) => e.Effect.gen(function* () {
+  const disableRevoked = ({ id, binding }: { readonly id: string; readonly binding?: ConfiguredRepository }) => e.Effect.gen(function* () {
     const confirmed: OrganizationConfig[] = [];
     for (const { location, maybeOrigin } of existing) {
       if (e.Option.isNone(maybeOrigin) || repositoryId(maybeOrigin.value) !== id) continue;
@@ -99,9 +92,12 @@ export const prepareOrganizationCheckout = (input: {
       }
       confirmed.push(config);
     }
-    for (const config of confirmed) yield* config.disable(authority.sshProgram);
+    for (const config of confirmed) {
+      yield* checkout.current();
+      yield* config.disable({ sshProgram: authority.sshProgram, accountId: checkout.accountId });
+    }
   });
-  if (repositories.length === 0) return access;
+  if (repositories.length === 0) return { ...access, maybeCheckout: e.Option.none<OrganizationCheckout>() };
   if (!repositories.every(validRepository)) {
     return yield* new BadPreconditionsError({ cause: "Invalid GitHub repository name", fix: "Check the GitHub owner and repository name" });
   }
@@ -112,12 +108,8 @@ export const prepareOrganizationCheckout = (input: {
       ? { cause: "Jive could not confirm your organization memberships", fix: "Check your Jive sign-in" }
       : daemonProblem(error))),
   );
-  const dependencies = yield* authority.checkoutDependencies(repositories);
-  if (!dependencies.every(validRepository)) {
-    return yield* new BadPreconditionsError({ cause: "Invalid GitHub dependency", fix: "Check the repository inventory" });
-  }
-  const batch = [...new Map([...repositories, ...dependencies].map(repo => [repositoryId(repo), repo])).values()];
-  const inventory = yield* authority.inventory({ repositories: batch, directory });
+  const checkout = yield* authority.prepare({ repositories, directory, fetches, maxDepth: MAX_SUBMODULE_DEPTH });
+  const { repositories: batch, inventory } = checkout;
   if (inventory.owners.some(owner => !directory.some(member => member.name === owner.name))) {
     return yield* gitConflict("The repository inventory does not match your current Jive memberships");
   }
@@ -127,37 +119,54 @@ export const prepareOrganizationCheckout = (input: {
   }
   const skipLoad = request._tag === "Load" && skipped.has(repositoryId({ owner: request.repo.org, name: request.repo.repo }));
   const selections = yield* resolveRepositoryOrganizations({ rows: skipLoad ? [] : rows, prompt: yield* modules.prompt });
-  const accountFile = jiveHomePaths(yield* os.getHomeDirectory()).accountPublicKeyFile;
+  const homeDirectory = yield* os.getHomeDirectory();
+  const organizations = new Map<string, OrganizationPublicKey>();
+  const accounts = new Set<string>();
   for (const [id, selection] of selections) {
     const { gitIdentity, ...candidate } = selection;
-    const matches = (binding: GitConnectionSelection) =>
+    const organization = candidate.organization;
+    const maybeFile = organizationPublicKeyFile({ homeDirectory, organization });
+    if (e.Option.isNone(maybeFile) ||
+        directory.some(member => member.name !== organization && member.name.toLowerCase() === organization.toLowerCase())) {
+      return yield* gitConflict("The selected organization has no unambiguous SSH public key filename");
+    }
+    const matches = (binding: RepositoryBinding) =>
+      binding.accountId === checkout.accountId && validRepositoryContext(repositoryContext(binding)) &&
       repositoryId(binding.repository) === id && binding.organization === candidate.organization &&
       binding.connectionId === candidate.connectionId && binding.immutableId === candidate.immutableId &&
       binding.ownerImmutableId === candidate.ownerImmutableId && binding.label === candidate.label &&
       binding.observationId === candidate.observationId;
-    const result = yield* e.Effect.result(authority.authorize(candidate));
+    const result = yield* e.Effect.result(e.Effect.gen(() => checkout.authorize(candidate)));
     if (e.Result.isFailure(result)) {
       if (result.failure._tag !== "RepositoryAccessRevoked") return yield* result.failure;
       const { binding } = result.failure;
       if (!matches(binding) || !sameGitIdentity(binding.gitIdentity, gitIdentity)) {
         return yield* gitConflict("The revocation does not match the selected Git connection");
       }
-      yield* disableRevoked({ id, binding });
+      yield* disableRevoked({ id, binding: { ...binding, publicKeyFile: maybeFile.value } });
       return yield* gitConflict("Git access refused");
     }
-    const binding = result.success;
+    const { publicKey, ...binding } = result.success;
+    const previous = organizations.get(organization);
+    const canonical = canonicalOrganizationPublicKey(publicKey);
+    accounts.add(binding.accountId);
     const remote = repoOfGitHubRemote(binding.transport.url);
     if (!matches(binding) || !validGitIdentity(binding.gitIdentity) || !sameGitIdentity(binding.gitIdentity, gitIdentity) ||
         !e.Option.exists(remote, (repo) => repositoryId({ owner: repo.org, name: repo.repo }) === id) ||
-        !/^(?:git@github\.com:|ssh:\/\/git@github\.com\/)[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(binding.transport.url) ||
-        !safePath(authority.sshProgram) || !safePath(binding.signing.publicKeyFile) || !safePath(binding.transport.publicKeyFile) ||
-        new Set([accountFile, binding.signing.publicKeyFile, binding.transport.publicKeyFile].map((file) => path.resolve(file))).size !== 3) {
+        !safePath(authority.sshProgram) || accounts.size !== 1 || e.Option.isNone(canonical) ||
+        (previous && (previous.organizationId !== binding.organizationId || previous.publicKey !== canonical.value))) {
       return yield* new BadPreconditionsError({
         cause: `The Git settings returned for ${id} do not match its authorization from ${selection.organization}`,
         fix: "Check the organization's Git credentials and repository registration",
       });
     }
-    bindings.set(id, binding);
+    const maybeCurrent = yield* currentOrganizationKey({ homeDirectory, organization, publicKey });
+    if (e.Option.isNone(maybeCurrent)) return yield* gitConflict("Cannot confirm the organization's current SSH public key");
+    organizations.set(organization, { organization, organizationId: binding.organizationId, publicKey: canonical.value });
+    bindings.set(id, { ...binding, publicKeyFile: maybeCurrent.value });
+  }
+  if (e.Option.isNone(validateOrganizationKeys([...organizations.values()]))) {
+    return yield* gitConflict("The selected organizations have conflicting SSH identities");
   }
   for (const { directory, repository } of fetches) {
     const binding = bindings.get(repositoryId(repository));
@@ -170,10 +179,11 @@ export const prepareOrganizationCheckout = (input: {
     const binding = bindings.get(id);
     if (binding) yield* new OrganizationConfig(os, location).verify({ binding, sshProgram: authority.sshProgram });
   }
+  yield* checkout.current();
   for (const id of skipped) {
     // A live empty membership list rules out every organization grant. A missing registration cannot.
     if (directory.length === 0) yield* disableRevoked({ id });
     yield* e.Effect.logWarning(`Skipping Git setup and fetch for ${id}. No eligible Git host connection matched a repository registration in your Jive organizations.`);
   }
-  return access;
+  return { ...access, maybeCheckout: e.Option.some(checkout) };
 });

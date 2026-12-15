@@ -2,12 +2,13 @@ import { getFunctionName, type FunctionArgs, type FunctionReference } from "conv
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
-import { JiveServerRefused, type JiveServerError } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable, type JiveServerError } from "@/modules/jive-server/interface";
 import { connectorGroups } from "@/modules/jive-server/organization-repository";
 import { connectorRepositoryGet as call, registeredRepositoryOwners, type RepositoryFunction } from "@/modules/jive-server/repository-contract";
 import { GitHubId } from "@/modules/organizations/repository-read";
 import type { MemberOrganizations } from "@/modules/organizations/repository";
 import { RepositoryIdentities, repositoryId, type GitConnectionSelection } from "@/modules/organizations/resolve-repositories";
+import { GITHUB_HTTPS } from "./github-remote";
 
 // Only the daemon supplies the managed deployment and its member bearer. A checkout cannot name either.
 export interface RepositoryRead<F extends FunctionReference<"query" | "action">, A> {
@@ -24,11 +25,9 @@ export const Groups = e.Schema.Struct({
     kind: e.Schema.NonEmptyString,
     connectors: e.Schema.Array(e.Schema.Struct({
       mount: e.Schema.NonEmptyString,
-      system: e.Schema.NonEmptyString,
       resourceTypes: e.Schema.Array(e.Schema.NonEmptyString),
       connections: e.Schema.Array(e.Schema.Struct({
         connectionId: e.Schema.NonEmptyString,
-        accountName: e.Schema.NullOr(e.Schema.String),
         enabled: e.Schema.Array(e.Schema.Struct({ provider: e.Schema.NonEmptyString, resourceType: e.Schema.NonEmptyString })),
       })),
     })),
@@ -40,7 +39,7 @@ const noRefusal = { code: e.Schema.optionalKey(e.Schema.Never), reason: e.Schema
 export const Repository = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("found"), ...noRefusal, resource: e.Schema.Struct({
     id: e.Schema.String, immutableId: GitHubId, ownerImmutableId: GitHubId,
-    organization: e.Schema.String, name: e.Schema.String,
+    organization: e.Schema.String, name: e.Schema.String, url: e.Schema.NonEmptyString,
   }) }),
   e.Schema.Struct({
     status: e.Schema.Literal("missing"), ...noRefusal, resource: e.Schema.optionalKey(e.Schema.Never),
@@ -58,7 +57,7 @@ export interface RepositoryObservation extends GitHubRepositoryName {
   readonly ownerImmutableId: string;
 }
 
-/** The mounted ID is scoped to the organization. A GitHub login is a display label only. */
+/** The mounted ID is scoped to the organization. No connector profile fields cross this boundary. */
 export interface GitHostConnection {
   readonly connectionId: string;
   readonly label: string;
@@ -75,27 +74,23 @@ export interface RegisteredRepositoryInventory {
   readonly connections: ReadonlyArray<ReadableRepositoryConnection>;
 }
 
-function gitHubConnections(groups: typeof Groups.Type): e.Option.Option<GitHostConnection[]> {
+function repositoryConnections(groups: typeof Groups.Type): e.Option.Option<GitHostConnection[]> {
   const mounts = new Set<string>();
-  const accounts = new Map<string, { readonly accountName: string | null; readonly eligible: boolean }>();
+  const accounts = new Map<string, boolean>();
   const connections: GitHostConnection[] = [];
   for (const category of groups.categories) {
     if (category.kind !== "git-host") continue;
     for (const connector of category.connectors) {
       if (mounts.has(connector.mount)) return e.Option.none();
       mounts.add(connector.mount);
-      if (connector.system !== "github") continue;
-      for (const { connectionId, accountName, enabled } of connector.connections) {
+      for (const { connectionId, enabled } of connector.connections) {
         const eligible = enabled.some(({ provider, resourceType }) => provider === "git-host" && resourceType === "repository");
         if ((eligible && !connector.resourceTypes.includes("repository")) ||
             !connectionId.startsWith(connector.mount + ":") || !/^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(connectionId)) return e.Option.none();
         const previous = accounts.get(connectionId);
-        if (previous && (previous.accountName !== accountName || previous.eligible !== eligible)) return e.Option.none();
-        accounts.set(connectionId, { accountName, eligible });
-        if (previous || !eligible) continue;
-        // The GitHub connector stores the login here. Never display an email or arbitrary account text.
-        const label = accountName !== null && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(accountName) ? accountName : connectionId;
-        connections.push({ connectionId, label });
+        if (previous !== undefined && previous !== eligible) return e.Option.none();
+        accounts.set(connectionId, eligible);
+        if (previous === undefined && eligible) connections.push({ connectionId, label: connectionId });
       }
     }
   }
@@ -112,12 +107,13 @@ interface InventoryInput {
 }
 
 // A Convex transport error can include the remote function's diagnostic text, even before decoding a reply.
-const readFailure = (call: string) => (error: JiveServerError) => error._tag === "JiveServerUnreachable" ? error :
-  new JiveServerRefused({ call, reason: "Jive could not confirm the repository inventory under your current access." });
+const readFailure = (call: string) => (error: JiveServerError) => error._tag === "JiveServerUnreachable"
+  ? new JiveServerUnreachable({ call, url: "the repository directory", transportFailure: "TransportError" })
+  : new JiveServerRefused({ call, reason: "Jive could not confirm the repository inventory under your current access." });
 
 /**
- * Build the entire set of read candidates before a local choice. Every enabled connection is checked once
- * per registered name, with the member's own grant. A later selection must be reauthorized by its exact ID.
+ * Compatibility read for deployment registrations only. Neither a positive result nor an empty list
+ * establishes Git setup ownership. The organization provider needs the complete setup directory.
  */
 export function* registeredRepositoryInventory(input: InventoryInput): EffectGen<RegisteredRepositoryInventory, JiveServerError> {
   return yield* readInventory({ ...input, selected: undefined });
@@ -136,7 +132,7 @@ export function* recheckRegisteredConnection(input: Omit<InventoryInput, "reposi
     repositoryId(repository) === repositoryId(candidate.repository));
   if (!match || match.immutableId !== candidate.immutableId || match.ownerImmutableId !== candidate.ownerImmutableId ||
       match.label !== candidate.label) {
-    return yield* new JiveServerRefused({ call: getFunctionName(call), reason: "The selected GitHub connection or repository has changed." });
+    return yield* new JiveServerRefused({ call: getFunctionName(call), reason: "The selected Git host connection or repository has changed." });
   }
   return match;
 }
@@ -153,7 +149,7 @@ function* readInventory(input: InventoryInput & {
   const observations = new Map<string, RepositoryObservation>();
   const readable = new Map<string, Map<string, GitHostConnection[]>>();
   const unavailable = () => new JiveServerRefused({
-    call: getFunctionName(call), reason: "Jive could not confirm every registered repository through your GitHub connections.",
+    call: getFunctionName(call), reason: "Jive could not confirm every registered repository through your Git host connections.",
   });
   for (const { name: organization, codeRepositories } of input.directory) {
     const ids = new Set(codeRepositories.map(repositoryId).filter((id) => requested.has(id)));
@@ -165,7 +161,7 @@ function* readInventory(input: InventoryInput & {
     // The core query can still return other memberships during a recheck. Never open their connectors.
     if (input.selected && organization !== input.selected.organization) continue;
     const groups = yield* read({ organization, kind: "query", fn: connectorGroups, args: {}, schema: Groups });
-    const maybeAttached = gitHubConnections(groups);
+    const maybeAttached = repositoryConnections(groups);
     if (e.Option.isNone(maybeAttached)) return yield* unavailable();
     const connections = input.selected === undefined ? maybeAttached.value :
       maybeAttached.value.filter(({ connectionId }) => connectionId === input.selected?.connectionId);
@@ -182,7 +178,8 @@ function* readInventory(input: InventoryInput & {
         }
         const { organization: owner, name, immutableId, ownerImmutableId } = answer.resource;
         const repository = { owner, name };
-        if (answer.resource.id !== id || repositoryId(repository) !== id ||
+        // The old registration query has a single host namespace. Never join another host's numeric IDs.
+        if (answer.resource.id !== id || repositoryId(repository) !== id || answer.resource.url.toLowerCase() !== GITHUB_HTTPS + id ||
             !identities.accept({ repository, immutableId, ownerImmutableId })) {
           return yield* unavailable();
         }

@@ -1,8 +1,9 @@
+import * as e from "effect";
 import * as path from "node:path";
 
 /**
- * What jive keeps in the person's home directory, shared by every process that reads it: the CLI writes the session
- * and the account's public key, and `jive-daemon` reads both. Git and ssh are pointed at the public key and the
+ * What jive keeps in the person's home directory. The daemon publishes a session and, when the organization
+ * directory is available, the organizations' public keys. Git and ssh are pointed at the public key and the
  * agent socket per repository by `jive init` and `jive load` (never through `~/.ssh`). The same daemon serves the
  * Jive browser extension and jive's ssh wrappers on its API socket.
  *
@@ -12,6 +13,7 @@ import * as path from "node:path";
  */
 export const jiveHomePaths = (homeDirectory: string) => {
   const jiveHome = path.join(homeDirectory, ".jive");
+  const sshDirectory = path.join(jiveHome, "ssh");
   return {
     jiveHome,
     /** The session token and its expiry, readable by the owner only. */
@@ -29,8 +31,9 @@ export const jiveHomePaths = (homeDirectory: string) => {
     secureEnclaveHelper: path.join(jiveHome, "bin", "jive-secure-enclave"),
     /** A Linux machine's key, as the blobs its TPM wrapped (`key.pub`, `key.priv`), useless off that TPM. Owner-only. */
     tpmKeyDirectory: path.join(jiveHome, "machine-key-tpm"),
-    /** The account's OpenSSH public key, as the server returned it; the private key never leaves the server. */
-    accountPublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
+    sshDirectory,
+    /** Reserved for the legacy CLI throughout migration. */
+    accountPublicKeyFile: path.join(sshDirectory, "account.pub"),
     agentSocket: path.join(jiveHome, "signing-agent.sock"),
     agentPidFile: path.join(jiveHome, "signing-agent.pid"),
     /** This process. The older pidfiles are only read, so a live old daemon is not replaced. */
@@ -56,3 +59,17 @@ export const jiveHomePaths = (homeDirectory: string) => {
   };
 };
 export type JiveHomePaths = ReturnType<typeof jiveHomePaths>;
+
+/** The server's canonical names, excluding device names and the legacy account key on every platform. */
+export const organizationKeyName = (name: string) =>
+  typeof name === "string" && /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(name) &&
+  !/^(?:account|con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name);
+
+/** A filename never identifies a grant or an organization ID. */
+export function organizationPublicKeyFile({ homeDirectory, organization }: {
+  readonly homeDirectory: string;
+  readonly organization: string;
+}): e.Option.Option<string> {
+  if (!path.isAbsolute(homeDirectory) || /[\0\r\n]/.test(homeDirectory) || !organizationKeyName(organization)) return e.Option.none();
+  return e.Option.some(path.join(jiveHomePaths(homeDirectory).sshDirectory, organization + ".pub"));
+}

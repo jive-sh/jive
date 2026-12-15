@@ -7,6 +7,7 @@ import { getPeerPidFromFd, resolveCallerChainUnix } from "@/modules/caller-chain
 import { fileIdentity, peerIsInstalledJive, peerIsInstalledSkillSync, peerProgramOfPid } from "@/modules/caller-chain/peer-program";
 import { programNamesOf } from "@/modules/caller-chain/program-names";
 import type { SignInCaller } from "@/modules/jive-server/interface";
+import { OrganizationAgentOwner } from "@/modules/signing-agent/organization-peer";
 import type { DaemonPeer } from "./interface";
 import { ResponseEnvelope } from "./protocol";
 import { SocketReplies } from "./socket-replies";
@@ -51,6 +52,11 @@ export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: u
     const daemon = yield* modules.extensionDaemon;
     const context = yield* e.Effect.context<never>();
     const run = e.Effect.runPromiseWith(context);
+    const parent = yield* e.Effect.scope;
+    const closeAgent = (peer: DaemonPeer | undefined) => {
+      const owner = peer?.organizationAgentOwner;
+      if (owner) void run(e.Scope.close(owner.scope, e.Exit.void)).catch(() => undefined);
+    };
     // The kernel's limit on a unix socket path, terminator included (`sun_path`): 104 bytes on macOS, 108 on Linux.
     const limit = process.platform === "darwin" ? 104 : 108;
     if (Buffer.byteLength(socketPath) >= limit) {
@@ -67,11 +73,13 @@ export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: u
               open(socket) {
                 // Read at connect, while the peer is surely alive, from the kernel's record of who connected.
                 const fd: unknown = Reflect.get(socket, "fd");
+                const owner = OrganizationAgentOwner.connected({ fd, parent });
                 const peer = {
                   caller: callerOf(socket),
                   isInstalledJive: isInstalledJive(fd),
                   isInstalledNativeHost: peerIsInstalledNativeHost(fd),
                   isInstalledSkillSync: peerIsInstalledSkillSync(fd),
+                  ...(e.Option.isSome(owner) ? { organizationAgentOwner: owner.value } : {}),
                 };
                 socket.data = { decoder: new TextDecoder(), received: "", replies: new SocketReplies(socket), peer };
               },
@@ -94,9 +102,11 @@ export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: u
                 socket.data.replies.drain();
               },
               close(socket) {
+                closeAgent(socket.data?.peer);
                 socket.data?.replies.close();
               },
               error(socket) {
+                closeAgent(socket.data?.peer);
                 // Bun also calls error if open threw before assigning the connection state.
                 if (socket.data === undefined) socket.terminate();
                 else socket.data.replies.error();

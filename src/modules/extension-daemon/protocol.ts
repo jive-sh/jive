@@ -4,6 +4,7 @@ import { ConnectorMounts } from "../organizations/connector-list";
 import { MemberOrganizationName, MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
 import { RepositoryAnswer, RepositoryRead } from "../organizations/repository-read";
 import { WorkflowAnswer, WorkflowRead } from "../organizations/workflow-read";
+import { OpenOrganizationAgent, OrganizationAgentKey, OrganizationAgentOpened, ReadOrganizationAgentKey } from "../signing-agent/organization-protocol";
 
 /**
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
@@ -55,6 +56,9 @@ export type OneTimeCode = typeof OneTimeCode.Type;
 const AttemptId = e.Schema.String.check(e.Schema.isUUID(4));
 
 export const DaemonRequest = e.Schema.Union([
+  // Installed wrappers only. Neither operation may enter RELAYED_REQUESTS.
+  ReadOrganizationAgentKey,
+  OpenOrganizationAgent,
   e.Schema.TaggedStruct("GetWorkerToken", { organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]) }),
   /**
    * Whether this machine is signed in to Jive and as whom, checked with the server, or waiting for a sign-in. Never
@@ -229,6 +233,8 @@ export const CreateOrganizationOutcome = e.Schema.Union([
 export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
 
 export const DaemonResponse = e.Schema.Union([
+  OrganizationAgentKey,
+  OrganizationAgentOpened,
   e.Schema.TaggedStruct("WorkerToken", {
     organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]),
     deployment: e.Schema.String, token: e.Schema.String, expiresAt: e.Schema.Number,

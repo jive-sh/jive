@@ -12,16 +12,16 @@ import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import { repositoryId } from "@/modules/organizations/resolve-repositories";
-import type { CheckoutAccess, OrganizationAccess } from "./organization-access";
+import type { CheckoutAccess, ConfiguredRepository, OrganizationAccess } from "./organization-access";
+import { Commit } from "./organization-provider-contract";
 import { OrganizationConfig, gitConflict, isolatedGitOptions, transportSettings, type GitBinding, type GitLocation } from "./organization-config";
-import { LoadOutcome, type CheckoutInventory, type CheckoutRequest, type IGit, type LoadedRepository, type LoadedSubmodule, type RepositorySettings, type WorkspaceRepositoryScope } from "./interface";
+import { LoadOutcome, MAX_SUBMODULE_DEPTH, type CheckoutInventory, type CheckoutRequest, type IGit, type LoadedRepository, type LoadedSubmodule, type RepositorySettings, type WorkspaceRepositoryScope } from "./interface";
 
 /** One line of `git submodule status`: a state character (space, -, + or U), the commit, then the path. */
 const SUBMODULE_STATUS_LINE = /^([ +\-U])[0-9a-f]+ (\S+)/;
 /** Git separates the key and value with a newline and terminates each record with NUL. */
 const SUBMODULE_FIELD = /^submodule\.(.+)\.(path|url)\n([^\r\n]+)$/;
-/** Submodules nest at most this deep; a loop past it means a submodule names itself. */
-const MAX_SUBMODULE_DEPTH = 16;
+const isCommit = e.Schema.is(Commit);
 /** Under the workspace's git directory: where `load` clones a repo to read its package name, before moving it in place. */
 const LOAD_STAGING_DIRECTORY = "jive-load";
 /** Under the workspace's git directory: the copy of the index's .gitmodules that `load` adds its entry to. */
@@ -30,6 +30,10 @@ const GITLINK_MODE = "160000";
 
 const githubName = (repo: RepoIdentifier) => ({ owner: repo.org, name: repo.repo });
 const sameRepository = (left: RepoIdentifier, right: RepoIdentifier) => repositoryId(githubName(left)) === repositoryId(githubName(right));
+
+interface SelectedTransport extends GitBinding {
+  verify(): EffectGen<void, BadPreconditionsError>;
+}
 
 /** One entry of a .gitmodules. */
 interface SubmoduleEntry {
@@ -255,6 +259,10 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     const head = (yield* git.run(["symbolic-ref", "refs/remotes/origin/HEAD"])).trim();
     const prefix = "refs/remotes/origin/";
     if (!head.startsWith(prefix)) return yield* gitConflict("Cannot identify the default branch of the repository");
+    const commit = (yield* git.run(["--no-lazy-fetch", "rev-parse", "--verify", head])).trim();
+    if (!e.Option.exists(access.maybeCheckout, checkout => checkout.includes({ repository: githubName(repo), commit, kind: "clone" }))) {
+      return yield* gitConflict("The default branch changed after organization selection");
+    }
     yield* git.run(["--no-lazy-fetch", "checkout", "--no-recurse-submodules", "-b", head.slice(prefix.length), "--track", head]);
   }
 
@@ -273,7 +281,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       repositories.push(repository);
       const directory = e.Option.isSome(root) ? root.value : yield* this.dependencies.OSPlatform.getCurrentDirectory();
       if (e.Option.isNone(root)) {
-        fetches.push({ directory, repository });
+        fetches.push({ directory, repository, maybeCommit: e.Option.none() });
         return { repositories, existing, fetches };
       }
       const registered = yield* this.registeredSubmodule({ workspaceRoot: directory, repo });
@@ -284,14 +292,15 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
             yield* this.config(location).requireOrigin(repository);
             existing.push({ location, maybeOrigin: e.Option.some(repository) });
           }
-          fetches.push({ directory, repository });
+          const commit = yield* this.indexedCommit({ directory, entry: registered.value });
+          fetches.push({ directory, repository, maybeCommit: e.Option.some(commit) });
           return { repositories, existing, fetches };
         }
         root = e.Option.some(location.directory);
       } else {
         const checkout = yield* this.uncommittedCheckoutOf({ repo, workspaceRoot: directory });
         if (e.Option.isNone(checkout)) {
-          fetches.push({ directory, repository });
+          fetches.push({ directory, repository, maybeCommit: e.Option.none() });
           return { repositories, existing, fetches };
         }
         root = e.Option.some(path.join(directory, checkout.value));
@@ -319,7 +328,8 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
           existing.push({ location, maybeOrigin: e.Option.some(repository) });
         }
         repositories.push(repository);
-        fetches.push({ directory, repository });
+        const commit = yield* this.indexedCommit({ directory, entry });
+        fetches.push({ directory, repository, maybeCommit: e.Option.some(commit) });
       }
     }
     return { repositories, existing, fetches };
@@ -728,6 +738,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       if (settings.unowned.has(id)) return;
       const binding = settings.bindings.get(id);
       if (!binding) return yield* gitConflict("A repository appeared after organization selection");
+      yield* this.verifyBinding({ access: settings, binding });
       yield* git.bind({ binding, sshProgram: settings.sshProgram });
       yield* e.Effect.log(`Configured ${id} with ${binding.organization} / ${binding.connectionId}`);
       return;
@@ -772,15 +783,27 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     return yield* BadPreconditionsError.withoutFix(`Submodules under ${root} nest more than ${MAX_SUBMODULE_DEPTH} deep`);
   }
 
-  private *selectedTransport({ repo, access }: { readonly repo: RepoIdentifier; readonly access: OrganizationAccess }): EffectGen<GitBinding, BadPreconditionsError> {
+  private *verifyBinding({ access, binding }: { readonly access: OrganizationAccess; readonly binding: ConfiguredRepository }) {
+    const { maybeCheckout } = access;
+    if (e.Option.isNone(maybeCheckout)) return yield* gitConflict("Missing organization checkout inventory");
+    const homeDirectory = yield* this.dependencies.OSPlatform.getHomeDirectory();
+    yield* e.pipe(
+      e.Effect.gen(() => maybeCheckout.value.verify({ binding, homeDirectory })),
+      e.Effect.provideService(e.FileSystem.FileSystem, this.getDependency(e.FileSystem.FileSystem)),
+    );
+  }
+
+  private *selectedTransport({ repo, access }: { readonly repo: RepoIdentifier; readonly access: OrganizationAccess }): EffectGen<SelectedTransport, BadPreconditionsError> {
     const id = repositoryId(githubName(repo));
     const binding = access.bindings.get(id);
     if (!binding) return yield* gitConflict(`No authorized Git transport for ${id}`);
-    return { binding, sshProgram: access.sshProgram };
+    const verify = () => this.verifyBinding({ access, binding });
+    yield* verify();
+    return { binding, sshProgram: access.sshProgram, verify };
   }
 
   /** Create the destination first so Git can resolve conditional includes for its actual Git directory before fetching. */
-  private *newOrganizationRepository({ directory, selected }: { readonly directory: string; readonly selected: GitBinding }) {
+  private *newOrganizationRepository({ directory, selected }: { readonly directory: string; readonly selected: SelectedTransport }) {
     if (yield* this.pathExists(directory)) {
       if ((yield* this.readDirectory(directory)).length > 0) return yield* gitConflict(`The directory ${directory} is not empty`);
     } else {
@@ -798,7 +821,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     return git;
   }
 
-  private *fetchOrganization({ git, selected, refs }: { readonly git: OrganizationConfig; readonly selected: GitBinding; readonly refs: ReadonlyArray<string> }) {
+  private *fetchOrganization({ git, selected, refs }: { readonly git: OrganizationConfig; readonly selected: SelectedTransport; readonly refs: ReadonlyArray<string> }) {
     const options = Object.entries(transportSettings(selected)).map(([key, value]) => ["-c", `${key}=${value}`]);
     const args = ["--no-lazy-fetch", "fetch", "--no-recurse-submodules", "origin", ...refs];
     const { directory, retained } = git.location;
@@ -807,18 +830,26 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       optionLines: [["-C", retained?.parent ?? directory], ...options],
       arguments: [...(retained ? [`--git-dir=${retained.gitDirectory}`, `--work-tree=${directory}`] : []), ...args],
     });
+    yield* selected.verify();
     yield* git.run([...options.flat(), ...args]);
   }
 
   /** Never let submodule update choose a cached branch's remote. */
   private *fetchIndexedCommit({ git, selected, target }: {
     readonly git: OrganizationConfig;
-    readonly selected: GitBinding;
+    readonly selected: SelectedTransport;
     readonly target: string;
   }): EffectGen<void, BadPreconditionsError> {
     if (git.location.retained && (yield* git.hasCommit(target))) return;
     yield* this.fetchOrganization({ git, selected, refs: [target] });
     if (!(yield* git.hasCommit(target))) return yield* gitConflict("The selected origin did not supply the indexed commit");
+  }
+
+  private *indexedCommit({ directory, entry }: { readonly directory: string; readonly entry: SubmoduleEntry }) {
+    const parent = this.config({ directory });
+    const target = (yield* parent.run(["--no-lazy-fetch", "rev-parse", "--verify", `:${entry.path}`])).trim();
+    if (!isCommit(target)) return yield* gitConflict("Invalid gitlink commit");
+    return target;
   }
 
   private *checkoutOrganizationSubmodule({ access, entry, root }: {
@@ -834,8 +865,10 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     const selected = yield* this.selectedTransport({ repo, access });
     const parent = this.config({ directory: root });
     yield* parent.checkDestination(selected.binding.transport.url);
-    const target = (yield* parent.run(["--no-lazy-fetch", "rev-parse", "--verify", `:${entry.path}`])).trim();
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(target)) return yield* gitConflict("Invalid gitlink commit");
+    const target = yield* this.indexedCommit({ directory: root, entry });
+    if (!e.Option.exists(access.maybeCheckout, checkout => checkout.includes({ repository: githubName(repo), commit: target, kind: "gitlink" }))) {
+      return yield* gitConflict("The submodule revision changed after organization selection");
+    }
     const submodule = ["--no-lazy-fetch", "--literal-pathspecs", "submodule"];
     if (location.retained) {
       const git = this.config(location);
@@ -876,7 +909,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
 
   private *verifySubmoduleCheckout({ git, selected, target }: {
     readonly git: OrganizationConfig;
-    readonly selected: GitBinding;
+    readonly selected: SelectedTransport;
     readonly target: string;
   }): EffectGen<void, BadPreconditionsError> {
     if ((yield* git.run(["--no-lazy-fetch", "rev-parse", "--verify", "HEAD"])).trim() !== target) {

@@ -8,11 +8,13 @@ import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount, type SignInPage } from "@/modules/session/interface";
+import { agentRefusal, organizationResponse } from "@/modules/signing-agent/organization-daemon";
 import type { DaemonPeer, IExtensionDaemon } from "./interface";
 import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const sessionChanged = "the Jive session changed";
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
+const strictRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope), { onExcessProperty: "error" });
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
 
 const StoredRepository = e.Schema.Struct({
@@ -49,6 +51,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       return { requestId: "", response: { _tag: "Failed", message: "the daemon could not read that request" } };
     }
     const { requestId, protocolVersion, request } = maybeEnvelope.value;
+    if ((request._tag === "ReadOrganizationAgentKey" || request._tag === "OpenOrganizationAgent") &&
+        e.Option.isNone(strictRequestLine(line))) return { requestId, response: agentRefusal };
     if (protocolVersion !== PROTOCOL_VERSION) {
       const older = protocolVersion < PROTOCOL_VERSION ? "the extension" : "jive";
       return { requestId, response: { _tag: "Failed", message: `the extension speaks protocol ${protocolVersion} and jive-daemon ${PROTOCOL_VERSION}; upgrade ${older}` } };
@@ -66,9 +70,17 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     };
   }
 
-  private *answer({ request, caller, isInstalledJive, isInstalledSkillSync, isInstalledNativeHost }: DaemonPeer & { readonly request: DaemonRequest }): EffectGen<DaemonResponse> {
+  private *answer(input: DaemonPeer & { readonly request: DaemonRequest }): EffectGen<DaemonResponse> {
+    const { request, caller, isInstalledJive, isInstalledSkillSync, isInstalledNativeHost } = input;
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
+      case "ReadOrganizationAgentKey":
+      case "OpenOrganizationAgent": {
+        return yield* e.Effect.provideService(organizationResponse({
+          request, peer: input, server: this.dependencies.jiveServer, sessions: session,
+          homeDirectory: yield* this.dependencies.OSPlatform.getHomeDirectory(),
+        }), e.FileSystem.FileSystem, this.getDependency(e.FileSystem.FileSystem));
+      }
       case "GetWorkerToken": {
         if (isInstalledSkillSync !== true) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
         const current = yield* session.current();

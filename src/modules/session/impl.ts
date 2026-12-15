@@ -8,6 +8,7 @@ import { modules } from "@/modules";
 import { JIVE_API_AUDIENCE, jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import { memberOrganizationNames } from "@/modules/organizations/repository";
 import { SessionChanged, SignedInAccount, SignInFailed, type ConfirmedAccount, type ISession, type PendingSignIn, type SessionCheck } from "./interface";
+import { keysUnavailable, type OrganizationPublicKey } from "./org-key-cache/interface";
 import { withSessionLock, type SessionLock } from "./session-lock";
 
 /**
@@ -77,13 +78,41 @@ export class SessionImpl extends implementing(modules.session).uses(
     return e.Option.filter(yield* this.stored(), (stored) => stored.pipeline === true && stored.endedByServer !== true);
   }
 
-  *signIn(): EffectGen<Session, SignInFailed> {
+  *signIn(input?: { readonly requireOrganizationKeys?: boolean }): EffectGen<Session, SignInFailed> {
     const { generation } = yield* this.dependencies.signInRoute.signIn();
-    const maybeSession = yield* this.readCurrent();
-    if (e.Option.isNone(maybeSession) || maybeSession.value.generation !== generation) {
-      return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
-    }
-    return maybeSession.value;
+    const self = this;
+    return yield* this.locked(function* (lock) {
+      const maybeSession = e.Option.filter(yield* self.read(lock), personal);
+      if (e.Option.isNone(maybeSession) || maybeSession.value.generation !== generation) {
+        return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
+      }
+      if (input?.requireOrganizationKeys) yield* lock.organizationKeys.requireCurrent(generation);
+      return maybeSession.value;
+    });
+  }
+
+  /** Only the daemon with an injected directory can populate or refresh organization keys. */
+  private *readOrganizationKeys(session: Session): EffectGen<e.Option.Option<ReadonlyArray<OrganizationPublicKey>>, SignInFailed> {
+    const directory = yield* e.Effect.serviceOption(modules.organizationKeyDirectory);
+    if (e.Option.isNone(directory)) return e.Option.none();
+    return yield* e.pipe(
+      e.Effect.gen(() => directory.value.publicKeys({ sessionToken: session.sessionToken, expiresAt: session.expiresAt })),
+      e.Effect.map(e.Option.some),
+      e.Effect.mapError(keysUnavailable),
+    );
+  }
+
+  *currentOrganizationKey({ generation, organization }: Parameters<ISession["currentOrganizationKey"]>[0]): ReturnType<ISession["currentOrganizationKey"]> {
+    const current = yield* this.readCurrent();
+    if (e.Option.isNone(current) || current.value.generation !== generation) return e.Option.none();
+    const maybeKeys = yield* this.readOrganizationKeys(current.value);
+    if (e.Option.isNone(maybeKeys)) return e.Option.none();
+    const self = this;
+    return yield* this.locked(function* (lock) {
+      if (!e.Option.exists(yield* self.read(lock), matches(current.value))) return e.Option.none();
+      yield* lock.organizationKeys.prune({ generation, keys: maybeKeys.value });
+      return yield* lock.organizationKeys.currentKey({ generation, organization });
+    });
   }
 
   *lastIssued(): EffectGen<e.Option.Option<Session>> {
@@ -104,6 +133,8 @@ export class SessionImpl extends implementing(modules.session).uses(
     return {
       previousSession: e.Option.filter(snapshot.session, (stored) => !stored.pipeline),
       *adopt({ sessionToken, expiresAt }) {
+        // Resolve the complete directory outside the lock. A cancelled claim cannot publish its response.
+        const maybeKeys = pipeline ? e.Option.none() : yield* self.readOrganizationKeys({ sessionToken, expiresAt });
         return yield* self.locked(function* (lock) {
           const current = yield* self.read(lock);
           if (lock.generation !== snapshot.generation || (!pipeline && lock.personalLogout !== snapshot.personalLogout) ||
@@ -111,9 +142,21 @@ export class SessionImpl extends implementing(modules.session).uses(
             return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
           }
           const generation = yield* lock.invalidate();
+          const cleared = yield* e.Effect.result(e.Effect.gen(() => lock.organizationKeys.clear()));
+          if (e.Result.isFailure(cleared)) {
+            if (!pipeline) return yield* e.Effect.fail(cleared.failure);
+            yield* e.Effect.logWarning("Could not remove the previous login's organization public keys");
+          }
           const next: StoredSession = { sessionToken, expiresAt, generation, ...(pipeline ? { pipeline: true } : {}) };
-          yield* self.store(next);
-          yield* lock.bind(binding(next));
+          if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.publish({ generation, keys: maybeKeys.value });
+          const saved = yield* e.Effect.result(e.Effect.gen(function* () {
+            yield* self.store(next);
+            yield* lock.bind(binding(next));
+          }));
+          if (e.Result.isFailure(saved)) {
+            if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.clear();
+            return yield* e.Effect.fail(saved.failure);
+          }
           return { sessionToken, expiresAt, generation };
         });
       },
@@ -161,6 +204,7 @@ export class SessionImpl extends implementing(modules.session).uses(
     const { jiveServer } = this.dependencies;
     let maybeAccount = yield* jiveServer.accountOf(session, { renew: input?.renew === true });
     let maybeOrganizations = e.Option.none<ReadonlyArray<string>>();
+    let maybeKeys = e.Option.none<ReadonlyArray<OrganizationPublicKey>>();
     if (input?.renew && input.includeOrganizations && e.Option.isSome(maybeAccount)) {
       if (!e.Option.exists(yield* this.readCurrent(), matches(session))) return e.Option.none();
       const renewed = { sessionToken: session.sessionToken, expiresAt: maybeAccount.value.sessionExpiresAt };
@@ -171,6 +215,13 @@ export class SessionImpl extends implementing(modules.session).uses(
       );
       if (e.Result.isSuccess(directory)) {
         maybeOrganizations = e.Option.some(memberOrganizationNames(directory.success));
+        // Names alone cannot establish identity. An unavailable key directory does not mean revocation.
+        if (!e.Option.exists(yield* this.readCurrent(), matches(session))) return e.Option.none();
+        maybeKeys = yield* e.pipe(
+          e.Effect.gen(() => this.readOrganizationKeys(renewed)),
+          e.Effect.timeout(e.Duration.seconds(5)),
+          e.Effect.catch(() => e.Effect.succeed(e.Option.none())),
+        );
       } else if (directory.failure._tag === "JiveServerRefused") {
         // The directory can refuse a live account or a session revoked since renewal. Only accounts:me can tell.
         if (!e.Option.exists(yield* this.readCurrent(), matches(session))) return e.Option.none();
@@ -193,8 +244,10 @@ export class SessionImpl extends implementing(modules.session).uses(
           e.Effect.gen(() => self.store(ended)),
           e.Effect.catchTag("PlatformError", () => e.Effect.logWarning("Could not cache the end of the Jive session on this machine")),
         );
+        yield* lock.organizationKeys.clear();
         return e.Option.none();
       }
+      if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.prune({ generation: lock.generation, keys: maybeKeys.value });
       const { username, session: renewed } = confirmed.value;
       if (stored.expiresAt !== session.expiresAt && stored.expiresAt > renewed.expiresAt) {
         return e.Option.some({ username, session: { sessionToken: stored.sessionToken, expiresAt: stored.expiresAt } });
@@ -246,8 +299,12 @@ export class SessionImpl extends implementing(modules.session).uses(
           return yield* lock.keepPipeline(binding(current.value));
         }
         yield* lock.invalidate();
-        yield* fs.remove(sessionFile, { force: true });
-        yield* self.syncDirectory(sessionFile);
+        const removed = yield* e.Effect.result(e.Effect.gen(function* () {
+          yield* fs.remove(sessionFile, { force: true });
+          yield* self.syncDirectory(sessionFile);
+        }));
+        yield* lock.organizationKeys.clear();
+        if (e.Result.isFailure(removed)) return yield* e.Effect.fail(removed.failure);
       })),
       e.Effect.mapError(() => "Could not remove the saved Jive session on this machine"),
     );
@@ -255,11 +312,12 @@ export class SessionImpl extends implementing(modules.session).uses(
 
   private *locked<A>(run: (lock: SessionLock) => EffectGen<A, SignInFailed | e.PlatformError.PlatformError>): EffectGen<A, SignInFailed> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const { jiveHome, sessionFile } = yield* this.paths();
+    const homeDirectory = yield* this.dependencies.OSPlatform.getHomeDirectory();
+    const { jiveHome, sessionFile } = jiveHomePaths(homeDirectory);
     const failed = () => new SignInFailed({ reason: "Could not update the saved Jive session on this machine" });
     yield* e.pipe(fs.makeDirectory(jiveHome, { recursive: true, mode: 0o700 }), e.Effect.mapError(failed));
     return yield* withSessionLock({
-      sessionFile,
+      sessionFile, homeDirectory, fs,
       *run(lock) {
         return yield* e.pipe(
           e.Effect.gen(function* () {

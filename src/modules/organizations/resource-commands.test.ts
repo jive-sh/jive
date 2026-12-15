@@ -1,0 +1,370 @@
+import { expect, test } from "bun:test";
+import { v } from "convex/values";
+import * as e from "effect";
+import { Cli } from "jive-abstract-library";
+import { gitHost } from "jive-abstract-resource-provider-git-host";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import { DaemonRefused } from "@/modules/daemon-client/interface";
+import { Groups } from "@/modules/git/registered-repositories";
+import type { ObservedConnection, RepositoryRead } from "./repository-read";
+import { resourceCommands } from "./resource-commands";
+import { ResourceIndex, type IResourceDirectory } from "./resource-directory";
+import type { ResourceTarget } from "./resource-input";
+
+const name = "acme";
+const connection = "forge:second";
+const site = {
+  name: "site", provider: gitHost.kind, type: "repository", instance: "team/web", connection,
+  repository: { immutableId: "42", ownerImmutableId: "17" },
+};
+const observation: ObservedConnection = {
+  ...site.repository, organization: name, repository: { owner: "Team", name: "Web" },
+  connectionId: connection, label: connection, observationId: "a".repeat(64),
+};
+const account = {
+  connectionId: connection, accountName: "private-label",
+  enabled: [{ provider: gitHost.kind, resourceType: site.type }],
+};
+const other = { ...account, connectionId: "forge:first" };
+const mount = { mount: "forge", system: "example", resourceTypes: ["repository"], connections: [other, account] };
+const groupsFor = (connectors: ReadonlyArray<typeof mount>) => e.Schema.decodeUnknownSync(Groups)({
+  categories: [{ kind: gitHost.kind, connectors }],
+});
+const index: ResourceIndex = { organization: name, bindings: [site], groups: groupsFor([mount]) };
+
+class Directory implements IResourceDirectory {
+  providers: IResourceDirectory["providers"] = [gitHost];
+  readonly queries: string[] = [];
+  readonly requested: Array<ResourceTarget & { organization: string }> = [];
+  current = index;
+  candidate = observation;
+  member = true;
+  available = true;
+
+  *index(organization: string): ReturnType<IResourceDirectory["index"]> {
+    this.queries.push(organization);
+    if (!this.available) return yield* e.Effect.fail("unavailable" as const);
+    return this.current;
+  }
+
+  *observedRepository(target: ResourceTarget & { organization: string }): ReturnType<IResourceDirectory["observedRepository"]> {
+    this.requested.push(target);
+    return this.candidate;
+  }
+}
+
+async function run(input: {
+  readonly words: ReadonlyArray<string>;
+  readonly organization?: string;
+  readonly complete?: boolean;
+  readonly directory?: Directory;
+  readonly deny?: boolean;
+  readonly changedReceipt?: boolean;
+  readonly duringRead?: (directory: Directory) => void;
+}) {
+  const directory = input.directory ?? new Directory();
+  const reads: RepositoryRead[] = [];
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const sink = (lines: string[]) => e.Sink.forEach((chunk: string | Uint8Array) =>
+    e.Effect.sync(() => { lines.push(String(chunk)); }));
+  const cli = Cli.make("resource-fixture", {
+    org: Cli.choose({
+      *choices() { return [name]; },
+      next: (organization) => ({ resource: resourceCommands({ name: organization, directory }) }),
+    }),
+  });
+  const args = [...(input.complete ? ["--compgen"] : []), "org", input.organization ?? name, "resource", ...input.words];
+  const result = await e.Effect.runPromise(e.pipe(
+    Cli.run(cli, { version: "0.0.0-test" }),
+    e.Effect.provide(DaemonClientImpl.mockLayer({
+      *memberOrganizations() {
+        if (!directory.member) return yield* new DaemonRefused({ message: "private-session" });
+        return [{ name, codeRepositories: [observation.repository] }];
+      },
+      *readRegisteredRepositories(read) {
+        reads.push(read);
+        input.duringRead?.(directory);
+        if (input.deny || read._tag !== "Recheck") return yield* new DaemonRefused({ message: "private-credential" });
+        return { _tag: "Recheck", observationId: input.changedReceipt ? "b".repeat(64) : read.candidate.observationId };
+      },
+    })),
+    e.Effect.provide(e.Stdio.layerTest({
+      args: e.Effect.succeed(args), stdout: () => sink(stdout), stderr: () => sink(stderr),
+    })),
+    e.Effect.result,
+  ));
+  return { result, directory, reads, stdout: stdout.join(""), stderr: stderr.join("") };
+}
+
+test("the organization index round-trips without connection credentials", () => {
+  const wire = e.Schema.fromJsonString(ResourceIndex);
+  expect(e.Schema.decodeUnknownSync(wire)(e.Schema.encodeSync(wire)(index))).toEqual(index);
+});
+
+test("a different provider supplies both operation names and input schemas without enabling calls", async () => {
+  const directory = new Directory();
+  const provider = "object-store";
+  const type = "bucket";
+  const name = "build-artifacts";
+  const word = provider + "." + name;
+  const listObjects = {
+    args: { prefix: v.string(), filters: v.optional(v.record(v.string(), v.array(v.boolean()))) },
+    requires: "read", returns: v.array(v.string()),
+  };
+  directory.providers = [{
+    kind: provider,
+    resourceTypes: {
+      bucket: {
+        ...gitHost.resourceTypes.organization, module: "buckets",
+        operations: {
+          listObjects,
+          provision: { args: { region: v.string() }, requires: "administer", returns: v.null() },
+          unoffered: { ...listObjects, requires: "absent" },
+          "nested.operation": listObjects,
+          toString: listObjects,
+        },
+      },
+    },
+  }];
+  directory.current = {
+    ...index, bindings: [{ provider, type, name, instance: "assets", connection }],
+    groups: { categories: [{ kind: provider, connectors: [{
+      mount: mount.mount, resourceTypes: [type],
+      connections: [{ connectionId: connection, enabled: [{ provider, resourceType: type }] }],
+    }] }] },
+  };
+  const choices = await run({ directory, words: [word, ""], complete: true });
+  expect(choices.stdout).toBe("create\nget\nlist\nlistObjects\nprovision\nremove\nupdate\n");
+  for (const { operation, value, expected } of [
+    { operation: "listObjects", value: '{"prefix":"releases/"}', expected: "BadPreconditionsError" },
+    { operation: "listObjects", value: '{"prefix":"a","filters":{"x":[true]}}', expected: "BadPreconditionsError" },
+    { operation: "listObjects", value: '{"prefix":"a","filters":{"x":[1]}}', expected: "UsageError" },
+    { operation: "listObjects", value: '{"prefix":5}', expected: "UsageError" },
+    { operation: "provision", value: '{}', expected: "UsageError" },
+    { operation: "provision", value: '{"region":"west"}', expected: "BadPreconditionsError" },
+    { operation: "get", value: '{}', expected: "BadPreconditionsError" },
+  ] as const) {
+    const answer = await run({ words: [word, operation, "--input", value], directory });
+    expect(e.Result.isFailure(answer.result) && answer.result.failure._tag).toBe(expected);
+    expect(answer.stdout).toBe("");
+    expect(answer.reads).toEqual([]);
+  }
+  expect(directory.requested).toEqual([]);
+});
+
+test.each([
+  { words: [""], expected: "git-host.site\n" },
+  { words: ["git-host.site", "check"], expected: "checkRuns\n" },
+  { words: ["git-host.site", "pro"], expected: "provision\n" },
+  { words: ["git-host.site", "ge"], expected: "get\n" },
+  { words: ["git-host.site", "get", "--in"], expected: "--input\n" },
+  { words: ["git-host.site", "get", "--input", ""], expected: "" },
+  { words: ["git-host.elsewhere", ""], expected: "" },
+  { words: ["git-host.repository.site", ""], expected: "" },
+])("completes $words without observing or invoking any resource", async ({ words, expected }) => {
+  const answer = await run({ words, complete: true });
+  expect(answer.stdout).toBe(expected);
+  expect(answer.directory.requested).toEqual([]);
+  expect(answer.reads).toEqual([]);
+});
+
+test("get rechecks only the explicitly bound connection on every use and projects repository identity", async () => {
+  const directory = new Directory();
+  for (const words of [["git-host.site", "get"], ["git-host.site", "get", "--input", "{}"]]) {
+    const answer = await run({ words, directory });
+    expect(answer.result).toEqual(e.Result.succeed(undefined));
+    expect(answer.reads).toEqual([{ _tag: "Recheck", candidate: observation }]);
+    expect(answer.stdout).toBe('{"id":"team/web","organization":"Team","name":"Web","immutableId":"42","ownerImmutableId":"17"}\n');
+    expect(answer.stderr).toBe("");
+  }
+  expect(directory.requested).toEqual(Array(2).fill({ organization: name, provider: "git-host", name: "site" }));
+  expect(directory.queries).toEqual([name, name, name, name]);
+});
+
+test("typed package provisioning requires an explicit binding and never uses the legacy package fallback", async () => {
+  const answer = await run({ words: ["package-registry.widget", "provision"] });
+  expect(e.Result.isFailure(answer.result) && answer.result.failure._tag).toBe("BadPreconditionsError");
+  expect(answer.directory.queries).toEqual([name]);
+  expect(answer.directory.requested).toEqual([]);
+  expect(answer.reads).toEqual([]);
+  expect(answer.stdout).toBe("");
+});
+
+test.each([
+  { words: ["git-host.site", "provision"] },
+  { words: ["git-host.site", "provision", "--input", '{"visibility":"private"}'] },
+  { words: ["git-host.site", "remove"] },
+  { words: ["git-host.site", "update", "--input", '{"changes":{"visibility":"public"}}'] },
+  { words: ["git-host.site", "checkRuns", "--input", '{"ref":"main"}'] },
+  { words: ["git-host.site", "archiveLink", "--input", '{"ref":"private-credential"}'] },
+])("accepts the syntax of $words without executing a change or an unapproved read", async ({ words }) => {
+  const answer = await run({ words });
+  expect(e.Result.isFailure(answer.result) && answer.result.failure._tag).toBe("BadPreconditionsError");
+  expect(answer.directory.requested).toEqual([]);
+  expect(answer.reads).toEqual([]);
+  expect(answer.stdout).toBe("");
+  expect(JSON.stringify(answer.result) + answer.stderr).not.toContain("private-credential");
+});
+
+test.each([
+  { words: ["site", "get"] },
+  { words: ["git-host.repository.site", "get"] },
+  { words: ["jive-abstract-resource-provider-git-host.site", "get"] },
+  { words: ["jive-resource-provider-git-host.site", "get"] },
+  { words: ["resource-provider-git-host.site", "get"] },
+  { words: ["git-host.", "get"] },
+  { words: ["git-host.site", "repositories.get"] },
+  { words: ["git-host.site", "get", "trailing"] },
+  { words: ["git-host.site", "get", "--input"] },
+  { words: ["git-host.site", "get", "--input", "{}", "--input", "{}"] },
+  { words: ["git-host.site", "get", "--connection", "forge:first"] },
+  ...['{"bad":"private-credential"', "null", "[]", "false", "1", '"private-credential"', '{"bad":1e999}',
+    '{"id":"elsewhere"}', '{"caller":{}}', '{"connection":"forge:first"}', '{"token":"private-credential"}',
+    '{"__proto__":{"caller":{}}}', '{"function":"remove"}'].map((value) => ({
+    words: ["git-host.site", "provision", "--input", value],
+  })),
+])("rejects malformed syntax or reserved input before lookup for $words", async ({ words }) => {
+  const answer = await run({ words });
+  expect(e.Result.isFailure(answer.result)).toBe(true);
+  expect(answer.directory.queries).toEqual([]);
+  expect(answer.reads).toEqual([]);
+  expect(answer.stdout).toBe("");
+  expect(JSON.stringify(answer.result) + answer.stderr).not.toContain("private-credential");
+});
+
+test.each([
+  { operation: "get", value: '{"unexpected":true}' },
+  { operation: "allow", value: "{}" },
+  { operation: "constructor", value: "{}" },
+  { operation: "toString", value: "{}" },
+  { operation: "checkRuns", value: "{}" },
+  { operation: "checkRuns", value: '{"ref":1}' },
+  { operation: "checkRuns", value: '{"ref":"main","pin":null}' },
+  { operation: "checkRuns", value: '{"ref":"main","pin":{"repositoryImmutableId":"1"}}' },
+  { operation: "update", value: '{"changes":{"visibility":"other"}}' },
+])("refuses an unknown operation or invalid $operation arguments", async ({ operation, value }) => {
+  const answer = await run({ words: ["git-host.site", operation, "--input", value] });
+  expect(e.Result.isFailure(answer.result) && answer.result.failure._tag).toBe("UsageError");
+  expect(answer.directory.requested).toEqual([]);
+  expect(answer.reads).toEqual([]);
+  expect(answer.stdout).toBe("");
+});
+
+test.each([
+  { reason: "no named binding despite an eligible connection", current: { ...index, bindings: [] } },
+  { reason: "another organization", current: { ...index, organization: "other" } },
+  { reason: "another provider", current: { ...index, bindings: [{ ...site, provider: "other" }] } },
+  { reason: "missing repository pins", current: { ...index, bindings: [
+    { name: site.name, provider: site.provider, type: site.type, instance: site.instance, connection },
+  ] } },
+  { reason: "a wildcard", current: { ...index, bindings: [{ ...site, instance: "*" }] } },
+  { reason: "an invalid provider ID", current: { ...index, bindings: [{ ...site, instance: "team/../web" }] } },
+  { reason: "a stale connection", current: { ...index, groups: groupsFor([{ ...mount, connections: [other] }]) } },
+  { reason: "a disabled type", current: { ...index, groups: groupsFor([{ ...mount, connections: [other, { ...account, enabled: [] }] }]) } },
+  { reason: "a missing type", current: { ...index, groups: groupsFor([{ ...mount, resourceTypes: [] }]) } },
+  { reason: "duplicate names", current: { ...index, bindings: [site, { ...site, connection: other.connectionId }] } },
+  { reason: "duplicate mounts", current: { ...index, groups: groupsFor([mount, mount]) } },
+  { reason: "duplicate connections", current: { ...index, groups: groupsFor([{ ...mount, connections: [account, account] }]) } },
+  { reason: "duplicate enabled types", current: { ...index, groups: groupsFor([{ ...mount, connections: [
+    { ...account, enabled: [...account.enabled, ...account.enabled] },
+  ] }]) } },
+])("does not guess a connection for $reason", async ({ current }) => {
+  const directory = new Directory();
+  directory.current = current;
+  expect((await run({ words: [""], directory, complete: true })).stdout).toBe("");
+  const answer = await run({ words: ["git-host.site", "get"], directory });
+  expect(e.Result.isFailure(answer.result)).toBe(true);
+  expect(answer.stdout).toBe("");
+  expect(directory.requested).toEqual([]);
+  expect(answer.reads).toEqual([]);
+});
+
+test("ambiguous providers, ambiguous modules and an overridden get cannot select a repository read", async () => {
+  const repository = gitHost.resourceTypes.repository;
+  const duplicateModule = { ...gitHost, resourceTypes: { repository, mirror: repository } };
+  const override = {
+    ...gitHost, resourceTypes: {
+      repository: { ...repository, operations: { get: { args: {}, requires: "read", returns: v.null() } } },
+    },
+  };
+  for (const providers of [[], [gitHost, gitHost], [duplicateModule], [override]]) {
+    const directory = new Directory();
+    directory.providers = providers;
+    const choices = await run({ directory, words: ["git-host.site", "ge"], complete: true });
+    expect(choices.stdout).toBe("");
+    const answer = await run({ directory, words: ["git-host.site", "get"] });
+    expect(e.Result.isFailure(answer.result)).toBe(true);
+    expect(answer.stdout).toBe("");
+    expect(directory.requested).toEqual([]);
+    expect(answer.reads).toEqual([]);
+  }
+});
+
+test("unrecognized fields in a member projection or observation never reach output or the daemon", async () => {
+  const directory = new Directory();
+  const extra = { ...site, token: "private-credential" };
+  directory.current = { ...index, bindings: [extra] };
+  const words = ["git-host.site", "get"];
+  const invalidIndex = await run({ directory, words });
+  expect(directory.requested).toEqual([]);
+  directory.current = index;
+  const extraObservation = { ...observation, token: "private-credential" };
+  directory.candidate = extraObservation;
+  const invalidObservation = await run({ directory, words });
+  for (const answer of [invalidIndex, invalidObservation]) {
+    expect(e.Result.isFailure(answer.result)).toBe(true);
+    expect(answer.stdout).toBe("");
+    expect(JSON.stringify(answer.result) + answer.stderr).not.toContain("private-credential");
+    expect(answer.reads).toEqual([]);
+  }
+});
+
+test("typed names, sign-out and lookup failure cannot reuse a completion", async () => {
+  const directory = new Directory();
+  expect((await run({ words: [""], directory, complete: true })).stdout).toBe("git-host.site\n");
+  const words = ["git-host.site", "get"];
+  const foreign = await run({ words, directory, organization: "other" });
+  expect(e.Result.isFailure(foreign.result)).toBe(true);
+  directory.member = false;
+  const ended = await run({ words, directory });
+  expect(e.Result.isFailure(ended.result)).toBe(true);
+  expect(JSON.stringify(ended.result) + ended.stderr + ended.stdout).not.toContain("private-session");
+  expect(directory.queries).toEqual([name]);
+  directory.member = true;
+  directory.available = false;
+  expect((await run({ words: [""], directory, complete: true })).stdout).toBe("");
+  expect(e.Result.isFailure((await run({ words, directory })).result)).toBe(true);
+  expect(directory.requested).toEqual([]);
+});
+
+test.each([
+  { change: { organization: "other" } },
+  { change: { connectionId: other.connectionId } },
+  { change: { repository: { owner: "Team", name: "Other" } } },
+  { change: { immutableId: "43" } },
+  { change: { ownerImmutableId: "18" } },
+  { change: { observationId: "" } },
+])("rejects mismatched observation $change before recheck", async ({ change }) => {
+  const directory = new Directory();
+  directory.candidate = { ...observation, ...change };
+  const answer = await run({ words: ["git-host.site", "get"], directory });
+  expect(e.Result.isFailure(answer.result)).toBe(true);
+  expect(answer.reads).toEqual([]);
+  expect(answer.stdout).toBe("");
+});
+
+test.each([
+  { reason: "denied grant", deny: true },
+  { reason: "different receipt", changedReceipt: true },
+  { reason: "lost membership", duringRead: (directory: Directory) => { directory.member = false; } },
+  { reason: "rebound resource", duringRead: (directory: Directory) => {
+    directory.current = { ...index, bindings: [{ ...site, connection: other.connectionId }] };
+  } },
+])("withholds the entire result on $reason", async (change) => {
+  const answer = await run({ words: ["git-host.site", "get"], ...change });
+  expect(e.Result.isFailure(answer.result)).toBe(true);
+  expect(answer.reads).toEqual([{ _tag: "Recheck", candidate: observation }]);
+  expect(answer.stdout).toBe("");
+  expect(JSON.stringify(answer.result) + answer.stderr).not.toContain("private-credential");
+});

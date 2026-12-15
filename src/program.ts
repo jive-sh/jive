@@ -16,8 +16,12 @@ import { memberOrganizationNames, type OrganizationRepositoryRequest } from "@/m
 import { LoadOutcome } from "@/modules/git/interface";
 import { accountGit, prepareOrganizationCheckout, validRepository, type CheckoutAccess, type GitAuthority } from "@/modules/git/organization-access";
 import { repositoryId } from "@/modules/organizations/resolve-repositories";
-import { connectorCommands } from "@/modules/organizations/connector-commands";
+import type { IConnectorManagement } from "@/modules/organizations/connector-management";
+import { connectorCommandsFor } from "@/modules/organizations/connector-management-commands";
+import { resourceCommands } from "@/modules/organizations/resource-commands";
+import type { IResourceDirectory } from "@/modules/organizations/resource-directory";
 import { workflowCommands } from "@/modules/organizations/workflow-commands";
+import type { IWorkflowTaskWriter } from "@/modules/organizations/workflow-task-write";
 import { accountKeyFailure } from "@/modules/account-key/interface";
 import { jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
@@ -236,16 +240,18 @@ const packageCommands = (prefix: ReadonlyArray<string>) => ({
   }))),
 });
 
-const accountCommands = ({ includeOrganizations }: { readonly includeOrganizations: boolean }) => ({
+const accountCommands = ({ includeOrganizations, authority }: { readonly includeOrganizations: boolean; readonly authority: GitAuthority }) => ({
   login: Cli.command({
-    description: "sign in to Jive with your jive.sh passkey and fetch your account's public key, which git signing and pushes use",
+    description: authority._tag === "Organization"
+      ? "sign in to Jive with your jive.sh passkey and save each organization's SSH public key in ~/.jive/ssh/<org>.pub"
+      : "sign in to Jive with your jive.sh passkey and fetch your account's public key, which git signing and pushes use",
     flags: {
       cicd: Cli.flag.boolean({ description: "in a CI/CD job: exchange the job's GitHub OIDC token for a session of its pipeline" }),
     },
     *run({ flags }) {
       const sessions = yield* modules.session;
       const session = yield* e.pipe(
-        e.Effect.gen(() => flags.cicd ? sessions.signInAsPipeline() : sessions.signIn()),
+        e.Effect.gen(() => flags.cicd ? sessions.signInAsPipeline() : sessions.signIn({ requireOrganizationKeys: authority._tag === "Organization" })),
         e.Effect.mapError(({ reason }) => new BadPreconditionsError({ cause: `Sign-in did not finish: ${reason}`, fix: flags.cicd ? "Fix what the reason names, then run the job again" : `Run \`${TOOL_NAME} login\` again` })),
       );
       const ends = new Date(session.expiresAt).toLocaleString();
@@ -260,7 +266,8 @@ const accountCommands = ({ includeOrganizations }: { readonly includeOrganizatio
       }
       // A person's session moves its end a day on with each use, on the server.
       yield* e.Effect.log(`Signed in to Jive as ${maybeAccount.value.username}; the session ends ${ends} unless this machine uses it before then`);
-      // A person's machine signs with the account key, which lives on the server; this keeps its public half.
+      if (authority._tag === "Organization") return;
+      // Only the legacy login fetches an account public key.
       const accountKeys = yield* modules.accountKey;
       const { publicKeyFile } = yield* e.pipe(
         e.Effect.gen(() => accountKeys.ensure(session)),
@@ -293,13 +300,24 @@ const accountCommands = ({ includeOrganizations }: { readonly includeOrganizatio
   }),
 });
 
-export const commandsForGit = (authority: GitAuthority) => Cli.make(TOOL_NAME, {
+export const commandsForGit = (authority: GitAuthority) =>
+  commandsForAuthorities({ authority, maybeConnectorManagement: e.Option.none() });
+
+export const commandsForAuthorities = ({
+  authority, maybeConnectorManagement, maybeResourceDirectory = e.Option.none<IResourceDirectory>(),
+  maybeTaskWriter = e.Option.none<IWorkflowTaskWriter>(),
+}: {
+  readonly authority: GitAuthority;
+  readonly maybeConnectorManagement: e.Option.Option<IConnectorManagement>;
+  readonly maybeResourceDirectory?: e.Option.Option<IResourceDirectory>;
+  readonly maybeTaskWriter?: e.Option.Option<IWorkflowTaskWriter>;
+}) => Cli.make(TOOL_NAME, {
   // A new pkg load must never silently use the personal key. Keep the existing load until the signer is ready.
   pkg: authority._tag === "Organization"
     ? { ...packageCommands(["pkg"]), load: loadCommand({ command: ["pkg", "load"], authority }) }
     : packageCommands(["pkg"]),
   user: {
-    ...accountCommands({ includeOrganizations: true }),
+    ...accountCommands({ includeOrganizations: true, authority }),
     logout: Cli.command({
       description: "sign out on this machine and cancel any pending sign-in",
       *run({ args }) {
@@ -324,16 +342,20 @@ export const commandsForGit = (authority: GitAuthority) => Cli.make(TOOL_NAME, {
       if (e.Result.isFailure(members)) return [];
       return memberOrganizationNames(members.success);
     },
-    next: (name) => ({
-      connector: connectorCommands({ name, daemon: modules.daemonClient }),
-      workflow: workflowCommands({ name, daemon: modules.daemonClient }),
-    }),
+    next(name) {
+      const commands = {
+        connector: connectorCommandsFor({ name, maybeManagement: maybeConnectorManagement }),
+        workflow: workflowCommands({ name, daemon: modules.daemonClient, maybeWriter: maybeTaskWriter }),
+      };
+      if (e.Option.isNone(maybeResourceDirectory)) return commands;
+      return { ...commands, resource: resourceCommands({ name, directory: maybeResourceDirectory.value }) };
+    },
   }),
 
   // Keep existing workspaces and pinned deployment jobs working during the migration.
   ...packageCommands([]),
   load: loadCommand({ command: ["load"], authority }),
-  ...accountCommands({ includeOrganizations: false }),
+  ...accountCommands({ includeOrganizations: false, authority }),
 
   "npm-passkey": Cli.command({
     description: "name the repository whose organization passkey answers npm, and open npm's sign-in page. Sign in there, then Account, Two-Factor Authentication, Add security key. The Jive extension answers that prompt; the private key stays on the organization's server",
