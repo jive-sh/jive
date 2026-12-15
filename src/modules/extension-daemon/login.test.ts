@@ -257,11 +257,13 @@ test.each([{ legacy: false }, { legacy: true }])(
   },
 );
 
-test.each([
+const passkeyRequests = [
   { stage: "account", expected: ["account"] },
   { stage: "ensure", expected: ["account", "ensure"] },
   { stage: "sign", expected: ["account", "ensure", "sign"] },
-])("npm refuses a passkey answer when logout interrupts $stage, even after reissue", ({ stage, expected }) => {
+].flatMap((step) => [{ ...step, reissue: false }, { ...step, reissue: true }]);
+
+test.each(passkeyRequests)("logout during $stage blocks the npm passkey answer (same token reissued: $reissue)", ({ stage, expected, reissue }) => {
   const gate = barrier();
   const calls: string[] = [];
   const original = { sessionToken: "fixture-person", expiresAt: Date.now() + 60_000 };
@@ -293,7 +295,7 @@ test.each([
       })));
       yield* gate.wait;
       yield* client.signOut();
-      yield* session.adopt(original);
+      if (reissue) yield* session.adopt(original);
       yield* gate.release;
       const result = yield* e.Fiber.join(response);
       expect(result._tag).toBe("SecurityKeyRefused");
