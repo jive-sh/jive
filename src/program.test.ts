@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -167,6 +167,29 @@ const fakeGitHub = GitHubImpl.mockLayer({
 /** Runs jive in this process on `args`, the way the entrypoint does, with sign-in replaced by the fake user. */
 const runJive = (args: ReadonlyArray<string>): Promise<Outcome> => runJiveWithPrompt({ args, prompt: e.Layer.empty });
 
+const unloadCommands = [{ command: "unload", prefix: [] }, { command: "pkg unload", prefix: ["pkg"] }];
+
+/** Clones use the fixture's file rewrite. Unload must see Git's actual GitHub destination and never contact it. */
+async function unload({ root, prefix, repo = "widget" }: {
+  readonly root: string;
+  readonly prefix: ReadonlyArray<string>;
+  readonly repo?: string;
+}): Promise<Outcome> {
+  const previous = process.cwd();
+  const global = process.env["GIT_CONFIG_GLOBAL"]!;
+  const protocol = process.env["GIT_ALLOW_PROTOCOL"];
+  process.chdir(root);
+  try {
+    Object.assign(process.env, { GIT_CONFIG_GLOBAL: organizationConfig, GIT_ALLOW_PROTOCOL: "file" });
+    return await runJive([...prefix, "unload", "acme", repo]);
+  } finally {
+    process.chdir(previous);
+    process.env["GIT_CONFIG_GLOBAL"] = global;
+    if (protocol === undefined) delete process.env["GIT_ALLOW_PROTOCOL"];
+    else process.env["GIT_ALLOW_PROTOCOL"] = protocol;
+  }
+}
+
 /** `runJive`, with `prompt` answering every question jive asks in place of the terminal. */
 async function runJiveWithPrompt({ args, prompt, profileIdentity, organizationGit }: {
   readonly args: ReadonlyArray<string>;
@@ -291,7 +314,7 @@ describe("jive in a workspace", () => {
 
   test("unload removes the submodule, its entry and its git directory", async () => {
     expect(gitConfigIn(workspace, "submodule.packages/@acme/widget.url")).toBe("https://github.com/acme/widget");
-    expect((await runJive(["unload", "acme", "widget"])).exit).toEqual(e.Exit.void);
+    expect((await unload({ root: workspace, prefix: [] })).exit).toEqual(e.Exit.void);
     expect(existsSync(widget())).toBe(false);
     expect(readFileSync(path.join(workspace, ".gitmodules"), "utf8")).not.toContain("acme/widget");
     expect(readFileSync(path.join(workspace, ".git", "config"), "utf8")).not.toContain('[submodule "packages/@acme/widget"]');
@@ -332,7 +355,7 @@ describe("jive in a workspace", () => {
     expect(sh(["git", "ls-files", "--stage"], workspace)).toBe(index);
     writeFileSync(gitmodules, original);
     sh(["git", "remote", "set-url", "origin", "git@github.com:acme/widget.git"], widget());
-    expect((await runJive(["pkg", "unload", "acme", "widget"])).exit).toEqual(e.Exit.void);
+    expect((await unload({ root: workspace, prefix: ["pkg"] })).exit).toEqual(e.Exit.void);
     expect(existsSync(link)).toBe(false);
     writeFileSync(path.join(workspace, "package.json"), rootManifest);
     expect(existsSync(widget())).toBe(false);
@@ -681,6 +704,8 @@ describe("jive in the nearest git repository", () => {
     { change: "staged URL with a different checkout", repo: "gadget", cause: "different origin" },
     { change: "changed origin", repo: "widget", cause: "different origin" },
     { change: "missing origin", repo: "widget", cause: "different origin" },
+    { change: "insteadOf", repo: "widget", cause: "different effective origin" },
+    { change: "pushInsteadOf", repo: "widget", cause: "different effective origin" },
     { change: "locked index", repo: "widget", cause: "cannot remove the selected submodule" },
     { change: "locked .gitmodules", repo: "widget", cause: "Cannot safely update" },
   ])("both unload spellings preserve local work and links ($change)", async ({ change, repo, cause }) => {
@@ -702,6 +727,8 @@ describe("jive in the nearest git repository", () => {
       sh(["git", "remote", "set-url", "origin", acme("gadget")], checkout);
     } else if (change === "missing origin") {
       sh(["git", "remote", "remove", "origin"], checkout);
+    } else if (change === "insteadOf" || change === "pushInsteadOf") {
+      sh(["git", "config", `url.git@github.com:another-owner/.${change}`, "https://github.com/acme/"], checkout);
     } else if (change === "locked index") {
       writeFileSync(path.join(root, ".git", "index.lock"), "");
     } else if (change === "locked .gitmodules") {
@@ -721,8 +748,8 @@ describe("jive in the nearest git repository", () => {
     const config = readFileSync(path.join(root, ".git", "config"), "utf8");
     const checkoutConfig = path.join(sh(["git", "rev-parse", "--absolute-git-dir"], checkout), "config");
     const settings = readFileSync(checkoutConfig, "utf8");
-    for (const prefix of [[], ["pkg"]]) {
-      const result = await runJiveIn(root, [...prefix, "unload", "acme", repo]);
+    for (const { prefix } of unloadCommands) {
+      const result = await unload({ root, prefix, repo });
       expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining(cause) });
       expect(result.stderr).not.toContain("bun install");
       expect(realpathSync(link)).toBe(checkout);
@@ -735,8 +762,38 @@ describe("jive in the nearest git repository", () => {
     }
   }, 30_000);
 
-  test("unload refuses to follow a checkout moved by a dependent's install script", async () => {
-    const root = monorepo({ name: "unload-moved", submodules: [{ url: acme("widget"), path: "packages/@acme/widget" }] });
+  test.each([{ state: "checked out" }, { state: "deinitialized" }])("both unload spellings keep a $state nested submodule's linked worktree", async ({ state }) => {
+    const root = monorepo({ name: "nested worktree " + state, submodules: [{ url: acme("widget"), path: "packages/@acme/widget" }] });
+    const checkout = path.join(root, "packages", "@acme", "widget");
+    const nested = path.join(checkout, "gadget");
+    const linked = path.join(scratch, "linked " + state);
+    sh(["git", "submodule", "update", "--init", "--", "gadget"], checkout);
+    sh(["git", "worktree", "add", "--detach", linked], nested);
+    writeFileSync(path.join(linked, "gadget.txt"), "unpushed\n");
+    sh(["git", "commit", "-qam", "only in the linked worktree"], linked);
+    const head = sh(["git", "rev-parse", "HEAD"], linked);
+    writeFileSync(path.join(linked, "gadget.txt"), "staged\n");
+    sh(["git", "add", "gadget.txt"], linked);
+    if (state === "deinitialized") sh(["git", "submodule", "deinit", "-f", "--", "gadget"], checkout);
+    const link = path.join(root, "node_modules", "@acme", "widget");
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(checkout, link, "dir");
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "@acme/root", private: true }));
+    const index = sh(["git", "ls-files", "--stage"], root);
+    for (const { prefix } of unloadCommands) {
+      const result = await unload({ root, prefix });
+      expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining("shared by other working trees") });
+      expect(result.stderr).not.toContain("bun install");
+      expect(realpathSync(link)).toBe(checkout);
+      expect(sh(["git", "ls-files", "--stage"], root)).toBe(index);
+      expect(sh(["git", "rev-parse", "HEAD"], linked)).toBe(head);
+      expect(sh(["git", "show", "HEAD:gadget.txt"], linked)).toBe("unpushed");
+      expect(sh(["git", "show", ":gadget.txt"], linked)).toBe("staged");
+    }
+  }, 30_000);
+
+  test.each(unloadCommands)("$command restores the link to a checkout moved by a dependent's install script", async ({ command, prefix }) => {
+    const root = monorepo({ name: command + "-moved", submodules: [{ url: acme("widget"), path: "packages/@acme/widget" }] });
     const checkout = path.join(root, "packages", "@acme", "widget");
     const link = path.join(root, "node_modules", "@acme", "widget");
     mkdirSync(path.dirname(link), { recursive: true });
@@ -745,10 +802,102 @@ describe("jive in the nearest git repository", () => {
     writeFileSync(path.join(root, "package.json"), JSON.stringify({
       name: "@acme/root", private: true, scripts: { postinstall: "git mv packages/@acme/widget packages/@acme/moved" },
     }));
-    const result = await runJiveIn(root, ["pkg", "unload", "acme", "widget"]);
+    const result = await unload({ root, prefix });
     expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining("changed while unlinking") });
+    expect(realpathSync(link)).toBe(path.join(root, "packages", "@acme", "moved"));
     expect(readFileSync(path.join(root, "packages", "@acme", "moved", "local.txt"), "utf8")).toBe("untracked work");
     expect(sh(["git", "ls-files", "--stage", "--", "packages/@acme/moved"], root)).toStartWith("160000 ");
+  }, 30_000);
+
+  test.each(unloadCommands)("$command preserves both embedded checkouts after a same-origin replacement", async ({ command, prefix }) => {
+    const root = monorepo({ name: command + "-replaced", submodules: [] });
+    const relativePath = "packages/@acme/widget";
+    const checkout = path.join(root, relativePath);
+    const replacement = path.join(scratch, command + "-replacement");
+    sh(["git", "clone", "-q", acme("widget"), relativePath], root);
+    sh(["git", "config", "-f", ".gitmodules", `submodule.${relativePath}.path`, relativePath], root);
+    sh(["git", "config", "-f", ".gitmodules", `submodule.${relativePath}.url`, acme("widget")], root);
+    sh(["git", "add", ".gitmodules", relativePath], root);
+    const index = sh(["git", "ls-files", "--stage"], root);
+    expect(index).toContain("160000 ");
+    writeFileSync(path.join(checkout, "local.txt"), "original");
+    sh(["git", "clone", "-q", acme("widget"), replacement], root);
+    writeFileSync(path.join(replacement, "local.txt"), "replacement");
+    sh(["git", "add", "local.txt"], replacement);
+    sh(["git", "commit", "-qm", "independent work"], replacement);
+    const head = sh(["git", "rev-parse", "HEAD"], replacement);
+    const link = path.join(root, "node_modules", "@acme", "widget");
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(checkout, link, "dir");
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({
+      name: "@acme/root", private: true,
+      scripts: { postinstall: `mv ${relativePath} saved && mv ${shellQuote(replacement)} ${relativePath}` },
+    }));
+    const result = await unload({ root, prefix });
+    expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining("changed while unlinking") });
+    expect(readFileSync(path.join(root, "saved", "local.txt"), "utf8")).toBe("original");
+    expect(readFileSync(path.join(checkout, "local.txt"), "utf8")).toBe("replacement");
+    expect(sh(["git", "rev-parse", "HEAD"], checkout)).toBe(head);
+    expect(sh(["git", "ls-files", "--stage"], root)).toBe(index);
+    expect(existsSync(link)).toBe(false);
+  }, 30_000);
+
+  test.each(unloadCommands)("$command restores both links after the second install fails and retries both installs", async ({ command, prefix }) => {
+    const root = monorepo({ name: command + "-retry", submodules: [
+      { url: acme("widget"), path: "packages/@acme/widget" },
+      { url: acme("inner"), path: "packages/@acme/inner" },
+    ] });
+    const checkout = path.join(root, "packages", "@acme", "widget");
+    const inner = path.join(root, "packages", "@acme", "inner");
+    sh(["git", "config", "url.git@github.com:.insteadOf", "https://github.com/"], checkout);
+    const build = path.join(checkout, "dist", "base");
+    mkdirSync(build, { recursive: true });
+    const dependents = [{ directory: root, target: checkout }, { directory: inner, target: build }].map(({ directory, target }) => {
+      const link = path.join(directory, "node_modules", "@acme", "widget");
+      const original = path.relative(path.dirname(link), target);
+      mkdirSync(path.dirname(link), { recursive: true });
+      symlinkSync(original, link, "dir");
+      writeFileSync(path.join(directory, "package.json"), JSON.stringify({
+        name: directory === root ? "@acme/root" : "@acme/inner", private: true,
+        scripts: { postinstall: "echo attempt >> attempts" + (directory === inner ? " && test -f ready" : "") },
+      }));
+      return { directory, link, original, target };
+    });
+    const index = sh(["git", "ls-files", "--stage"], root);
+    const result = await unload({ root, prefix });
+    expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining("bun install in @acme/inner exited") });
+    expect(sh(["git", "ls-files", "--stage"], root)).toBe(index);
+    for (const { directory, link, original, target } of dependents) {
+      expect(readFileSync(path.join(directory, "attempts"), "utf8")).toBe("attempt\n");
+      expect(readlinkSync(link)).toBe(original);
+      expect(realpathSync(link)).toBe(target);
+    }
+    writeFileSync(path.join(inner, "ready"), "");
+    expect((await unload({ root, prefix })).exit).toEqual(e.Exit.void);
+    for (const { directory, link } of dependents) {
+      expect(readFileSync(path.join(directory, "attempts"), "utf8")).toBe("attempt\nattempt\n");
+      expect(existsSync(link)).toBe(false);
+    }
+    expect(existsSync(checkout)).toBe(false);
+    expect(sh(["git", "ls-files", "--", "packages/@acme/widget"], root)).toBe("");
+  }, 30_000);
+
+  test.each(unloadCommands)("$command leaves a failed install's replacement untouched", async ({ command, prefix }) => {
+    const root = monorepo({ name: command + "-occupied", submodules: [{ url: acme("widget"), path: "packages/@acme/widget" }] });
+    const checkout = path.join(root, "packages", "@acme", "widget");
+    const link = path.join(root, "node_modules", "@acme", "widget");
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(checkout, link, "dir");
+    writeFileSync(path.join(root, "package.json"), JSON.stringify({
+      name: "@acme/root", private: true,
+      scripts: { postinstall: "mkdir -p node_modules/@acme/widget && echo keep > node_modules/@acme/widget/new.txt && exit 1" },
+    }));
+    const result = await unload({ root, prefix });
+    expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining("bun install in @acme/root exited") });
+    expect(realpathSync(link)).toBe(link);
+    expect(readFileSync(path.join(link, "new.txt"), "utf8")).toBe("keep\n");
+    expect(existsSync(path.join(checkout, ".git"))).toBe(true);
+    expect(sh(["git", "ls-files", "--stage", "--", "packages/@acme/widget"], root)).toStartWith("160000 ");
   }, 30_000);
 
   /**
@@ -1569,7 +1718,7 @@ describe("jive in the nearest git repository", () => {
     // `on` and `unload` find the repo in the nearest repository too.
     expect((await runJiveIn(inner, ["on", "acme", "decomp-project-image", "--", "sh", "-c", "pwd > ran-here.txt"])).exit).toEqual(e.Exit.void);
     expect(readFileSync(path.join(inner, "packages", "decomp-project-image", "ran-here.txt"), "utf8").trim()).toBe(path.join(inner, "packages", "decomp-project-image"));
-    expect((await runJiveIn(inner, ["unload", "acme", "decomp-project-image"])).exit).toEqual(e.Exit.void);
+    expect((await unload({ root: inner, prefix: [], repo: "decomp-project-image" })).exit).toEqual(e.Exit.void);
     expect(existsSync(path.join(inner, "packages", "decomp-project-image"))).toBe(false);
     expect(existsSync(path.join(outer, "packages", "jive-abstract-library"))).toBe(true);
   }, 60_000);

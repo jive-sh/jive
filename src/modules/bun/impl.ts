@@ -34,6 +34,11 @@ interface WorkspacePackage {
   readonly manifest: PackageManifest;
 }
 
+function sameFile({ original, current }: { readonly original: e.FileSystem.File.Info; readonly current: e.FileSystem.File.Info }) {
+  return e.Option.isSome(original.ino) && original.dev === current.dev && e.Equal.equals(original.ino, current.ino) &&
+    e.Equal.equals(original.birthtime, current.birthtime);
+}
+
 export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho, OSPlatform, e.FileSystem.FileSystem) implements IBun {
   *install({ directory, packageName }: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError> {
     yield* this.bunIn(directory, packageName, ["install"]);
@@ -74,24 +79,70 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     return links;
   }
 
-  *unlinkPackage({ repositories, packageDirectory }: { readonly repositories: ReadonlyArray<string>; readonly packageDirectory: string }): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
+  *unlinkPackage({ repositories, packageDirectory, recovery }: Parameters<IBun["unlinkPackage"]>[0]): ReturnType<IBun["unlinkPackage"]> {
     if (!(yield* this.pathExistsWithoutFollowing(packageDirectory))) return [];
     const packages = yield* this.workspacePackages(repositories);
     const removedRealPath = yield* this.realPath(packageDirectory);
     const removed = packages.find(workspacePackage => workspacePackage.realDirectory === removedRealPath);
     if (removed === undefined) return [];
-    const reinstalled: Array<string> = [];
-    for (const dependent of packages) {
-      if (dependent === removed) continue;
-      const linkPath = nodeModulesEntry(dependent.directory, removed.name);
-      if (!(yield* this.isSymlink(linkPath))) continue;
-      const target = yield* this.realPath(linkPath);
-      if (target !== removedRealPath && !target.startsWith(`${removedRealPath}${path.sep}`)) continue;
-      yield* this.removePath(linkPath);
-      yield* this.bunIn(dependent.directory, dependent.name, ["install"]);
-      reinstalled.push(dependent.name);
-    }
-    return reinstalled;
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    return yield* e.Effect.scopedWith(local => e.Effect.gen({ self: this }, function* () {
+      const reinstalled: Array<string> = [];
+      for (const dependent of packages) {
+        if (dependent === removed) continue;
+        const linkPath = nodeModulesEntry(dependent.directory, removed.name);
+        if (!(yield* this.isSymlink(linkPath))) continue;
+        const target = yield* this.realPath(linkPath);
+        if (target !== removedRealPath && !target.startsWith(`${removedRealPath}${path.sep}`)) continue;
+        const failure = () => BadPreconditionsError.withoutFix(`Cannot safely unlink ${linkPath}`);
+        const parent = path.dirname(linkPath);
+        const realParent = path.dirname(nodeModulesEntry(dependent.realDirectory, removed.name));
+        if ((yield* this.realPath(parent)) !== realParent) return yield* failure();
+        const original = yield* e.pipe(fs.readLink(linkPath), e.Effect.mapError(failure));
+        const identity = yield* e.pipe(fs.stat(target), e.Effect.mapError(failure));
+        if (e.Option.isNone(identity.ino)) return yield* failure();
+        const owner = yield* e.pipe(fs.stat(dependent.directory), e.Effect.mapError(failure));
+        if (e.Option.isNone(owner.ino)) return yield* failure();
+        const restore = e.Effect.gen(function* () {
+          // Bun can prune empty scope directories. Recreate only missing components under the same dependent.
+          if ((yield* fs.realPath(dependent.directory)) !== dependent.realDirectory ||
+              !sameFile({ original: owner, current: yield* fs.stat(dependent.directory) })) return yield* failure();
+          let directory = dependent.realDirectory;
+          for (const part of path.relative(directory, realParent).split(path.sep)) {
+            directory = path.join(directory, part);
+            const component = yield* e.Effect.result(fs.lstat(directory));
+            if (e.Result.isSuccess(component)) {
+              if (component.success.type !== "Directory") return yield* failure();
+            } else if (component.failure.reason._tag === "NotFound") {
+              yield* fs.makeDirectory(directory);
+            } else return yield* failure();
+          }
+          // Never overwrite or remove an install script's replacement.
+          const entry = yield* e.Effect.result(fs.lstat(linkPath));
+          if (e.Result.isSuccess(entry)) return;
+          if (entry.failure.reason._tag !== "NotFound") return yield* failure();
+          const current = yield* e.Effect.result(fs.stat(path.resolve(parent, original)));
+          if (e.Result.isSuccess(current) && sameFile({ original: identity, current: current.success })) {
+            return yield* fs.symlink(original, linkPath);
+          }
+          if (!recovery) return yield* failure();
+          const moved = yield* recovery.movedPackage();
+          if (e.Option.isNone(moved)) return yield* failure();
+          const destination = path.join(moved.value, path.relative(removedRealPath, target));
+          if (!sameFile({ original: identity, current: yield* fs.stat(destination) })) return yield* failure();
+          yield* fs.symlink(path.isAbsolute(original) ? destination : path.relative(parent, destination), linkPath);
+        });
+        yield* e.Scope.addFinalizerExit(recovery?.scope ?? local, exit => e.Exit.isSuccess(exit) ? e.Effect.void :
+          e.pipe(restore, e.Effect.matchEffect({
+            onFailure: () => e.Effect.logWarning(`Could not safely restore the workspace link at ${linkPath}`),
+            onSuccess: () => e.Effect.void,
+          })));
+        yield* e.pipe(fs.remove(linkPath), e.Effect.mapError(failure));
+        yield* this.bunIn(dependent.directory, dependent.name, ["install"]);
+        reinstalled.push(dependent.name);
+      }
+      return reinstalled;
+    }));
   }
 
   /** Points the dependent's `node_modules/<dependency>` at the dependency's checkout, unless something stops it. */
