@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { getFunctionName, type FunctionReference, type FunctionReturnType } from "convex/server";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import { JiveServerRefused } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable } from "@/modules/jive-server/interface";
 import type { connectorGroups } from "@/modules/jive-server/organization-repository";
 import type { MemberOrganizations } from "@/modules/organizations/repository";
 import { recheckRegisteredConnection, registeredRepositoryInventory, type RepositoryObservation, type RepositoryRead } from "./registered-repositories";
@@ -25,13 +25,13 @@ const multiple = { categories: [{ kind: "git-host", connectors: [{
 const found = {
   status: "found", resource: {
     id: "team/site", immutableId: "101", ownerImmutableId: "51", organization: site.owner, name: site.name,
-    url: "https://example.invalid/private", email: "hidden@example.invalid",
+    url: "https://github.com/Team/Site", email: "hidden@example.invalid",
   },
 };
 const observation = { ...site, id: "team/site", immutableId: "101", ownerImmutableId: "51" };
 const candidate = {
   organization: "studio", repository: site, immutableId: "101", ownerImmutableId: "51",
-  connectionId: first.connectionId, label: first.accountName,
+  connectionId: first.connectionId, label: first.connectionId,
 };
 const refused = { status: "refused", reason: "private diagnostics" };
 const denied = { ...refused, code: "accessDenied" };
@@ -48,11 +48,11 @@ function reader(input: {
     directory: input.directory ?? directory,
     *read<F extends FunctionReference<"query" | "action">, A>(
       { organization, kind, fn, args, schema }: RepositoryRead<F, A>,
-    ): EffectGen<A, JiveServerRefused> {
+    ): EffectGen<A, JiveServerRefused | JiveServerUnreachable> {
       const reply = input.replies[calls.length];
       const path = getFunctionName(fn);
       calls.push({ organization, kind, path, args });
-      if (reply instanceof JiveServerRefused) return yield* reply;
+      if (reply instanceof JiveServerRefused || reply instanceof JiveServerUnreachable) return yield* reply;
       return yield* e.pipe(e.Schema.decodeUnknownEffect(schema)(reply),
         e.Effect.mapError(() => new JiveServerRefused({ call: path, reason: "Unexpected connector response." })));
     },
@@ -84,21 +84,21 @@ test("both readable accounts survive the automation pin, duplicate checkouts and
   ]);
   expect(lookups).toEqual([[observation]]);
   expect(e.Result.getOrThrow(result)).toEqual({ owners: directory, connections: [
-    candidate, { ...candidate, connectionId: second.connectionId, label: second.accountName },
+    candidate, { ...candidate, connectionId: second.connectionId, label: second.connectionId },
   ] });
   expect(automation).toEqual([{ id: "101", name: "team/site", connectionId: "forge:b" }]);
 });
 
 test("each repository has independent read grants even on the same two accounts", async () => {
   const registered = [{ name: "studio", codeRepositories: [site, docs] }];
-  const foundDocs = { ...found, resource: { ...found.resource, name: docs.name, id: "team/docs", immutableId: "102" } };
+  const foundDocs = { ...found, resource: { ...found.resource, name: docs.name, id: "team/docs", immutableId: "102", url: "https://github.com/team/docs" } };
   const { result, calls, lookups } = await inventory({
     directory: registered, registered, replies: [multiple, found, denied, { status: "missing" }, foundDocs],
   });
   expect(calls).toHaveLength(5);
   expect(lookups).toEqual([[observation, { ...observation, name: docs.name, id: "team/docs", immutableId: "102" }]]);
   expect(e.Result.getOrThrow(result)).toEqual({ owners: registered, connections: [
-    candidate, { ...candidate, repository: docs, immutableId: "102", connectionId: second.connectionId, label: second.accountName },
+    candidate, { ...candidate, repository: docs, immutableId: "102", connectionId: second.connectionId, label: second.connectionId },
   ] });
 });
 
@@ -141,6 +141,7 @@ test.each([
   { reason: "a missing reply with a refusal", answer: { ...missing, reason: "private diagnostics" } },
   { reason: "a contradictory result", answer: { ...found, code: "accessDenied" } },
   { reason: "a failed request", answer: new JiveServerRefused({ call: "connectors:call", reason: "private diagnostics" }) },
+  { reason: "an outage", answer: new JiveServerUnreachable({ call: "connectors:call", url: "private diagnostics", transportFailure: "private diagnostics" }) },
 ])("a readable account cannot hide $reason on another account or organization", async ({ answer }) => {
   const both = [...directory, { name: "acme", codeRepositories: [site] }];
   for (const input of [
@@ -151,6 +152,7 @@ test.each([
     expect(calls).toHaveLength(input.replies.length);
     expect(lookups).toEqual([]);
     expect(e.Result.isFailure(result)).toBe(true);
+    if (answer instanceof JiveServerUnreachable && e.Result.isFailure(result)) expect(result.failure._tag).toBe("JiveServerUnreachable");
     expect(JSON.stringify(result)).not.toContain("private diagnostics");
   }
 });
@@ -178,19 +180,20 @@ test.each([
   expect(JSON.stringify(result)).not.toContain("private diagnostics");
 });
 
-test("labels are for display only, including matching logins on different mounts and nonpublic profile text", async () => {
-  const other = { ...connector, mount: "other", connections: [{ ...first, connectionId: "other:a" }] };
-  const accounts = { ...connector, connections: [first, { ...second, accountName: "hidden@example.invalid" }] };
+test("provider and mounted connection IDs work without system names or account logins", async () => {
+  const other = { mount: "other", resourceTypes: ["repository"], connections: [{ connectionId: "other:a", enabled: first.enabled }] };
+  const accounts = { ...connector, system: "another-implementation", connections: [
+    first, { ...first, accountName: "changed" }, { ...second, accountName: "hidden@example.invalid" },
+  ] };
   const group = { kind: "git-host", connectors: [other, accounts] };
   const { result } = await inventory({ replies: [{ categories: [group] }, found, found, found], registered: directory });
   expect(e.Result.getOrThrow(result).connections).toEqual([
-    candidate, { ...candidate, connectionId: "forge:b", label: "forge:b" }, { ...candidate, connectionId: "other:a" },
+    candidate, { ...candidate, connectionId: "forge:b", label: "forge:b" }, { ...candidate, connectionId: "other:a", label: "other:a" },
   ]);
   expect(JSON.stringify(result)).not.toContain("hidden@example.invalid");
 });
 
 test.each([
-  { reason: "another host", change: { system: "different" } },
   { reason: "another resource", change: { resourceTypes: ["site"], connections: [{ ...first, enabled: [] }] } },
   { reason: "disconnected", change: { connections: [], repositories: automation } },
   { reason: "disabled", change: { connections: [{ ...first, enabled: [] }] } },
@@ -207,7 +210,6 @@ test.each([
   { reason: "conflicting resource types", change: { resourceTypes: ["site"] } },
   { reason: "conflicting enablement", change: { connections: [first, { ...first, enabled: [] }] } },
   { reason: "absent enablement", change: { connections: [first, { connectionId: "forge:b", accountName: "bob" }] } },
-  { reason: "conflicting labels", change: { connections: [first, { ...first, accountName: "bob" }] } },
 ])("no guessed connection or false no-owner result for $reason", async ({ change }) => {
   const group = { kind: "git-host", connectors: [{ ...connector, ...change }] };
   const { result, calls, lookups } = await inventory({ replies: [{ categories: [group] }] });
@@ -220,6 +222,8 @@ test.each([
   { reason: "transport refusal", answer: new JiveServerRefused({ call: "connectors:call", reason: "private diagnostics" }) },
   { reason: "untyped refusal", answer: refused },
   { reason: "wrong host ID", answer: { ...found, resource: { ...found.resource, id: "another/site" } } },
+  { reason: "another host with the same IDs", answer: { ...found, resource: { ...found.resource, url: "https://elsewhere.invalid/team/site" } } },
+  { reason: "a credential in the URL", answer: { ...found, resource: { ...found.resource, url: "https://private@github.com/team/site" } } },
   { reason: "renamed owner", answer: { ...found, resource: { ...found.resource, organization: "another" } } },
   { reason: "bad owner ID", answer: { ...found, resource: { ...found.resource, ownerImmutableId: "private diagnostics" } } },
 ])("an incomplete lookup ($reason) cannot become a partial inventory", async ({ answer }) => {

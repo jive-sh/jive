@@ -4,12 +4,40 @@ import type { EffectGen } from "effective-modules";
 import type { IOSPlatform } from "jive-abstract-library";
 import { installedCommandPath, SIGNING_COMMAND_NAME, SSH_COMMAND_NAME } from "@/constants";
 import { BadPreconditionsError } from "@/errors";
-import { jiveHomePaths } from "@/jive-home";
+import { jiveHomePaths, organizationPublicKeyFile } from "@/jive-home";
 import { shellQuote } from "@/modules/command-echo/shell-command";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
-import { repositoryId } from "@/modules/organizations/resolve-repositories";
+import { RepositoryRead } from "@/modules/organizations/repository-read";
+import { repositoryId, validGitIdentity } from "@/modules/organizations/resolve-repositories";
+import { OrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
+import type { GitIdentity } from "./identity";
 import { GITHUB_HTTPS, GITHUB_SSH, githubHttpsUrl, repoOfGitHubRemote } from "./github-remote";
-import type { AuthorizedRepository } from "./organization-access";
+import type { ConfiguredRepository, RepositoryBinding } from "./organization-access";
+
+// Proposed local format. These are selectors for a new authorization, never a persisted grant or daemon observation.
+const contextKey = "jive.gitbinding";
+const observed = RepositoryRead.members[1].fields.candidate.fields;
+const RepositoryContext = e.Schema.Struct({
+  accountId: e.Schema.String.check(e.Schema.isPattern(/^[A-Za-z0-9_-]+$/)),
+  organizationId: OrganizationPublicKey.fields.organizationId,
+  organization: OrganizationPublicKey.fields.organization,
+  connectionId: observed.connectionId,
+  immutableId: observed.immutableId,
+  ownerImmutableId: observed.ownerImmutableId,
+  url: e.Schema.String.check(e.Schema.isPattern(/^(?:git@github\.com:|ssh:\/\/git@github\.com\/)[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/)),
+});
+export type RepositoryContext = typeof RepositoryContext.Type;
+export const validRepositoryContext = e.Schema.is(RepositoryContext);
+const decodeContext = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RepositoryContext), { onExcessProperty: "error" });
+export const repositoryContext = (binding: Omit<RepositoryBinding, "label" | "observationId">): RepositoryContext => ({
+  accountId: binding.accountId,
+  organizationId: binding.organizationId,
+  organization: binding.organization,
+  connectionId: binding.connectionId,
+  immutableId: binding.immutableId,
+  ownerImmutableId: binding.ownerImmutableId,
+  url: binding.transport.url,
+});
 
 export interface GitLocation {
   readonly directory: string;
@@ -18,12 +46,12 @@ export interface GitLocation {
 }
 
 export interface GitBinding {
-  readonly binding: AuthorizedRepository;
+  readonly binding: Omit<ConfiguredRepository, "label" | "observationId">;
   readonly sshProgram: string;
 }
 
 export const transportSettings = ({ binding, sshProgram }: GitBinding) => ({
-  "core.sshcommand": `${shellQuote(sshProgram)} -i ${shellQuote(binding.transport.publicKeyFile)} -o IdentitiesOnly=yes`,
+  "core.sshcommand": `${shellQuote(sshProgram)} -i ${shellQuote(binding.publicKeyFile)} -o IdentitiesOnly=yes`,
   "ssh.variant": "ssh",
 });
 
@@ -69,11 +97,12 @@ function managedSettings(input: { readonly local: Config; readonly accountFile: 
   const ssh = single(local, sshCommand);
   const key = single(local, signingKey);
   const managed = new Set<string>();
+  if (e.Option.isSome(decodeContext(single(local, contextKey)))) managed.add(contextKey);
   for (const [key, marker] of Object.entries(markers)) {
     if (local.has(marker) && single(local, marker) !== undefined && single(local, marker) === single(local, key)) managed.add(key);
   }
   // Account clients overwrite individual settings without updating the organization markers.
-  const hasMarkers = Object.values(markers).some(marker => local.has(marker));
+  const hasMarkers = local.has(contextKey) || Object.values(markers).some(marker => local.has(marker));
   const jiveSigner = signer !== undefined && [SIGNING_COMMAND_NAME, SIGNING_COMMAND_NAME + ".exe", "jive-ssh-keygen"].includes(path.basename(signer));
   const accountSsh = ssh === accountCommand || ssh === SSH_COMMAND_NAME ||
     (jiveSigner && signer !== undefined && ssh === shellQuote(installedCommandPath(signer, SSH_COMMAND_NAME)));
@@ -129,6 +158,30 @@ export class OrganizationConfig {
     return (yield* this.run(["--no-lazy-fetch", "rev-parse", "--quiet", "--verify", `${target}^{commit}`], true)).trim() === target;
   }
 
+  /** Only a repository's own config can select a binding. Legacy calls can also run outside a repository. */
+  *sshContext(): EffectGen<e.Option.Option<RepositoryContext & { readonly gitIdentity: GitIdentity }>, BadPreconditionsError> {
+    // --local alone is fatal outside a repository. With -z, Git emits scope and value as separate NUL fields.
+    const raw = yield* this.run(["config", "--no-includes", "--show-scope", "--null", "--get-all", contextKey], true);
+    if (!raw.split("\0").some((field, index) => index % 2 === 0 && field === "local")) return e.Option.none();
+    const local = yield* this.config(true);
+    const maybeContext = decodeContext(single(local, contextKey));
+    const invalid = () => gitConflict("Cannot confirm the local organization Git binding");
+    if (e.Option.isNone(maybeContext)) return yield* invalid();
+    const context = maybeContext.value;
+    const gitIdentity = { name: single(local, "user.name") ?? "", email: single(local, "user.email") ?? "" };
+    const maybeRepo = repoOfGitHubRemote(context.url);
+    const maybeFile = organizationPublicKeyFile({ homeDirectory: yield* this.os.getHomeDirectory(), organization: context.organization });
+    if (!validGitIdentity(gitIdentity) || e.Option.isNone(maybeRepo) || e.Option.isNone(maybeFile)) return yield* invalid();
+    yield* this.verify({
+      sshProgram: installedCommandPath(yield* this.os.getExecutablePath(), SSH_COMMAND_NAME),
+      binding: {
+        ...context, gitIdentity, transport: { url: context.url }, publicKeyFile: maybeFile.value,
+        repository: { owner: maybeRepo.value.org, name: maybeRepo.value.repo },
+      },
+    }, true);
+    return e.Option.some({ ...context, gitIdentity });
+  }
+
   *origin(): EffectGen<e.Option.Option<GitHubRepositoryName>, BadPreconditionsError> {
     const local = yield* this.config(true);
     const url = single(local, originUrl);
@@ -170,14 +223,20 @@ export class OrganizationConfig {
   }
 
   private *settings(input: GitBinding) {
+    const context = repositoryContext(input.binding);
+    const file = organizationPublicKeyFile({ homeDirectory: yield* this.os.getHomeDirectory(), organization: context.organization });
+    if (!validRepositoryContext(context) || !e.Option.contains(file, input.binding.publicKeyFile)) {
+      return yield* gitConflict("Cannot confirm the local organization Git binding");
+    }
     return {
       [originUrl]: input.binding.transport.url,
       "user.name": input.binding.gitIdentity.name,
       "user.email": input.binding.gitIdentity.email,
-      [signingKey]: input.binding.signing.publicKeyFile,
+      [signingKey]: input.binding.publicKeyFile,
       [signingProgram]: installedCommandPath(yield* this.os.getExecutablePath(), SIGNING_COMMAND_NAME),
       "gpg.format": "ssh", "commit.gpgsign": "true",
       ...transportSettings(input),
+      [contextKey]: JSON.stringify(context),
     };
   }
 
@@ -249,7 +308,7 @@ export class OrganizationConfig {
     if (managed.has(rewrite)) yield* this.unset(rewrite, GITHUB_HTTPS);
     for (const [key, value] of Object.entries(settings)) {
       const current = single(local, key);
-      const marker = markers[key]!;
+      const marker = markers[key];
       // Remember only changes Jive owns. A re-init must not claim an independently configured matching value.
       if (!managed.has(key) && current === value) continue;
       const previous = previousAuthor[key];
@@ -257,14 +316,16 @@ export class OrganizationConfig {
         if (current !== undefined) yield* this.run(["config", "--local", "--replace-all", "--", previous, current]);
         else if (local.has(previous)) yield* this.run(["config", "--local", "--unset-all", previous]);
       }
-      if (single(local, marker) !== value) yield* this.run(["config", "--local", "--replace-all", "--", marker, value]);
+      if (marker && single(local, marker) !== value) yield* this.run(["config", "--local", "--replace-all", "--", marker, value]);
       if (current !== value) yield* this.run(["config", "--local", "--", key, value]);
     }
     yield* this.verify(input, true);
   }
 
-  *disable(sshProgram: string): EffectGen<void, BadPreconditionsError> {
+  *disable({ sshProgram, accountId }: { readonly sshProgram: string; readonly accountId: string }): EffectGen<void, BadPreconditionsError> {
     const local = yield* this.config(true);
+    // A new account with no memberships cannot revoke a previous account’s checkout.
+    if (local.has(contextKey) && !e.Option.exists(decodeContext(single(local, contextKey)), context => context.accountId === accountId)) return;
     const managed = yield* this.managed(local, sshProgram);
     for (const key of managed) {
       if (key === originUrl) {

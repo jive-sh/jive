@@ -1,0 +1,212 @@
+import { BunServices } from "@effect/platform-bun";
+import { expect, test } from "bun:test";
+import * as e from "effect";
+import { OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
+import { createHash } from "node:crypto";
+import * as path from "node:path";
+import { installedCommandPath, SSH_COMMAND_NAME } from "@/constants";
+import { jiveHomePaths } from "@/jive-home";
+import { OrganizationConfig } from "@/modules/git/organization-config";
+import type { OrganizationUse } from "@/modules/signing-agent/organization-protocol";
+import { sshString } from "@/modules/signing-agent/protocol";
+import { sshInvocation, sshKeygenInvocation } from "./command-line";
+import { runOrganizationWrapper, type OrganizationAgent } from "./organization-agent";
+import { signingRoute, transportRoute, type WrapperRoute } from "./organization-invocation";
+
+const layer = e.Layer.mergeAll(BunServices.layer, OSPlatformImpl.Layer, e.Logger.layer([]));
+const publicKey = (fill: number) => "ssh-ed25519 " + Buffer.from([
+  ...sshString(new TextEncoder().encode("ssh-ed25519")), ...sshString(new Uint8Array(32).fill(fill)),
+]).toString("base64");
+const key = { accountId: "member-1", organization: "acme", organizationId: "org-17", generation: 3, publicKey: publicKey(1) };
+const gitIdentity = { name: "Git Author", email: "git@example.test" };
+const url = "git@github.com:team/site.git";
+const repository = { owner: "team", name: "site" };
+const git = { gitIdentity, connectionId: "github:work", immutableId: "123", ownerImmutableId: "45" };
+const digest = createHash("sha512").update("release\n").digest("hex");
+
+function* fixture() {
+  const fs = yield* e.FileSystem.FileSystem;
+  const real = yield* OSPlatform;
+  const homeDirectory = yield* fs.makeTempDirectoryScoped({
+    directory: path.resolve(import.meta.dir, "../../../node_modules"), prefix: "organization wrappers ",
+  });
+  const paths = jiveHomePaths(homeDirectory);
+  const publicKeyFile = path.join(paths.sshDirectory, "acme.pub");
+  const file = path.join(homeDirectory, "release.tar");
+  yield* fs.makeDirectory(paths.sshDirectory, { recursive: true });
+  yield* fs.writeFileString(publicKeyFile, key.publicKey + "\n");
+  yield* fs.writeFileString(file, "release\n");
+  const socketPath = path.join(paths.jiveHome, "a-fixture", "s");
+  const executable = path.join(homeDirectory, "bin", "jive");
+  const state = {
+    current: { ...key }, generation: key.generation, socketPath,
+    reads: 0, closed: 0, gitCommands: 0, grants: new Set<OrganizationUse["_tag"]>(),
+  };
+  const uses: OrganizationUse[] = [];
+  const children: SpawnProcessInput[] = [];
+  const platform = OSPlatformImpl.mockLayer({
+    *getHomeDirectory() { return homeDirectory; },
+    *getCurrentDirectory() { return homeDirectory; },
+    *getExecutablePath() { return executable; },
+    *spawnProcess(input) {
+      if (input.command === "git") {
+        state.gitCommands++;
+        expect(input.cwd).toBe(homeDirectory);
+        expect(input.args).not.toContain("--global");
+        expect(input.args).not.toContain("--system");
+        return yield* real.spawnProcess({
+          ...input, env: {
+            HOME: homeDirectory, PATH: process.env["PATH"], GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: path.dirname(homeDirectory),
+          },
+        });
+      }
+      children.push(input);
+      return { exitCode: 7, stdout: "", stderr: "" };
+    },
+  });
+  const config = yield* e.Effect.gen(function* () {
+    return new OrganizationConfig(yield* OSPlatform, { directory: homeDirectory });
+  }).pipe(e.Effect.provide(platform));
+  const agent: OrganizationAgent = {
+    *currentKey(organization) {
+      state.reads++;
+      if (organization !== state.current.organization) return yield* e.Effect.fail("Refused" as const);
+      return { _tag: "OrganizationAgentKey", ...state.current };
+    },
+    *open({ generation, use }) {
+      uses.push(use);
+      if (generation !== state.generation || !state.grants.has(use._tag)) return yield* e.Effect.fail("Refused" as const);
+      yield* e.Effect.addFinalizer(() => e.Effect.sync(() => { state.closed++; }));
+      return { _tag: "OrganizationAgentOpened", socketPath: state.socketPath };
+    },
+  };
+  const inherited = { JIVE_SSH_ORG: "acme", SSH_AUTH_SOCK: paths.agentSocket };
+  const run = (route: WrapperRoute, maybeAgent = e.Option.some(agent)) =>
+    runOrganizationWrapper({ route, homeDirectory, inherited, maybeAgent }).pipe(e.Effect.provide(platform));
+  const ssh = (args: string[], organization = "acme") =>
+    transportRoute({ ...sshInvocation(args), homeDirectory, inherited: { JIVE_SSH_ORG: organization } });
+  const sign = (args: string[], organization = "acme") =>
+    signingRoute({ ...sshKeygenInvocation(args), homeDirectory, inherited: { JIVE_SSH_ORG: organization } });
+  const selection = { accountId: key.accountId, organization: key.organization, organizationId: key.organizationId, publicKeyFile };
+  const bind = function* () {
+    yield* config.run(["init", "--template=", "."]);
+    yield* config.run(["remote", "add", "origin", "https://github.com/team/site"]);
+    yield* config.bind({
+      sshProgram: installedCommandPath(executable, SSH_COMMAND_NAME),
+      binding: { ...selection, ...git, repository, transport: { url } },
+    });
+  };
+  return { fs, paths, file, homeDirectory, selection, state, children, uses, config, bind, run, ssh, sign };
+}
+
+test("a config probe needs no credentials and a missing integration never invokes the account agent", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { fs, state, children, ssh, run, sign, selection, file } = yield* fixture();
+    yield* fs.remove(selection.publicKeyFile);
+    expect(yield* run(ssh(["-G", "-F", "/dev/null", "example.test"]))).toEqual(e.Option.some(7));
+    expect(children[0]?.args).toContain("-G");
+    expect(children[0]?.args).toContain(selection.publicKeyFile);
+    expect(yield* run(ssh(["alex@example.test"]), e.Option.none())).toEqual(e.Option.some(255));
+    expect(yield* run(sign(["-Y", "sign", "-n", "file", file]), e.Option.none())).toEqual(e.Option.some(255));
+    expect(state.reads).toBe(0);
+    expect(state.gitCommands).toBe(0);
+    expect(children).toHaveLength(1);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("direct SSH and standalone file signing require independent live grants and never read Git config", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { state, children, uses, run, ssh, sign, selection, file } = yield* fixture();
+    const login = ssh(["-NL", "9000:localhost:80", "alex@example.test", "-p", "2222"]);
+    const release = sign(["-Y", "sign", "-n", "file", file]);
+    state.grants.add("GitTransport").add("GitSign");
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    expect(yield* run(release)).toEqual(e.Option.some(255));
+    expect(children).toEqual([]);
+    state.grants.add("Ssh").add("SignFile");
+    expect(yield* run(login)).toEqual(e.Option.some(7));
+    expect(yield* run(release)).toEqual(e.Option.some(7));
+    expect(uses.slice(-2)).toEqual([
+      { ...selection, _tag: "Ssh", user: "alex", host: "example.test", port: 2222 },
+      { ...selection, _tag: "SignFile", namespace: "file", digest },
+    ]);
+    expect(children[0]?.args).toContain("IdentityFile=none");
+    expect(children[0]?.args).toContain("9000:localhost:80");
+    expect(children[1]?.args).toEqual(["-Y", "sign", "-U", "-n", "file", "-f", selection.publicKeyFile, "-O", "hashalg=sha512", "--", file]);
+    for (const child of children) expect(child.env?.["SSH_AUTH_SOCK"]).toBe(state.socketPath);
+    state.grants.clear();
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    expect(yield* run(release)).toEqual(e.Option.some(255));
+    expect(children).toHaveLength(2);
+    expect(state.closed).toBe(2);
+    expect(state.gitCommands).toBe(0);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("a renamed organization, unknown name, login change, stale key or substituted file cannot select an identity", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { fs, state, children, uses, run, ssh, selection, paths } = yield* fixture();
+    const file = selection.publicKeyFile;
+    const login = ssh(["alex@example.test"]);
+    state.grants.add("Ssh");
+    expect(yield* run(ssh(["alex@example.test"], "unknown"))).toEqual(e.Option.some(255));
+    state.current.organization = "renamed";
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    state.current.organization = key.organization;
+    state.generation++;
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    state.generation = key.generation;
+    state.socketPath = paths.agentSocket;
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    expect(uses).toHaveLength(2);
+    yield* fs.writeFileString(file, publicKey(2) + "\n");
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    yield* fs.writeFileString(file, key.publicKey + "\n");
+    const other = path.join(paths.sshDirectory, "other.pub");
+    yield* fs.link(file, other);
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    yield* fs.remove(file);
+    yield* fs.symlink(other, file);
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    yield* fs.remove(file);
+    yield* fs.rename(other, path.join(paths.sshDirectory, "ACME.pub"));
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    const moved = paths.sshDirectory + "-moved";
+    yield* fs.rename(paths.sshDirectory, moved);
+    yield* fs.rename(path.join(moved, "ACME.pub"), path.join(moved, "acme.pub"));
+    yield* fs.symlink(moved, paths.sshDirectory);
+    expect(yield* run(login)).toEqual(e.Option.some(255));
+    expect(uses).toHaveLength(2);
+    expect(children).toEqual([]);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("one repo-local key overrides the shell for Git, with current author, account, repository and operation checked separately", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { state, uses, children, run, bind, config, ssh, sign, selection, file, homeDirectory, paths } = yield* fixture();
+    yield* bind();
+    const local = (name: string) => config.run(["config", "--local", "--get", name]);
+    const selected = (yield* local("user.signingKey")).trim();
+    expect(selected).toBe(selection.publicKeyFile);
+    expect((yield* local("core.sshCommand"))).toContain(selected);
+    expect((yield* local("gpg.ssh.program")).trim()).toBe(path.join(homeDirectory, "bin", "jive-ssh-sign"));
+    const fetch = ssh(["-i", selected, "-o", "IdentitiesOnly=yes", "git@github.com", "git-upload-pack 'team/site.git'"], "dance");
+    const commit = sign(["-Y", "sign", "-n", "git", "-f", selected, file], "dance");
+    state.grants.add("GitTransport").add("GitSign");
+    expect(yield* run(fetch)).toEqual(e.Option.some(7));
+    expect(yield* run(commit)).toEqual(e.Option.some(7));
+    expect(uses).toEqual([
+      { ...selection, ...git, _tag: "GitTransport", url, operation: "fetch" },
+      { ...selection, ...git, _tag: "GitSign", url, digest },
+    ]);
+    expect(yield* run(ssh(["-i", selected, "git@github.com", "git-upload-pack 'team/other.git'"]))).toEqual(e.Option.some(255));
+    expect(yield* run(sign(["-Y", "sign", "-n", "git", "-f", paths.accountPublicKeyFile, file]))).toEqual(e.Option.some(255));
+    state.current.accountId = "member-2";
+    expect(yield* run(fetch)).toEqual(e.Option.some(255));
+    state.current = { ...key, organizationId: "org-99" };
+    expect(yield* run(commit)).toEqual(e.Option.some(255));
+    state.current = { ...key };
+    yield* config.run(["config", "--local", "remote.origin.url", "git@github.com:team/other.git"]);
+    expect(yield* run(fetch)).toEqual(e.Option.some(255));
+    expect(uses).toHaveLength(2);
+    expect(children).toHaveLength(2);
+    expect(state.closed).toBe(2);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))), 30_000);

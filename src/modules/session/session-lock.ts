@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { SignInFailed } from "./interface";
+import { OrganizationKeyCache } from "./org-key-cache/impl";
 
 const unavailable = () => new SignInFailed({ reason: "Could not lock the saved Jive session on this machine" });
 const busy = e.Schema.is(e.Schema.Struct({ code: e.Schema.Literals(["SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT"]) }));
@@ -9,6 +10,7 @@ const close = (database: Database) => e.Effect.sync(() => database.close(true));
 
 export interface SessionLock {
   readonly generation: number;
+  readonly organizationKeys: OrganizationKeyCache;
   /** A personal logout during a pipeline session cancels claims without replacing the job's generation. */
   readonly personalLogout: number;
   readonly maybeBinding: e.Option.Option<string>;
@@ -35,6 +37,7 @@ const acquire = (sessionFile: string) => e.Effect.acquireRelease(
           database.run("PRAGMA locking_mode = EXCLUSIVE");
           database.run("BEGIN EXCLUSIVE");
           database.run("CREATE TABLE IF NOT EXISTS session_generation (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, binding TEXT, personal_logout INTEGER NOT NULL DEFAULT 0)");
+          database.run("CREATE TABLE IF NOT EXISTS organization_key_cache (id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)");
           const columns = database.query<{ name: string }, []>("PRAGMA table_info(session_generation)").all();
           if (!columns.some(({ name }) => name === "binding")) {
             database.run("ALTER TABLE session_generation ADD COLUMN binding TEXT");
@@ -60,7 +63,9 @@ const acquire = (sessionFile: string) => e.Effect.acquireRelease(
  * until close or process death. Never unlink the database, even at logout. A crash before publication
  * leaves a durable signed-out generation, including when there was no previous file.
  */
-export function* withSessionLock<A>({ sessionFile, run }: {
+export function* withSessionLock<A>({ sessionFile, homeDirectory, fs, run }: {
+  readonly homeDirectory: string;
+  readonly fs: e.FileSystem.FileSystem;
   readonly sessionFile: string;
   readonly run: (lock: SessionLock) => EffectGen<A, SignInFailed>;
 }): EffectGen<A, SignInFailed> {
@@ -79,6 +84,7 @@ export function* withSessionLock<A>({ sessionFile, run }: {
     return yield* e.Effect.uninterruptible(e.Effect.gen(function* () {
       const generation = row === null ? 0 : row.generation;
       const result = yield* run({
+        organizationKeys: new OrganizationKeyCache({ database, homeDirectory, fs }),
         generation,
         personalLogout: row === null ? 0 : row.personalLogout,
         maybeBinding: e.Option.fromNullishOr(row?.binding),

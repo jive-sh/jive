@@ -5,14 +5,17 @@ import { SSH_COMMAND_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
-import { sshConfigOption, sshOptions } from "@/modules/ssh-wrappers/command-line";
+import { organizationAgentClient } from "@/modules/signing-agent/organization-client";
+import { sshConfigOption, sshInvocation } from "@/modules/ssh-wrappers/command-line";
+import { runOrganizationWrapper } from "@/modules/ssh-wrappers/organization-agent";
+import { transportRoute } from "@/modules/ssh-wrappers/organization-invocation";
 import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { shownPath, sshArgumentsThroughAgent } from "@/modules/ssh-wrappers/through-agent";
 
 /**
- * ssh, logging in with the Jive account key through jive's agent and no other key: git's `core.sshCommand`, and a
- * drop-in for ssh by hand. Before ssh runs it asks `jive-daemon` whether the key can sign, because the agent can only
+ * Git's `core.sshCommand` and a drop-in for ssh by hand. An explicit organization -i or a JIVE_SSH_ORG
+ * default requires separate authorization. The legacy path asks `jive-daemon` whether the key can sign, because the agent can only
  * refuse a sign request with one byte that ssh reports as `agent refused operation`. Then it runs stock ssh with
  * jive's options first and the caller's arguments after them; ssh keeps the first value of an option, so a caller's
  * `-o` for the same option has no effect, and each such one is named on stderr. Its exit code is ssh's.
@@ -28,11 +31,13 @@ const program = e.Effect.gen(function* () {
   const homeDirectory = yield* osPlatform.getHomeDirectory();
   const { accountPublicKeyFile, agentSocket } = jiveHomePaths(homeDirectory);
   const shown = (file: string) => shownPath({ homeDirectory, file });
-  const options = sshOptions(args);
+  const invocation = sshInvocation(args);
+  const { options } = invocation;
   const askDaemon = () => e.Effect.map(e.Effect.result(e.Effect.gen(() => daemonClient.getSession())), signingSessionOf);
 
   const identityFile = options.find((option) => option.letter === "i");
-  if (identityFile !== undefined) {
+  if (identityFile !== undefined && e.Option.contains(identityFile.value, accountPublicKeyFile) &&
+      !options.some(option => option.letter === "G")) {
     const { maybeUsername } = yield* askDaemon();
     const signedInAs = e.Option.match(maybeUsername, { onNone: () => "", onSome: (username) => `, signed in as ${username}` });
     const key = e.Option.getOrElse(identityFile.value, () => "<key>");
@@ -42,6 +47,12 @@ const program = e.Effect.gen(function* () {
     );
     return REFUSED;
   }
+
+  const routed = yield* runOrganizationWrapper({
+    route: transportRoute({ ...invocation, homeDirectory, inherited: process.env }),
+    homeDirectory, inherited: process.env, maybeAgent: e.Option.some(organizationAgentClient(homeDirectory)),
+  });
+  if (e.Option.isSome(routed)) return routed.value;
 
   // `-G` only prints the configuration ssh would use (git may probe with it), so nothing signs.
   let account = "you";

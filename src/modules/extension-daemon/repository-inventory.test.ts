@@ -48,7 +48,7 @@ const foundRepository = ({ id, immutableId, ownerImmutableId, owner, name }: typ
   status: "found",
   resource: {
     id, immutableId, ownerImmutableId, organization: owner, name, visibility: "private", defaultBranch: "main",
-    protected: true, url: "https://private.invalid",
+    protected: true, url: "https://github.com/" + id,
   },
 } satisfies FunctionReturnType<typeof connectorRepositoryGet>);
 const found = foundRepository(observation);
@@ -146,10 +146,10 @@ test("one CLI batch reads all managed member accounts with scoped credentials, t
     if (result._tag !== "Inventory") return yield* e.Effect.die("Expected an inventory");
     expect(result.owners).toEqual([studio, dance]);
     expect(result.connections.map(({ organization, connectionId, label }) => ({ organization, connectionId, label }))).toEqual([
-      { organization: "studio", connectionId: "forge:a", label: "alice" },
-      { organization: "studio", connectionId: "forge:b", label: "bob" },
-      { organization: "dance", connectionId: "forge:a", label: "alice" },
-      { organization: "dance", connectionId: "forge:b", label: "bob" },
+      { organization: "studio", connectionId: "forge:a", label: "forge:a" },
+      { organization: "studio", connectionId: "forge:b", label: "forge:b" },
+      { organization: "dance", connectionId: "forge:a", label: "forge:a" },
+      { organization: "dance", connectionId: "forge:b", label: "forge:b" },
     ]);
     expect(new Set(result.connections.map(({ observationId }) => observationId)).size).toBe(4);
     for (const secret of ["fixture-person", "bearer-", "private", "convex.cloud", "gitIdentity", "signing", "transport"]) {
@@ -267,7 +267,7 @@ test("a swapped connection, replacement deployment or new sign-in invalidates a 
     const candidate = result.connections[0]!;
     const read = { _tag: "Recheck", candidate } as const;
     calls.length = 0;
-    yield* refused({ client, read: { ...read, candidate: { ...candidate, connectionId: second.connectionId, label: second.accountName } } });
+    yield* refused({ client, read: { ...read, candidate: { ...candidate, connectionId: second.connectionId, label: second.connectionId } } });
     routes.set(list, () => success([{ ...studio, convexServer: managed(dance).convexServer }]));
     yield* refused({ client, read });
     routes.set(list, () => success([managed(studio)]));

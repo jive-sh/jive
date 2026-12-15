@@ -5,6 +5,7 @@ import type { Module } from "@/modules";
 import type { IWorkflowClient } from "@/modules/daemon-client/workflows";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import { TaskId, WorkflowName, type WorkflowRead } from "./workflow-read";
+import { validWorkflowWord, writeTask, type IWorkflowTaskWriter } from "./workflow-task-write";
 
 type WorkflowClient = e.Context.Key<Module.daemonClient, IWorkflowClient>;
 
@@ -27,11 +28,19 @@ function selectRead(target: Target, words: ReadonlyArray<string>): e.Option.Opti
   return e.Option.none();
 }
 
-const commandFor = (daemon: WorkflowClient, target: Target) => (path: ReadonlyArray<string>, description: string) => ({
+const commandFor = ({ daemon, target, maybeWriter }: {
+  readonly daemon: WorkflowClient;
+  readonly target: Target;
+  readonly maybeWriter: e.Option.Option<IWorkflowTaskWriter>;
+}) => (path: ReadonlyArray<string>, description: string) => ({
   description,
   *run({ args }: { readonly args: ReadonlyArray<string> }) {
-    const selected = selectRead(target, [...path, ...args]);
+    const words = [...path, ...args];
+    const selected = selectRead(target, words);
     if (e.Option.isNone(selected)) {
+      if (e.Option.isSome(maybeWriter) && words[0] === "task" && (words[1] === "create" || words[2] === "move-to")) {
+        return yield* writeTask({ ...target, words, writer: maybeWriter.value });
+      }
       const command = ["org", target.name, "workflow", target.workflow, ...path];
       return yield* new UsageError({ command, problems: ["Give each name and ID as one nonempty argument and omit trailing arguments."] });
     }
@@ -56,7 +65,11 @@ const commandFor = (daemon: WorkflowClient, target: Target) => (path: ReadonlyAr
   },
 });
 
-export const workflowCommands = ({ name, daemon }: { readonly name: string; readonly daemon: WorkflowClient }) => Cli.choose({
+export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWorkflowTaskWriter>() }: {
+  readonly name: string;
+  readonly daemon: WorkflowClient;
+  readonly maybeWriter?: e.Option.Option<IWorkflowTaskWriter>;
+}) => Cli.choose({
   description: "list installed workflows or choose a workflow to inspect",
   *choices() {
     const client = yield* daemon;
@@ -65,24 +78,54 @@ export const workflowCommands = ({ name, daemon }: { readonly name: string; read
   },
   next(workflow) {
     const target = { name, workflow };
-    const read = commandFor(daemon, target);
+    const read = commandFor({ daemon, target, maybeWriter });
+    const writes = e.Option.isSome(maybeWriter);
     const taskChoices = function* () {
+      const base = writes ? ["list", "create"] : ["list"];
       const client = yield* daemon;
       const listed = yield* e.Effect.result(e.Effect.gen(() => client.readWorkflow({ _tag: "Tasks", ...target })));
-      return e.Result.isSuccess(listed) && listed.success._tag === "Tasks" ? [...new Set(["list", ...listed.success.value])] : ["list"];
+      return e.Result.isSuccess(listed) && listed.success._tag === "Tasks" ? [...new Set([...base, ...listed.success.value])] : base;
     };
-    const taskCommands = (task: string) => ({
-      get: Cli.command(read(["task", task, "get"], "show task fields, files, places and retained step runs")),
-      notes: Cli.command(read(["task", task, "notes"], "show the task's retained step-run notes, oldest first")),
-    });
+    function* graphChoices(kind: "event" | "step") {
+      const client = yield* daemon;
+      const answer = yield* e.Effect.result(e.Effect.gen(() => client.readWorkflow({ _tag: "Workflow", ...target })));
+      if (e.Result.isFailure(answer) || answer.success._tag !== "Workflow") return [];
+      const { graph } = answer.success.value;
+      if (graph.name !== workflow) return [];
+      const entries = kind === "step" ? graph.steps : graph.events.filter(({ kind }) => kind === "task" || kind === "request");
+      return entries.map(({ id }) => id).filter(validWorkflowWord);
+    }
+    function* createChoices(typed: ReadonlyArray<string>) {
+      if (typed.at(-1) === "--fields") return [];
+      if (typed.at(-1) === "--event") return yield* graphChoices("event");
+      return ["--fields", "--event"].filter((flag) => !typed.some((word) => word === flag || word.startsWith(flag + "=")));
+    }
+    const taskCommands = (task: string) => {
+      const reads = {
+        get: Cli.command(read(["task", task, "get"], "show task fields, files, places and retained step runs")),
+        notes: Cli.command(read(["task", task, "notes"], "show the task's retained step-run notes, oldest first")),
+      };
+      if (!writes) return reads;
+      return {
+        ...reads,
+        "move-to": Cli.passThroughCommand({
+          ...read(["task", task, "move-to"], "move this task directly to <step> without replaying its event"),
+          *complete({ typed }) { return typed.length ? [] : yield* graphChoices("step"); },
+        }),
+      };
+    };
     const commands = {
       get: Cli.command(read(["get"], "show the registered workflow graph and version")),
       counts: Cli.command(read(["counts"], "show task counts by line, step and end state")),
       task: Cli.choose({
-        description: "list task IDs or choose a task to inspect",
+        description: writes ? "list, create, inspect or move a task" : "list task IDs or choose a task to inspect",
         choices: taskChoices,
         next(task) {
           if (task === "list") return Cli.command(read(["task", task], "list retained task IDs across the workflow"));
+          if (writes && task === "create") return Cli.passThroughCommand({
+            ...read(["task", task], "create a task with --fields <json-object> and optional --event <event>"),
+            *complete({ typed }) { return yield* createChoices(typed); },
+          });
           return taskCommands(task);
         },
       }),
@@ -94,7 +137,10 @@ export const workflowCommands = ({ name, daemon }: { readonly name: string; read
         if (!typed.length) return Object.keys(commands).sort();
         if (typed[0] !== "task") return [];
         if (typed.length === 1) return yield* taskChoices();
-        if (typed.length === 2 && typed[1] !== "list" && isTaskId(typed[1])) return Object.keys(taskCommands(typed[1]));
+        if (writes && typed[1] === "create") return yield* createChoices(typed.slice(2));
+        if (typed[1] === "list" || !isTaskId(typed[1])) return [];
+        if (typed.length === 2) return Object.keys(taskCommands(typed[1])).sort();
+        if (writes && typed.length === 3 && typed[2] === "move-to") return yield* graphChoices("step");
         return [];
       },
     });

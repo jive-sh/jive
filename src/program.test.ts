@@ -10,6 +10,10 @@ import { AccountKeyImpl } from "@/modules/account-key/impl";
 import type { AccountKey } from "@/modules/account-key/interface";
 import { formatShellCommand, shellQuote } from "@/modules/command-echo/shell-command";
 import type { GitIdentity } from "@/modules/git/identity";
+import type { GitHubRepositoryName } from "@/modules/github/repository-name";
+import type { RepositoryInventory } from "@/modules/organizations/resolve-repositories";
+import type { AuthorizedRepository } from "@/modules/git/organization-access";
+import { OrganizationGitProvider } from "@/modules/git/organization-provider";
 import { GitHubImpl } from "@/modules/github/impl";
 import { GitHubUnanswered } from "@/modules/github/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
@@ -41,6 +45,13 @@ const home = path.join(scratch, "home");
 const organizationConfig = path.join(scratch, "organization.gitconfig");
 const recordingSsh = path.join(scratch, "organization ssh");
 const sshLog = path.join(scratch, "ssh.log");
+const organizationFile = (organization: string) => path.join(home, ".jive", "ssh", organization + ".pub");
+const credentialsFor = (organization: string) => ({
+  accountId: "person-27", organizationId: organization === "studio" ? "org-17" : "org-32",
+  publicKey: "ssh-ed25519 " + Buffer.concat([
+    Buffer.from("0000000b7373682d6564323535313900000020", "hex"), Buffer.alloc(32, organization === "studio" ? 17 : 32),
+  ]).toString("base64"),
+});
 const originalDirectory = process.cwd();
 const originalEnv = { ...process.env };
 /** The workspace root's package.json; nothing in it says it is the workspace, which is the git repository itself. */
@@ -56,6 +67,8 @@ function sh(command: ReadonlyArray<string>, cwd: string): string {
 beforeAll(() => {
   mkdirSync(remotes, { recursive: true });
   mkdirSync(home);
+  mkdirSync(jiveHomePaths(home).sshDirectory, { recursive: true });
+  for (const name of ["studio", "dance"]) writeFileSync(organizationFile(name), credentialsFor(name).publicKey + "\n");
   writeFileSync(organizationConfig, "[init]\n\tdefaultBranch = main\n[commit]\n\tgpgSign = false\n");
   // Exercise Git's SSH invocation. Only this executable translates the requested repository to a local upload-pack.
   writeFileSync(recordingSsh, [
@@ -167,6 +180,14 @@ const fakeGitHub = GitHubImpl.mockLayer({
 /** Runs jive in this process on `args`, the way the entrypoint does, with sign-in replaced by the fake user. */
 const runJive = (args: ReadonlyArray<string>): Promise<Outcome> => runJiveWithPrompt({ args, prompt: e.Layer.empty });
 
+test("the installed CLI has no named resource commands without an organization directory", async () => {
+  const completion = await runJive(["--compgen", "org", "acme", "res"]);
+  expect(completion.exit).toEqual(e.Exit.void);
+  expect(completion.stdout).toBe("");
+  const command = await runJive(["org", "acme", "resource", "git-host.site", "get"]);
+  expect(command.stderr).toContain("Unknown command 'resource'");
+});
+
 const unloadCommands = [{ command: "unload", prefix: [] }, { command: "pkg unload", prefix: ["pkg"] }];
 
 /** Clones use the fixture's file rewrite. Unload must see Git's actual GitHub destination and never contact it. */
@@ -188,6 +209,35 @@ async function unload({ root, prefix, repo = "widget" }: {
     if (protocol === undefined) delete process.env["GIT_ALLOW_PROTOCOL"];
     else process.env["GIT_ALLOW_PROTOCOL"] = protocol;
   }
+}
+
+// The older command fixtures isolate checkout behavior with scripted replies. The provider scenarios
+// below exercise real discovery, revision checks and per-use authorization through the same entrypoint.
+interface FixtureReplies {
+  readonly _tag: "Organization";
+  readonly sshProgram: string;
+  checkoutDependencies(roots: ReadonlyArray<GitHubRepositoryName>): e.Effect.Effect<ReadonlyArray<GitHubRepositoryName>, BadPreconditionsError>;
+  inventory(input: {
+    readonly repositories: ReadonlyArray<GitHubRepositoryName>;
+    readonly directory: MemberOrganizations;
+  }): e.Effect.Effect<RepositoryInventory, BadPreconditionsError>;
+  authorize(selection: GitConnectionSelection): e.Effect.Effect<AuthorizedRepository, BadPreconditionsError | RepositoryAccessRevoked>;
+}
+
+function fixtureAuthority(replies: FixtureReplies): OrganizationGit {
+  return {
+    _tag: replies._tag, sshProgram: replies.sshProgram,
+    *prepare({ repositories, directory }) {
+      const nested = yield* replies.checkoutDependencies(repositories);
+      const batch = [...new Map([...repositories, ...nested].map(repo => [repositoryId(repo), repo])).values()];
+      const inventory = yield* replies.inventory({ repositories: batch, directory });
+      return {
+        accountId: "fixture-account", repositories: batch, inventory,
+        *authorize(selection: GitConnectionSelection) { return yield* replies.authorize(selection); },
+        *current() {}, *verify() {}, includes: () => true,
+      };
+    },
+  };
 }
 
 /** `runJive`, with `prompt` answering every question jive asks in place of the terminal. */
@@ -462,7 +512,7 @@ describe("organization Git settings across CLI versions", () => {
     readonly environment?: Readonly<Record<string, string>>;
   }) {
     const memberships = connections.map(({ organization, repository }) => ({ name: organization, codeRepositories: [repository] }));
-    const authority: OrganizationGit = {
+    const authority: FixtureReplies = {
       _tag: "Organization", sshProgram: recordingSsh,
       checkoutDependencies: (roots) => e.Effect.succeed(roots.some(repo => repo.name === "widget") ? [dance.repository] : []),
       inventory: () => e.Effect.succeed({ owners: memberships, connections }),
@@ -472,8 +522,8 @@ describe("organization Git settings across CLI versions", () => {
         if (!match) return e.Effect.fail(BadPreconditionsError.withoutFix("Unexpected Git connection"));
         return e.Effect.succeed({
           ...match,
-          signing: { publicKeyFile: path.join(scratch, match.organization, "sign.pub") },
-          transport: { publicKeyFile: path.join(scratch, match.organization, "fetch.pub"), url: `git@github.com:acme/${match.repository.name}.git` },
+          ...credentialsFor(match.organization),
+          transport: { url: `git@github.com:acme/${match.repository.name}.git` },
         });
       },
     };
@@ -483,7 +533,7 @@ describe("organization Git settings across CLI versions", () => {
     process.chdir(directory);
     try {
       Object.assign(process.env, overrides);
-      return await runJiveWithPrompt({ args, prompt: e.Layer.empty, organizationGit: { authority, memberships } });
+      return await runJiveWithPrompt({ args, prompt: e.Layer.empty, organizationGit: { authority: fixtureAuthority(authority), memberships } });
     } finally {
       process.chdir(workspace);
       for (const key of Object.keys(overrides)) {
@@ -504,7 +554,7 @@ describe("organization Git settings across CLI versions", () => {
       for (const variable of ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]) {
         expect(sh(["git", "var", variable], root)).toStartWith(`${name} <${email}> `);
       }
-      expect(gitConfigIn(root, "core.sshCommand")).toContain(path.join(scratch, connection.organization, "fetch.pub"));
+      expect(gitConfigIn(root, "core.sshCommand")).toContain(organizationFile(connection.organization));
     }
     process.chdir(checkout);
     try {
@@ -513,7 +563,7 @@ describe("organization Git settings across CLI versions", () => {
       process.chdir(workspace);
     }
     for (const { root, connection } of repositories) {
-      expect(gitConfigIn(root, "jive.signingkey")).toBe(path.join(scratch, connection.organization, "sign.pub"));
+      expect(gitConfigIn(root, "jive.signingkey")).toBe(organizationFile(connection.organization));
       expect(gitConfigIn(root, "user.signingKey")).toBe(jiveHomePaths(home).accountPublicKeyFile);
       expect(gitConfigIn(root, "core.sshCommand")).toContain("jive-ssh");
       expect(gitConfigIn(root, rewrite)).toBe("https://github.com/");
@@ -937,10 +987,11 @@ describe("jive in the nearest git repository", () => {
     connectionId, label: connectionId,
   });
   const studioConnections = (name: string) => [
-    { organization: "Studio", repository: named(name), ...observation(name), gitIdentity: author },
-    { organization: "Studio", repository: named(name), ...observation(name, "github:maintainer"), gitIdentity: otherAuthor },
+    { organization: "studio", repository: named(name), ...observation(name), gitIdentity: author },
+    { organization: "studio", repository: named(name), ...observation(name, "github:maintainer"), gitIdentity: otherAuthor },
   ];
   const organizationFixture = (input: {
+    readonly authority?: OrganizationGit;
     readonly directory: string;
     readonly args: ReadonlyArray<string>;
     readonly memberships: MemberOrganizations;
@@ -959,7 +1010,7 @@ describe("jive in the nearest git repository", () => {
     const selections: Array<GitConnectionSelection> = [];
     const connections = input.connections ?? input.memberships.flatMap(({ name: organization, codeRepositories }) =>
       codeRepositories.map(repository => ({ organization, repository, ...observation(repository.name), gitIdentity: author })));
-    const authority: OrganizationGit = {
+    const authority: FixtureReplies = {
       _tag: "Organization",
       sshProgram: recordingSsh,
       checkoutDependencies: () => input.unavailable === "dependencies"
@@ -987,8 +1038,8 @@ describe("jive in the nearest git repository", () => {
           connectionId: input.wrongBinding === "connection" ? "github:another" : connectionId,
           gitIdentity: input.wrongBinding === "identity" ? otherAuthor :
             input.wrongBinding === "email" ? { ...author, email: "" } : offered.gitIdentity,
-          signing: { publicKeyFile: path.join(scratch, organization, "sign.pub") },
-          transport: { publicKeyFile: path.join(scratch, organization, "fetch.pub"), url: input.wrongBinding === "url" ? "git@github.com:acme/other.git" : `git@github.com:${repository.owner}/${repository.name}.git` },
+          ...credentialsFor(organization),
+          transport: { url: input.wrongBinding === "url" ? "git@github.com:acme/other.git" : `git@github.com:${repository.owner}/${repository.name}.git` },
         };
         if (input.refuse === repository.name) {
           return e.Effect.fail(new RepositoryAccessRevoked({ binding: { ...binding, ...input.revokedBinding } }));
@@ -1011,7 +1062,7 @@ describe("jive in the nearest git repository", () => {
       process.chdir(input.directory);
       try {
         const memberships = input.unavailable === "directory" ? new DaemonRefused({ message: "private diagnostics" }) : input.memberships;
-        return await runJiveWithPrompt({ args: input.args, prompt, profileIdentity: input.profileIdentity, organizationGit: { authority, memberships } });
+        return await runJiveWithPrompt({ args: input.args, prompt, profileIdentity: input.profileIdentity, organizationGit: { authority: input.authority ?? fixtureAuthority(authority), memberships } });
       } finally {
         process.chdir(workspace);
         for (const name of Object.keys(environment)) {
@@ -1023,6 +1074,85 @@ describe("jive in the nearest git repository", () => {
     return { run, asked, authorized, selections };
   };
 
+  test.each([
+    { command: "init", args: ["init"] },
+    { command: "pkg load", args: ["pkg", "load", "acme", "widget"] },
+    { command: "legacy load", args: ["load", "acme", "widget"] },
+  ])("$command uses provider choices and explicit keys despite JIVE_SSH_ORG", async ({ command, args }) => {
+    const init = command === "init";
+    const directory = monorepo({ name: "provider-" + command, submodules: [], identity: "none" });
+    if (init) sh(["git", "remote", "add", "origin", acme("site")], directory);
+    const accountId = "provider-account";
+    const organization = "provider-org";
+    const publicKey = "ssh-ed25519 " + Buffer.concat([
+      Buffer.from("0000000b7373682d6564323535313900000020", "hex"), Buffer.alloc(32, 29),
+    ]).toString("base64");
+    const ssh = jiveHomePaths(home).sshDirectory;
+    mkdirSync(ssh, { recursive: true });
+    const file = path.join(ssh, organization + ".pub");
+    writeFileSync(file, publicKey + "\n");
+    const widget = path.join(remotes, "acme", "widget.git");
+    const head = sh(["git", "rev-parse", "HEAD"], widget);
+    const gitlink = sh(["git", "rev-parse", "HEAD:gadget"], widget);
+    const inspected: string[] = [];
+    const rechecked: string[] = [];
+    const authority = new OrganizationGitProvider({ sshProgram: recordingSsh, session: {
+      accountId,
+      *isCurrent() { return true; },
+      *gitSetupMatches(targets) {
+        return targets.map(target => {
+          const index = ["acme/site", "acme/widget", "acme/gadget"].indexOf(target.id);
+          expect(index).toBeGreaterThanOrEqual(0);
+          return {
+            ...target, status: "matched", complete: true,
+            matches: ["forge:a", "forge:b"].map((connectionId, choice) => ({
+              ...target, accountId, organization, organizationId: "provider-org-id", connectionId,
+              immutableId: String(100 + index), ownerImmutableId: "51", observationId: String(index * 2 + choice + 1).repeat(64),
+              url: "git@github.com:" + target.id + ".git",
+            })),
+          };
+        });
+      },
+      *commitIdentity({ match }) {
+        return { status: "found", gitIdentity: match.connectionId === "forge:a" ? author : otherAuthor };
+      },
+      *checkoutTree({ match, maybeCommit }) {
+        expect(readFileSync(sshLog, "utf8")).toBe("");
+        inspected.push(match.id);
+        const top = match.id === "acme/widget";
+        expect(maybeCommit).toEqual(top ? e.Option.none() : e.Option.some(gitlink));
+        return {
+          status: "complete", match, commit: top ? head : gitlink,
+          gitlinks: top ? [{ host: match.host, id: "acme/gadget", commit: gitlink }] : [],
+        };
+      },
+      *recheckGitSetupMatch(match) {
+        rechecked.push(match.id + " " + match.connectionId);
+        return { status: "authorized", match, signing: true, transport: true, publicKey };
+      },
+    } });
+    const fixture = organizationFixture({
+      directory, args, authority, answer: init ? "2" : "2 1", environment: { JIVE_SSH_ORG: "studio" },
+      memberships: [{ name: organization, codeRepositories: [] }],
+    });
+    succeeded(await fixture.run());
+    expect(fixture.asked).toHaveLength(1);
+    expect(inspected).toEqual(init ? [] : ["acme/widget", "acme/widget", "acme/gadget", "acme/gadget"]);
+    const root = init ? directory : path.join(directory, "packages", "@acme", "widget");
+    expect(gitConfigIn(root, "user.name")).toBe(otherAuthor.name);
+    expect(gitConfigIn(root, "user.signingKey")).toBe(file);
+    expect(gitConfigIn(root, "core.sshCommand")).toContain(file);
+    expect(rechecked.filter(item => item === (init ? "acme/site" : "acme/widget") + " forge:b").length).toBeGreaterThan(1);
+    if (!init) {
+      const nested = path.join(root, "gadget");
+      expect(gitConfigIn(nested, "user.email")).toBe(author.email);
+      expect(gitConfigIn(nested, "user.signingKey")).toBe(file);
+      expect(rechecked).toContain("acme/gadget forge:a");
+      expect(readFileSync(sshLog, "utf8")).toContain("-i " + file);
+      expect(readFileSync(sshLog, "utf8")).not.toContain("studio.pub");
+    }
+  }, 30_000);
+
   const expectNoJiveSettings = (directory: string) => {
     const config = sh(["git", "config", "--local", "--list"], directory);
     expect(config).not.toMatch(/^(?:user\.signingkey|gpg\.ssh\.program|gpg\.format|commit\.gpgsign|core\.sshcommand|ssh\.variant|jive\..*)=/im);
@@ -1032,7 +1162,7 @@ describe("jive in the nearest git repository", () => {
   test("an unmatched root needs no personal or local identity for a subsequent package load", async () => {
     const directory = monorepo({ name: "unowned-root", submodules: [], identity: "none" });
     sh(["git", "remote", "add", "origin", acme("site")], directory);
-    const memberships = [{ name: "Studio", codeRepositories: [named("inner")] }];
+    const memberships = [{ name: "studio", codeRepositories: [named("inner")] }];
     const init = organizationFixture({ directory, args: ["init"], profileIdentity: persona, memberships });
     const result = succeeded(await init.run());
     expect(result.logs.filter(line => line.includes("Skipping Git setup and fetch for acme/site"))).toHaveLength(1);
@@ -1043,7 +1173,7 @@ describe("jive in the nearest git repository", () => {
     const inner = path.join(directory, "packages", "@acme", "inner");
     expect(gitConfigIn(inner, "user.name")).toBe(author.name);
     expect(gitConfigIn(inner, "user.email")).toBe(author.email);
-    expect(gitConfigIn(inner, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
+    expect(gitConfigIn(inner, "user.signingKey")).toBe(organizationFile("studio"));
     expect(sh(["git", "config", "--local", "--list"], directory)).not.toMatch(/^user\.(name|email)=/m);
     expectNoJiveSettings(directory);
   }, 30_000);
@@ -1081,11 +1211,11 @@ describe("jive in the nearest git repository", () => {
   test.each([{ reason: "membership" }, { reason: "grant" }])("repeated init disables a previous organization binding after losing the $reason", async ({ reason }) => {
     const directory = monorepo({ name: "lost-" + reason, submodules: [] });
     sh(["git", "remote", "add", "origin", acme("site")], directory);
-    const memberships = [{ name: "Studio", codeRepositories: [named("site")] }];
+    const memberships = [{ name: "studio", codeRepositories: [named("site")] }];
     const init = organizationFixture({ directory, args: ["init"], memberships });
     succeeded(await init.run());
     succeeded(await init.run());
-    expect(gitConfigIn(directory, "core.sshCommand")).toContain(path.join(scratch, "Studio", "fetch.pub"));
+    expect(gitConfigIn(directory, "core.sshCommand")).toContain(organizationFile("studio"));
     const lost = await organizationFixture({
       directory, args: ["init"], ...(reason === "membership" ? { memberships: [] } : { memberships, refuse: "site" }),
     }).run();
@@ -1100,13 +1230,13 @@ describe("jive in the nearest git repository", () => {
   test("revocation preserves settings the user replaced since the previous init", async () => {
     const directory = monorepo({ name: "changed-after-init", submodules: [] });
     sh(["git", "remote", "add", "origin", acme("site")], directory);
-    succeeded(await organizationFixture({ directory, args: ["init"], memberships: [{ name: "Studio", codeRepositories: [named("site")] }] }).run());
+    succeeded(await organizationFixture({ directory, args: ["init"], memberships: [{ name: "studio", codeRepositories: [named("site")] }] }).run());
     sh(["git", "config", "user.signingKey", "/personal/key.pub"], directory);
     sh(["git", "config", "core.sshCommand", "/personal/ssh"], directory);
     succeeded(await organizationFixture({ directory, args: ["init"], memberships: [] }).run());
     expect(gitConfigIn(directory, "user.signingKey")).toBe("/personal/key.pub");
     expect(gitConfigIn(directory, "core.sshCommand")).toBe("/personal/ssh");
-    expect(sh(["git", "config", "--local", "--list"], directory)).not.toContain("Studio");
+    expect(sh(["git", "config", "--local", "--list"], directory)).not.toContain("studio");
   }, 30_000);
 
   test.each([
@@ -1114,7 +1244,7 @@ describe("jive in the nearest git repository", () => {
   ])("rejects $key before selecting keys, fetching or staging", async ({ key }) => {
     const directory = monorepo({ name: "override-" + key, submodules: [] });
     const fixture = organizationFixture({
-      directory, args: ["pkg", "load", "acme", "inner"], memberships: [{ name: "Studio", codeRepositories: [named("inner")] }],
+      directory, args: ["pkg", "load", "acme", "inner"], memberships: [{ name: "studio", codeRepositories: [named("inner")] }],
       environment: { [key]: "private-override-value" },
     });
     const result = await fixture.run();
@@ -1132,7 +1262,7 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: "rewritten-" + option, submodules: [] });
     sh(["git", "config", "url.file:///unexpected/." + option, pattern], directory);
     const fixture = organizationFixture({
-      directory, args: ["pkg", "load", "acme", "inner"], memberships: [{ name: "Studio", codeRepositories: [named("inner")] }],
+      directory, args: ["pkg", "load", "acme", "inner"], memberships: [{ name: "studio", codeRepositories: [named("inner")] }],
     });
     expect(errorOf((await fixture.run()).exit)).toMatchObject({ cause: expect.stringContaining("URL rewrite") });
     expect(readFileSync(sshLog, "utf8")).toBe("");
@@ -1154,7 +1284,7 @@ describe("jive in the nearest git repository", () => {
     sh(["git", "config", key, value], checkout);
     const before = readFileSync(path.join(checkout, ".git", "config"), "utf8");
     const fixture = organizationFixture({
-      directory, args: ["pkg", "load", "acme", "widget"], memberships: [{ name: "Studio", codeRepositories: [named("widget"), named("gadget")] }],
+      directory, args: ["pkg", "load", "acme", "widget"], memberships: [{ name: "studio", codeRepositories: [named("widget"), named("gadget")] }],
     });
     const result = await fixture.run();
     expect(errorOf(result.exit)).toMatchObject({ cause: expect.stringContaining("Conflicting Git") });
@@ -1176,7 +1306,7 @@ describe("jive in the nearest git repository", () => {
     const config = path.join(cached, "config");
     sh(["git", "config", "-f", config, "remote.origin.url", acme("server-repo")], directory);
     const fixture = organizationFixture({
-      directory, args: ["init"], memberships: [{ name: "Studio", codeRepositories: [named("inner")] }],
+      directory, args: ["init"], memberships: [{ name: "studio", codeRepositories: [named("inner")] }],
     });
     expect(errorOf((await fixture.run()).exit)).toMatchObject({ cause: expect.stringContaining("different origin") });
     expect(readFileSync(sshLog, "utf8")).toBe("");
@@ -1185,7 +1315,7 @@ describe("jive in the nearest git repository", () => {
     sh(["git", "config", "-f", config, "remote.origin.url", acme("inner")], directory);
     succeeded(await fixture.run());
     const calls = readFileSync(sshLog, "utf8");
-    expect(calls).toContain(path.join(scratch, "Studio", "fetch.pub"));
+    expect(calls).toContain(organizationFile("studio"));
     expect(calls).toContain("git@github.com git-upload-pack 'acme/inner.git'");
     expect(calls).not.toContain("server-repo");
     expect(sh(["git", "rev-parse", "HEAD"], path.join(directory, "inner"))).toBe(target);
@@ -1196,11 +1326,11 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: "cached-promisor", submodules: [{ path: "inner", url: acme("inner") }] });
     const inner = path.join(directory, "inner");
     const config = path.join(directory, ".git", "modules", "inner", "config");
-    const memberships = [{ name: "Studio", codeRepositories: [named("inner")] }];
+    const memberships = [{ name: "studio", codeRepositories: [named("inner")] }];
     succeeded(await organizationFixture({
-      directory, args: ["init"], memberships: [{ name: "Dance", codeRepositories: [named("inner")] }],
+      directory, args: ["init"], memberships: [{ name: "dance", codeRepositories: [named("inner")] }],
     }).run());
-    expect(gitConfigIn(inner, "core.sshCommand")).toContain(path.join(scratch, "Dance", "fetch.pub"));
+    expect(gitConfigIn(inner, "core.sshCommand")).toContain(organizationFile("dance"));
     const blob = sh(["git", "rev-parse", "HEAD:package.json"], path.join(remotes, "acme", "server-repo.git"));
     sh(["git", "update-index", "--add", "--cacheinfo", "100644," + blob + ",promised.json"], inner);
     const tree = sh(["git", "write-tree", "--missing-ok"], inner);
@@ -1232,7 +1362,7 @@ describe("jive in the nearest git repository", () => {
     const installed = path.join(checkout, "installed-here.txt");
     const input = {
       directory, args: ["pkg", "load", "acme", "widget"],
-      memberships: [{ name: "Studio", codeRepositories: [named("widget"), named("gadget")] }],
+      memberships: [{ name: "studio", codeRepositories: [named("widget"), named("gadget")] }],
     };
     const failed = await organizationFixture({ ...input, environment: { GIT_ALLOW_PROTOCOL: "none" } }).run();
     expect(errorOf(failed.exit)).toBeInstanceOf(BadPreconditionsError);
@@ -1245,11 +1375,11 @@ describe("jive in the nearest git repository", () => {
     const retry = organizationFixture(input);
     succeeded(await retry.run());
     expect(staging()).toEqual([]);
-    expect(retry.authorized.sort()).toEqual(["gadget:Studio", "widget:Studio"]);
+    expect(retry.authorized.sort()).toEqual(["gadget:studio", "widget:studio"]);
     expect(readFileSync(sshLog, "utf8")).toContain("git@github.com git-upload-pack 'acme/gadget.git'");
     expect(sh(["git", "rev-parse", "HEAD"], gadget)).toBe(target);
     expect(readFileSync(path.join(gadget, "gadget.txt"), "utf8")).toBe("gadget\n");
-    expect(gitConfigIn(gadget, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
+    expect(gitConfigIn(gadget, "user.signingKey")).toBe(organizationFile("studio"));
     expect(existsSync(installed)).toBe(true);
   }, 30_000);
 
@@ -1273,7 +1403,7 @@ describe("jive in the nearest git repository", () => {
     writeFileSync(path.join(checkout, "package.json"), JSON.stringify({
       name: "@acme/widget", version: "0.0.0", scripts: { postinstall: record },
     }));
-    const memberships = ["Dance", "Studio"].map(name => ({ name, codeRepositories: ["widget", "gadget", "inner"].map(named) }));
+    const memberships = ["dance", "studio"].map(name => ({ name, codeRepositories: ["widget", "gadget", "inner"].map(named) }));
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], memberships, answer: "2 1 1",
     });
@@ -1283,9 +1413,9 @@ describe("jive in the nearest git repository", () => {
     expect(existsSync(path.join(directory, "ran-early"))).toBe(false);
     const observed = readFileSync(path.join(checkout, "observed.txt"), "utf8").trim().split("\n");
     expect(observed).toEqual([
-      path.join(scratch, "Studio", "sign.pub"), expect.stringContaining(path.join(scratch, "Studio", "fetch.pub")),
+      organizationFile("studio"), expect.stringContaining(organizationFile("studio")),
       "git@github.com:acme/widget.git", author.name, author.email,
-      path.join(scratch, "Dance", "sign.pub"), path.join(scratch, "Dance", "sign.pub"),
+      organizationFile("dance"), organizationFile("dance"),
     ]);
     expect(sh(["git", "config", "--local", "--list"], checkout)).not.toContain("account.pub");
     expect(sh(["git", "diff", "--cached", "--name-only"], directory).split("\n")).toEqual([".gitmodules", "packages/@acme/widget"]);
@@ -1310,17 +1440,17 @@ describe("jive in the nearest git repository", () => {
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], answer: "2 1",
       memberships: [
-        { name: "Dance", codeRepositories: [named("widget"), named("inner")] },
-        { name: "Studio", codeRepositories: [named("widget"), named("inner"), named("gadget")] },
+        { name: "dance", codeRepositories: [named("widget"), named("inner")] },
+        { name: "studio", codeRepositories: [named("widget"), named("inner"), named("gadget")] },
       ],
     });
     succeeded(await fixture.run());
     expect(fixture.asked).toHaveLength(1);
     expect(fixture.asked[0]).toContain("acme/widget");
     expect(fixture.asked[0]).toContain("acme/inner");
-    expect(gitConfigIn(checkout, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
+    expect(gitConfigIn(checkout, "user.signingKey")).toBe(organizationFile("studio"));
     expect(readFileSync(path.join(checkout, "observed.txt"), "utf8").trim().split("\n")).toEqual([
-      path.join(scratch, "Dance", "sign.pub"), expect.stringContaining(path.join(scratch, "Dance", "fetch.pub")),
+      organizationFile("dance"), expect.stringContaining(organizationFile("dance")),
     ]);
   }, 30_000);
 
@@ -1334,7 +1464,7 @@ describe("jive in the nearest git repository", () => {
     expect(sh(["git", "check-ignore", "vendor/inner"], checkout)).toBe("vendor/inner");
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], refuse: "inner",
-      memberships: [{ name: "Studio", codeRepositories: ["widget", "gadget", "inner"].map(named) }],
+      memberships: [{ name: "studio", codeRepositories: ["widget", "gadget", "inner"].map(named) }],
     });
     expect(errorOf((await fixture.run()).exit)).toMatchObject({ cause: "Git access refused" });
     expect(readFileSync(sshLog, "utf8")).toBe("");
@@ -1347,15 +1477,15 @@ describe("jive in the nearest git repository", () => {
   test("legacy load rechecks an existing organization checkout and never restores the account after membership removal", async () => {
     const directory = monorepo({ name: "legacy-organization", submodules: [] });
     const args = ["load", "acme", "widget"];
-    const memberships = [{ name: "Studio", codeRepositories: [named("widget"), named("gadget")] }];
+    const memberships = [{ name: "studio", codeRepositories: [named("widget"), named("gadget")] }];
     succeeded(await organizationFixture({ directory, args: ["pkg", ...args], memberships, dependencies: ["gadget"] }).run());
     const checkout = path.join(directory, "packages", "@acme", "widget");
     const marker = path.join(checkout, "installed-here.txt");
     const again = organizationFixture({ directory, args, memberships });
     succeeded(await again.run());
-    expect(again.authorized.sort()).toEqual(["gadget:Studio", "widget:Studio"]);
-    expect(gitConfigIn(checkout, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
-    expect(gitConfigIn(path.join(checkout, "gadget"), "core.sshCommand")).toContain(path.join(scratch, "Studio", "fetch.pub"));
+    expect(again.authorized.sort()).toEqual(["gadget:studio", "widget:studio"]);
+    expect(gitConfigIn(checkout, "user.signingKey")).toBe(organizationFile("studio"));
+    expect(gitConfigIn(path.join(checkout, "gadget"), "core.sshCommand")).toContain(organizationFile("studio"));
     writeFileSync(marker, "unchanged");
     const lost = organizationFixture({ directory, args, memberships: [] });
     succeeded(await lost.run());
@@ -1367,12 +1497,14 @@ describe("jive in the nearest git repository", () => {
   }, 30_000);
 
   test("init chooses two different authors within one organization in a single prompt and rechecks both on repeat", async () => {
+    const globalBefore = readFileSync(organizationConfig);
     const directory = monorepo({ name: "connection-init", submodules: [{ path: "inner", url: acme("inner") }] });
     sh(["git", "remote", "add", "origin", acme("site")], directory);
     const inner = path.join(directory, "inner");
     const input = {
       directory, args: ["init"], profileIdentity: persona,
-      memberships: [{ name: "Studio", codeRepositories: [named("site"), named("inner")] }],
+      environment: { JIVE_SSH_ORG: "dance" },
+      memberships: [{ name: "studio", codeRepositories: [named("site"), named("inner")] }],
       connections: [...studioConnections("site"), ...studioConnections("inner")],
     };
     for (const { answer, rootAuthor, innerAuthor } of [
@@ -1382,15 +1514,23 @@ describe("jive in the nearest git repository", () => {
       const init = organizationFixture({ ...input, answer });
       succeeded(await init.run());
       expect(init.asked).toHaveLength(1);
+      expect(readFileSync(organizationConfig)).toEqual(globalBefore);
       for (const name of ["site", "inner"]) {
         const row = init.asked[0]!.split("\n").find(line => line.startsWith("  acme/" + name));
-        expect(row).toContain("1. Studio / github:author (Studio Author <author@studio.example>)");
-        expect(row).toContain("2. Studio / github:maintainer (Studio Maintainer <maintainer@studio.example>)");
+        expect(row).toContain("1. studio / github:author (Studio Author <author@studio.example>)");
+        expect(row).toContain("2. studio / github:maintainer (Studio Maintainer <maintainer@studio.example>)");
       }
       for (const [index, { checkout, expected }] of [{ checkout: directory, expected: rootAuthor }, { checkout: inner, expected: innerAuthor }].entries()) {
         expect(gitConfigIn(checkout, "user.name")).toBe(expected.name);
         expect(gitConfigIn(checkout, "user.email")).toBe(expected.email);
-        expect(gitConfigIn(checkout, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
+        expect(gitConfigIn(checkout, "user.signingKey")).toBe(organizationFile("studio"));
+        expect(gitConfigIn(checkout, "core.sshCommand")).toContain(organizationFile("studio"));
+        expect(JSON.parse(gitConfigIn(checkout, "jive.gitbinding"))).toEqual({
+          accountId: "person-27", organizationId: "org-17", organization: "studio",
+          connectionId: expected === author ? "github:author" : "github:maintainer",
+          immutableId: observation(index === 0 ? "site" : "inner").immutableId, ownerImmutableId: "51",
+          url: index === 0 ? "git@github.com:acme/site.git" : "git@github.com:acme/inner.git",
+        });
         expect(init.selections[index]?.connectionId).toBe(expected === author ? "github:author" : "github:maintainer");
       }
     }
@@ -1407,20 +1547,20 @@ describe("jive in the nearest git repository", () => {
     const rootConfig = path.join(directory, ".git", "config");
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], answer: "2 1", dependencies: ["gadget"],
-      memberships: [{ name: "Studio", codeRepositories: [named("widget"), named("gadget")] }],
+      memberships: [{ name: "studio", codeRepositories: [named("widget"), named("gadget")] }],
       connections: [...studioConnections("widget"), ...studioConnections("gadget")],
     });
     succeeded(await fixture.run());
     expect(fixture.asked).toHaveLength(1);
     expect(fixture.selections).toEqual([
-      { repository: named("widget"), organization: "Studio", ...observation("widget", "github:maintainer") },
-      { repository: named("gadget"), organization: "Studio", ...observation("gadget") },
+      { repository: named("widget"), organization: "studio", ...observation("widget", "github:maintainer") },
+      { repository: named("gadget"), organization: "studio", ...observation("gadget") },
     ]);
     const widget = path.join(directory, "packages", "@acme", "widget");
     for (const { checkout, expected } of [{ checkout: widget, expected: otherAuthor }, { checkout: path.join(widget, "gadget"), expected: author }]) {
       expect(gitConfigIn(checkout, "user.name")).toBe(expected.name);
       expect(gitConfigIn(checkout, "user.email")).toBe(expected.email);
-      expect(gitConfigIn(checkout, "core.sshCommand")).toContain(path.join(scratch, "Studio", "fetch.pub"));
+      expect(gitConfigIn(checkout, "core.sshCommand")).toContain(organizationFile("studio"));
     }
     expect(readFileSync(rootConfig, "utf8")).not.toContain("@studio.example");
     expect(readFileSync(path.join(directory, ".gitmodules"), "utf8")).not.toContain("github:maintainer");
@@ -1430,12 +1570,12 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: "access-outage", submodules: [{ path: "inner", url: acme("inner") }] });
     sh(["git", "remote", "add", "origin", acme("site")], directory);
     const inner = path.join(directory, "inner");
-    const input = { directory, args: ["init"], memberships: [{ name: "Studio", codeRepositories: [named("site"), named("inner")] }] };
+    const input = { directory, args: ["init"], memberships: [{ name: "studio", codeRepositories: [named("site"), named("inner")] }] };
     succeeded(await organizationFixture(input).run());
     for (const checkout of [directory, inner]) {
       expect(gitConfigIn(checkout, "user.email")).toBe(author.email);
-      expect(gitConfigIn(checkout, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
-      expect(gitConfigIn(checkout, "core.sshCommand")).toContain(path.join(scratch, "Studio", "fetch.pub"));
+      expect(gitConfigIn(checkout, "user.signingKey")).toBe(organizationFile("studio"));
+      expect(gitConfigIn(checkout, "core.sshCommand")).toContain(organizationFile("studio"));
     }
     const configs = () => ({
       root: readFileSync(path.join(directory, ".git", "config")),
@@ -1469,7 +1609,7 @@ describe("jive in the nearest git repository", () => {
     }
     const revoked = organizationFixture({ ...input, refuse: "inner" });
     expect(errorOf((await revoked.run()).exit)).toMatchObject({ cause: "Git access refused" });
-    expect(revoked.authorized).toEqual(["site:Studio", "inner:Studio"]);
+    expect(revoked.authorized).toEqual(["site:studio", "inner:studio"]);
     expect(configs().root).toEqual(before.root);
     expectNoJiveSettings(inner);
     expect(gitConfigIn(inner, "remote.origin.url")).toBe(acme("inner"));
@@ -1481,7 +1621,7 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: "access-no-eligible", submodules: [
       { path: "demo", url: acme("jive") }, { path: "docs", url: acme("inner") },
     ] });
-    const memberships = [{ name: "Studio", codeRepositories: [named("jive"), named("inner")] }];
+    const memberships = [{ name: "studio", codeRepositories: [named("jive"), named("inner")] }];
     succeeded(await organizationFixture({ directory, args: ["init"], memberships }).run());
     const config = path.join(directory, ".git", "modules", "demo", "config");
     expect(gitConfigIn(path.join(directory, "demo"), "user.email")).toBe(author.email);
@@ -1498,7 +1638,7 @@ describe("jive in the nearest git repository", () => {
     const skip = { directory, args: ["init"], memberships, connections: [studioConnections("inner")[0]!] };
     const existing = organizationFixture(skip);
     succeeded(await existing.run());
-    expect(existing.authorized).toEqual(["inner:Studio"]);
+    expect(existing.authorized).toEqual(["inner:studio"]);
     expect(readFileSync(config)).toEqual(before);
     expect(readFileSync(path.join(directory, ".gitmodules"))).toEqual(gitmodules);
     expect(readFileSync(path.join(installed, "installed.txt"), "utf8")).toBe("keep");
@@ -1509,7 +1649,7 @@ describe("jive in the nearest git repository", () => {
     expect(result.logs.filter(line => line.includes("Skipping Git setup and fetch for acme/jive"))).toHaveLength(1);
     expect(result.logs.join("\n")).not.toContain("owns acme/jive");
     expect(fixture.asked).toEqual([]);
-    expect(fixture.authorized).toEqual(["inner:Studio"]);
+    expect(fixture.authorized).toEqual(["inner:studio"]);
     expect(existsSync(path.join(directory, "demo", ".git"))).toBe(false);
     expect(readFileSync(config)).toEqual(retained);
     expect(readFileSync(path.join(directory, ".gitmodules"))).toEqual(gitmodules);
@@ -1521,7 +1661,7 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: "skip-ineligible-load", submodules: [] });
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], dependencies: ["gadget"],
-      memberships: [{ name: "Studio", codeRepositories: [named("widget"), named("gadget")] }],
+      memberships: [{ name: "studio", codeRepositories: [named("widget"), named("gadget")] }],
       connections: studioConnections("gadget"),
     });
     const outcome = succeeded(await fixture.run());
@@ -1542,27 +1682,27 @@ describe("jive in the nearest git repository", () => {
     const fixture = organizationFixture({
       directory: root, args: ["init"], answer: "2 1",
       memberships: [
-        { name: "Studio", codeRepositories: [named("server-repo"), named("inner")] },
-        { name: "Dance", codeRepositories: [named("inner"), named("server-repo"), named("site"), { owner: "ACME", name: "SITE" }] },
-        { name: "Dance", codeRepositories: [named("site")] },
+        { name: "studio", codeRepositories: [named("server-repo"), named("inner")] },
+        { name: "dance", codeRepositories: [named("inner"), named("server-repo"), named("site"), { owner: "ACME", name: "SITE" }] },
+        { name: "dance", codeRepositories: [named("site")] },
       ],
     });
     const result = succeeded(await fixture.run());
     expect(fixture.asked).toHaveLength(1);
-    expect(fixture.asked[0]).toContain("acme/inner    1. Dance / github:author");
-    expect(fixture.asked[0]).toContain("acme/server-repo    1. Dance / github:author");
-    expect(fixture.asked[0]).toContain("2. Studio / github:author");
+    expect(fixture.asked[0]).toContain("acme/inner    1. dance / github:author");
+    expect(fixture.asked[0]).toContain("acme/server-repo    1. dance / github:author");
+    expect(fixture.asked[0]).toContain("2. studio / github:author");
     expect(fixture.asked[0]).not.toContain("acme/site");
     expect(fixture.asked[0]).not.toContain("acme/jive");
     expect(result.logs.filter((line) => line.includes("Skipping Git setup and fetch for acme/jive"))).toHaveLength(1);
-    expect(fixture.authorized.sort()).toEqual(["inner:Studio", "server-repo:Dance", "site:Dance"]);
+    expect(fixture.authorized.sort()).toEqual(["inner:studio", "server-repo:dance", "site:dance"]);
     for (const { directory, name, organization } of [
-      { directory: root, name: "site", organization: "Dance" },
-      { directory: path.join(root, "api"), name: "inner", organization: "Studio" },
-      { directory: path.join(root, "docs"), name: "server-repo", organization: "Dance" },
+      { directory: root, name: "site", organization: "dance" },
+      { directory: path.join(root, "api"), name: "inner", organization: "studio" },
+      { directory: path.join(root, "docs"), name: "server-repo", organization: "dance" },
     ]) {
-      expect(gitConfigIn(directory, "user.signingKey")).toBe(path.join(scratch, organization, "sign.pub"));
-      expect(gitConfigIn(directory, "core.sshCommand")).toContain(path.join(scratch, organization, "fetch.pub"));
+      expect(gitConfigIn(directory, "user.signingKey")).toBe(organizationFile(organization));
+      expect(gitConfigIn(directory, "core.sshCommand")).toContain(organizationFile(organization));
       expect(gitConfigIn(directory, "remote.origin.url")).toBe(`git@github.com:acme/${name}.git`);
     }
     const demo = path.join(root, "demo");
@@ -1578,15 +1718,15 @@ describe("jive in the nearest git repository", () => {
     sh(["git", "submodule", "deinit", "-f", "--all"], directory);
     const fixture = organizationFixture({
       directory, args: ["init"], memberships: [
-        { name: "Dance", codeRepositories: [named("site")] },
-        { name: "Studio", codeRepositories: [named("inner")] },
+        { name: "dance", codeRepositories: [named("site")] },
+        { name: "studio", codeRepositories: [named("inner")] },
       ],
     });
     const outcome = succeeded(await fixture.run());
     expect(fixture.asked).toEqual([]);
     expect(outcome.logs.filter((line) => line.includes("Skipping Git setup and fetch for acme/jive"))).toHaveLength(1);
     expect(existsSync(path.join(directory, "demo", ".git"))).toBe(false);
-    expect(gitConfigIn(path.join(directory, "docs"), "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
+    expect(gitConfigIn(path.join(directory, "docs"), "user.signingKey")).toBe(organizationFile("studio"));
   }, 30_000);
 
   test("pkg load authorizes only the new repository and its nested dependency, without prompting for one match", async () => {
@@ -1595,22 +1735,22 @@ describe("jive in the nearest git repository", () => {
     const fixture = organizationFixture({
       directory: root, args: ["pkg", "load", "acme", "widget"], dependencies: ["gadget"],
       memberships: [
-        { name: "Studio", codeRepositories: [named("widget"), named("widget")] },
-        { name: "Dance", codeRepositories: [named("gadget"), named("site")] },
+        { name: "studio", codeRepositories: [named("widget"), named("widget")] },
+        { name: "dance", codeRepositories: [named("gadget"), named("site")] },
       ],
     });
     succeeded(await fixture.run());
     expect(fixture.asked).toEqual([]);
-    expect(fixture.authorized).toEqual(["widget:Studio", "gadget:Dance"]);
+    expect(fixture.authorized).toEqual(["widget:studio", "gadget:dance"]);
     const added = path.join(root, "packages", "@acme", "widget");
-    expect(gitConfigIn(added, "user.signingKey")).toBe(path.join(scratch, "Studio", "sign.pub"));
-    expect(gitConfigIn(path.join(added, "gadget"), "user.signingKey")).toBe(path.join(scratch, "Dance", "sign.pub"));
+    expect(gitConfigIn(added, "user.signingKey")).toBe(organizationFile("studio"));
+    expect(gitConfigIn(path.join(added, "gadget"), "user.signingKey")).toBe(organizationFile("dance"));
     expect(gitConfigIn(root, "remote.origin.url")).toBe(acme("site"));
     const calls = readFileSync(sshLog, "utf8").trim().split("\n");
-    for (const { name, organization } of [{ name: "widget", organization: "Studio" }, { name: "gadget", organization: "Dance" }]) {
+    for (const { name, organization } of [{ name: "widget", organization: "studio" }, { name: "gadget", organization: "dance" }]) {
       const requests = calls.filter(line => line.endsWith(`git@github.com git-upload-pack 'acme/${name}.git'`));
       expect(requests.length).toBeGreaterThan(0);
-      for (const request of requests) expect(request).toStartWith(`-i ${path.join(scratch, organization, "fetch.pub")} -o IdentitiesOnly=yes `);
+      for (const request of requests) expect(request).toStartWith(`-i ${organizationFile(organization)} -o IdentitiesOnly=yes `);
     }
   }, 30_000);
 
@@ -1631,15 +1771,15 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: "ambiguous-load", submodules: [] });
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], dependencies: ["gadget", "widget"], answer: "2 1",
-      memberships: ["Dance", "Studio"].map((name) => ({ name, codeRepositories: [named("widget"), named("gadget")] })),
+      memberships: ["dance", "studio"].map((name) => ({ name, codeRepositories: [named("widget"), named("gadget")] })),
     });
     const result = succeeded(await fixture.run());
     expect(fixture.asked).toHaveLength(1);
     expect(fixture.asked[0]).toContain("acme/widget");
     expect(fixture.asked[0]).toContain("acme/gadget");
-    expect(fixture.authorized).toEqual(["widget:Studio", "gadget:Dance"]);
-    expect(result.stderr).toContain(path.join(scratch, "Studio", "fetch.pub"));
-    expect(result.stderr).toContain(path.join(scratch, "Dance", "fetch.pub"));
+    expect(fixture.authorized).toEqual(["widget:studio", "gadget:dance"]);
+    expect(result.stderr).toContain(organizationFile("studio"));
+    expect(result.stderr).toContain(organizationFile("dance"));
     expect(result.stderr).not.toContain("account.pub");
   }, 30_000);
 
@@ -1648,7 +1788,7 @@ describe("jive in the nearest git repository", () => {
     const directory = monorepo({ name: `wrong-binding-${wrongBinding}`, submodules: [] });
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "widget"], wrongBinding,
-      memberships: [{ name: "Studio", codeRepositories: [named("widget")] }],
+      memberships: [{ name: "studio", codeRepositories: [named("widget")] }],
     });
     expect(errorOf((await fixture.run()).exit)).toMatchObject({ cause: expect.stringContaining("do not match") });
     expect(readFileSync(sshLog, "utf8")).toBe("");
@@ -1664,7 +1804,7 @@ describe("jive in the nearest git repository", () => {
     sh(["git", "remote", "add", "origin", acme("inner")], checkout);
     const fixture = organizationFixture({
       directory, args: ["pkg", "load", "acme", "decomp-project-image"],
-      memberships: [{ name: "Studio", codeRepositories: [named("decomp-project-image")] }],
+      memberships: [{ name: "studio", codeRepositories: [named("decomp-project-image")] }],
     });
     expect(errorOf((await fixture.run()).exit)).toMatchObject({ cause: expect.stringContaining("different origin") });
     expect(gitConfigIn(checkout, "remote.origin.url")).toBe(acme("inner"));
@@ -1675,7 +1815,7 @@ describe("jive in the nearest git repository", () => {
     const root = monorepo({ name: "denied-load", submodules: [] });
     const fixture = organizationFixture({
       directory: root, args: ["pkg", "load", "acme", "widget"], dependencies: ["gadget"], refuse: "gadget",
-      memberships: [{ name: "Studio", codeRepositories: [named("widget"), named("gadget")] }],
+      memberships: [{ name: "studio", codeRepositories: [named("widget"), named("gadget")] }],
     });
     expect(errorOf((await fixture.run()).exit)).toMatchObject({ cause: "Git access refused" });
     expect(status(root)).toBe("");

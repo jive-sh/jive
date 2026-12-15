@@ -44,20 +44,31 @@ const SSH_LETTERS_WITH_VALUE = "BDEFIJLOPQRSWbceilmopw";
  * ssh's options in `args`. ssh reads options before the destination and again right after it, up to the remote
  * command (ssh.c parses the words after the host once more unless `--` came first); the command's words are not ssh's.
  */
-export function sshOptions(args: ReadonlyArray<string>): ReadonlyArray<CommandLineOption> {
+export function sshInvocation(args: ReadonlyArray<string>) {
   const beforeDestination = scanOptions({ args, lettersWithValue: SSH_LETTERS_WITH_VALUE });
   const destination = beforeDestination.operandsStart;
-  if (beforeDestination.terminatedByDoubleDash || destination >= args.length) return beforeDestination.options;
-  const afterDestination = scanOptions({ args: args.slice(destination + 1), lettersWithValue: SSH_LETTERS_WITH_VALUE });
-  return [...beforeDestination.options, ...afterDestination.options];
+  const rest = args.slice(destination + 1);
+  const afterDestination = beforeDestination.terminatedByDoubleDash
+    ? { options: [], operandsStart: 0 }
+    : scanOptions({ args: rest, lettersWithValue: SSH_LETTERS_WITH_VALUE });
+  return {
+    args,
+    options: [...beforeDestination.options, ...afterDestination.options],
+    maybeDestination: e.Option.fromUndefinedOr(args[destination]),
+    command: rest.slice(afterDestination.operandsStart),
+  };
 }
 
 /** ssh-keygen's getopt string (OpenSSH's ssh-keygen.c): the letters followed by `:`. */
 const SSH_KEYGEN_LETTERS_WITH_VALUE = "CDEFIMNOPRVYZabfgjmnrstwz";
 
 /** ssh-keygen's options in `args`, up to its first file operand. */
-export function sshKeygenOptions(args: ReadonlyArray<string>): ReadonlyArray<CommandLineOption> {
-  return scanOptions({ args, lettersWithValue: SSH_KEYGEN_LETTERS_WITH_VALUE }).options;
+export function sshKeygenInvocation(args: ReadonlyArray<string>) {
+  const { options, operandsStart } = scanOptions({ args, lettersWithValue: SSH_KEYGEN_LETTERS_WITH_VALUE });
+  const mode = options.findLast(option => option.letter === "Y");
+  // OpenSSH uses strprefix for the final -Y. A longer spelling must not bypass the signing check.
+  const signing = mode !== undefined && e.Option.exists(mode.value, value => value.startsWith("sign"));
+  return { options, signing, files: args.slice(operandsStart) };
 }
 
 /** An `-o` value, `Keyword=argument` or `Keyword argument` as ssh_config reads it; keywords match in any case. */

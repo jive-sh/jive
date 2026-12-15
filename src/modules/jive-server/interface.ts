@@ -9,6 +9,7 @@ import type { RepositoryAnswer } from "@/modules/organizations/repository-read";
 import type { MemberRepositoryRead } from "./repository-inventory";
 import type { MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { WorkflowAnswer, WorkflowRead } from "@/modules/organizations/workflow-read";
+import type { OrganizationSsh } from "@/modules/signing-agent/organization-authority";
 
 /**
  * The calls jive makes to `@jive-sh/server`, Jive's Convex backend. Every call that acts for a person takes a session
@@ -131,6 +132,8 @@ export function jiveServerFailure(error: JiveServerError): string {
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
 
 export interface IJiveServer {
+  /** Proposal. Absent until the organization can independently authorize the exact operation. */
+  readonly organizationSsh?: OrganizationSsh;
   /** Directs a signed publishing job to its organization's npm provisioning route. */
   provisionOrganizationNpm(input: {
     readonly packageName: string;

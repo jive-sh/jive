@@ -1,6 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { JiveServerError, JiveServerRefused, Session } from "@/modules/jive-server/interface";
+import type { OrganizationPublicKey } from "./org-key-cache/interface";
 
 /**
  * This machine's session on `@jive-sh/server`, shared by the CLI, the signing agent and `jive-daemon` through one
@@ -70,7 +71,15 @@ export interface ISession {
   /** The stored session when it is a CI/CD job's, opened with `signInAsPipeline`; none for a person's. */
   currentPipeline(): EffectGen<e.Option.Option<Session>>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
-  signIn(): EffectGen<Session, SignInFailed>;
+  signIn(input?: { readonly requireOrganizationKeys?: boolean }): EffectGen<Session, SignInFailed>;
+  /**
+   * Proposed daemon integration. Reconcile the original login against a complete live directory.
+   * This only confirms a local public key. The caller must still authorize the exact operation at its source.
+   */
+  currentOrganizationKey(input: {
+    readonly generation: number;
+    readonly organization: string;
+  }): EffectGen<e.Option.Option<OrganizationPublicKey>, SignInFailed>;
   /** The stored session even when the server has ended it: the one a new sign-in request names so the account's phones are asked. */
   lastIssued(): EffectGen<e.Option.Option<Session>>;
   beginSignIn(): EffectGen<PendingSignIn, SignInFailed>;
