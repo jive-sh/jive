@@ -62,6 +62,12 @@ const authenticatedUrl = makeFunctionReference<"query", { name: string }>("organ
 const OrganizationDirectoryValue = e.Schema.NullOr(e.Schema.Struct({ name: e.Schema.NonEmptyString, url: e.Schema.NonEmptyString }));
 const NPM_PROVISION_PATH = "/ci/package-registry/provision";
 
+interface OrganizationLookup {
+  readonly session: Session;
+  readonly name: string;
+  readonly directory?: typeof RepositoryDirectory.Type;
+}
+
 const ConvexAnswer = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("success"), value: e.Schema.Unknown }),
   e.Schema.Struct({ status: e.Schema.Literal("error"), errorMessage: e.Schema.String, errorData: e.Schema.optionalKey(e.Schema.Unknown) }),
@@ -379,31 +385,52 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return yield* views.read(read);
   }
 
-  private *memberRead(input: MemberRead & { readonly name: string; readonly directory?: typeof RepositoryDirectory.Type }) {
+  private *memberRead(input: MemberRead & OrganizationLookup) {
     const check = function* (call: string): EffectGen<void, JiveServerRefused> {
       // A missing guard must never turn a machine login into an unbound server session.
       const current = input.isCurrent === undefined ? !("generation" in input.session) : yield* input.isCurrent();
       if (!current) return yield* new JiveServerRefused({ call, reason: "Could not confirm the current Jive session." });
     };
+    const refused = (call: string) => new JiveServerRefused({
+      call, reason: "Jive could not confirm member access to a managed organization deployment.",
+    });
+    const accessError = (error: JiveServerError) => error._tag === "JiveServerUnreachable" ? error : refused(error.call);
+    const lookup = { ...input, session: { ...input.session }, check };
     const { url, bearer, expiresAt } = yield* e.pipe(
-      e.Effect.gen(() => this.organizationAccess({ ...input, check })),
-      e.Effect.mapError((error) => error._tag === "JiveServerUnreachable" ? error : new JiveServerRefused({
-        call: error.call, reason: "Jive could not confirm member access to a managed organization deployment.",
-      })),
+      e.Effect.gen(() => this.organizationAccess(lookup)),
+      e.Effect.mapError(accessError),
     );
     const server = this;
+    const checkAccess = function* (call: string): EffectGen<void, JiveServerRefused> {
+      yield* check(call);
+      if (expiresAt <= Date.now()) return yield* new JiveServerRefused({ call, reason: "The organization access token has expired." });
+    };
+    // Inventory checks its own registrations. For other reads the directory can change between
+    // checks, and a replacement with the same name and URL is indistinguishable.
+    const confirm = function* (call: string): EffectGen<void, JiveServerError> {
+      if (lookup.directory === undefined) {
+        const list = getFunctionName(api.organizations.list);
+        yield* checkAccess(list);
+        const latest = yield* e.pipe(
+          e.Effect.gen(() => server.managedOrganizationUrl(lookup)),
+          e.Effect.mapError(accessError),
+        );
+        if (latest !== url) return yield* refused(list);
+      }
+      yield* checkAccess(call);
+    };
     return function* <F extends FunctionReference<"query"> | RepositoryFunction>(
       { kind, fn, args }: { readonly kind: F["_type"]; readonly fn: F; readonly args: FunctionArgs<F> },
     ) {
       // Every connector call, workflow page and split-page retry comes through this function.
-      yield* check(getFunctionName(fn));
-      if (expiresAt <= Date.now()) return yield* new JiveServerRefused({ call: getFunctionName(fn), reason: "The organization access token has expired." });
+      yield* confirm(getFunctionName(fn));
       const reply = yield* server.convexReply(kind, fn, args, bearer, url);
       // Screen member data, including user-defined keys, before returning any fields to the CLI.
       const body = JSON.stringify(reply.body);
-      if (body.includes(input.session.sessionToken) || e.Option.exists(bearer, (token) => body.includes(token))) {
+      if (body.includes(lookup.session.sessionToken) || e.Option.exists(bearer, (token) => body.includes(token))) {
         return yield* new JiveServerRefused({ call: reply.path, reason: "The server returned a credential in its reply." });
       }
+      if (lookup.directory === undefined) yield* confirm(reply.path);
       return reply;
     };
   }
@@ -421,12 +448,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  private *organizationAccess({ session, name, directory: snapshot, check }: {
-    readonly session: Session; readonly name: string; readonly directory?: typeof RepositoryDirectory.Type;
-    readonly check?: (call: string) => EffectGen<void, JiveServerRefused>;
-  }) {
-    // The inventory already fetched this session's directory. No socket request can supply a deployment.
-    if (snapshot === undefined && check) yield* check(getFunctionName(api.organizations.list));
+  private *managedOrganizationUrl({ session, name, directory: snapshot }: OrganizationLookup): EffectGen<string, JiveServerError> {
     const directory = snapshot === undefined
       ? yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers)
       : snapshot;
@@ -438,7 +460,16 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (server?.hosting !== "managed" || !/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(server.url)) {
       return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: "Jive did not return a managed organization server address." });
     }
-    const { url } = server;
+    return server.url;
+  }
+
+  private *organizationAccess(input: OrganizationLookup & {
+    readonly check?: (call: string) => EffectGen<void, JiveServerRefused>;
+  }) {
+    const { session, name, check } = input;
+    // The inventory already fetched this session's directory. No socket request can supply a deployment.
+    if (input.directory === undefined && check) yield* check(getFunctionName(api.organizations.list));
+    const url = yield* this.managedOrganizationUrl(input);
     if (check) yield* check(getFunctionName(api.organizations.accessToken));
     const { token, expiresAt } = yield* this.call("action", api.organizations.accessToken, { sessionToken: session.sessionToken, organization: name }, OrganizationAccess);
     if (expiresAt <= Date.now()) return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.accessToken), reason: "The organization access token has expired." });

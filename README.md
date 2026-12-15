@@ -168,7 +168,9 @@ For `jive org studio workflow list`, `studio` is a Jive organization. Press Tab 
 Use `jive org studio workflow release task list` to find a task ID, then
 `jive org studio workflow release task <task-id> get` to inspect it. Tab completes installed workflow names and task IDs.
 If a workflow is named `list`, use `jive org studio workflow list get` to inspect it.
-Jive checks membership when it issues the organization token for each command. All pages use that token.
+Jive issues one organization token per command. For connector lists and workflow reads, the daemon
+checks your membership and the managed deployment URL before each request and after each response.
+If either check fails while reading a page, the daemon discards the entire list.
 The organization must have a managed deployment with the corresponding
 [member queries](https://github.com/jive-sh/jive-abstract-organization#workflow-views-090). A refused or unavailable
 query fails the command without printing partial results. Upgrade the CLI and restart `jive-daemon` together.

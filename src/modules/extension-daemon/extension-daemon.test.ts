@@ -1110,9 +1110,9 @@ describe("refusals", () => {
     { step: "workflow directory", request: workflows, change: "logout", expected: [directory] },
     { step: "connector token", request: connectors, change: "reissue", expected: [directory, issue] },
     { step: "workflow token", request: workflows, change: "account switch", expected: [directory, issue] },
-    { step: "first page", request: tasks, change: "logout", expected: [directory, issue, page] },
-    { step: "second page", request: tasks, change: "account switch", expected: [directory, issue, page, page] },
-    { step: "split page", request: tasks, change: "reissue", expected: [directory, issue, page] },
+    { step: "first page", request: tasks, change: "logout", expected: [directory, issue, directory, page] },
+    { step: "second page", request: tasks, change: "account switch", expected: [directory, issue, directory, page, directory, directory, page] },
+    { step: "split page", request: tasks, change: "reissue", expected: [directory, issue, directory, page] },
   ] as const)("no further authenticated call after $change during $step", async ({ step, request, change, expected }) => {
     const original = { sessionToken: "fixture-interrupted", expiresAt: server.sessionEndsAt };
     const started = Promise.withResolvers<void>();
