@@ -1,12 +1,13 @@
 import * as e from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { EffectGen } from "effective-modules";
 import { OSPlatform, type IOSPlatform } from "jive-abstract-library";
-import { createHash } from "node:crypto";
 import { OrganizationConfig } from "@/modules/git/organization-config";
 import { invocationSocket } from "@/modules/signing-agent/organization-client";
 import type { OpenOrganizationAgent, OrganizationAgentKey, OrganizationAgentOpened, OrganizationUse } from "@/modules/signing-agent/organization-protocol";
 import type { WrapperRoute } from "./organization-invocation";
 import { currentOrganizationKey } from "./organization-key";
+import { signingInput } from "./signing-input";
 
 /**
  * Proposed daemon interface. The daemon must bind the local key to this login, recheck the exact
@@ -28,13 +29,6 @@ interface Invocation {
 function* gitContext(os: IOSPlatform) {
   const directory = yield* os.getCurrentDirectory();
   return yield* new OrganizationConfig(os, { directory }).sshContext();
-}
-
-function* fileDigest({ file, hash: algorithm }: Extract<WrapperRoute, { _tag: "GitSign" | "SignFile" }>) {
-  const fs = yield* e.FileSystem.FileSystem;
-  const hash = createHash(algorithm);
-  yield* e.Stream.runForEach(fs.stream(file), bytes => e.Effect.sync(() => { hash.update(bytes); }));
-  return hash.digest("hex");
 }
 
 const terminal = { stdin: "inherit", stdout: "inherit", stderr: "inherit" } as const;
@@ -63,20 +57,26 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
     return yield* e.Effect.fail("Refused");
   }
   const selection = { organization, publicKeyFile, accountId: key.accountId, organizationId: key.organizationId };
-  let use: OrganizationUse;
-  if (route._tag === "Ssh") {
-    use = { ...selection, _tag: "Ssh", user: route.user, host: route.host, port: route.port };
-  } else if (route._tag === "SignFile") {
-    use = { ...selection, _tag: "SignFile", namespace: route.namespace, digest: yield* fileDigest(route) };
-  } else {
+  const repository = function* () {
     const context = yield* gitContext(os);
     if (e.Option.isNone(context) || context.value.organization !== organization ||
         context.value.accountId !== key.accountId || context.value.organizationId !== key.organizationId ||
         (route._tag === "GitTransport" && context.value.url !== route.url)) return yield* e.Effect.fail("Refused");
-    const git = { ...context.value, publicKeyFile };
-    use = route._tag === "GitSign"
-      ? { ...git, _tag: "GitSign", digest: yield* fileDigest(route) }
-      : { ...git, _tag: "GitTransport", operation: route.operation };
+    return { ...context.value, publicKeyFile };
+  };
+  let use: OrganizationUse;
+  let stdin: ChildProcess.CommandInput = "inherit";
+  if (route._tag === "Ssh") {
+    use = { ...selection, _tag: "Ssh", user: route.user, host: route.host, port: route.port };
+  } else if (route._tag === "GitTransport") {
+    use = { ...(yield* repository()), _tag: "GitTransport", operation: route.operation };
+  } else {
+    const target = route._tag === "GitSign"
+      ? { ...(yield* repository()), _tag: "GitSign" as const }
+      : { ...selection, _tag: "SignFile" as const, namespace: route.namespace };
+    const input = yield* signingInput({ route, homeDirectory });
+    use = { ...target, digest: input.digest };
+    stdin = input.stdin;
   }
   const { socketPath } = yield* agent.open({ _tag: "OpenOrganizationAgent", generation: key.generation, use });
   if (!invocationSocket({ homeDirectory, socketPath }) ||
@@ -101,6 +101,12 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
       "-F", "none", "-o", "IdentityFile=none", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey",
       ...destination, ...route.args,
     ] };
+  if (stdin !== "inherit") {
+    // OSPlatform only accepts stdio modes. Effect can pipe bytes to the direct OpenSSH child.
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const command = ChildProcess.make(process.command, process.args, { ...terminal, stdin, env, detached: false });
+    return e.Option.some<number>(yield* spawner.exitCode(command));
+  }
   const result = yield* os.spawnProcess({ ...terminal, ...process, env });
   return e.Option.some(result.exitCode);
 }

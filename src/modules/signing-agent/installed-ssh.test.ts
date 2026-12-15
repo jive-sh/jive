@@ -4,30 +4,53 @@ import * as e from "effect";
 import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { userInfo } from "node:os";
 import * as path from "node:path";
-import { SSH_COMMAND_NAME } from "@/constants";
+import { SIGNING_COMMAND_NAME, SSH_COMMAND_NAME } from "@/constants";
 import { startTestSshd } from "@/test-sshd";
+
+function* installWrapper(command: typeof SSH_COMMAND_NAME | typeof SIGNING_COMMAND_NAME) {
+  const fs = yield* e.FileSystem.FileSystem;
+  const os = yield* OSPlatform;
+  const root = path.resolve(import.meta.dir, "../../..");
+  // Keep the installed binaries outside the checkout and both Unix socket paths short on macOS.
+  const scratch = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({
+    directory: process.env["RUNNER_TEMP"] ?? path.dirname(root), prefix: "js-",
+  }));
+  const home = path.join(scratch, "h");
+  yield* fs.makeDirectory(home, { mode: 0o700 });
+  const env = { HOME: home, TMPDIR: home, CI: "true", PATH: process.env["PATH"] };
+  const runtime = path.join(home, "bun");
+  const wrapper = path.join(home, command);
+  const platform = process.platform + "-" + process.arch;
+  yield* fs.copyFile(process.execPath, runtime);
+  yield* fs.copyFile(path.join(root, "dist", platform, "multi-call-binary"), wrapper);
+  yield* fs.chmod(runtime, 0o755);
+  yield* fs.chmod(wrapper, 0o755);
+  const run = (port?: number) => os.spawnProcess({
+    command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), port === undefined ? command : String(port), userInfo().username],
+    cwd: home, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 70_000,
+  });
+  return { scratch, home, env, run };
+}
+
+test.skipIf(process.env["CI"] !== "true")("the built jive-ssh-sign signs binary stdin through the installed organization agent", () =>
+  e.Effect.runPromise(e.pipe(e.Effect.gen(function* () {
+    const fs = yield* e.FileSystem.FileSystem;
+    const { home, run } = yield* installWrapper(SIGNING_COMMAND_NAME);
+    const result = yield* run();
+    const log = path.join(home, "client.events");
+    const diagnostics = (yield* fs.exists(log)) ? yield* fs.readFileString(log) : "No signing result.";
+    expect({ exitCode: result.exitCode, stdout: result.stdout.length, stderr: result.stderr.length }, diagnostics)
+      .toEqual({ exitCode: 0, stdout: 0, stderr: 0 });
+    expect(diagnostics, diagnostics).toContain("Completed stdin signing checks");
+  }), e.Effect.scoped, e.Effect.provide(OSPlatformImpl.Layer), e.Effect.provide(BunServices.layer))), 90_000);
 
 test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a pinned OpenSSH server with the selected organization", () =>
   e.Effect.runPromise(e.pipe(e.Effect.gen(function* () {
     const fs = yield* e.FileSystem.FileSystem;
     const os = yield* OSPlatform;
-    const root = path.resolve(import.meta.dir, "../../..");
-    // Keep the installed binaries outside the checkout and both Unix socket paths short on macOS.
-    const scratch = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({
-      directory: process.env["RUNNER_TEMP"] ?? path.dirname(root), prefix: "js-",
-    }));
-    const home = path.join(scratch, "h");
+    const { scratch, home, env, run } = yield* installWrapper(SSH_COMMAND_NAME);
     const sshdDir = path.join(scratch, "sshd");
-    yield* fs.makeDirectory(home, { mode: 0o700 });
     yield* fs.makeDirectory(sshdDir, { mode: 0o700 });
-    const env = { HOME: home, TMPDIR: home, CI: "true", PATH: process.env["PATH"] };
-    const runtime = path.join(home, "bun");
-    const wrapper = path.join(home, SSH_COMMAND_NAME);
-    const platform = process.platform + "-" + process.arch;
-    yield* fs.copyFile(process.execPath, runtime);
-    yield* fs.copyFile(path.join(root, "dist", platform, "multi-call-binary"), wrapper);
-    yield* fs.chmod(runtime, 0o755);
-    yield* fs.chmod(wrapper, 0o755);
 
     const hostKey = path.join(sshdDir, "host_key");
     const generated = yield* os.spawnProcess({
@@ -61,10 +84,7 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     // The parent owns sshd even if the copied runtime times out. Reap it before reading its log.
     const result = yield* e.Effect.scoped(e.Effect.gen(function* () {
       yield* e.Effect.mapError(startTestSshd({ sshdDir, port }), () => "Could not start the private SSH server.");
-      return yield* os.spawnProcess({
-        command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port), userInfo().username],
-        cwd: home, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 70_000,
-      });
+      return yield* run(port);
     }));
     const log = yield* fs.readFileString(path.join(sshdDir, "sshd.log"));
     // Only fixed event names and protocol numbers may leave the private fixture.

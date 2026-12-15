@@ -31,6 +31,24 @@ test("JIVE_SSH_ORG selects the same flat public key for direct login, commands, 
   });
 });
 
+test("omitted and dash operands select stdin without changing the key or signing purpose", () => {
+  for (const operands of [[], ["-"], ["--"], ["--", "-"]]) {
+    expect(keygen([...file, ...operands], defaults)).toMatchObject({
+      _tag: "SignFile", namespace: "file", file: "-", hash: "sha512", publicKeyFile: acme,
+    });
+    expect(keygen(["-Ysign", "-ngit", "-f", acme, ...operands], { JIVE_SSH_ORG: "other" })).toMatchObject({
+      _tag: "GitSign", namespace: "git", file: "-", publicKeyFile: acme,
+    });
+    expect(keygen([...file, "-f", accountPublicKeyFile, ...operands])._tag).toBe("Legacy");
+    expect(keygen([...file, ...operands])._tag).toBe("Refused");
+  }
+  for (const args of [
+    ["-Ysign"], ["-Ysign", "-n", ""], ["-Ysign", "-n", "git\n"], [...file, "-n", "git", "-"],
+    [...file, ""], [...file, "-", "other"], [...file, "other", "-"], [...file, "-", "-"],
+    [...file, "-Ohashalg=sha1", "-"], [...file, "-f", "unmanaged", "-"],
+  ]) expect(keygen(args, defaults)._tag).toBe("Refused");
+});
+
 test("explicit repository and direct paths win over conflicting and invalid defaults", () => {
   for (const JIVE_SSH_ORG of ["dance", "../acme", "", "account"]) {
     const env = { JIVE_SSH_ORG };

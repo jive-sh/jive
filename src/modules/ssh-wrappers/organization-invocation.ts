@@ -55,13 +55,13 @@ export function signingRoute(input: ReturnType<typeof sshKeygenInvocation> & Sel
     return namespace.value === "git" ? Route.LegacyGit() : Route.Legacy();
   }
   const maybeOrganization = organizationOfKey({ homeDirectory, file: key.value });
-  const file = files[0];
+  const file = files.length === 0 ? "-" : files[0];
   const hash = options.some(option => option.letter === "O")
     ? e.Option.getOrElse(valueOf({ options, letter: "O" }), () => "") : "hashalg=sha512";
   if (e.Option.isNone(maybeOrganization) || !e.Option.contains(valueOf({ options, letter: "Y" }), "sign") ||
       !options.every(option => ["f", "n", "Y", "U", "q", "O"].includes(option.letter)) ||
       (hash !== "hashalg=sha256" && hash !== "hashalg=sha512") ||
-      !namespace.value || /[\0\r\n]/.test(namespace.value) || files.length !== 1 || !file || file === "-") return Route.Refused();
+      !namespace.value || /[\0\r\n]/.test(namespace.value) || files.length > 1 || !file) return Route.Refused();
   const identity: Signing = {
     organization: maybeOrganization.value, publicKeyFile: key.value, file,
     hash: hash === "hashalg=sha256" ? "sha256" : "sha512", quiet: options.some(option => option.letter === "q"),
