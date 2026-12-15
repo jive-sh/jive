@@ -9,7 +9,7 @@ import type { WrapperRoute } from "./organization-invocation";
 import { currentOrganizationKey } from "./organization-key";
 
 /**
- * Proposal, injected only in CI. The daemon must bind the local key to this login, recheck the exact
+ * Proposed daemon interface. The daemon must bind the local key to this login, recheck the exact
  * operation (including repository identity and live grants) at each signature, and close the single-use
  * agent with this scope. Neither a Git grant nor a cache hit authorizes direct SSH or file signing.
  */
@@ -30,9 +30,9 @@ function* gitContext(os: IOSPlatform) {
   return yield* new OrganizationConfig(os, { directory }).sshContext();
 }
 
-function* fileDigest(file: string) {
+function* fileDigest({ file, hash: algorithm }: Extract<WrapperRoute, { _tag: "GitSign" | "SignFile" }>) {
   const fs = yield* e.FileSystem.FileSystem;
-  const hash = createHash("sha512");
+  const hash = createHash(algorithm);
   yield* e.Stream.runForEach(fs.stream(file), bytes => e.Effect.sync(() => { hash.update(bytes); }));
   return hash.digest("hex");
 }
@@ -50,7 +50,7 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
   if (route._tag === "Probe") {
     const result = yield* os.spawnProcess({
       ...terminal, command: "ssh",
-      args: ["-G", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", ...route.args],
+      args: ["-G", "-o", "IdentityAgent=none", "-o", "IdentityFile=none", "-o", "IdentitiesOnly=yes", ...route.args],
     });
     return e.Option.some(result.exitCode);
   }
@@ -67,7 +67,7 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
   if (route._tag === "Ssh") {
     use = { ...selection, _tag: "Ssh", user: route.user, host: route.host, port: route.port };
   } else if (route._tag === "SignFile") {
-    use = { ...selection, _tag: "SignFile", namespace: route.namespace, digest: yield* fileDigest(route.file) };
+    use = { ...selection, _tag: "SignFile", namespace: route.namespace, digest: yield* fileDigest(route) };
   } else {
     const context = yield* gitContext(os);
     if (e.Option.isNone(context) || context.value.organization !== organization ||
@@ -75,7 +75,7 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
         (route._tag === "GitTransport" && context.value.url !== route.url)) return yield* e.Effect.fail("Refused");
     const git = { ...context.value, publicKeyFile };
     use = route._tag === "GitSign"
-      ? { ...git, _tag: "GitSign", digest: yield* fileDigest(route.file) }
+      ? { ...git, _tag: "GitSign", digest: yield* fileDigest(route) }
       : { ...git, _tag: "GitTransport", operation: route.operation };
   }
   const { socketPath } = yield* agent.open({ _tag: "OpenOrganizationAgent", generation: key.generation, use });
@@ -87,7 +87,10 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
   // -U requires the agent. For ssh, consume -i here and allow only the scoped agent's single key:
   // ssh skips a missing -i and can otherwise load a default or a substituted private key from disk.
   const process = route._tag === "GitSign" || route._tag === "SignFile"
-    ? { command: "/usr/bin/ssh-keygen", args: ["-Y", "sign", "-U", "-n", route.namespace, "-f", publicKeyFile, "-O", "hashalg=sha512", "--", route.file] }
+    ? { command: "/usr/bin/ssh-keygen", args: [
+      ...(route.quiet ? ["-q"] : []), "-Y", "sign", "-U", "-n", route.namespace,
+      "-f", publicKeyFile, "-O", "hashalg=" + route.hash, "--", route.file,
+    ] }
     : { command: "/usr/bin/ssh", args: ["-F", "none", "-o", "IdentityFile=none", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey", ...route.args] };
   const result = yield* os.spawnProcess({ ...terminal, ...process, env });
   return e.Option.some(result.exitCode);

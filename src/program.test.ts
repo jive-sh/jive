@@ -74,6 +74,10 @@ beforeAll(() => {
   writeFileSync(recordingSsh, [
     "#!/bin/sh",
     "set -eu",
+    'if [ -n "${GIT_DIR:-}" ]; then',
+    `  git config --local --get remote.origin.url >> ${shellQuote(sshLog)}`,
+    '  unset GIT_DIR GIT_WORK_TREE',
+    'fi',
     `printf '%s\\n' "$*" >> ${shellQuote(sshLog)}`,
     '[ "$1" = -i ] && [ "$3" = -o ] && [ "$4" = IdentitiesOnly=yes ] || exit 90',
     "shift 4",
@@ -232,7 +236,7 @@ function fixtureAuthority(replies: FixtureReplies): OrganizationGit {
       const batch = [...new Map([...repositories, ...nested].map(repo => [repositoryId(repo), repo])).values()];
       const inventory = yield* replies.inventory({ repositories: batch, directory });
       return {
-        accountId: "fixture-account", repositories: batch, inventory,
+        accountId: credentialsFor("studio").accountId, repositories: batch, inventory,
         *authorize(selection: GitConnectionSelection) { return yield* replies.authorize(selection); },
         *current() {}, *verify() {}, includes: () => true,
       };
@@ -1316,6 +1320,8 @@ describe("jive in the nearest git repository", () => {
     succeeded(await fixture.run());
     const calls = readFileSync(sshLog, "utf8");
     expect(calls).toContain(organizationFile("studio"));
+    expect(calls.split("\n")).toContain("git@github.com:acme/inner.git");
+    expect(gitConfigIn(path.join(directory, "inner"), "core.sshCommand")).not.toContain("GIT_DIR=");
     expect(calls).toContain("git@github.com git-upload-pack 'acme/inner.git'");
     expect(calls).not.toContain("server-repo");
     expect(sh(["git", "rev-parse", "HEAD"], path.join(directory, "inner"))).toBe(target);

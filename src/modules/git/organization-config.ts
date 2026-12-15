@@ -50,10 +50,17 @@ export interface GitBinding {
   readonly sshProgram: string;
 }
 
-export const transportSettings = ({ binding, sshProgram }: GitBinding) => ({
-  "core.sshcommand": `${shellQuote(sshProgram)} -i ${shellQuote(binding.publicKeyFile)} -o IdentitiesOnly=yes`,
-  "ssh.variant": "ssh",
-});
+export function transportSettings({ binding, sshProgram }: GitBinding, fetchLocation?: GitLocation) {
+  // Git clears its repository environment before running SSH. Only a fetch into a deinitialized submodule
+  // runs from its parent's directory. Restore Git's two explicit paths for that invocation alone.
+  const location = fetchLocation?.retained
+    ? `GIT_DIR=${shellQuote(fetchLocation.retained.gitDirectory)} GIT_WORK_TREE=${shellQuote(fetchLocation.directory)} `
+    : "";
+  return {
+    "core.sshcommand": `${location}${shellQuote(sshProgram)} -i ${shellQuote(binding.publicKeyFile)} -o IdentitiesOnly=yes`,
+    "ssh.variant": "ssh",
+  };
+}
 
 /** Index updates and checkout commands must not invoke local hooks while switching credentials. */
 export const isolatedGitOptions = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false"];

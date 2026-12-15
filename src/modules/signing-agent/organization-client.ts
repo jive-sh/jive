@@ -1,4 +1,5 @@
 import * as e from "effect";
+import { lstatSync } from "node:fs";
 import { createConnection } from "node:net";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -6,15 +7,34 @@ import { PROTOCOL_VERSION } from "@/modules/extension-daemon/protocol";
 import type { OrganizationAgent } from "@/modules/ssh-wrappers/organization-agent";
 import { OpenOrganizationAgent, OrganizationAgentKey, OrganizationAgentOpened, ReadOrganizationAgentKey } from "./organization-protocol";
 
+const Request = e.Schema.Union([ReadOrganizationAgentKey, OpenOrganizationAgent]);
+const decodeRequest = e.Schema.decodeUnknownOption(Request, { onExcessProperty: "error" });
 const encode = e.Schema.encodeSync(e.Schema.fromJsonString(e.Schema.Struct({
   protocolVersion: e.Schema.Number, requestId: e.Schema.NonEmptyString,
-  request: e.Schema.Union([ReadOrganizationAgentKey, OpenOrganizationAgent]),
+  request: Request,
 })));
 const decode = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Struct({
   requestId: e.Schema.NonEmptyString,
   response: e.Schema.Union([OrganizationAgentKey, OrganizationAgentOpened]),
 })), { onExcessProperty: "error" });
 const refused = () => e.Effect.fail("Refused" as const);
+
+/** Check the socket itself as well as its spelling. A symlink to the legacy agent is never a substitute. */
+function privateSocket(input: { readonly homeDirectory: string; readonly socketPath: string }) {
+  const { jiveHome, daemonSocket } = jiveHomePaths(input.homeDirectory);
+  try {
+    const uid = process.getuid?.();
+    const home = lstatSync(jiveHome);
+    const directory = lstatSync(path.dirname(input.socketPath));
+    const socket = lstatSync(input.socketPath);
+    return uid !== undefined && home.isDirectory() && home.uid === uid && (home.mode & 0o022) === 0 &&
+      directory.isDirectory() && directory.uid === uid &&
+      (input.socketPath === daemonSocket || (directory.mode & 0o777) === 0o700) &&
+      socket.isSocket() && socket.uid === uid && socket.nlink === 1 && (socket.mode & 0o777) === 0o600;
+  } catch {
+    return false;
+  }
+}
 
 export function invocationSocket(input: { readonly homeDirectory: string; readonly socketPath: string }) {
   const { jiveHome } = jiveHomePaths(input.homeDirectory);
@@ -28,6 +48,9 @@ export function organizationAgentClient(homeDirectory: string): OrganizationAgen
   const { daemonSocket } = jiveHomePaths(homeDirectory);
   const ask = (request: typeof ReadOrganizationAgentKey.Type | typeof OpenOrganizationAgent.Type) =>
     e.Effect.gen(function* () {
+      if (e.Option.isNone(decodeRequest(request)) || !privateSocket({ homeDirectory, socketPath: daemonSocket })) {
+        return yield* refused();
+      }
       const requestId = crypto.randomUUID();
       const line = encode({ protocolVersion: PROTOCOL_VERSION, requestId, request });
       const socket = yield* e.Effect.acquireRelease(
@@ -66,7 +89,8 @@ export function organizationAgentClient(homeDirectory: string): OrganizationAgen
     },
     *open(request) {
       const response = yield* ask(request);
-      if (response._tag !== "OrganizationAgentOpened" || !invocationSocket({ homeDirectory, socketPath: response.socketPath })) {
+      if (response._tag !== "OrganizationAgentOpened" || !invocationSocket({ homeDirectory, socketPath: response.socketPath }) ||
+          !privateSocket({ homeDirectory, socketPath: response.socketPath })) {
         return yield* refused();
       }
       return response;

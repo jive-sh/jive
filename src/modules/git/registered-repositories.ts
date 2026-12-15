@@ -1,6 +1,7 @@
 import { getFunctionName, type FunctionArgs, type FunctionReference } from "convex/server";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { gitHost } from "jive-abstract-resource-provider-git-host";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import { JiveServerRefused, JiveServerUnreachable, type JiveServerError } from "@/modules/jive-server/interface";
 import { connectorGroups } from "@/modules/jive-server/organization-repository";
@@ -79,12 +80,12 @@ function repositoryConnections(groups: typeof Groups.Type): e.Option.Option<GitH
   const accounts = new Map<string, boolean>();
   const connections: GitHostConnection[] = [];
   for (const category of groups.categories) {
-    if (category.kind !== "git-host") continue;
+    if (category.kind !== gitHost.kind) continue;
     for (const connector of category.connectors) {
       if (mounts.has(connector.mount)) return e.Option.none();
       mounts.add(connector.mount);
       for (const { connectionId, enabled } of connector.connections) {
-        const eligible = enabled.some(({ provider, resourceType }) => provider === "git-host" && resourceType === "repository");
+        const eligible = enabled.some(({ provider, resourceType }) => provider === gitHost.kind && resourceType === "repository");
         if ((eligible && !connector.resourceTypes.includes("repository")) ||
             !connectionId.startsWith(connector.mount + ":") || !/^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(connectionId)) return e.Option.none();
         const previous = accounts.get(connectionId);
@@ -169,7 +170,7 @@ function* readInventory(input: InventoryInput & {
       for (const connection of connections) {
         const answer = yield* read({
           organization, kind: "action", fn: call, schema: Repository,
-          args: { connection: connection.connectionId, module: "repositories", function: "get", args: { id } },
+          args: { connection: connection.connectionId, module: gitHost.resourceTypes.repository.module, function: "get", args: { id } },
         });
         if (answer.status === "missing") continue;
         if (answer.status === "refused") {

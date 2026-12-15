@@ -26,6 +26,9 @@ test("JIVE_SSH_ORG selects the same flat public key for direct login, commands, 
   });
   expect(keygen([...file, "release.tar"], defaults)).toMatchObject({ _tag: "SignFile", ...identity, namespace: "file", file: "release.tar" });
   expect(keygen(["-Ysign", "-nfile", "-f" + acme, "release.tar"])).toEqual(keygen([...file, "release.tar"], defaults));
+  expect(keygen(["-q", ...file, "-O", "hashalg=sha256", "release.tar"], defaults)).toMatchObject({
+    _tag: "SignFile", ...identity, quiet: true, hash: "sha256",
+  });
 });
 
 test("explicit repository and direct paths win over conflicting and invalid defaults", () => {
@@ -49,6 +52,9 @@ test("legacy calls keep their routes and verification never treats -f as a key s
   expect(ssh(["-NL", "9000:localhost:80", host])._tag).toBe("Legacy");
   expect(ssh(["-G", "-F", "/dev/null", "example.com"])._tag).toBe("Legacy");
   expect(ssh(fetch)._tag).toBe("LegacyGit");
+  expect(ssh(["-o", "IdentityFile /nowhere/key", host])._tag).toBe("Legacy");
+  expect(ssh(["-oIdentityFile=" + acme, host])._tag).toBe("Refused");
+  expect(ssh(["-o", "IdentityFile ~/.jive/ssh/acme.pub", host])._tag).toBe("Refused");
   expect(keygen([...file, "-f", accountPublicKeyFile, "outside"])._tag).toBe("Legacy");
   expect(keygen(["-Y", "sign", "-n", "git", "-f", accountPublicKeyFile, "commit"])._tag).toBe("LegacyGit");
   for (const args of [
@@ -78,6 +84,7 @@ test("a bad selection never falls through to the default or account", () => {
   ]) expect(ssh(args, defaults)._tag).toBe("Refused");
   for (const args of [
     [...file, "-f", acme, "-f", acme, "input"], [...file, "-f"], [...file, "-n", "git", "input"],
+    [...file, "-O", "invalid", "input"], [...file, "-Ohashalg=sha256", "-Ohashalg=sha512", "input"],
     [...file, "one", "two"], ["-Yverify", "-Ysign", "-nfile", "input"], ["-Ysign-extra", "-nfile", "input"],
   ]) expect(keygen(args, defaults)._tag).toBe("Refused");
 });

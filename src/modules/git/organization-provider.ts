@@ -1,7 +1,8 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { gitHost } from "jive-abstract-resource-provider-git-host";
 import type { BadPreconditionsError } from "@/errors";
-import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
+import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MemberOrganizations } from "@/modules/organizations/repository";
 import {
   RepositoryIdentities, repositoryId, sameGitIdentity, type GitConnectionSelection, type RepositoryConnection,
@@ -10,7 +11,7 @@ import {
 import { canonicalOrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
 import { currentOrganizationKey } from "@/modules/ssh-wrappers/organization-key";
 import { repoOfGitHubRemote } from "./github-remote";
-import { RepositoryAccessRevoked, validRepository, type AuthorizedRepository, type ConfiguredRepository, type RepositoryBinding } from "./organization-access";
+import { RepositoryAccessRevoked, type AuthorizedRepository, type ConfiguredRepository, type RepositoryBinding } from "./organization-access";
 import { gitConflict } from "./organization-config";
 import {
   checkoutHost, Commit, decodeAuthorization, decodeAuthor, decodeDirectory, decodeTree,
@@ -53,6 +54,8 @@ interface Choice {
 
 const unavailable = () => gitConflict("Jive could not confirm the complete Git setup inventory for this sign-in");
 const isCommit = e.Schema.is(Commit);
+const hostRepository = gitHost.resourceTypes.repository.id;
+const targetId = ({ owner, name }: GitHubRepositoryName) => hostRepository.ofParts({ organization: owner, name })?.id;
 const revisionKey = ({ repository, maybeCommit }: CheckoutRevision) =>
   JSON.stringify({ id: repositoryId(repository), commit: e.Option.getOrElse(maybeCommit, () => "HEAD") });
 
@@ -181,12 +184,13 @@ class Discovery {
     yield* this.current();
     if (!Number.isSafeInteger(input.maxDepth) || input.maxDepth < 1) return yield* unavailable();
     for (const repository of input.repositories) {
-      if (!validRepository(repository)) return yield* unavailable();
-      const id = repositoryId(repository);
+      const id = targetId(repository);
+      if (!id || id !== repositoryId(repository)) return yield* unavailable();
       if (!this.repositories.has(id)) this.repositories.set(id, repository);
     }
     for (const { repository, maybeCommit } of input.fetches) {
-      if (!validRepository(repository) || !this.repositories.has(repositoryId(repository)) ||
+      const id = targetId(repository);
+      if (!id || !this.repositories.has(id) ||
           (e.Option.isSome(maybeCommit) && !isCommit(maybeCommit.value))) return yield* unavailable();
     }
     yield* this.lookup(input.directory);
@@ -199,10 +203,11 @@ class Discovery {
         const maybeTree = yield* this.tree(revision);
         if (e.Option.isNone(maybeTree)) continue;
         for (const { id, commit } of maybeTree.value.gitlinks) {
-          const parsed = parseRepositoryName(id);
-          if (e.Result.isFailure(parsed) || !validRepository(parsed.success) || id !== repositoryId(parsed.success)) return yield* unavailable();
-          if (!this.repositories.has(id)) this.repositories.set(id, parsed.success);
-          const child = { repository: parsed.success, maybeCommit: e.Option.some(commit) };
+          const parsed = hostRepository.parse(id);
+          if (!parsed || id !== parsed.id) return yield* unavailable();
+          const repository = { owner: parsed.parts["organization"]!, name: parsed.parts["name"]! };
+          if (!this.repositories.has(id)) this.repositories.set(id, repository);
+          const child = { repository, maybeCommit: e.Option.some(commit) };
           next.set(revisionKey(child), child);
         }
       }

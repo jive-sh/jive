@@ -45,6 +45,7 @@ const allowed = (match: GitSetupMatch) => ({
 class Session implements IOrganizationGitSession {
   accountId = accountId;
   current = true;
+  outage: "directory" | "tree" | "recheck" | undefined;
   matches = [primary];
   readonly batches: Array<ReadonlyArray<GitTarget>> = [];
   readonly authors: AuthorRequest[] = [];
@@ -64,20 +65,23 @@ class Session implements IOrganizationGitSession {
   });
 
   *isCurrent() { return this.current; }
-  *gitSetupMatches(targets: ReadonlyArray<GitTarget>) {
+  *gitSetupMatches(targets: ReadonlyArray<GitTarget>): ReturnType<IOrganizationGitSession["gitSetupMatches"]> {
     this.batches.push(targets);
+    if (this.outage === "directory") return yield* e.Effect.fail("unavailable" as const);
     return targets.map(this.answer);
   }
   *commitIdentity(request: AuthorRequest) {
     this.authors.push(request);
     return this.identity(request.match);
   }
-  *recheckGitSetupMatch(match: GitSetupMatch) {
+  *recheckGitSetupMatch(match: GitSetupMatch): ReturnType<IOrganizationGitSession["recheckGitSetupMatch"]> {
     this.checks.push(match);
+    if (this.outage === "recheck") return yield* e.Effect.fail("unavailable" as const);
     return this.authorize(match);
   }
-  *checkoutTree(request: TreeRequest) {
+  *checkoutTree(request: TreeRequest): ReturnType<IOrganizationGitSession["checkoutTree"]> {
     this.trees.push(request);
+    if (this.outage === "tree") return yield* e.Effect.fail("unavailable" as const);
     return this.tree(request);
   }
 
@@ -152,6 +156,44 @@ test("only an explicit complete negative permits a zero-match warning", () => ru
     *commitIdentity() {}, *checkoutTree() {}, *recheckGitSetupMatch() {},
   } });
   expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => source.prepare(input))))).toBe(true);
+}));
+
+test("an outage or sign-in change cannot authorize cleanup or turn a partial result into absence", () => run(function* () {
+  const session = new Session();
+  for (const outage of ["directory", "tree"] as const) {
+    session.outage = outage;
+    const result = yield* e.Effect.result(e.Effect.gen(() => session.prepare({
+      ...input, fetches: [{ repository: root, maybeCommit: e.Option.none() }],
+    })));
+    expect(e.Result.isFailure(result)).toBe(true);
+  }
+  expect(session.checks).toEqual([]);
+  session.outage = "recheck";
+  const plan = yield* session.prepare();
+  const check = yield* e.Effect.result(e.Effect.gen(() => plan.authorize(plan.inventory.connections[0]!)));
+  expect(check).toEqual(e.Result.fail(expect.objectContaining({ _tag: "BadPreconditionsError" })));
+  session.outage = undefined;
+  session.answer = target => {
+    session.accountId = "another-account";
+    return { ...target, status: "noMatch", complete: true, accountId };
+  };
+  expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => session.prepare())))).toBe(true);
+}));
+
+test("the Git host provider validates repository IDs before discovery, including nested targets", () => run(function* () {
+  const session = new Session();
+  const invalid = { ...root, owner: "x".repeat(40) };
+  expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() =>
+    session.prepare({ ...input, repositories: [invalid] }))))).toBe(true);
+  expect(session.batches).toEqual([]);
+  session.tree = ({ match }) => ({
+    status: "complete", match, commit: head, gitlinks: [{ host: match.host, id: "team/..", commit: pin }],
+  });
+  const result = yield* e.Effect.result(e.Effect.gen(() => session.prepare({
+    ...input, fetches: [{ repository: root, maybeCommit: e.Option.none() }],
+  })));
+  expect(e.Result.isFailure(result)).toBe(true);
+  expect(session.batches).toEqual([[{ host: checkoutHost, id: primary.id }]]);
 }));
 
 test("a malformed match, a foreign host or a conflicting immutable identity stops the batch", () => run(function* () {

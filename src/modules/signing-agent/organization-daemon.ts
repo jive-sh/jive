@@ -1,8 +1,7 @@
 import * as e from "effect";
 import type { DaemonPeer } from "@/modules/extension-daemon/interface";
 import type { IJiveServer } from "@/modules/jive-server/interface";
-import { readAgentKey, type AgentDependencies, type OrganizationSsh } from "./organization-authority";
-import type { OrganizationAgentOwner } from "./organization-peer";
+import { readAgentKey, type AgentDependencies } from "./organization-authority";
 import type { OpenOrganizationAgent, ReadOrganizationAgentKey } from "./organization-protocol";
 import { openAgentSocket } from "./organization-socket";
 
@@ -13,8 +12,8 @@ export const agentRefusal = { _tag: "Refused", reason: "Cannot confirm this orga
 /** The native-messaging allowlist and installed-peer check are independent. Never log a failed provider call. */
 export const organizationResponse = (input: {
   readonly request: Request;
-  readonly peer: DaemonPeer & { readonly organizationAgentOwner?: OrganizationAgentOwner };
-  readonly server: IJiveServer & { readonly organizationSsh?: OrganizationSsh };
+  readonly peer: DaemonPeer;
+  readonly server: Pick<IJiveServer, "readRegisteredRepositories" | "organizationSsh">;
   readonly sessions: AgentDependencies["sessions"];
   readonly homeDirectory: string;
 }) => e.Effect.gen(function* () {
