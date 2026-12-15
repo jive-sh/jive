@@ -5,7 +5,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import {
   existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
-  symlinkSync, unlinkSync, writeFileSync,
+  symlinkSync, truncateSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
 import { jiveHomePaths, type JiveHomePaths } from "@/jive-home";
@@ -50,6 +50,7 @@ function withSession(input: {
   readonly denyRemoval?: (file: string) => boolean;
   readonly openFailure?: (file: string) => "PermissionDenied" | "Unknown" | undefined;
   readonly inspectStage?: (file: string) => "deny" | "omit inode" | "inspect";
+  readonly interruptKeyWriteAfter?: number;
   run(fixture: Fixture): EffectGen<void, SignInFailed | SessionChanged | JiveServerError | string>;
 }) {
   const home = mkdtempSync(path.resolve(import.meta.dir, "../../../../node_modules/jive-organization-keys-"));
@@ -84,7 +85,18 @@ function withSession(input: {
           _tag: failure, module: "FileSystem", method: "open", description: "private details",
         }));
         const opened = fs.open(file, options);
-        if (!input.inspectStage || options?.flag !== "wx" || path.dirname(file) !== paths.sshDirectory) return opened;
+        if (options?.flag !== "wx" || path.dirname(file) !== paths.sshDirectory) return opened;
+        const limit = input.interruptKeyWriteAfter;
+        if (limit !== undefined) return e.Effect.map(opened, handle => {
+          const writeAll = handle.writeAll.bind(handle);
+          return Object.defineProperty(handle, "writeAll", { value: (bytes: Uint8Array) => e.Effect.andThen(
+            writeAll(bytes.subarray(0, limit)),
+            e.Effect.fail(e.PlatformError.systemError({
+              _tag: "Unknown", module: "FileSystem", method: "writeAll", description: "interrupted key write",
+            })),
+          ) });
+        });
+        if (!input.inspectStage) return opened;
         return e.Effect.map(opened, handle => {
           const stat = handle.stat;
           return Object.defineProperty(handle, "stat", { value: e.Effect.suspend(() => {
@@ -614,31 +626,89 @@ test.each([
   });
 });
 
-test.each([{ logout: true }, { logout: false }])("an interrupted rotation retains cleanup receipts until retry (logout: $logout)", ({ logout }) => {
+function withInterruptedRotation(run: (input: Fixture & {
+  readonly pending: string;
+  readonly lookup: () => ReturnType<ISession["currentOrganizationKey"]>;
+}) => EffectGen<void, SignInFailed | string>) {
   let deny = false;
+  let publishedInode = 0n;
   let live = [acme];
   return withSession({
     directory: { *publicKeys() { return live; } },
-    denyRemoval: file => deny && path.basename(file) === "acme.pub.pending",
-    *run({ sessions, paths, acmeFile }) {
+    denyRemoval(file) {
+      if (!deny || path.basename(file) !== "acme.pub.pending") return false;
+      if (publishedInode === 0n) publishedInode = lstatSync(path.join(path.dirname(file), "acme.pub"), { bigint: true }).ino;
+      return true;
+    },
+    *run(fixture) {
+      const { sessions, paths, acmeFile } = fixture;
       const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
-      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: "acme" }));
+      const lookup = () => sessions.currentOrganizationKey({ generation, organization: acme.organization });
+      const pending = acmeFile + ".pending";
       deny = true;
       live = [rotated];
-      expect(e.Result.isFailure(yield* e.Effect.result(lookup()))).toBe(true);
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(lookup)))).toBe(true);
       expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
       expect(readdirSync(paths.sshDirectory)).toEqual(["acme.pub.pending"]);
-      expect(readFileSync(acmeFile + ".pending", "utf8")).toBe(rotated.publicKey + "\n");
+      expect(lstatSync(pending, { bigint: true }).ino).toBe(publishedInode);
+      expect(readFileSync(pending, "utf8")).toBe(rotated.publicKey + "\n");
       deny = false;
-      if (logout) {
-        yield* sessions.forget();
-        expect(readdirSync(paths.sshDirectory)).toEqual([]);
-        expect(yield* lookup()).toEqual(e.Option.none());
-      } else {
-        expect(yield* lookup()).toEqual(e.Option.none());
-        expect(readdirSync(paths.sshDirectory)).toEqual(["acme.pub"]);
-        expect(yield* lookup()).toEqual(e.Option.some(rotated));
-      }
+      yield* run({ ...fixture, lookup, pending });
+    },
+  });
+}
+
+test.each([{ logout: true }, { logout: false }])("an interrupted rotation retains cleanup receipts until retry (logout: $logout)", ({ logout }) =>
+  withInterruptedRotation(function* ({ sessions, paths, lookup }) {
+    if (logout) {
+      yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory)).toEqual([]);
+      expect(yield* lookup()).toEqual(e.Option.none());
+    } else {
+      expect(yield* lookup()).toEqual(e.Option.none());
+      expect(readdirSync(paths.sshDirectory)).toEqual(["acme.pub"]);
+      expect(yield* lookup()).toEqual(e.Option.some(rotated));
+    }
+  }));
+
+test.each([{ retry: "logout" }, { retry: "refresh" }])("$retry preserves a final hard link recreated after rotation rollback", ({ retry }) =>
+  withInterruptedRotation(function* ({ sessions, lookup, acmeFile, pending }) {
+    const inode = lstatSync(pending, { bigint: true }).ino;
+    linkSync(pending, acmeFile);
+    if (retry === "logout") yield* sessions.forget();
+    else {
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(lookup)))).toBe(true);
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
+    }
+    expect(existsSync(pending)).toBe(false);
+    expect(lstatSync(acmeFile, { bigint: true }).ino).toBe(inode);
+    expect(readFileSync(acmeFile, "utf8")).toBe(rotated.publicKey + "\n");
+  }));
+
+test("logout preserves a pending key truncated after the final link was claimed", () =>
+  withInterruptedRotation(function* ({ sessions, pending }) {
+    const inode = lstatSync(pending, { bigint: true }).ino;
+    const prefix = rotated.publicKey.slice(0, 10);
+    truncateSync(pending, prefix.length);
+    yield* sessions.forget();
+    expect(lstatSync(pending, { bigint: true }).ino).toBe(inode);
+    expect(readFileSync(pending, "utf8")).toBe(prefix);
+  }));
+
+test("logout finishes cleanup of a pending key interrupted during writing", () => {
+  const prefix = rotated.publicKey.slice(0, 10);
+  let deny = true;
+  return withSession({
+    directory: directory([rotated]),
+    interruptKeyWriteAfter: prefix.length,
+    denyRemoval: file => deny && path.basename(file) === "acme.pub.pending",
+    *run({ sessions, paths, acmeFile }) {
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.adopt(login))))).toBe(true);
+      expect(readdirSync(paths.sshDirectory)).toEqual(["acme.pub.pending"]);
+      expect(readFileSync(acmeFile + ".pending", "utf8")).toBe(prefix);
+      deny = false;
+      yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory)).toEqual([]);
     },
   });
 });
@@ -981,6 +1051,47 @@ test("an extra hard link prevents use and logout unlinks only the managed filena
     expect(readFileSync(alias, "utf8")).toBe(acme.publicKey + "\n");
   },
 }));
+
+test("logout preserves a competing pending hard link created after publication", () => withSession({
+  directory: directory([acme]),
+  *run({ sessions, acmeFile }) {
+    yield* sessions.adopt(login);
+    const pending = acmeFile + ".pending";
+    const inode = lstatSync(acmeFile, { bigint: true }).ino;
+    linkSync(acmeFile, pending);
+    yield* sessions.forget();
+    expect(existsSync(acmeFile)).toBe(false);
+    expect(lstatSync(pending, { bigint: true }).ino).toBe(inode);
+    expect(readFileSync(pending, "utf8")).toBe(acme.publicKey + "\n");
+  },
+}));
+
+test("retrying logout preserves a key name recreated from a hard link after its removal", () => {
+  let deny = false;
+  return withSession({
+    directory: directory([acme, studio]),
+    denyRemoval: file => deny && path.basename(file) === "studio.pub",
+    *run({ sessions, paths, acmeFile, studioFile }) {
+      yield* sessions.adopt(login);
+      const alias = path.join(paths.jiveHome, "alias");
+      linkSync(acmeFile, alias);
+      const inode = lstatSync(alias, { bigint: true }).ino;
+      deny = true;
+      const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+      expect(e.Result.isFailure(logout) && logout.failure).toBe(keyCleanupFailure);
+      expect(existsSync(acmeFile)).toBe(false);
+      expect(readFileSync(studioFile, "utf8")).toBe(studio.publicKey + "\n");
+
+      linkSync(alias, acmeFile);
+      unlinkSync(alias);
+      deny = false;
+      yield* sessions.forget();
+      expect(existsSync(studioFile)).toBe(false);
+      expect(lstatSync(acmeFile, { bigint: true }).ino).toBe(inode);
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+    },
+  });
+});
 
 test.each([
   { name: "symlink" }, { name: "directory" }, { name: "hard link" },

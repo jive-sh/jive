@@ -23,7 +23,7 @@ type CachedKey = typeof CachedKey.Type;
 const CleanupKey = e.Schema.Struct({
   ...CachedKey.fields,
   stagingId: e.Schema.optionalKey(e.Schema.String.check(e.Schema.isUUID(4))),
-  claimed: e.Schema.optionalKey(e.Schema.Literals(["pending", "published"])),
+  claimed: e.Schema.optionalKey(e.Schema.Literals(["pending", "published", "final", "pending-empty", "pending-complete"])),
 });
 type CleanupKey = typeof CleanupKey.Type;
 const Snapshot = e.Schema.Struct({
@@ -35,6 +35,27 @@ const Snapshot = e.Schema.Struct({
   cleanup: e.Schema.optionalKey(e.Schema.Array(CleanupKey)),
 });
 type Snapshot = typeof Snapshot.Type;
+type Claim = CachedKey & (
+  | { readonly stagingId: string }
+  | { readonly claimed: Exclude<CleanupKey["claimed"], "published" | undefined> }
+);
+interface Cleanup {
+  readonly retained: Snapshot;
+  readonly claims: Set<Claim>;
+}
+
+const finalClaim = (key: CachedKey): Claim => ({ ...key, claimed: "final" });
+
+// Older cleanup receipts could cover two names. Never extend a claim based on which links survived a crash.
+function cleanupClaims({ stagingId, claimed, ...key }: CleanupKey): Claim[] {
+  const claims: Claim[] = [];
+  if (stagingId !== undefined) claims.push({ ...key, stagingId });
+  if (claimed === "published" || (claimed === undefined && stagingId === undefined)) {
+    claims.push(finalClaim(key), { ...key, claimed: claimed === "published" ? "pending-complete" : "pending" });
+  } else if (claimed !== undefined) claims.push({ ...key, claimed });
+  return claims;
+}
+
 export type KeyRefresh = OrganizationKeyRefresh & {
   readonly generation: number;
   readonly sequence: number;
@@ -92,6 +113,28 @@ export class OrganizationKeyCache {
       },
       catch: failed,
     });
+  }
+
+  private *recordCleanup({ retained, claims }: Cleanup): EffectGen<void, SignInFailed> {
+    yield* this.record(e.Option.some({ ...retained, cleanup: [...(retained.cleanup ?? []), ...claims] }));
+  }
+
+  private *unlink({ cleanup, claim, file }: {
+    readonly cleanup: Cleanup;
+    readonly claim: Claim;
+    readonly file: string;
+  }): EffectGen<void, CacheError> {
+    // Retire the name before unlinking. A new link to the same inode would be indistinguishable on restart.
+    const remaining = new Set(cleanup.claims);
+    if (!remaining.delete(claim)) return yield* failed();
+    yield* this.recordCleanup({ retained: cleanup.retained, claims: remaining });
+    const removed = yield* e.Effect.result(this.input.fs.remove(file));
+    if (e.Result.isFailure(removed) && removed.failure.reason._tag !== "NotFound") {
+      yield* this.recordCleanup(cleanup);
+      return yield* e.Effect.fail(removed.failure);
+    }
+    cleanup.claims.delete(claim);
+    if (e.Result.isFailure(removed)) return yield* e.Effect.fail(removed.failure);
   }
 
   private *file(organization: string) {
@@ -170,8 +213,8 @@ export class OrganizationKeyCache {
       const file = yield* this.file(key.organization);
       if (existing.has(path.basename(file)) || existing.has(path.basename(file) + ".pending")) return yield* failed();
     }
-    const staged: CleanupKey[] = [];
-    const recordCleanup = () => this.record(e.Option.some({ ...previous, cleanup: [...(previous.cleanup ?? []), ...staged] }));
+    const cleanup: Cleanup = { retained: previous, claims: new Set() };
+    const staged: { readonly key: CachedKey; readonly pending: Claim }[] = [];
     const self = this;
     const result = yield* e.Effect.result(e.Effect.gen(function* () {
       for (const key of keys) {
@@ -189,49 +232,58 @@ export class OrganizationKeyCache {
           const inode = yield* e.Effect.fromOption(info.ino, failed);
           if (info.type !== "File" || inode === 0n) return yield* failed();
           const receipt = { ...key, device: info.dev.toString(), inode: inode.toString() };
-          const index = staged.length;
-          staged.push({ ...receipt, stagingId });
+          const privateClaim = { ...receipt, stagingId };
+          cleanup.claims.add(privateClaim);
           // Journal the identity before claiming the shared name or writing any bytes.
-          yield* recordCleanup();
+          yield* self.recordCleanup(cleanup);
           if (e.Result.isFailure(inspection)) return yield* e.Effect.fail(inspection.failure);
           const empty = ({ entry, links }: { readonly entry: e.FileSystem.File.Info; readonly links: bigint }) =>
             owned({ key: receipt, info: entry }) && e.ByteSize.toBigInt(entry.size) === 0n && e.Option.contains(entry.nlink, links);
           yield* e.Effect.fromOption(yield* self.directory(false), failed);
           if (!empty({ entry: info, links: 1n }) || !empty({ entry: yield* fs.lstat(privateFile), links: 1n })) return yield* failed();
           yield* fs.link(privateFile, pending);
-          const claimed: CleanupKey = { ...receipt, claimed: "pending" };
-          staged[index] = { ...claimed, stagingId };
-          yield* recordCleanup();
+          const emptyClaim: Claim = { ...receipt, claimed: "pending-empty" };
+          cleanup.claims.add(emptyClaim);
+          yield* self.recordCleanup(cleanup);
           if (!empty({ entry: yield* fs.lstat(privateFile), links: 2n })) return yield* failed();
-          yield* fs.remove(privateFile);
-          staged[index] = claimed;
+          yield* self.unlink({ cleanup, claim: privateClaim, file: privateFile });
           if (!empty({ entry: yield* fs.lstat(pending), links: 1n })) return yield* failed();
+          const writing: Claim = { ...receipt, claimed: "pending" };
+          cleanup.claims.delete(emptyClaim);
+          cleanup.claims.add(writing);
+          yield* self.recordCleanup(cleanup);
           yield* handle.writeAll(contents(key));
+          const complete: Claim = { ...receipt, claimed: "pending-complete" };
+          cleanup.claims.delete(writing);
+          cleanup.claims.add(complete);
+          yield* self.recordCleanup(cleanup);
           yield* handle.sync;
+          staged.push({ key: receipt, pending: complete });
         }));
       }
-      for (const [index, key] of staged.entries()) {
+      for (const { key, pending } of staged) {
         const file = yield* self.file(key.organization);
         yield* e.Effect.fromOption(yield* self.directory(false), failed);
         if (!(yield* self.matchesFile({ file: file + ".pending", key, single: true }))) return yield* failed();
         // A hard link fails if someone claimed the destination since the directory read.
         yield* fs.link(file + ".pending", file);
-        staged[index] = { ...key, claimed: "published" };
-        yield* recordCleanup();
-        if (!owned({ key, info: yield* fs.lstat(file + ".pending") })) return yield* failed();
-        yield* fs.remove(file + ".pending");
+        cleanup.claims.add(finalClaim(key));
+        yield* self.recordCleanup(cleanup);
+        if (!(yield* self.matchesFile({ file: file + ".pending", key, single: false }))) return yield* failed();
+        yield* self.unlink({ cleanup, claim: pending, file: file + ".pending" });
       }
       yield* self.sync(directory);
       yield* self.sync(jiveHomePaths(homeDirectory).jiveHome);
-      yield* self.checkFiles(staged);
-      const published = new Set(staged.map(key => key.organizationId));
+      const installed = staged.map(({ key }) => key);
+      yield* self.checkFiles(installed);
+      const published = new Set(installed.map(key => key.organizationId));
       yield* self.record(e.Option.some({
-        ...previous, keys: [...previous.keys, ...staged.map(({ claimed, ...key }) => key)],
+        ...previous, keys: [...previous.keys, ...installed],
         retry: (previous.retry ?? []).filter(key => !published.has(key.organizationId)),
       }));
     }));
     if (e.Result.isFailure(result)) {
-      yield* this.remove({ keys: staged });
+      yield* this.remove({ maybeCleanup: e.Option.some(cleanup) });
       yield* this.record(login ? e.Option.none() : e.Option.some(previous));
       return yield* e.Effect.fail(result.failure);
     }
@@ -307,12 +359,12 @@ export class OrganizationKeyCache {
     const files = new Map(snapshot.keys.map(key => [key.organizationId, key]));
     const keep: CachedKey[] = [];
     const retry: CheckedKey[] = [];
-    const cleanup: CleanupKey[] = [];
+    const cleanup: Claim[] = [];
     const deferred: CleanupKey[] = [];
     for (const key of snapshot.cleanup ?? []) {
       // A failed rename may still have a receipt at the old path. Leave unrelated cleanup to its own refresh.
       if (organization === undefined || key.organization === organization || previous.some(candidate =>
-        candidate.organization === organization && candidate.organizationId === key.organizationId)) cleanup.push(key);
+        candidate.organization === organization && candidate.organizationId === key.organizationId)) cleanup.push(...cleanupClaims(key));
       else deferred.push(key);
     }
     const publish: CheckedKey[] = [];
@@ -347,7 +399,7 @@ export class OrganizationKeyCache {
           continue;
         }
       }
-      if (file) cleanup.push(file);
+      if (file) cleanup.push(finalClaim(file));
       if (!current || previous.some(other => other.organizationId !== key.organizationId &&
           (other.organization === current.organization || other.publicKey === current.publicKey))) continue;
       const replacement = { ...current, checked: sequence };
@@ -357,8 +409,7 @@ export class OrganizationKeyCache {
     const next = { generation, sequence: snapshot.sequence, keys: keep, retry, cleanup: deferred };
     // Commit losses before unlinking. Interrupted replacements can only be retried after another live check.
     if (cleanup.length) {
-      yield* this.record(e.Option.some({ ...next, cleanup: [...deferred, ...cleanup] }));
-      yield* this.remove({ keys: cleanup });
+      yield* this.remove({ maybeCleanup: e.Option.some({ retained: next, claims: new Set(cleanup) }) });
     }
     yield* this.record(e.Option.some(next));
     if (publish.length) yield* this.install({ keys: publish, previous: next, login: false });
@@ -372,8 +423,11 @@ export class OrganizationKeyCache {
 
   *clear(input?: { readonly logout: true }): EffectGen<void, CacheError> {
     const maybeSnapshot = yield* this.snapshot();
-    const keys = e.Option.isSome(maybeSnapshot) ? [...maybeSnapshot.value.keys, ...(maybeSnapshot.value.cleanup ?? [])] : [];
-    yield* this.remove({ keys, logout: input?.logout === true });
+    const maybeCleanup = e.Option.map(maybeSnapshot, ({ generation, keys, cleanup }) => ({
+      retained: { generation, keys: [] },
+      claims: new Set([...keys.map(finalClaim), ...(cleanup ?? []).flatMap(cleanupClaims)]),
+    }));
+    yield* this.remove({ maybeCleanup, logout: input?.logout === true });
     if (e.Option.isSome(maybeSnapshot)) yield* this.record(e.Option.none());
   }
 
@@ -397,39 +451,49 @@ export class OrganizationKeyCache {
     yield* fs.remove(accountPublicKeyFile);
   }
 
-  private *remove({ keys, logout }: { readonly keys: ReadonlyArray<CleanupKey>; readonly logout?: boolean }): EffectGen<void, CacheError> {
-    if (keys.length === 0 && !logout) return;
-    const { fs } = this.input;
+  private *inspectClaim(key: Claim): EffectGen<{
+    readonly file: string;
+    readonly status: "owned" | "unmanaged" | "unsafe";
+  }, CacheError> {
+    const final = yield* this.file(key.organization);
+    const file = "stagingId" in key ? privateStage({ file: final, stagingId: key.stagingId })
+      : key.claimed === "final" ? final : final + ".pending";
+    const info = yield* this.input.fs.lstat(file);
+    if (info.type !== "File") return { file, status: "unsafe" };
+    const content = "stagingId" in key || key.claimed === "pending-empty" ? "empty"
+      : key.claimed === "pending" ? "prefix" : "complete";
+    const matches = owned({ key, info }) && (yield* this.matchesFile({ file, key, single: false, content }));
+    return { file, status: matches ? "owned" : "unmanaged" };
+  }
+
+  private *remove({ maybeCleanup, logout }: {
+    readonly maybeCleanup: e.Option.Option<Cleanup>;
+    readonly logout?: boolean;
+  }): EffectGen<void, CacheError> {
+    if (e.Option.isSome(maybeCleanup) && maybeCleanup.value.claims.size) yield* this.recordCleanup(maybeCleanup.value);
+    else if (!logout) return;
     const maybeDirectory = yield* this.directory(false);
     if (e.Option.isNone(maybeDirectory)) return;
     let incomplete = false;
-    for (const key of keys) {
-      const file = yield* this.file(key.organization);
-      const pending = file + ".pending";
-      // A competing link can have the same inode. Only legacy receipts without a UUID cover both names by default.
-      const claimed = key.claimed ?? (key.stagingId === undefined ? "published" : "private");
-      const candidates: string[] = [];
-      if (claimed === "published") candidates.push(file);
-      if (claimed !== "private") candidates.push(pending);
-      if (key.stagingId !== undefined) candidates.push(privateStage({ file, stagingId: key.stagingId }));
-      for (const candidate of candidates) {
-        const info = yield* e.Effect.result(fs.lstat(candidate));
-        if (e.Result.isFailure(info)) {
-          if (info.failure.reason._tag !== "NotFound") incomplete = true;
+    if (e.Option.isSome(maybeCleanup)) {
+      const cleanup = maybeCleanup.value;
+      for (const claim of cleanup.claims) {
+        const inspection = yield* e.Effect.result(e.Effect.gen(() => this.inspectClaim(claim)));
+        if (e.Result.isFailure(inspection)) {
+          if (inspection.failure._tag !== "PlatformError" || inspection.failure.reason._tag !== "NotFound") {
+            incomplete = true;
+            continue;
+          }
+        } else if (inspection.success.status === "owned") {
+          if (logout) yield* e.Effect.fromOption(yield* this.directory(false), failed);
+          const { file } = inspection.success;
+          const removed = yield* e.Effect.result(e.Effect.gen(() => this.unlink({ cleanup, claim, file })));
+          if (e.Result.isFailure(removed)) incomplete = true;
           continue;
-        }
-        if (!owned({ key, info: info.success })) {
-          if (logout && info.success.type !== "File") incomplete = true;
-          continue;
-        }
-        // Only the shared pending name can hold a partial write. The private name is gone before writing.
-        const same = yield* e.Effect.result(e.Effect.gen(() => this.matchesFile({
-          file: candidate, key, single: false, content: candidate === file ? "complete" : candidate === pending ? "prefix" : "empty",
-        })));
-        if (e.Result.isFailure(same)) incomplete = true;
-        if (e.Result.isFailure(same) || !same.success) continue;
-        if (logout) yield* e.Effect.fromOption(yield* this.directory(false), failed);
-        if (e.Result.isFailure(yield* e.Effect.result(fs.remove(candidate)))) incomplete = true;
+        } else if (logout && inspection.success.status === "unsafe") incomplete = true;
+        // Missing, replaced and edited entries no longer belong to this login, even when another unlink fails.
+        cleanup.claims.delete(claim);
+        yield* this.recordCleanup(cleanup);
       }
     }
     if (logout) {
