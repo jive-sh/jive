@@ -26,6 +26,52 @@ const original = { sessionToken: "fixture-a", expiresAt: 1 };
 const replacement = { sessionToken: "fixture-b", expiresAt: 2 };
 
 test.each([
+  { change: "an account switch", next: replacement },
+  { change: "reissue of the same token", next: original },
+])("a staged SSH key cannot replace the new key after $change", async ({ next }) => {
+  const home = mkdtempSync(path.join(process.env["HOME"]!, "publish-key-"));
+  const staged = e.Deferred.makeUnsafe<void>();
+  const resume = e.Deferred.makeUnsafe<void>();
+  let lookups = 0;
+  const layer = e.pipe(
+    AccountKeyImpl.Layer,
+    e.Layer.provideMerge(SessionImpl.Layer),
+    e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(JiveServerImpl.mockLayer({ *sshPublicKey() { return key(++lookups); } })),
+    e.Layer.provideMerge(platformWithHome(home)),
+  );
+  await e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      const session = yield* modules.session;
+      const keys = yield* modules.accountKey;
+      yield* session.adopt(original);
+      const first = yield* e.Effect.forkChild(e.Effect.result(e.Effect.gen(() => keys.ensure())));
+      yield* e.Deferred.await(staged);
+      yield* session.adopt(next);
+      yield* keys.ensure();
+      yield* e.Deferred.succeed(resume, undefined);
+      const outcome = yield* e.Fiber.join(first);
+      expect(e.Result.isFailure(outcome) && outcome.failure._tag).toBe("SignInFailed");
+      expect(e.Option.exists(yield* keys.cached(), (cached) => cached.publicKey === key(2))).toBe(true);
+      expect(lookups).toBe(2);
+    }),
+    e.Effect.provide(layer),
+    e.Effect.updateService(e.FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      writeFileString: (file, data, options) => {
+        const write = fs.writeFileString(file, data, options);
+        if (data !== key(1) + "\n") return write;
+        // Stop after the last network check, before the first login can publish its key.
+        return e.pipe(e.Deferred.succeed(staged, undefined), e.Effect.andThen(e.Deferred.await(resume)), e.Effect.andThen(write));
+      },
+    })),
+    e.Effect.provide(BunServices.layer),
+    e.Effect.ensuring(e.Effect.sync(() => rmSync(home, { recursive: true, force: true }))),
+  ));
+});
+
+test.each([
   { name: "the cached key belongs to a previous account", stage: "mismatch", change: "none", signatures: 0 },
   { name: "another account signs in during key lookup", stage: "key", change: "replace", signatures: 0 },
   { name: "the same token is reissued during key lookup", stage: "key", change: "reissue", signatures: 0 },
