@@ -74,19 +74,19 @@ test.skipIf(process.env["CI"] !== "true")("stock OpenSSH selects the exact owner
     }
     yield* startTestSshd({ sshdDir: home, port });
 
-    const signed: string[] = [];
+    const signRequests: string[] = [];
     const expiresAt = Date.now() + 300_000;
     const accountId = "fixture-owner";
-    const keys = [acme.key, studio.key];
+    let keys = [acme.key, studio.key];
     const refreshes: string[] = [];
     let outage = false;
-    let withdrawDuringHostCheck = false;
+    let afterHostCheck = () => {};
     const directory = e.Layer.succeed(modules.organizationKeyDirectory, {
       *publicKeys() { return [...keys]; },
       *refresh({ organization }) {
         if (organization === undefined) return yield* unavailable();
         refreshes.push(organization);
-        if (outage && organization === studio.key.organization) return yield* unavailable();
+        if (outage) return yield* unavailable();
         const unconfirmed = new Set(keys.map(key => key.organization));
         unconfirmed.delete(organization);
         return { keys: keys.filter(key => key.organization === organization), unconfirmed };
@@ -96,19 +96,25 @@ test.skipIf(process.env["CI"] !== "true")("stock OpenSSH selects the exact owner
       *currentMember({ organization, organizationId }) {
         const key = keys.find(entry => entry.organization === organization && entry.organizationId === organizationId);
         if (!key) return yield* unavailable();
-        const owner = { expiresAt, *confirm() { if (!keys.includes(key)) return yield* unavailable(); } };
+        const owner = {
+          expiresAt,
+          *confirm() {
+            if (outage || !keys.includes(key)) return yield* unavailable();
+          },
+        };
         return { accountId, organizationId, organization, owner };
       },
       *host({ target, organizationId }) {
         const key = keys.find(entry => entry.organizationId === organizationId);
         if (!key || target.host !== "127.0.0.1" || target.port !== port) return yield* unavailable();
-        if (withdrawDuringHostCheck) keys.splice(keys.indexOf(key), 1);
+        afterHostCheck();
         return { target, organizationId, accountId, publicKey: key.publicKey + " jive.sh", hostKey, expiresAt };
       },
       *sign({ request }) {
         const selected = [acme, studio].find(entry => entry.key.publicKey + " jive.sh" === request.publicKey);
-        if (!selected || !keys.includes(selected.key) || request.use.operation !== "ssh") return yield* unavailable();
-        signed.push(selected.key.organization);
+        if (!selected || request.use.operation !== "ssh") return yield* unavailable();
+        signRequests.push(selected.key.organization);
+        if (outage || !keys.includes(selected.key)) return yield* unavailable();
         return { signature: selected.signature(new Uint8Array(request.data)) };
       },
     };
@@ -120,7 +126,7 @@ test.skipIf(process.env["CI"] !== "true")("stock OpenSSH selects the exact owner
         *accountOf() { return e.Option.some({ username: "fixture", sessionExpiresAt: expiresAt }); },
         *sshPublicKey() { return account; },
         *signWithSshKey(_session, data) {
-          signed.push("legacy");
+          signRequests.push("legacy");
           return new Uint8Array(personal.signature(data));
         },
       })),
@@ -151,39 +157,47 @@ test.skipIf(process.env["CI"] !== "true")("stock OpenSSH selects the exact owner
       const other = { file: path.join(paths.sshDirectory, "acme.pub") };
       const selected = { file: path.join(paths.sshDirectory, "studio.pub") };
       expect((yield* login(legacy)).exitCode).toBe(0);
-      expect(signed).toEqual(["legacy"]);
+      expect(signRequests).toEqual(["legacy"]);
 
       yield* e.Effect.provide(e.Effect.gen(() => sessions.adopt({ sessionToken: "organization-fixture", expiresAt })), directory);
       const { session } = yield* sessions.signingLogin();
       // Both organization keys and the old account key are authorized by sshd. The daemon must
       // honor the exact blob requested by this client, even with a conflicting wrapper default.
       expect((yield* login(selected)).exitCode).toBe(0);
-      expect(signed).toEqual(["legacy", "studio"]);
+      expect(signRequests).toEqual(["legacy", "studio"]);
       yield* expectRefusal(legacy);
       for (const options of [["-A"], ["-o", "ForwardAgent=yes"], ["-o", "SendEnv=GIT_PROTOCOL"]]) {
         yield* expectRefusal({ ...selected, options });
       }
       yield* expectRefusal({ ...selected, command: "git-upload-pack 'org/repo.git'" });
-      expect(signed).toEqual(["legacy", "studio"]);
+      expect(signRequests).toEqual(["legacy", "studio"]);
       const unbound = yield* os.spawnProcess({ ...io, env, command: "/usr/bin/ssh-add", args: ["-L"] });
       expect(unbound.exitCode).not.toBe(0);
       expect(unbound.stdout).not.toContain("ssh-ed25519");
-      refreshes.length = 0;
-      outage = true;
+      // The same owner confirmation fails on an outage and a removal. Only the latter
+      // has a live directory response that can retire a key.
+      afterHostCheck = () => {
+        refreshes.length = 0;
+        outage = true;
+      };
       yield* expectRefusal(selected);
-      expect(refreshes).toContain(studio.key.organization);
+      expect(outage).toBeTrue();
+      expect(refreshes).toEqual([studio.key.organization]);
       expect(yield* fs.readFileString(selected.file)).toBe(studio.key.publicKey + "\n");
       expect(yield* fs.readFileString(other.file)).toBe(acme.key.publicKey + "\n");
       outage = false;
 
-      // Membership disappears after listing, while this exact host grant is in flight.
-      withdrawDuringHostCheck = true;
+      afterHostCheck = () => {
+        refreshes.length = 0;
+        keys = keys.filter(key => key !== acme.key);
+      };
       yield* expectRefusal(other);
-      withdrawDuringHostCheck = false;
+      afterHostCheck = () => {};
+      expect(refreshes).toEqual([acme.key.organization]);
       expect(yield* fs.exists(other.file)).toBe(false);
       expect(yield* fs.readFileString(selected.file)).toBe(studio.key.publicKey + "\n");
       expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([studio.key]));
-      expect(signed).toEqual(["legacy", "studio"]);
+      expect(signRequests).toEqual(["legacy", "studio"]);
 
       refreshes.length = 0;
       keys.length = 0;
@@ -202,6 +216,6 @@ test.skipIf(process.env["CI"] !== "true")("stock OpenSSH selects the exact owner
         database.close(true);
       }
       yield* expectRefusal(legacy);
-      expect(signed).toEqual(["legacy", "studio"]);
+      expect(signRequests).toEqual(["legacy", "studio"]);
     }).pipe(e.Effect.provide(layer));
   }), e.Effect.scoped, e.Effect.provide(BunServices.layer), e.Effect.provide(e.Logger.layer([])))), 60_000);

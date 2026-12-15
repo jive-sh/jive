@@ -84,11 +84,10 @@ await e.Effect.runPromise(e.pipe(
     yield* serveExtensionDaemon(paths.daemonSocket);
     const login = (input: { readonly organization: string; readonly args: string[] }) => os.spawnProcess({
       command: path.join(home, SSH_COMMAND_NAME),
-      // Wait for the client's channel EOF before the short-lived command exits on macOS.
-      args: [...input.args, "-n", "-T", "-p", String(port), user + "@127.0.0.1",
+      args: [...input.args, "-p", String(port), user + "@127.0.0.1",
         "/bin/cat >/dev/null && printf through-organization"],
-      env: { ...process.env, JIVE_SSH_ORG: input.organization, SSH_AUTH_SOCK: paths.agentSocket },
-      timeoutMs: 20_000,
+      env: { HOME: home, SSH_AUTH_SOCK: paths.agentSocket, JIVE_SSH_ORG: input.organization },
+      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 20_000,
     });
     const direct = { name: "JIVE_SSH_ORG", organization: member.organization, args: [] };
     const explicit = { name: "-i overriding JIVE_SSH_ORG", organization: "other", args: ["-i", file] };

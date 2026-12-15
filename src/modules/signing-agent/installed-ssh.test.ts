@@ -37,12 +37,23 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     yield* fs.makeDirectory(ssh, { mode: 0o700 });
     const pin = yield* fs.readFileString(hostKey + ".pub");
     yield* fs.writeFileString(path.join(ssh, "known_hosts"), `[127.0.0.1]:${port} ${pin}`, { mode: 0o600 });
-    yield* fs.writeFileString(path.join(sshdDir, "sshd_config"), [
+    const configFile = path.join(sshdDir, "sshd_config");
+    const config = [
       `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey "${hostKey}"`,
-      `AuthorizedKeysFile "${path.join(home, "authorized_keys")}"`, "PidFile none", "LogLevel VERBOSE",
+      `AuthorizedKeysFile "${path.join(home, "authorized_keys")}"`, "PidFile none",
       "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
       "PermitUserRC no", "DisableForwarding yes", "AuthenticationMethods publickey", "",
-    ].join("\n"), { mode: 0o600 });
+    ].join("\n");
+    yield* fs.writeFileString(configFile, config, { mode: 0o600 });
+    const settings = yield* os.spawnProcess({
+      command: "/usr/sbin/sshd", args: ["-T", "-f", configFile],
+      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 10_000,
+    });
+    expect(settings.exitCode).toBe(0);
+    // Match the direct client fixture on OpenSSH versions with per-source penalties.
+    if (/^persourcepenalties /im.test(settings.stdout)) {
+      yield* fs.writeFileString(configFile, config + "PerSourcePenaltyExemptList 127.0.0.1\n");
+    }
     yield* startTestSshd({ sshdDir, port });
     const result = yield* os.spawnProcess({
       command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port)],
@@ -51,7 +62,7 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     const log = yield* fs.readFileString(path.join(sshdDir, "sshd.log"));
     // Keep the order of server events on failure without printing keys, usernames or command lines.
     const events = log.match(
-      /Accepted publickey|Failed publickey|Starting session|Close session|Received disconnect|Connection (?:closed|reset)|Permission denied|Operation not permitted|bad ownership or modes|fatal|signal \d+/gi,
+      /Accepted publickey|Failed publickey|Starting session|Close session|Received disconnect|Connection (?:closed|reset)|Permission denied|(?:setaudit_addr failed: )?Operation not permitted|bad ownership or modes|fatal|signal \d+/gi,
     ) ?? [];
     const diagnostics = `sshd events: ${events.join(", ")}`;
     expect(result, diagnostics).toEqual({ exitCode: 0, stdout: "", stderr: "" });
