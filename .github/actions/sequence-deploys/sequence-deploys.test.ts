@@ -40,15 +40,19 @@ describe("decodeDeployPlan", () => {
 });
 
 describe("selectEnvironments", () => {
-  const branch = e.Option.some(["Staging", "Production"]);
-  test("uses the branch's environments, in order, for a push", () => {
-    expect(selectEnvironments({ branchEnvironments: branch, isPullRequest: false, previews: true })).toEqual(["Staging", "Production"]);
-  });
-  test("gives a pull request or an unmapped branch only a preview, when previews are on", () => {
-    expect(selectEnvironments({ branchEnvironments: branch, isPullRequest: true, previews: true })).toEqual(["Preview"]);
-    expect(selectEnvironments({ branchEnvironments: e.Option.none(), isPullRequest: false, previews: true })).toEqual(["Preview"]);
-    expect(selectEnvironments({ branchEnvironments: branch, isPullRequest: true, previews: false })).toEqual([]);
-    expect(selectEnvironments({ branchEnvironments: e.Option.none(), isPullRequest: false, previews: false })).toEqual([]);
+  const mapped = e.Option.some(["Staging", "Production"]);
+  const unmapped = e.Option.none<ReadonlyArray<string>>();
+  test.each([
+    { name: "a push to a mapped branch", branchEnvironments: mapped, eventType: "COMMIT", previews: true, expected: ["Staging", "Production"] },
+    { name: "a manual run on a mapped branch", branchEnvironments: mapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Staging", "Production"] },
+    { name: "a pull request, previews on", branchEnvironments: mapped, eventType: "PULL_REQUEST", previews: true, expected: ["Preview"] },
+    { name: "a pull request, previews off", branchEnvironments: mapped, eventType: "PULL_REQUEST", previews: false, expected: [] },
+    { name: "a manual run on an unmapped branch, previews on", branchEnvironments: unmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Preview"] },
+    { name: "a manual run on an unmapped branch, previews off", branchEnvironments: unmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: false, expected: [] },
+    { name: "a push to an unmapped branch, previews on", branchEnvironments: unmapped, eventType: "COMMIT", previews: true, expected: [] },
+    { name: "a push to an unmapped branch, previews off", branchEnvironments: unmapped, eventType: "COMMIT", previews: false, expected: [] },
+  ] as const)("selects $expected for $name", ({ branchEnvironments, eventType, previews, expected }) => {
+    expect(selectEnvironments({ branchEnvironments, eventType, previews })).toEqual(expected);
   });
 });
 
@@ -95,8 +99,11 @@ describe("planDeployments", () => {
 });
 
 describe("the action's script", () => {
-  /** Runs the script as the action does, in a package whose plan hook runs the shell command `hook`, returning its exit code and outputs. */
-  const runAction = (hook: string) => {
+  /**
+   * Runs the script as the action does, on a push to `main` mapped to `latest` unless `inputs` says otherwise, in a
+   * package whose plan hook runs the shell command `hook`, returning its exit code and outputs.
+   */
+  const runAction = (hook: string, inputs: { readonly DEPLOY_ENVIRONMENTS?: string; readonly PREVIEWS?: string } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "sequence-deploys-test-"));
     writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "jive:cicd:deploy:plan": hook } }));
     const result = Bun.spawnSync(["bun", SCRIPT], {
@@ -106,9 +113,15 @@ describe("the action's script", () => {
         BRANCH: "main",
         DEPLOY_ENVIRONMENTS: '["latest"]',
         PREVIEWS: "false",
-        IS_PR: "false",
-        PIPELINE_CONTEXT: '{"provider":"Github"}',
+        PIPELINE_CONTEXT: JSON.stringify({
+          provider: "Github",
+          repository: { owner: "jive-sh", name: "example" },
+          sourceBranch: "main",
+          sourceCommitSha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+          event: { type: "COMMIT" },
+        }),
         SEQUENTIAL_DEPLOYMENTS: "true",
+        ...inputs,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -149,6 +162,12 @@ describe("the action's script", () => {
       exitCode: 0,
       stdout: 'environments=[{"name":"latest","url":"https://www.npmjs.com/package/x/v/1.0.1"}]\nwill-deploy=true\n',
     });
+  });
+
+  test("schedules no deploy and runs no plan hook for a push to a branch absent from deploy.branches, even with previews on", () => {
+    const { exitCode, stdout, stderr } = runAction("echo 'plan hook ran' >&2; exit 1", { DEPLOY_ENVIRONMENTS: "null", PREVIEWS: "true" });
+    expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "environments=[]\nwill-deploy=false\n" });
+    expect(stderr).not.toContain("plan hook ran");
   });
 
   test("fails the step when the hook prints the old plain URL", () => {

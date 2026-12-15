@@ -31,20 +31,25 @@ const PREVIEW_ENVIRONMENT = "Preview";
 
 const formatSchemaError = e.SchemaIssue.makeFormatterDefault();
 
+/** The tag of `JIVE_PIPELINE_CONTEXT`'s `event`, as CICD_API.md defines it. */
+export const PipelineEventType = e.Schema.Literals(["PULL_REQUEST", "COMMIT", "DIRECT_WORKFLOW_RUN"]);
+export type PipelineEventType = typeof PipelineEventType.Type;
+
 /**
- * The environments a run considers. A pull request, or a manual run on a branch absent from
- * `deploy.branches` (`branchEnvironments` is none), gets only a preview, and only when previews are on;
- * otherwise the branch's own list, in order.
+ * The environments a run considers. A pull request, or a manual run on a branch absent from `deploy.branches`
+ * (`branchEnvironments` is none), gets only a preview, and only when previews are on. A push to such a branch is
+ * built and audited but never deployed, so a package that publishes nothing still tests every push. Otherwise the
+ * branch's own list, in order.
  */
 export function selectEnvironments(input: {
   readonly branchEnvironments: e.Option.Option<ReadonlyArray<string>>;
-  readonly isPullRequest: boolean;
+  readonly eventType: PipelineEventType;
   readonly previews: boolean;
 }): ReadonlyArray<string> {
-  if (input.isPullRequest || e.Option.isNone(input.branchEnvironments)) {
-    return input.previews ? [PREVIEW_ENVIRONMENT] : [];
-  }
-  return input.branchEnvironments.value;
+  const preview = input.previews ? [PREVIEW_ENVIRONMENT] : [];
+  if (input.eventType === "PULL_REQUEST") return preview;
+  if (e.Option.isSome(input.branchEnvironments)) return input.branchEnvironments.value;
+  return input.eventType === "DIRECT_WORKFLOW_RUN" ? preview : [];
 }
 
 /** Decodes the hook's stdout for `environment`, failing with what it printed when that is not exactly one plan. */
@@ -105,25 +110,30 @@ const ActionInputs = e.Schema.Struct({
   // A branch with no entry in deploy.branches arrives as the JSON literal null.
   DEPLOY_ENVIRONMENTS: e.Schema.fromJsonString(e.Schema.NullOr(e.Schema.Array(e.Schema.String))),
   PREVIEWS: e.Schema.Literals(["true", "false"]),
-  IS_PR: e.Schema.Literals(["true", "false"]),
+  // Kept as the raw string for the hook; only the event type is read here.
   PIPELINE_CONTEXT: e.Schema.NonEmptyString,
   SEQUENTIAL_DEPLOYMENTS: e.Schema.Literals(["true", "false"]),
 });
+
+const PipelineContextEvent = e.Schema.fromJsonString(e.Schema.Struct({ event: e.Schema.Struct({ type: PipelineEventType }) }));
 
 function* main(): e.Effect.fn.Return<void, string> {
   const inputs = yield* e.pipe(
     e.Schema.decodeUnknownEffect(ActionInputs)(process.env),
     e.Effect.mapError((error) => `sequence-deploys was given invalid inputs: ${formatSchemaError(error.issue)}`),
   );
-  const isPullRequest = inputs.IS_PR === "true";
+  const { event } = yield* e.pipe(
+    e.Schema.decodeUnknownEffect(PipelineContextEvent)(inputs.PIPELINE_CONTEXT),
+    e.Effect.mapError((error) => `sequence-deploys was given an invalid pipeline context: ${formatSchemaError(error.issue)}`),
+  );
   const previews = inputs.PREVIEWS === "true";
   const branchEnvironments = e.Option.fromNullOr(inputs.DEPLOY_ENVIRONMENTS);
   yield* e.Effect.log(`cicd config specified the following deploy environments for branch ${inputs.BRANCH}: ${JSON.stringify(inputs.DEPLOY_ENVIRONMENTS)}`);
-  yield* e.Effect.log(isPullRequest ? "is a pull request" : "is not a pull request");
+  yield* e.Effect.log(`pipeline event: ${event.type}`);
   yield* e.Effect.log(previews ? "previews deploys enabled" : "preview deploys disabled");
 
   const deployments = yield* e.pipe(
-    e.Effect.gen(() => planDeployments(selectEnvironments({ branchEnvironments, isPullRequest, previews }))),
+    e.Effect.gen(() => planDeployments(selectEnvironments({ branchEnvironments, eventType: event.type, previews }))),
     e.Effect.provide(planHookLayer(inputs.PIPELINE_CONTEXT)),
   );
   const concurrency = inputs.SEQUENTIAL_DEPLOYMENTS === "true" ? "sequentially" : "in parallel";
