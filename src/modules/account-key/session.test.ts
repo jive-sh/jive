@@ -26,12 +26,16 @@ const original = { sessionToken: "fixture-a", expiresAt: 1 };
 const replacement = { sessionToken: "fixture-b", expiresAt: 2 };
 
 test.each([
-  { change: "an account switch", next: replacement },
-  { change: "reissue of the same token", next: original },
-])("a staged SSH key cannot replace the new key after $change", async ({ next }) => {
+  { change: "an account switch while staging", next: replacement, atRename: false },
+  { change: "reissue of the same token while staging", next: original, atRename: false },
+  { change: "an account switch at the final rename", next: replacement, atRename: true },
+])("the new login keeps its SSH key after $change", async ({ next, atRename }) => {
   const home = mkdtempSync(path.join(process.env["HOME"]!, "publish-key-"));
-  const staged = e.Deferred.makeUnsafe<void>();
+  const { accountPublicKeyFile } = jiveHomePaths(home);
+  const paused = e.Deferred.makeUnsafe<void>();
   const resume = e.Deferred.makeUnsafe<void>();
+  const pause = e.Effect.andThen(e.Deferred.succeed(paused, undefined), e.Deferred.await(resume));
+  let contended = false;
   let lookups = 0;
   const layer = e.pipe(
     AccountKeyImpl.Layer,
@@ -47,12 +51,29 @@ test.each([
       const keys = yield* modules.accountKey;
       yield* session.adopt(original);
       const first = yield* e.Effect.forkChild(e.Effect.result(e.Effect.gen(() => keys.ensure())));
-      yield* e.Deferred.await(staged);
-      yield* session.adopt(next);
+      yield* e.Deferred.await(paused);
+      // During the final rename a replacement must contend for the lock. Release the writer
+      // on the first retry. During staging a replacement must be able to finish immediately.
+      yield* e.pipe(
+        e.Effect.gen(() => session.adopt(next)),
+        e.Effect.updateService(e.Clock.Clock, (clock) => ({
+          ...clock,
+          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+          sleep: (duration) => {
+            contended = true;
+            return e.Effect.andThen(e.Deferred.succeed(resume, undefined), clock.sleep(duration));
+          },
+        })),
+        e.Effect.onError(() => e.Deferred.succeed(resume, undefined)),
+      );
       yield* keys.ensure();
       yield* e.Deferred.succeed(resume, undefined);
       const outcome = yield* e.Fiber.join(first);
-      expect(e.Result.isFailure(outcome) && outcome.failure._tag).toBe("SignInFailed");
+      expect(contended).toBe(atRename);
+      if (atRename) expect(e.Result.isSuccess(outcome)).toBe(true);
+      else expect(e.Result.isFailure(outcome) && outcome.failure._tag).toBe("SignInFailed");
       expect(e.Option.exists(yield* keys.cached(), (cached) => cached.publicKey === key(2))).toBe(true);
       expect(lookups).toBe(2);
     }),
@@ -61,9 +82,11 @@ test.each([
       ...fs,
       writeFileString: (file, data, options) => {
         const write = fs.writeFileString(file, data, options);
-        if (data !== key(1) + "\n") return write;
-        // Stop after the last network check, before the first login can publish its key.
-        return e.pipe(e.Deferred.succeed(staged, undefined), e.Effect.andThen(e.Deferred.await(resume)), e.Effect.andThen(write));
+        return !atRename && data === key(1) + "\n" ? e.Effect.andThen(pause, write) : write;
+      },
+      rename: (from, to) => {
+        const rename = fs.rename(from, to);
+        return atRename && to === accountPublicKeyFile && lookups === 1 ? e.Effect.andThen(pause, rename) : rename;
       },
     })),
     e.Effect.provide(BunServices.layer),
