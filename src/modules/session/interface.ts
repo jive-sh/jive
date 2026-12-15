@@ -107,7 +107,7 @@ export interface ISession {
   checkWithServer(session: Session, input?: { readonly renew?: boolean }): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
   /** The stored session checked with the server as `checkWithServer` does; an unreachable server leaves it unconfirmed. */
   whoIsSignedIn(input?: SessionCheck): EffectGen<SignedInAccount, JiveServerRefused | SessionChanged | SignInFailed>;
-  /** Invalidate pending personal sign-ins and remove only the person's session. */
+  /** Cancel pending personal sign-ins and remove the personal session and cached public keys, keeping any CI session and device credential. */
   forget(): EffectGen<void, string>;
 }
 

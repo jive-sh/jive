@@ -1,7 +1,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import * as e from "effect";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
@@ -26,10 +26,12 @@ const original = { sessionToken: "fixture-a", expiresAt: 1 };
 const replacement = { sessionToken: "fixture-b", expiresAt: 2 };
 
 test.each([
-  { change: "an account switch while staging", next: replacement, atRename: false },
-  { change: "reissue of the same token while staging", next: original, atRename: false },
-  { change: "an account switch at the final rename", next: replacement, atRename: true },
-])("the new login keeps its SSH key after $change", async ({ next, atRename }) => {
+  { name: "the new login keeps its SSH key after an account switch while staging", maybeNext: e.Option.some(replacement), atRename: false },
+  { name: "the new login keeps its SSH key after reissue of the same token while staging", maybeNext: e.Option.some(original), atRename: false },
+  { name: "the new login keeps its SSH key after an account switch at the final rename", maybeNext: e.Option.some(replacement), atRename: true },
+  { name: "personal logout during staging removes account.pub and prevents its restoration", maybeNext: e.Option.none<typeof original>(), atRename: false },
+  { name: "personal logout waits for the locked rename and removes the published account.pub", maybeNext: e.Option.none<typeof original>(), atRename: true },
+])("$name", async ({ maybeNext, atRename }) => {
   const home = mkdtempSync(path.join(process.env["HOME"]!, "publish-key-"));
   const { accountPublicKeyFile } = jiveHomePaths(home);
   const paused = e.Deferred.makeUnsafe<void>();
@@ -37,6 +39,7 @@ test.each([
   const pause = e.Effect.andThen(e.Deferred.succeed(paused, undefined), e.Deferred.await(resume));
   let contended = false;
   let lookups = 0;
+  let renames = 0;
   const layer = e.pipe(
     AccountKeyImpl.Layer,
     e.Layer.provideMerge(SessionImpl.Layer),
@@ -49,13 +52,19 @@ test.each([
     e.Effect.gen(function* () {
       const session = yield* modules.session;
       const keys = yield* modules.accountKey;
-      yield* session.adopt(original);
+      const login = yield* (yield* session.beginSignIn()).adopt(original);
+      if (e.Option.isNone(maybeNext) && !atRename) {
+        mkdirSync(path.dirname(accountPublicKeyFile), { recursive: true });
+        writeFileSync(accountPublicKeyFile, key(0) + "\n");
+      }
       const first = yield* e.Effect.forkChild(e.Effect.result(e.Effect.gen(() => keys.ensure())));
       yield* e.Deferred.await(paused);
-      // During the final rename a replacement must contend for the lock. Release the writer
-      // on the first retry. During staging a replacement must be able to finish immediately.
+      // Only the final rename holds the lock. Its first contender releases the writer.
       yield* e.pipe(
-        e.Effect.gen(() => session.adopt(next)),
+        e.Effect.gen(function* () {
+          if (e.Option.isSome(maybeNext)) yield* session.adopt(maybeNext.value);
+          else yield* session.forget();
+        }),
         e.Effect.updateService(e.Clock.Clock, (clock) => ({
           ...clock,
           currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
@@ -68,12 +77,22 @@ test.each([
         })),
         e.Effect.onError(() => e.Deferred.succeed(resume, undefined)),
       );
-      yield* keys.ensure();
+      if (e.Option.isSome(maybeNext)) yield* keys.ensure();
+      else expect(existsSync(accountPublicKeyFile)).toBe(false);
       yield* e.Deferred.succeed(resume, undefined);
       const outcome = yield* e.Fiber.join(first);
       expect(contended).toBe(atRename);
       if (atRename) expect(e.Result.isSuccess(outcome)).toBe(true);
       else expect(e.Result.isFailure(outcome) && outcome.failure._tag).toBe("SignInFailed");
+      if (e.Option.isNone(maybeNext)) {
+        expect(yield* session.isCurrent(login)).toBe(false);
+        expect(e.Option.isNone(yield* session.readCurrent())).toBe(true);
+        expect(existsSync(accountPublicKeyFile)).toBe(false);
+        expect(e.Option.isNone(yield* keys.cached())).toBe(true);
+        expect(renames).toBe(atRename ? 1 : 0);
+        expect(lookups).toBe(1);
+        return;
+      }
       expect(e.Option.exists(yield* keys.cached(), (cached) => cached.publicKey === key(2))).toBe(true);
       expect(lookups).toBe(2);
     }),
@@ -86,7 +105,9 @@ test.each([
       },
       rename: (from, to) => {
         const rename = fs.rename(from, to);
-        return atRename && to === accountPublicKeyFile && lookups === 1 ? e.Effect.andThen(pause, rename) : rename;
+        if (to !== accountPublicKeyFile) return rename;
+        renames++;
+        return atRename && lookups === 1 ? e.Effect.andThen(pause, rename) : rename;
       },
     })),
     e.Effect.provide(BunServices.layer),

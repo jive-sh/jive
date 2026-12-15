@@ -9,7 +9,7 @@ import { JIVE_API_AUDIENCE, jiveServerFailure, type JiveServerError, type Sessio
 import { memberOrganizationNames } from "@/modules/organizations/repository";
 import { SessionChanged, SignedInAccount, SignInFailed, type ConfirmedAccount, type ISession, type PendingSignIn, type SessionCheck } from "./interface";
 import { keysUnavailable, type OrganizationKeySnapshot } from "./org-key-cache/interface";
-import { withSessionLock, type SessionLock } from "./session-lock";
+import { sessionDatabaseFile, withSessionLock, type SessionLock } from "./session-lock";
 
 /**
  * The session file. A session the server refused stays, marked `endedByServer`, so the next sign-in can name it to the
@@ -310,25 +310,45 @@ export class SessionImpl extends implementing(modules.session).uses(
 
   *forget(): ReturnType<ISession["forget"]> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const { sessionFile } = yield* this.paths();
+    const { jiveHome, sessionFile } = yield* this.paths();
     const self = this;
     yield* e.pipe(
-      e.Effect.gen(() => this.locked(function* (lock) {
+      e.Effect.gen(function* () {
+        // The lock database and the abandoned staging file are touched before the callback runs.
+        yield* self.checkLogoutEntry({ file: jiveHome, type: "Directory" });
+        yield* self.checkLogoutEntry({ file: sessionDatabaseFile(sessionFile), type: "File" });
+        yield* self.checkLogoutEntry({ file: stagingFile(sessionFile), type: "File" });
+      }),
+      e.Effect.andThen(e.Effect.gen(() => this.locked(function* (lock) {
+        yield* self.checkLogoutEntry({ file: sessionFile, type: "File" });
         const current = yield* self.read(lock);
-        if (e.Option.isSome(current) && current.value.pipeline) {
+        const pipeline = e.Option.isSome(current) && current.value.pipeline === true;
+        if (pipeline) {
           // Cancel even a claim already queued on this lock, without rewriting the job's session file.
-          return yield* lock.keepPipeline(binding(current.value));
-        }
-        yield* lock.invalidate();
+          yield* lock.keepPipeline(binding(current.value));
+        } else yield* lock.invalidate();
         const removed = yield* e.Effect.result(e.Effect.gen(function* () {
+          if (pipeline) return;
           yield* fs.remove(sessionFile, { force: true });
           yield* self.syncDirectory(sessionFile);
         }));
-        yield* lock.organizationKeys.clear();
+        yield* lock.organizationKeys.clear({ logout: true });
         if (e.Result.isFailure(removed)) return yield* e.Effect.fail(removed.failure);
-      })),
+      }))),
       e.Effect.mapError(() => "Could not remove the saved Jive session on this machine"),
     );
+  }
+
+  private *checkLogoutEntry({ file, type }: {
+    readonly file: string;
+    readonly type: "Directory" | "File";
+  }): EffectGen<void, SignInFailed | e.PlatformError.PlatformError> {
+    const entry = yield* e.Effect.result(this.getDependency(e.FileSystem.FileSystem).lstat(file));
+    if (e.Result.isFailure(entry)) {
+      if (entry.failure.reason._tag === "NotFound") return;
+      return yield* e.Effect.fail(entry.failure);
+    }
+    if (entry.success.type !== type) return yield* new SignInFailed({ reason: "Unexpected entry in the saved Jive session" });
   }
 
   private *locked<A>(run: (lock: SessionLock) => EffectGen<A, SignInFailed | e.PlatformError.PlatformError>): EffectGen<A, SignInFailed> {

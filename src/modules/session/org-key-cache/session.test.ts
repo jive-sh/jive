@@ -39,6 +39,7 @@ function withSession(input: {
   readonly directory?: IOrganizationKeyDirectory;
   readonly ended?: boolean;
   readonly interceptLink?: (destination: string) => void;
+  readonly denyRemoval?: (file: string) => boolean;
   run(fixture: Fixture): EffectGen<void, SignInFailed | SessionChanged | JiveServerError | string>;
 }) {
   const home = mkdtempSync(path.resolve(import.meta.dir, "../../../../node_modules/jive-organization-keys-"));
@@ -70,6 +71,12 @@ function withSession(input: {
       link(source, destination) {
         input.interceptLink?.(destination);
         return fs.link(source, destination);
+      },
+      remove(file, options) {
+        if (input.denyRemoval?.(file)) return e.Effect.fail(e.PlatformError.systemError({
+          _tag: "PermissionDenied", module: "FileSystem", method: "remove", description: "private removal details",
+        }));
+        return fs.remove(file, options);
       },
     })),
     e.Effect.provide(BunServices.layer),
@@ -111,13 +118,55 @@ test("one canonical public file per organization survives renewal and disappears
       expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation: first.generation, organization: "studio" }))).toBe(true);
       expect(e.Option.isSome(yield* sessions.currentOrganizationKey({ generation: second.generation, organization: "studio" }))).toBe(true);
       yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory)).toEqual(["unmanaged.pub"]);
+      expect(yield* sessions.isCurrent(second)).toBe(false);
       yield* sessions.forget();
-      expect(readdirSync(paths.sshDirectory).sort()).toEqual(["account.pub", "unmanaged.pub"]);
-      expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe("legacy");
+      expect(readdirSync(paths.sshDirectory)).toEqual(["unmanaged.pub"]);
+      expect(readFileSync(path.join(paths.sshDirectory, "unmanaged.pub"), "utf8")).toBe("unmanaged");
       expect(readFileSync(paths.machineKeyFile, "utf8")).toBe("fixture machine");
     },
   });
 });
+
+test.each([
+  { name: "no session", stored: false, pipeline: false },
+  { name: "a legacy personal session", stored: true, pipeline: false },
+  { name: "a legacy CI session", stored: true, pipeline: true },
+])("logout removes the legacy account key without a receipt with $name", ({ stored, pipeline }) => withSession({
+  *run({ sessions, paths, acmeFile }) {
+    mkdirSync(paths.sshDirectory, { recursive: true });
+    const previous = JSON.stringify(pipeline ? { ...job, pipeline: true } : login);
+    if (stored) writeFileSync(paths.sessionFile, previous, { mode: 0o600 });
+    writeFileSync(paths.accountPublicKeyFile, "legacy");
+    writeFileSync(paths.accountPublicKeyFile + ".pending", "unrelated staging file");
+    writeFileSync(acmeFile, acme.publicKey);
+    writeFileSync(paths.machineKeyFile, "device");
+    const pending = yield* sessions.beginSignIn();
+    expect(e.Option.isSome(pending.previousSession)).toBe(stored && !pipeline);
+    yield* sessions.forget();
+    expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
+    expect(existsSync(paths.sessionFile)).toBe(pipeline);
+    expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.signingLogin())))).toBe(true);
+    const late = yield* e.Effect.result(e.Effect.gen(() => pending.adopt(login)));
+    expect(e.Result.isFailure(late) && late.failure.reason).toContain("session changed");
+    writeFileSync(paths.accountPublicKeyFile, "left by an older client");
+    yield* sessions.forget();
+    expect(readdirSync(paths.sshDirectory).sort()).toEqual(["account.pub.pending", "acme.pub"]);
+    expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey);
+    expect(readFileSync(paths.machineKeyFile, "utf8")).toBe("device");
+    expect(e.Option.isSome(yield* sessions.currentPipeline())).toBe(pipeline);
+    if (pipeline) expect(readFileSync(paths.sessionFile, "utf8")).toBe(previous);
+  },
+}));
+
+test("repeated logout on a fresh machine does not create an SSH directory", () => withSession({
+  *run({ sessions, paths }) {
+    yield* sessions.forget();
+    yield* sessions.forget();
+    expect(existsSync(paths.sshDirectory)).toBe(false);
+    expect(existsSync(paths.sessionFile)).toBe(false);
+  },
+}));
 
 test("a daemon without the proposed reader cannot confirm an organization login or adopt a loose file", () => withSession({
   *run({ sessions, paths, acmeFile }) {
@@ -205,11 +254,75 @@ test("pipeline replacement cleans personal keys, never requests its own and surv
       yield* sessions.adopt(login);
       yield* sessions.signInAsPipeline();
       expect(existsSync(acmeFile)).toBe(false);
+      writeFileSync(paths.accountPublicKeyFile, "legacy");
       const before = readFileSync(paths.sessionFile);
       yield* sessions.forget();
+      expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
       expect(readFileSync(paths.sessionFile).equals(before)).toBe(true);
       expect(e.Option.isSome(yield* sessions.currentPipeline())).toBe(true);
       expect(calls).toBe(1);
+    },
+  });
+});
+
+test("a failed organization key removal during CI sign-in is retried at logout without losing the job or reviving a claim", () => {
+  let deny = true;
+  return withSession({
+    directory: directory([acme]),
+    denyRemoval: file => deny && path.basename(file) === "acme.pub",
+    *run({ sessions, paths, acmeFile }) {
+      yield* sessions.adopt(login);
+      writeFileSync(paths.accountPublicKeyFile, "legacy");
+      yield* sessions.signInAsPipeline();
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe("legacy");
+      const before = readFileSync(paths.sessionFile);
+      const pending = yield* sessions.beginSignIn();
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
+      expect(existsSync(acmeFile)).toBe(true);
+      expect(readFileSync(paths.sessionFile)).toEqual(before);
+      expect(e.Option.isSome(yield* sessions.currentPipeline())).toBe(true);
+      deny = false;
+      const late = yield* e.Effect.result(e.Effect.gen(() => pending.adopt(login)));
+      expect(e.Result.isFailure(late) && late.failure.reason).toContain("session changed");
+      yield* sessions.forget();
+      expect(existsSync(acmeFile)).toBe(false);
+      expect(readFileSync(paths.sessionFile)).toEqual(before);
+      expect(e.Option.isSome(yield* sessions.currentPipeline())).toBe(true);
+    },
+  });
+});
+
+test.each([
+  { name: "session", file: "session.json" }, { name: "legacy key", file: "account.pub" },
+])("a failed $name removal leaves signing invalidated and allows logout to finish on retry", ({ file }) => {
+  let deny = true;
+  return withSession({
+    directory: directory([acme]),
+    denyRemoval: candidate => deny && path.basename(candidate) === file,
+    *run({ sessions, paths, acmeFile }) {
+      const published = yield* (yield* sessions.beginSignIn()).adopt(login);
+      writeFileSync(paths.accountPublicKeyFile, "legacy");
+      expect(yield* sessions.isCurrent(published)).toBe(true);
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("private removal details");
+      expect(existsSync(paths.sessionFile)).toBe(file === "session.json");
+      expect(existsSync(acmeFile)).toBe(false);
+      expect(existsSync(paths.accountPublicKeyFile)).toBe(file === "account.pub");
+      expect(yield* sessions.isCurrent(published)).toBe(false);
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.signingLogin())))).toBe(true);
+      const late = yield* e.Effect.result(e.Effect.gen(() => sessions.publishIfCurrent({
+        session: published,
+        *publish() { return yield* e.Effect.die("A late writer could republish the account key after logout"); },
+      })));
+      expect(e.Result.isFailure(late) && late.failure._tag).toBe("SignInFailed");
+      deny = false;
+      yield* sessions.forget();
+      expect(existsSync(paths.sessionFile)).toBe(false);
+      expect(readdirSync(paths.sshDirectory)).toEqual([]);
     },
   });
 });
@@ -287,7 +400,8 @@ test.each([
     }
     expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation, organization: "acme" }))).toBe(true);
     expect(e.Option.isSome(yield* sessions.currentOrganizationKey({ generation, organization: "studio" }))).toBe(true);
-    yield* sessions.forget();
+    const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    expect(e.Result.isFailure(logout)).toBe(name === "symlink");
     expect(existsSync(studioFile)).toBe(false);
     expect(readFileSync(acmeFile, "utf8")).toBe(name === "edited file" ? "unmanaged\n" : acme.publicKey + "\n");
     if (name === "symlink") expect(lstatSync(acmeFile).isSymbolicLink()).toBe(true);
@@ -386,19 +500,94 @@ test("an extra hard link prevents use and logout unlinks only the managed filena
   },
 }));
 
+test.each([
+  { name: "symlink" }, { name: "directory" }, { name: "hard link" },
+])("logout refuses a $name in place of the legacy key and leaves the device credential intact", ({ name }) => withSession({
+  directory: directory([acme]),
+  *run({ sessions, paths, acmeFile }) {
+    const published = yield* (yield* sessions.beginSignIn()).adopt(login);
+    writeFileSync(paths.machineKeyFile, "machine credential");
+    if (name === "symlink") symlinkSync(paths.machineKeyFile, paths.accountPublicKeyFile);
+    else if (name === "hard link") linkSync(paths.machineKeyFile, paths.accountPublicKeyFile);
+    else {
+      mkdirSync(paths.accountPublicKeyFile);
+      writeFileSync(path.join(paths.accountPublicKeyFile, "keep"), "unrelated");
+    }
+    const original = lstatSync(paths.accountPublicKeyFile);
+    const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(yield* sessions.isCurrent(published)).toBe(false);
+    expect(existsSync(acmeFile)).toBe(false);
+    expect(lstatSync(paths.accountPublicKeyFile).ino).toBe(original.ino);
+    expect(readFileSync(paths.machineKeyFile, "utf8")).toBe("machine credential");
+    if (name === "directory") expect(readFileSync(path.join(paths.accountPublicKeyFile, "keep"), "utf8")).toBe("unrelated");
+    expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.forget())))).toBe(true);
+  },
+}));
+
+test("logout refuses a substituted Jive directory before opening the database or removing any files", () => withSession({
+  *run({ sessions, paths }) {
+    const other = path.join(path.dirname(paths.jiveHome), "other");
+    mkdirSync(paths.sshDirectory, { recursive: true });
+    writeFileSync(paths.sessionFile, JSON.stringify(login));
+    writeFileSync(paths.sessionFile + ".pending", "unrelated staging file");
+    writeFileSync(paths.accountPublicKeyFile, "unrelated key");
+    renameSync(paths.jiveHome, other);
+    symlinkSync(other, paths.jiveHome, "dir");
+    const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(existsSync(paths.sessionFile + ".sqlite")).toBe(false);
+    expect(readFileSync(paths.sessionFile + ".pending", "utf8")).toBe("unrelated staging file");
+    expect(readFileSync(paths.sessionFile, "utf8")).toBe(JSON.stringify(login));
+    expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe("unrelated key");
+  },
+}));
+
+test.each([
+  { name: "session", suffix: "" }, { name: "staging file", suffix: ".pending" }, { name: "database", suffix: ".sqlite" },
+])("logout refuses a symlink at the $name path", ({ suffix }) => withSession({
+  *run({ sessions, paths }) {
+    mkdirSync(paths.jiveHome);
+    const target = JSON.stringify(login);
+    writeFileSync(paths.machineKeyFile, target);
+    const file = paths.sessionFile + suffix;
+    symlinkSync(paths.machineKeyFile, file);
+    const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(readFileSync(paths.machineKeyFile, "utf8")).toBe(target);
+  },
+}));
+
+test("logout refuses a substituted SSH directory even without a session or organization receipt", () => withSession({
+  *run({ sessions, paths }) {
+    const other = path.join(paths.jiveHome, "other");
+    mkdirSync(paths.sshDirectory, { recursive: true });
+    writeFileSync(paths.accountPublicKeyFile, "unrelated key");
+    renameSync(paths.sshDirectory, other);
+    symlinkSync(other, paths.sshDirectory, "dir");
+    const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe("unrelated key");
+  },
+}));
+
 test("a replaced SSH directory cannot redirect cleanup or keep the session current", () => withSession({
   directory: directory([acme]),
   *run({ sessions, paths, acmeFile }) {
     const published = yield* (yield* sessions.beginSignIn()).adopt(login);
     const original = path.join(paths.jiveHome, "original");
+    writeFileSync(paths.accountPublicKeyFile, "legacy");
     renameSync(paths.sshDirectory, original);
     symlinkSync(original, paths.sshDirectory, "dir");
     expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.forget())))).toBe(true);
     expect(yield* sessions.isCurrent(published)).toBe(false);
     expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+    expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe("legacy");
     unlinkSync(paths.sshDirectory);
     renameSync(original, paths.sshDirectory);
     yield* sessions.forget();
     expect(existsSync(acmeFile)).toBe(false);
+    expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
   },
 }));

@@ -1,6 +1,7 @@
 import { BunServices } from "@effect/platform-bun";
 import * as e from "effect";
-import { OSPlatformImpl } from "jive-abstract-library";
+import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -8,6 +9,7 @@ import { modules } from "@/modules";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
+import { FileKeyStore } from "@/modules/machine-identity/key-stores";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
 import { NpmCredentialPosterNotDecidedImpl } from "@/modules/npm-credential-poster/not-decided";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
@@ -20,7 +22,8 @@ import { serveExtensionDaemon } from "./socket-server";
 
 // Run only the API socket. The full daemon also polls npm and checks this device in with Jive.
 const home = homedir();
-if (home !== process.cwd() || path.dirname(process.execPath) !== path.join(home, "bin")) {
+if (process.env["CI"] !== "true" || home !== process.cwd() || path.dirname(process.execPath) !== path.join(home, "bin") ||
+    path.dirname(home) !== realpathSync(path.resolve(import.meta.dir, "../../../node_modules")) || !path.basename(home).startsWith("jl-")) {
   throw new Error("The logout fixture must run from its private installation and home");
 }
 const layer = e.pipe(
@@ -43,7 +46,11 @@ const exchanges: Array<{
 }> = [];
 await e.Effect.runPromise(e.pipe(
   e.Effect.gen(function* () {
-    yield* serveExtensionDaemon(jiveHomePaths(home).daemonSocket);
+    const paths = jiveHomePaths(home);
+    // Use the file store directly so the test never probes the runner's hardware.
+    const store = new FileKeyStore({ fs: yield* e.FileSystem.FileSystem, osPlatform: yield* OSPlatform }, paths.machineKeyFile);
+    yield* store.create();
+    yield* serveExtensionDaemon(paths.daemonSocket);
     yield* e.Effect.promise(() => Bun.write(Bun.stdout, "!"));
     yield* e.Effect.promise(() => Bun.stdin.text());
   }),

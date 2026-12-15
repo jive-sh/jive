@@ -7,6 +7,7 @@ import { OrganizationKeyCache } from "./org-key-cache/impl";
 const unavailable = () => new SignInFailed({ reason: "Could not lock the saved Jive session on this machine" });
 const busy = e.Schema.is(e.Schema.Struct({ code: e.Schema.Literals(["SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT"]) }));
 const close = (database: Database) => e.Effect.sync(() => database.close(true));
+export const sessionDatabaseFile = (sessionFile: string) => `${sessionFile}.sqlite`;
 
 export interface SessionLock {
   readonly generation: number;
@@ -30,7 +31,7 @@ export interface SessionLock {
  */
 const acquire = (sessionFile: string) => e.Effect.acquireRelease(
   e.Effect.gen(function* () {
-    const database = yield* e.Effect.try({ try: () => new Database(`${sessionFile}.sqlite`), catch: (cause) => cause });
+    const database = yield* e.Effect.try({ try: () => new Database(sessionDatabaseFile(sessionFile)), catch: (cause) => cause });
     return yield* e.pipe(
       e.Effect.try({
         try: () => {
@@ -103,6 +104,8 @@ export function* withSessionLock<A>({ sessionFile, homeDirectory, fs, run }: {
                 "INSERT INTO session_generation (id, generation, binding, personal_logout) VALUES (1, 0, ?, 1) " +
                 "ON CONFLICT(id) DO UPDATE SET binding = excluded.binding, personal_logout = personal_logout + 1", [digest],
               );
+              // A cleanup failure must not roll back cancellation of an outstanding personal claim.
+              database.run("COMMIT");
             },
             catch: unavailable,
           });
