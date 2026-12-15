@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import { Cli } from "jive-abstract-library";
+import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonRefused } from "@/modules/daemon-client/interface";
+import type { OperatorFailure } from "@/modules/jive-server/operator-protocol";
 import { workflowCommands } from "./workflow-commands";
 import type { WorkflowRead } from "./workflow-read";
 import type { IWorkflowTaskWriter } from "./workflow-task-write";
@@ -19,7 +21,7 @@ async function run(input: {
   readonly readOnly?: boolean;
   readonly complete?: boolean;
   readonly denyRead?: boolean;
-  readonly error?: "refused" | "unavailable" | "active" | "ambiguous";
+  readonly error?: OperatorFailure;
   readonly reply?: string | null;
 }) {
   const writes: Array<Parameters<IWorkflowTaskWriter["write"]>[0]> = [];
@@ -52,7 +54,11 @@ async function run(input: {
         return { _tag: "Workflow", value: {
           version: "v1", budgets: { agents: 1, cpu: 1 },
           graph: {
-            name: read.workflow, lines: [], endStates: ["done"],
+            name: read.workflow, endStates: ["done"],
+            lines: [
+              { id: "incoming", from: { event: "arrival" }, to: { step: "review" } },
+              { id: "requested", from: { event: "submitted" }, to: { step: "review" } },
+            ],
             events: [{ id: "arrival", kind: "task" }, { id: "tick", kind: "timer" }, { id: "submitted", kind: "request" }],
             steps: [{ id: "review", kind: "code", endStates: ["done"] }, { id: "bad\nstep", kind: "code", endStates: [] }],
           },
@@ -85,7 +91,7 @@ for (const workflow of ["release", "list"]) {
     expect(retained.writes).toEqual([]);
   });
 
-  test("completion reads only the selected graph and never invokes the writer in " + workflow, async () => {
+  test("completion offers a step with several incoming queues once and never invokes the writer in " + workflow, async () => {
     for (const entry of [
       { words: ["create", "--event", ""], expected: "arrival\nsubmitted\n" },
       { words: ["t1", "move-to", ""], expected: "review\n" },
@@ -105,6 +111,30 @@ for (const workflow of ["release", "list"]) {
     expect(original.writes).toEqual([]);
   });
 }
+
+test("move-to help explains how to select a step with several incoming queues", async () => {
+  const answer = await run({ words: ["t1", "move-to", "--help"] });
+  expect(answer.stdout).toContain("Choose the step even if it has several incoming queues.");
+  expect(answer.writes).toEqual([]);
+  expect(answer.reads).toEqual([]);
+});
+
+test.each([
+  { name: "line break", step: "private-credential\nnext" },
+  { name: "line separator", step: "private-credential\u2028next" },
+  { name: "direction override", step: "private-credential\u202e" },
+  { name: "control code", step: "private-credential\u009b31m" },
+])("a writer cannot print an active step containing a $name", async ({ step }) => {
+  const answer = await run({ words: move, error: { status: "active", step } });
+  expect(answer.stdout + answer.stderr).toBe("");
+  expect(answer.writes).toHaveLength(1);
+  expect(answer.reads).toEqual([]);
+  const { result } = answer;
+  const failure: unknown = e.Result.isFailure(result) ? result.failure : undefined;
+  if (!(failure instanceof BadPreconditionsError)) throw new Error("Expected a command refusal");
+  expect(failure.cause).toBe("Jive could not confirm the task change.");
+  expect(failure.fix).not.toContain("private-credential");
+});
 
 test("a read-only client cannot invoke a write by typing the command directly", async () => {
   for (const workflow of ["release", "list"]) {
@@ -140,10 +170,10 @@ test.each([
   expect(answer.stdout + answer.stderr + JSON.stringify(answer.result)).not.toContain("private-credential");
 });
 
-test("denial, unsettled move policies and lost or malformed replies never trigger a retry", async () => {
+test("denial, lost and malformed replies never trigger a retry", async () => {
   for (const input of [
     { words: create, error: "refused" }, { words: create, error: "unavailable" },
-    { words: move, error: "active" }, { words: move, error: "ambiguous" },
+    { words: move, error: "ambiguous" }, { words: create, error: { status: "active", step: "private-credential" } },
     { words: move, reply: "private-credential" }, { words: create, reply: "private-credential\n" },
     { words: create, reply: null },
   ] as const) {

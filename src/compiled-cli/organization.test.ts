@@ -103,9 +103,12 @@ describe.skipIf(process.env["CI"] !== "true" || process.platform === "win32")("c
 
   test("only the installed peer can read an organization resource and each call needs current access", () =>
     runDeclaredGit(function* ({ daemon, directory }) {
+      // Disable the source fixture's simulated peer. The binary uses its own socket with kernel peer checks.
+      directory.installed = false;
       yield* e.pipe(e.Effect.gen(function* () {
         const { run, home, executable, fs, serve } = yield* install();
         const operator = new OperatorFixture();
+        operator.role = "member";
         operator.session = directory.session;
         yield* serve(operator.fetch);
         const alias = path.join(home, "other");
@@ -114,6 +117,10 @@ describe.skipIf(process.env["CI"] !== "true" || process.platform === "win32")("c
         expect(yield* run({ command: alias, args })).toEqual({ exitCode: 0, stdout: "", stderr: "" });
         expect(operator.history).toEqual([]);
         expect(yield* run({ args })).toEqual({ exitCode: 0, stdout: "acme\n", stderr: "" });
+        // This daemon has no organization key directory. Login must stop before opening a browser.
+        const login = yield* run({ args: ["user", "login"] });
+        expect(login.exitCode).toBe(1);
+        expect(login.stderr).toContain("could not start an organization sign-in");
         const get = ["org", "acme", "resource", "git-host.site", "get"];
         expect(yield* run({ args: get })).toEqual({
           exitCode: 0, stderr: "",
@@ -121,18 +128,26 @@ describe.skipIf(process.env["CI"] !== "true" || process.platform === "win32")("c
         });
         const reads = () => operator.commands.filter(call => call.path === "namedResources:call").length;
         expect(reads()).toBe(2);
+        operator.fault = "owner moved";
+        const transferred = yield* run({ args: get });
+        expect(transferred.exitCode).toBe(1);
+        expect(transferred.stdout).toBe("");
+        expect(reads()).toBeGreaterThan(2);
+        const beforeRevocation = reads();
+        operator.fault = "";
         operator.live = false;
         const denied = yield* run({ args: get });
         expect(denied.exitCode).toBe(1);
         expect(denied.stdout).toBe("");
         expect(denied.stderr).toContain("could not confirm the resource and its connection");
-        expect(reads()).toBe(2);
+        expect(reads()).toBe(beforeRevocation);
         expect(operator.violations).toEqual([]);
       }), e.Effect.scoped, e.Effect.provideService(modules.extensionDaemon, daemon), e.Effect.provide(host));
     }), 30_000);
 
   test("init selects a declared connection despite the shell default and refuses read-only setup", () =>
     runDeclaredGit(function* ({ daemon, directory }) {
+      directory.installed = false;
       yield* e.pipe(e.Effect.gen(function* () {
         const { cwd, env, executable, fs, git, paths, run, serve } = yield* install();
         yield* serve(directory.fetch);
@@ -176,6 +191,11 @@ describe.skipIf(process.env["CI"] !== "true" || process.platform === "win32")("c
         expect(single.exitCode).toBe(1);
         expect(single.stderr).toContain("could not confirm Git signing and SSH transport permissions");
         expect(directory.checkedConnections).toEqual([acme.connectionId, acme.connectionId]);
+        directory.fault = "undeclared";
+        const setup = yield* run({ args: ["init"] });
+        expect(setup.exitCode).toBe(0);
+        expect(setup.stdout).toContain("Setting up the workspace at " + cwd);
+        expect(setup.stdout.match(/Skipping Git setup and fetch for team\/site/g)).toHaveLength(1);
         directory.signedIn = false;
         const signedOut = yield* run({ args: ["init"] });
         expect(signedOut.exitCode).toBe(1);
@@ -200,14 +220,18 @@ describe.skipIf(process.env["CI"] !== "true" || process.platform === "win32")("c
       const unsigned = yield* run({ args: deploy });
       expect(unsigned.exitCode).toBe(1);
       expect(unsigned.stderr).toContain("jive login --cicd");
-      const registry = ["provision", "connector-package-registry", "@acme/example", "--instance", '{"packageName":"@acme/example"}'];
-      expect(yield* run({ args: registry, identity: true })).toEqual({
-        exitCode: 0, stdout: "{}\n", stderr: "jive: connector-package-registry @acme/example is ready (npm)\n",
-      });
       expect(yield* fs.exists(paths.sessionFile)).toBe(false);
       const signedIn = yield* run({ args: login, identity: true });
       expect(signedIn.exitCode).toBe(0);
       expect(signedIn.stdout).toContain("Signed in to Jive until");
+      const registry = ["provision", "connector-package-registry", "@acme/example", "--instance", '{"packageName":"@acme/example"}'];
+      expect(yield* run({ args: registry, identity: true })).toEqual({
+        exitCode: 0, stdout: "{}\n", stderr: "jive: connector-package-registry @acme/example is ready (npm)\n",
+      });
+      const missingJob = yield* run({ args: registry });
+      expect(missingJob.exitCode).toBe(1);
+      expect(missingJob.stdout).toBe("");
+      expect(missingJob.stderr).toContain("ACTIONS_ID_TOKEN_REQUEST_URL");
       expect(yield* run({ args: deploy })).toEqual({
         exitCode: 0, stdout: '{"url":"https://acme.invalid"}\n', stderr: "jive: convex-deployment acme is ready (deployment)\n",
       });

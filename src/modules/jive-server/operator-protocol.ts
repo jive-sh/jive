@@ -7,7 +7,7 @@ import { TaskId, WorkflowName } from "../organizations/workflow-read";
 
 // This schema also ships in the browser's native messaging host. No server or provider imports here.
 const name = MemberOrganizationName.check(e.Schema.isTrimmed());
-const word = name.check(e.Schema.isPattern(/^(?!-)/));
+export const WorkflowWord = name.check(e.Schema.isPattern(/^(?!-)/));
 const binding = RepositoryRead.members[1].fields.candidate.fields.observationId;
 const install = ConnectorIndex.members[0].fields;
 const prefix = packageForConnector("");
@@ -15,9 +15,9 @@ const Command = e.Schema.Literals(["Create", "MoveTo", "Install", "Uninstall", "
 export type OperatorCommand = typeof Command.Type;
 
 export const TaskRequest = e.Schema.Union([
-  e.Schema.TaggedStruct("Create", { workflow: WorkflowName, fields: e.Schema.JsonObject, event: e.Schema.optionalKey(word) }),
+  e.Schema.TaggedStruct("Create", { workflow: WorkflowName, fields: e.Schema.JsonObject, event: e.Schema.optionalKey(WorkflowWord) }),
   e.Schema.TaggedStruct("MoveTo", {
-    workflow: WorkflowName, task: TaskId.check(e.Schema.isPattern(/^(?!-|list$|create$)/)), step: word,
+    workflow: WorkflowName, task: TaskId.check(e.Schema.isPattern(/^(?!-|list$|create$)/)), step: WorkflowWord,
   }),
 ]);
 export const IndexRequest = e.Schema.Struct({ name, _tag: e.Schema.Literals(["Install", "Uninstall"]) });
@@ -50,7 +50,10 @@ export const OperatorRequest = e.Schema.Union([
 ]);
 export type OperatorRequest = typeof OperatorRequest.Type;
 
-export const OperatorFailure = e.Schema.Literals(["refused", "unavailable", "unsupported", "active", "ambiguous"]);
+export const OperatorFailureStatus = e.Schema.Literals(["refused", "unavailable", "unsupported", "ambiguous"]);
+// A running step can begin with a dash because the CLI only displays it.
+export const ActiveTaskRun = e.Schema.Struct({ status: e.Schema.Literal("active"), step: name });
+export const OperatorFailure = e.Schema.Union([OperatorFailureStatus, ActiveTaskRun]);
 export type OperatorFailure = typeof OperatorFailure.Type;
 
 /** ResourceIndex depends on the provider package. Both ends validate it before using this projection. */

@@ -30,6 +30,7 @@ export class OperatorFixture {
   deployment = "https://acme.convex.cloud";
   organizationId = "organization-1";
   fault = "";
+  taskReply?: e.Schema.JsonObject;
   live = true;
   readonly calls: Call[] = [];
   readonly history: string[] = [];
@@ -95,6 +96,7 @@ export class OperatorFixture {
     this.calls.push({ path, request });
     const tag = request["_tag"];
     const support = tag === "Support";
+    if (path === "workflows:writeTask" && this.role !== "owner") return success({ status: "refused" });
     if (this.fault === "missing" || (!support && this.fault === "unmounted")) {
       return Response.json({
         code: "FunctionPathNotFound", message: "Could not find public function for '" + path + "'.",
@@ -105,6 +107,7 @@ export class OperatorFixture {
       if (this.fault === "unsupported" || this.fault === "unsupported " + path ||
           this.fault === "unsupported " + request["operation"]) return success({ status: "unsupported" });
       if (this.fault === "denied probe") return success({ status: "refused" });
+      if (this.fault === "active probe") return success({ status: "active", step: "private diagnostic" });
       if (this.fault === "wrong envelope") return success({ status: "ok", value: true });
       return success({
         status: "supported", version: this.fault === "wrong version" ? 2 : 1,
@@ -117,17 +120,20 @@ export class OperatorFixture {
     if (this.fault === "lost reply") return Response.json({ status: "error", errorMessage: "private diagnostic" });
     if (this.fault === "unsupported command" || this.fault === "unavailable mount " + path) return success({ status: "unsupported" });
     if (this.fault === "probe as result") return success({ status: "supported", version: 1, operation: tag });
-    if (["active", "ambiguous", "refused", "unavailable"].includes(this.fault)) return success({ status: this.fault });
+    if (["ambiguous", "refused", "unavailable"].includes(this.fault)) return success({ status: this.fault });
     const ok = (value: unknown) => success({
       status: "ok", value, ...(this.fault === "extra result field" ? { detail: "private diagnostic" } : {}),
     });
     switch (path) {
-      case "workflows:writeTask":
-        if (this.fault === "session echo") return ok(this.session.sessionToken);
-        if (this.fault === "bearer echo") return ok(this.tokens.keys().next().value?.slice("Bearer ".length));
-        if (this.fault === "reference echo") return ok(this.issued.keys().next().value);
+      case "workflows:writeTask": {
+        if (this.taskReply !== undefined) return success(this.taskReply);
+        const echo = (step: string | undefined) => tag === "MoveTo" ? success({ status: "active", step }) : ok(step);
+        if (this.fault === "session echo") return echo(this.session.sessionToken);
+        if (this.fault === "bearer echo") return echo(this.tokens.keys().next().value?.slice("Bearer ".length));
+        if (this.fault === "reference echo") return echo(this.issued.keys().next().value);
         if (this.fault === "wrong result") return ok(tag === "Create" ? null : "task-1");
         return ok(tag === "Create" ? "task-1" : null);
+      }
       case "dependencies:connectorIndex": {
         const changed = this.fault === "revision changed" && this.prompts.length > 0;
         const scope = { name: organization, revision: changed ? "revision-2" : revision, _tag: tag };

@@ -7,7 +7,9 @@ import { ResourceIndex } from "@/modules/organizations/resource-directory";
 import { ResourceCall, ResourceResult } from "@/modules/organizations/resource-protocol";
 import { TaskId } from "@/modules/organizations/workflow-read";
 import { confirm, unavailable, type OperatorContext } from "./operator-membership";
-import { ChangeRequest, GetRepository, IndexRequest, OperatorFailure, TaskRequest } from "./operator-protocol";
+import {
+  ActiveTaskRun, ChangeRequest, GetRepository, IndexRequest, OperatorFailureStatus, TaskRequest, type OperatorFailure,
+} from "./operator-protocol";
 
 const strict = { onExcessProperty: "error" } as const;
 const observed = RepositoryRead.members[1].fields.candidate.fields;
@@ -16,13 +18,14 @@ const Repository = e.Schema.Struct({
   immutableId: observed.immutableId, ownerImmutableId: observed.ownerImmutableId,
 });
 
+const ActionFailure = e.Schema.Union([e.Schema.Struct({ status: OperatorFailureStatus }), ActiveTaskRun]);
 type Probe<R extends { readonly _tag: string }> = { readonly _tag: "Support"; readonly operation: R["_tag"] };
 type Reply<R extends { readonly _tag: string }, A> =
   | { status: "supported"; version: 1; operation: R["_tag"] }
   | { status: "ok"; value: A }
-  | { status: OperatorFailure };
+  | typeof ActionFailure.Type;
 
-const failed = e.Schema.decodeUnknownOption(e.Schema.Struct({ status: OperatorFailure }), strict);
+const failed = e.Schema.decodeUnknownOption(ActionFailure, strict);
 const supported = e.Schema.decodeUnknownOption(e.Schema.Struct({
   status: e.Schema.Literal("supported"), version: e.Schema.Literal(1), operation: e.Schema.NonEmptyString,
 }), strict);
@@ -60,9 +63,9 @@ function mounted<R extends { readonly _tag: string }, A>(input: {
         e.Option.exists(context.original, ({ membershipCheck }) => text.includes(membershipCheck))) return yield* unavailable;
     const error = failed(answer.success);
     if (e.Option.isSome(error)) {
-      const reason = error.value.status;
-      if ((reason === "active" || reason === "ambiguous") && request._tag !== "MoveTo") return yield* unavailable;
-      return yield* e.Effect.fail(reason);
+      const failure = error.value;
+      if ((failure.status === "active" || failure.status === "ambiguous") && request._tag !== "MoveTo") return yield* unavailable;
+      return yield* e.Effect.fail(failure.status === "active" ? failure : failure.status);
     }
     return answer.success;
   }

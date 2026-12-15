@@ -179,11 +179,20 @@ export class DeclaredGitInventory {
     const { destinations, sessionExpiresAt } = yield* this.issuer.directory(input);
     const members: MemberRepositories[] = [];
     const ids = new Set<string>();
+    const accounts = new Set<string>();
+    const legacy = new Set<string>();
     for (const organization of [...destinations.keys()].sort()) {
       const deployment = destinations.get(organization)!;
-      const access = yield* this.issuer.open({ ...input, deployment, organization, sessionExpiresAt });
-      const { organizationId, account } = access.member;
-      if (ids.has(organizationId) || (members.length && members[0]!.member.account !== account)) return yield* refused();
+      const { account, maybeAccess } = yield* this.issuer.membership({ ...input, deployment, organization, sessionExpiresAt });
+      accounts.add(account);
+      if (accounts.size !== 1) return yield* refused();
+      if (e.Option.isNone(maybeAccess)) {
+        legacy.add(organization);
+        continue;
+      }
+      const access = maybeAccess.value;
+      const { organizationId } = access.member;
+      if (ids.has(organizationId)) return yield* refused();
       ids.add(organizationId);
       members.push(new MemberRepositories(access));
     }
@@ -200,6 +209,13 @@ export class DeclaredGitInventory {
     const answer = yield* this.project({ read, members, binding });
     const latest = yield* this.issuer.directory(input);
     if (!e.Equal.equals(destinations, latest.destinations)) return yield* refused();
+    // Legacy access can't supply a readable declaration. An upgrade during the read could add a choice.
+    for (const organization of legacy) {
+      const { account, maybeAccess } = yield* this.issuer.membership({
+        ...input, organization, deployment: destinations.get(organization)!, sessionExpiresAt: latest.sessionExpiresAt,
+      });
+      if (!accounts.has(account) || e.Option.isSome(maybeAccess)) return yield* refused();
+    }
     for (const source of members) yield* source.confirm();
     if (original) {
       for (const check of original.checks) yield* check(input);

@@ -38,9 +38,15 @@ const sink = (lines: string[]) => e.Sink.forEach((chunk: string | Uint8Array) =>
   e.Effect.sync(() => { lines.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)); }));
 
 /** Use the registered candidate, installed-peer socket, daemon, client and server. Only HTTP and host services are fixtures. */
-function run(input: { readonly words: string[]; readonly fault?: string; readonly complete?: boolean }) {
+function run(input: {
+  readonly words: ReadonlyArray<string>;
+  readonly fault?: string;
+  readonly complete?: boolean;
+  readonly taskReply?: e.Schema.JsonObject;
+}) {
   const fixture = new OperatorFixture();
   fixture.fault = input.fault ?? "";
+  if (input.taskReply !== undefined) fixture.taskReply = input.taskReply;
   fixture.installed = input.fault !== "uninstalled";
   if (input.fault === "member") fixture.role = "member";
   const stdout: string[] = [];
@@ -134,8 +140,8 @@ for (const entry of [
   { name: "create", words: create, request: write, output: "task-1\n" },
   { name: "move", words: move, request: { _tag: "MoveTo", workflow, task: "task-1", step: "review" }, output: "" },
 ]) {
-  test("a current member can request a task " + entry.name + " only through its exact action and support probe", async () => {
-    const answer = await run({ words: entry.words, fault: "member" });
+  test("a current owner can request a task " + entry.name + " only through its exact action and support probe", async () => {
+    const answer = await run({ words: entry.words });
     expect(e.Result.isSuccess(answer.result)).toBe(true);
     expect(answer.stdout).toBe(entry.output);
     expect(answer.fixture.calls).toEqual([
@@ -147,6 +153,12 @@ for (const entry of [
       "organizations:currentMember", "workflows:writeTask", "organizations:currentMember",
       "organizations:currentMember", "workflows:writeTask", "organizations:currentMember",
     ]);
+  });
+
+  test("the draft refuses a non-owner's task " + entry.name + " before any probe or write", async () => {
+    const answer = await run({ words: entry.words, fault: "member" });
+    expect(rejected(answer)).toContain("refused");
+    expect(answer.fixture.calls).toEqual([]);
   });
 }
 
@@ -173,7 +185,7 @@ for (const fault of ["missing", "wrong version", "wrong operation", "extra probe
 }
 
 for (const fault of ["unmounted", "unsupported command", "revoke after command", "logout after command", "lost reply",
-  "probe as result", "extra result field", "wrong result", "session echo", "bearer echo", "reference echo", "active", "ambiguous", "refused"]) {
+  "probe as result", "extra result field", "wrong result", "session echo", "bearer echo", "reference echo", "ambiguous", "refused"]) {
   test("one task dispatch with no output or retry on " + fault, async () => {
     const answer = await run({ words: create, fault });
     const cause = rejected(answer);
@@ -184,13 +196,64 @@ for (const fault of ["unmounted", "unsupported command", "revoke after command",
   });
 }
 
-for (const { fault, reason } of [{ fault: "active", reason: "active run" }, { fault: "ambiguous", reason: "unambiguous" }]) {
-  test("only a move reports " + fault, async () => {
-    const answer = await run({ words: move, fault });
-    expect(rejected(answer)).toContain(reason);
+test.each([{ step: "Vérifier la version" }, { step: "-build" }])("a refused move names the running step $step with one dispatch", async ({ step }) => {
+  const answer = await run({ words: move, taskReply: { status: "active", step } });
+  expect(rejected(answer)).toBe(`The task was not moved. The active run is at step “${step}”.`);
+  expect(answer.fixture.commands).toEqual([
+    { path: "workflows:writeTask", request: { _tag: "MoveTo", workflow, task: "task-1", step: "review" } },
+  ]);
+  expect(answer.fixture.history.at(-1)).toBe("organizations:currentMember");
+  expect(answer.fixture.prompts).toEqual([]);
+});
+
+test("move completion for a non-owner neither probes the action nor reads the graph", async () => {
+  const answer = await run({ words: [...task, "task-1", "move-to", ""], complete: true, fault: "member" });
+  expect(answer.stdout + answer.stderr).toBe("");
+  expect(answer.fixture.calls).toEqual([]);
+  expect(answer.fixture.history).toEqual(["organizations:list", "organizations:accessToken"]);
+});
+
+test("an active reply to a support probe reveals no step and prevents dispatch", async () => {
+  const answer = await run({ words: move, fault: "active probe" });
+  expect(rejected(answer)).toContain("could not confirm");
+  expect(answer.fixture.commands).toEqual([]);
+});
+
+test.each([
+  { name: "create", words: create, taskReply: { status: "active", step: "private diagnostic" } },
+  { name: "absent step", words: move, taskReply: { status: "active" } },
+  { name: "null step", words: move, taskReply: { status: "active", step: null } },
+  { name: "wrong type", words: move, taskReply: { status: "active", step: { name: "private diagnostic" } } },
+  { name: "empty step", words: move, taskReply: { status: "active", step: "" } },
+  { name: "padded step", words: move, taskReply: { status: "active", step: " private diagnostic " } },
+  { name: "terminal escape", words: move, taskReply: { status: "active", step: "\u001b[2Jprivate diagnostic" } },
+  { name: "extra field", words: move, taskReply: { status: "active", step: "build", detail: "private diagnostic" } },
+  { name: "denial with step", words: move, taskReply: { status: "refused", step: "private diagnostic" } },
+  { name: "nested result", words: move, taskReply: { status: "ok", value: { status: "active", step: "private diagnostic" } } },
+])("a malformed or misplaced active reply ($name) stays unconfirmed without retry", async ({ words, taskReply }) => {
+  const answer = await run({ words, taskReply });
+  expect(rejected(answer)).toBe("Jive could not confirm the task change.");
+  expect(answer.fixture.commands).toHaveLength(1);
+});
+
+for (const fault of ["session echo", "bearer echo", "reference echo", "revoke after command", "logout after command", "lost reply"]) {
+  test("a move withholds the current step on " + fault, async () => {
+    const answer = await run({
+      words: move, fault,
+      ...(fault === "revoke after command" || fault === "logout after command"
+        ? { taskReply: { status: "active", step: "private diagnostic" } } : {}),
+    });
+    expect(rejected(answer)).toBe("Jive could not confirm the task change.");
     expect(answer.fixture.commands).toHaveLength(1);
   });
 }
+
+test("a legacy ambiguous move never prompts for a queue or repeats the write", async () => {
+  const answer = await run({ words: move, fault: "ambiguous" });
+  expect(rejected(answer)).toContain("could not choose a queue");
+  expect(answer.fixture.prompts).toEqual([]);
+  expect(answer.fixture.commands).toHaveLength(1);
+});
 
 for (const entry of [
   { name: "install", words: install, request: change },

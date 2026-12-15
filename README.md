@@ -171,6 +171,13 @@ The organization must have a managed deployment with the corresponding
 [member queries](https://github.com/jive-sh/jive-abstract-organization#workflow-views-090). A refused or unavailable
 query fails the command without printing partial results. Upgrade the CLI and restart `jive-daemon` together.
 
+In the v2 draft, `jive org studio workflow release task <task-id> move-to review` moves a task directly to
+the `review` step without replaying its event. Choose the step even when it has several incoming queues.
+In that case, Jive uses a dedicated queue for manual moves. If a run is active, Jive shows the running
+step and leaves the task untouched. If Jive cannot confirm the outcome, inspect the task before trying
+again. The CLI never retries a move automatically. The draft limits task creation and moves to organization
+owners. Eligibility is still under review.
+
 Existing scripts can still use `jive create`, `jive load`, `jive unload`, `jive on`, `jive login` and `jive whoami`.
 Deployment jobs keep their existing `jive provision` arguments and JSON output.
 This release uses the account key for `jive load` and `jive init`. It does not offer `jive pkg load`.

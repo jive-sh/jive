@@ -94,7 +94,7 @@ export class ManagedOperators {
         switch (command) {
           case "Create":
           case "MoveTo":
-            if (previous) return yield* refused;
+            if (previous || member.role !== "owner") return yield* refused;
             yield* writeTask.probe(context, command);
             break;
           case "Install":
@@ -114,6 +114,8 @@ export class ManagedOperators {
         return { _tag: "CommandSupport", command };
       }
       case "WriteTask": {
+        // Owner-only in the draft. The organization still authorizes each write in its transaction.
+        if (member.role !== "owner") return yield* refused;
         const value = yield* writeTask.run(context, operation.request);
         if ((operation.request._tag === "MoveTo") !== (value === null)) return yield* unavailable;
         return { _tag: "WriteTask", value };

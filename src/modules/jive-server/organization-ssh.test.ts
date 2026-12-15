@@ -390,8 +390,19 @@ test("a failed replacement cannot publish partial keys or retire the previous ge
     expect(yield* fs.exists(studioFile)).toBe(false);
   }));
 
+test("all self-hosted memberships produce an empty organization login without a personal fallback", () =>
+  run(function* ({ issuer, sessions, fs, acmeFile, studioFile }) {
+    issuer.fault = "self-hosted";
+    yield* sessions.signIn(organizationLogin);
+    expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
+    expect(issuer.calls).not.toContain("organizations:accessToken");
+    expect(issuer.calls).not.toContain("ssh:publicKey");
+    expect(yield* fs.exists(acmeFile)).toBe(false);
+    expect(yield* fs.exists(studioFile)).toBe(false);
+  }));
+
 test.each([
-  "self-hosted", "retargeted", "worker", "legacy", "expired", "wrong account", "replayed", "revoked",
+  "retargeted", "worker", "legacy", "expired", "wrong account", "replayed", "revoked",
   "wrong name", "wrong id", "partial", "unexpected field", "shared deployment",
 ].map(fault => ({ fault })))("a $fault response cannot publish a session or key", ({ fault }) =>
   run(function* ({ issuer, sessions, fs, acmeFile, studioFile }) {
