@@ -27,6 +27,9 @@ const acme = { organization: "acme", organizationId: "org-1", publicKey: publicK
 const studio = { organization: "studio", organizationId: "org-2", publicKey: publicKey(2) };
 const login = { sessionToken: "personal-login-fixture", expiresAt: 100 };
 const job = { sessionToken: "pipeline-login-fixture", expiresAt: 200 };
+const keyCleanupFailure = "Could not remove all cached Jive SSH public keys on this machine";
+const stagingFailure = "Could not remove the Jive session staging file on this machine";
+const sessionRemovalFailure = "Could not remove the saved Jive session on this machine";
 
 interface Fixture {
   readonly sessions: ISession;
@@ -279,7 +282,7 @@ test("a failed organization key removal during CI sign-in is retried at logout w
       const before = readFileSync(paths.sessionFile);
       const pending = yield* sessions.beginSignIn();
       const result = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
-      expect(e.Result.isFailure(result)).toBe(true);
+      expect(e.Result.isFailure(result) && result.failure).toBe(keyCleanupFailure);
       expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
       expect(existsSync(acmeFile)).toBe(true);
       expect(readFileSync(paths.sessionFile)).toEqual(before);
@@ -296,28 +299,34 @@ test("a failed organization key removal during CI sign-in is retried at logout w
 });
 
 test.each([
-  { name: "session", file: "session.json" }, { name: "legacy key", file: "account.pub" },
-  { name: "staging file", file: "session.json.pending" },
-])("a failed $name removal leaves signing invalidated and allows logout to finish on retry", ({ file }) => {
+  { name: "session", files: ["session.json"], message: sessionRemovalFailure },
+  { name: "legacy key", files: ["account.pub"], message: keyCleanupFailure },
+  { name: "staging file", files: ["session.json.pending"], message: stagingFailure },
+  {
+    name: "staging file and legacy key", files: ["session.json.pending", "account.pub"],
+    message: "Could not remove the Jive session staging file or all cached Jive SSH public keys on this machine",
+  },
+  { name: "session and legacy key", files: ["session.json", "account.pub"], message: sessionRemovalFailure },
+])("a failed $name removal leaves signing invalidated and allows logout to finish on retry", ({ files, message }) => {
   let deny = false;
   return withSession({
     directory: directory([acme]),
-    denyRemoval: candidate => deny && path.basename(candidate) === file,
+    denyRemoval: candidate => deny && files.includes(path.basename(candidate)),
     *run({ sessions, paths, acmeFile }) {
       const published = yield* (yield* sessions.beginSignIn()).adopt(login);
       writeFileSync(paths.accountPublicKeyFile, "legacy");
       expect(yield* sessions.isCurrent(published)).toBe(true);
       const pending = yield* sessions.beginSignIn();
       const staging = paths.sessionFile + ".pending";
-      if (file === "session.json.pending") writeFileSync(staging, "interrupted write", { mode: 0o600 });
+      if (files.includes("session.json.pending")) writeFileSync(staging, "interrupted write", { mode: 0o600 });
       deny = true;
       const result = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
-      expect(e.Result.isFailure(result)).toBe(true);
+      expect(e.Result.isFailure(result) && result.failure).toBe(message);
       expect(JSON.stringify(result)).not.toContain("private removal details");
-      expect(existsSync(paths.sessionFile)).toBe(file === "session.json");
-      expect(existsSync(staging)).toBe(file === "session.json.pending");
+      expect(existsSync(paths.sessionFile)).toBe(files.includes("session.json"));
+      expect(existsSync(staging)).toBe(files.includes("session.json.pending"));
       expect(existsSync(acmeFile)).toBe(false);
-      expect(existsSync(paths.accountPublicKeyFile)).toBe(file === "account.pub");
+      expect(existsSync(paths.accountPublicKeyFile)).toBe(files.includes("account.pub"));
       deny = false;
       expect(yield* sessions.isCurrent(published)).toBe(false);
       expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.signingLogin())))).toBe(true);
@@ -339,6 +348,7 @@ test.each([
 test.each([
   { name: "symlink", pipeline: false }, { name: "directory", pipeline: false },
   { name: "hard link", pipeline: false }, { name: "symlink", pipeline: true },
+  { name: "directory", pipeline: true }, { name: "hard link", pipeline: true },
 ])("logout cancels personal claims despite a staging $name (pipeline: $pipeline)", ({ name, pipeline }) => withSession({
   directory: directory([acme]),
   *run({ sessions, paths, acmeFile }) {
@@ -356,7 +366,7 @@ test.each([
     const original = lstatSync(staging);
 
     const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
-    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(e.Result.isFailure(logout) && logout.failure).toBe(stagingFailure);
     expect(existsSync(paths.sessionFile)).toBe(pipeline);
     expect(existsSync(acmeFile)).toBe(false);
     expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
@@ -369,6 +379,13 @@ test.each([
     expect(e.Option.isSome(yield* sessions.currentPipeline())).toBe(pipeline);
     const late = yield* e.Effect.result(e.Effect.gen(() => pending.adopt(login)));
     expect(e.Result.isFailure(late) && late.failure.reason).toContain("session changed");
+    if (pipeline) {
+      const replacement = yield* e.Effect.result(e.Effect.gen(() => sessions.adopt(login)));
+      expect(e.Result.isFailure(replacement) && replacement.failure.reason).toBe("Unexpected entry in the saved Jive session");
+      expect(readFileSync(paths.sessionFile)).toEqual(before);
+      expect(e.Option.exists(yield* sessions.currentPipeline(), session => session.sessionToken === job.sessionToken)).toBe(true);
+      expect(existsSync(acmeFile)).toBe(false);
+    }
     expect(lstatSync(staging).ino).toBe(original.ino);
     expect(readFileSync(paths.machineKeyFile, "utf8")).toBe("machine credential");
     rmSync(staging, { recursive: name === "directory" });
@@ -566,7 +583,7 @@ test.each([
     }
     const original = lstatSync(paths.accountPublicKeyFile);
     const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
-    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(e.Result.isFailure(logout) && logout.failure).toBe(keyCleanupFailure);
     expect(yield* sessions.isCurrent(published)).toBe(false);
     expect(existsSync(acmeFile)).toBe(false);
     expect(lstatSync(paths.accountPublicKeyFile).ino).toBe(original.ino);

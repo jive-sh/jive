@@ -157,11 +157,13 @@ export class SessionImpl extends implementing(modules.session).uses(
         // Resolve the complete directory outside the lock. A cancelled claim cannot publish its response.
         const maybeKeys = pipeline ? e.Option.none() : yield* self.readOrganizationKeys({ session: { sessionToken, expiresAt } });
         return yield* self.locked(function* (lock) {
-          const current = yield* self.read(lock);
+          const { sessionFile } = yield* self.paths();
+          const current = yield* self.readSessionFile({ lock, sessionFile });
           if (lock.generation !== snapshot.generation || (!pipeline && lock.personalLogout !== snapshot.personalLogout) ||
             !e.Equal.equals(e.Option.map(current, tokenOf), e.Option.map(snapshot.session, tokenOf))) {
             return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
           }
+          yield* self.removeStaging({ sessionFile });
           const generation = yield* lock.invalidate({ organizationLogin: e.Option.isSome(maybeKeys) });
           const cleared = yield* e.Effect.result(e.Effect.gen(() => lock.organizationKeys.clear()));
           if (e.Result.isFailure(cleared)) {
@@ -312,7 +314,7 @@ export class SessionImpl extends implementing(modules.session).uses(
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { jiveHome, sessionFile } = yield* this.paths();
     const self = this;
-    yield* e.pipe(
+    const cleanup = yield* e.pipe(
       e.Effect.gen(function* () {
         yield* self.checkLogoutEntry({ file: jiveHome, type: "Directory" });
         yield* self.checkLogoutEntry({ file: sessionDatabaseFile(sessionFile), type: "File" });
@@ -326,18 +328,23 @@ export class SessionImpl extends implementing(modules.session).uses(
           yield* lock.keepPipeline(binding(current.value));
         } else yield* lock.invalidate();
         // Neither an unsafe staging entry nor a failed unlink may prevent cancellation or key cleanup.
-        const staged = yield* e.Effect.result(e.Effect.gen(() => self.removeStaging({ sessionFile, logout: true })));
+        const staged = yield* e.Effect.result(e.Effect.gen(() => self.removeStaging({ sessionFile })));
         const removed = yield* e.Effect.result(e.Effect.gen(function* () {
           if (pipeline) return;
           yield* fs.remove(sessionFile, { force: true });
           yield* self.syncDirectory(sessionFile);
         }));
-        yield* lock.organizationKeys.clear({ logout: true });
-        if (e.Result.isFailure(staged)) return yield* e.Effect.fail(staged.failure);
+        const keys = yield* e.Effect.result(e.Effect.gen(() => lock.organizationKeys.clear({ logout: true })));
         if (e.Result.isFailure(removed)) return yield* e.Effect.fail(removed.failure);
+        return { stagingRemoved: e.Result.isSuccess(staged), keysCleared: e.Result.isSuccess(keys) };
       }))),
       e.Effect.mapError(() => "Could not remove the saved Jive session on this machine"),
     );
+    if (!cleanup.stagingRemoved && !cleanup.keysCleared) {
+      return yield* e.Effect.fail("Could not remove the Jive session staging file or all cached Jive SSH public keys on this machine");
+    }
+    if (!cleanup.stagingRemoved) return yield* e.Effect.fail("Could not remove the Jive session staging file on this machine");
+    if (!cleanup.keysCleared) return yield* e.Effect.fail("Could not remove all cached Jive SSH public keys on this machine");
   }
 
   private *entry(file: string): EffectGen<e.Option.Option<e.FileSystem.File.Info>, e.PlatformError.PlatformError> {
@@ -358,17 +365,17 @@ export class SessionImpl extends implementing(modules.session).uses(
     }
   }
 
-  private *removeStaging({ sessionFile, logout }: {
+  private *removeStaging({ sessionFile, ignoreUnsafe }: {
     readonly sessionFile: string;
-    readonly logout?: true;
+    readonly ignoreUnsafe?: true;
   }): EffectGen<void, SignInFailed | e.PlatformError.PlatformError> {
     const file = stagingFile(sessionFile);
     const maybeEntry = yield* this.entry(file);
     if (e.Option.isNone(maybeEntry)) return;
-    // Reads can still use the committed session. A writer must create its staging file exclusively.
+    // Reads can still use the committed session. Adoption must reject an unsafe entry before retiring it.
     if (maybeEntry.value.type !== "File" || !e.Option.contains(maybeEntry.value.nlink, 1n)) {
-      if (logout) return yield* new SignInFailed({ reason: "Unexpected entry in the saved Jive session" });
-      return;
+      if (ignoreUnsafe) return;
+      return yield* new SignInFailed({ reason: "Unexpected entry in the saved Jive session" });
     }
     yield* this.getDependency(e.FileSystem.FileSystem).remove(file, { force: true });
   }
@@ -407,7 +414,7 @@ export class SessionImpl extends implementing(modules.session).uses(
 
   private *read(lock: SessionLock): EffectGen<e.Option.Option<StoredSession>, SignInFailed | e.PlatformError.PlatformError> {
     const { sessionFile } = yield* this.paths();
-    yield* this.removeStaging({ sessionFile });
+    yield* this.removeStaging({ sessionFile, ignoreUnsafe: true });
     return yield* this.readSessionFile({ lock, sessionFile });
   }
 

@@ -211,8 +211,10 @@ test.skipIf(!built || process.platform === "win32")("only the installed native h
       const incomplete = await logout(installed);
       expect(incomplete.exitCode).toBe(1);
       expect(incomplete.stdout).not.toContain("Signed out");
-      expect(incomplete.stderr).toContain("Could not remove the saved Jive session");
+      expect(incomplete.stderr).toContain("Could not remove all cached Jive SSH public keys on this machine");
+      expect(incomplete.stderr).not.toContain("Could not remove the saved Jive session");
       expect(existsSync(paths.sessionFile)).toBe(false);
+      expect(existsSync(organizationFile)).toBe(false);
       expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe(legacyKey);
       expectUnrelatedFiles();
       rmSync(extraLink);
