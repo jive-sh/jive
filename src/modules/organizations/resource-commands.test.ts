@@ -181,7 +181,8 @@ test.each([
       expect(get).toStartWith("Usage: jive org acme resource git-host.site get [flags]");
       expect(get).toContain("No input is required");
       const create = yield* help(["git-host.site", "create", flag]);
-      expect(create).toContain("For resource type organization only");
+      expect(create).toContain("For resource type organization\n");
+      expect(create).not.toContain("For resource type repository");
       expect(create).toContain("spec (required object {name (required string)})");
       expect(create).not.toContain("defaultBranch");
       expect(yield* help([artifactsWord, flag])).toEndWith("Choices:\n  listObjects\n");
@@ -189,6 +190,7 @@ test.each([
       expect(list).toContain("Pass one JSON object with --input <json>");
       expect(list).toContain("prefix (required string)");
       expect(list).toContain("cursor (optional string)");
+      expect(list).toContain(`--input '{"prefix":"dist/"}'`);
       for (const words of [
         ["git-host.site", "provision"], ["git-host.site", "checkRuns"], [artifactsWord, "getObject"],
         [artifactsWord, "get"], ["static-site-host.docs", "publish"], ["static-site-host.docs", "publication"],
@@ -211,6 +213,22 @@ test.each([
   })), e.Effect.provide(ModulesLayer),
   e.Effect.provide(OSPlatformImpl.mockLayer({ *getExecutablePath() { return "/fixture/jive"; } })),
   e.Effect.provide(BunServices.layer)));
+});
+
+test("an alias cannot select one of several input schemas or disambiguate duplicate providers", async () => {
+  const directory = new Directory();
+  const provider = { ...gitHost, kind: bucket.provider };
+  directory.providers = [provider];
+  const words = [bucket.provider + ".repository", "create", "--help"];
+  const help = await run({ directory, words });
+  expect(help.stdout).toContain("For resource type organization\n");
+  expect(help.stdout).toContain("For resource type repository\n");
+  expect(help.stdout).toContain('visibility (required "public" or "private")');
+  directory.providers = [provider, provider];
+  const ambiguous = await run({ directory, words });
+  expect(ambiguous.stdout).toContain("could not identify a unique provider");
+  expect(ambiguous.stdout).not.toContain("spec");
+  expect(directory.queries).toEqual([]);
 });
 
 test("offline help follows injected argument definitions and exposes only repeatable instance provisioning", async () => {
@@ -485,6 +503,11 @@ test("a different provider supplies both operation names and input schemas witho
   };
   const choices = await run({ directory, words: [word, ""], complete: true });
   expect(choices.stdout).toBe("create\nget\nlist\nlistObjects\nprovision\nremove\nupdate\n");
+  const help = await run({ directory, words: [word, "listObjects", "--help"] });
+  expect(help.stdout).toContain("prefix (required string)");
+  expect(help.stdout).toContain("filters (optional object with string keys and array of boolean values)");
+  expect(help.stdout).not.toContain("cursor");
+  expect((await run({ directory, words: [word, "unoffered", "-h"] })).stdout).toContain("does not support that operation");
   for (const { operation, value, expected } of [
     { operation: "listObjects", value: '{"prefix":"releases/"}', expected: "BadPreconditionsError" },
     { operation: "listObjects", value: '{"prefix":"a","filters":{"x":[true]}}', expected: "BadPreconditionsError" },

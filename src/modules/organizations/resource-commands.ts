@@ -5,8 +5,8 @@ import { objectStore } from "jive-abstract-resource-provider-object-store";
 import { BadPreconditionsError, UsageError } from "@/errors";
 import { modules } from "@/modules";
 import { boundRepositoryRead, resourceDirectory, type IResourceDirectory } from "./resource-directory";
-import { resourceInput, resourceTarget, validResourceFunction, validResourceOrganization } from "./resource-input";
-import { boundResourceCall, callableOperation, idempotentProvision, operationsForType, resourceOperations, validResourceArguments } from "./resource-operations";
+import { resourceInput, resourceTarget, validResourceFunction, validResourceOrganization, type ResourceTarget } from "./resource-input";
+import { boundResourceCall, callableOperations, resourceOperations, validResourceArguments } from "./resource-operations";
 import { resourceResult } from "./resource-protocol";
 
 const unsupported = () => new BadPreconditionsError({
@@ -39,29 +39,33 @@ function inputFields(args: PropertyValidators): string[] {
 
 function inputHelp(args: PropertyValidators) {
   const fields = inputFields(args);
-  if (!fields.length) return "No input is required. Omit --input or pass '{}'.";
+  if (!fields.length) return "No input is required. Omit the flag or use --input '{}'.";
   const required = Object.values(args).some(validator => validator.isOptional === "required");
-  return [required ? "Pass one JSON object with --input <json>." : "Optionally pass one JSON object with --input <json>.",
-    ...fields.map(field => "  " + field)].join("\n");
+  const usage = required ? "Pass one JSON object with --input <json>." : "Optionally pass one JSON object with --input <json>.";
+  return [usage, ...fields.map(field => "  " + field)].join("\n");
 }
 
 const discoveryHint = "Sign in and press Tab after the resource name to see available operations.";
 
-function resourceHelp({ providers, provider }: {
+function resourceHelp({ providers, maybeTarget }: {
   readonly providers: IResourceDirectory["providers"];
-  readonly provider: string;
+  readonly maybeTarget: e.Option.Option<ResourceTarget>;
 }) {
-  const matches = providers.filter(candidate => candidate.kind === provider);
-  const [match] = matches;
-  const types = match && matches.length === 1 ? Object.entries(match.resourceTypes).map(([type, definition]) => ({
-    type, operations: operationsForType({ provider, type, definition }),
-  })) : [];
-  // The name after the dot is an alias, not the resource type. Only Tab resolves that alias.
+  const matches = providers.filter(candidate => e.Option.isSome(maybeTarget) && candidate.kind === maybeTarget.value.provider);
+  const [provider] = matches;
+  if (!provider || matches.length !== 1) {
+    const description = "Jive could not identify a unique provider. Use <provider>.<resource-name>.";
+    return { description, common: [], operation: () => description };
+  }
+  // The name after the dot is an alias. Only a live lookup can determine its type.
+  const types = Object.entries(provider.resourceTypes).map(([resourceType, type]) => ({
+    type: resourceType, operations: callableOperations({ provider: provider.kind, resourceType, type }),
+  }));
   const [first] = types;
   const common = first ? [...first.operations.keys()].filter(key => types.every(entry => entry.operations.has(key))) : [];
   return {
     description: types.length > 1
-      ? `These operations are common to all ${provider} resource types. ${discoveryHint}`
+      ? `These operations are common to all ${provider.kind} resource types. ${discoveryHint}`
       : `Choose an operation for a named resource. ${discoveryHint}`,
     common,
     operation(operation: string) {
@@ -70,10 +74,18 @@ function resourceHelp({ providers, provider }: {
         return declared ? [{ type, help: inputHelp(declared.args) }] : [];
       });
       const [variant] = variants;
-      if (!variant) return `This CLI does not support that operation for this provider. ${discoveryHint}`;
-      if (variants.length === types.length && variants.every(entry => entry.help === variant.help)) return variant.help;
-      return [`This operation depends on the resource type. ${discoveryHint}`,
-        ...variants.map(({ type, help }) => `For resource type ${type} only\n${help}`)].join("\n\n");
+      if (!variant) return `This CLI does not support that operation for this provider. No input can enable it. ${discoveryHint}`;
+      if (variants.length === types.length && variants.every(entry => entry.help === variant.help)) {
+        if (provider.kind === objectStore.kind && operation === "listObjects") {
+          return `${variant.help}\n\nFor example, use --input '{"prefix":"dist/"}'.\n` +
+            "For the next page, keep the prefix and pass the returned cursor unchanged. Stop when the cursor is null.";
+        }
+        return variant.help;
+      }
+      return [
+        `This operation depends on the resource type. ${discoveryHint}`,
+        ...variants.map(({ type, help }) => `For resource type ${type}\n${help}`),
+      ].join("\n\n");
     },
   };
 }
@@ -103,9 +115,7 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
     },
     next(word) {
       const maybeTarget = resourceTarget(word);
-      const help = resourceHelp({
-        providers: directory.providers, provider: e.Option.isSome(maybeTarget) ? maybeTarget.value.provider : "",
-      });
+      const help = resourceHelp({ providers: directory.providers, maybeTarget });
       const resolve = e.Effect.gen(function* () {
         if (e.Option.isNone(maybeTarget)) return e.Option.none();
         const maybeResources = yield* resources;
@@ -121,16 +131,14 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
           const maybeSelected = yield* resolve;
           if (maybeSelected === "unsupported" || e.Option.isNone(maybeSelected)) return [];
           const selected = maybeSelected.value;
-          const declared = resourceOperations(selected.type);
           if (!directory.call && selected.binding.provider !== objectStore.kind) {
-            const choices = [...declared.keys()];
+            const choices = [...resourceOperations(selected.type).keys()];
             if (!Object.hasOwn(selected.type.operations, "provision")) choices.push("provision");
             return choices.sort();
           }
           const choices: string[] = [];
           const support = new Map<string, boolean>();
-          for (const [operation, definition] of declared) {
-            if (!callableOperation({ selected, operation }) || (operation === "provision" && !idempotentProvision(definition))) continue;
+          for (const operation of callableOperations(selected).keys()) {
             const command = selected.binding.repository ? "GetRepository" : operation === "provision" ? "Provision" : "Operation";
             if (directory.supports && !support.has(command)) support.set(command, yield* directory.supports({ name, command }));
             if (support.get(command) !== false) choices.push(operation);

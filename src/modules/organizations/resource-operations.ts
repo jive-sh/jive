@@ -39,42 +39,36 @@ export function resourceOperations(type: ResourceTypeDefinition): ReadonlyMap<st
 export const idempotentProvision = (operation: ProviderOperation) =>
   Object.hasOwn(operation, "idempotent") && Reflect.get(operation, "idempotent") === true;
 
-export function callableOperation({ selected, operation }: {
-  readonly selected: ResolvedResource;
-  readonly operation: string;
-}) {
-  const { provider, type, repository } = selected.binding;
-  return allowedOperation({ provider, type, module: selected.type.module, repository: !!repository, operation });
+/** Offline help has a provider's possible types, but no organization's binding or grants. */
+interface ProviderResourceType {
+  readonly provider: string;
+  readonly resourceType: string;
+  readonly type: ResourceTypeDefinition;
 }
 
-function allowedOperation({ provider, type, module, repository, operation }: {
-  readonly provider: string;
-  readonly type: string;
-  readonly module: string;
-  readonly repository: boolean;
+export function callableOperation({ selected, operation }: {
+  readonly selected: ResolvedResource | ProviderResourceType;
   readonly operation: string;
 }) {
+  const { provider, type, repository } = "binding" in selected ? selected.binding : {
+    provider: selected.provider, type: selected.resourceType,
+    repository: selected.provider === gitHost.kind && selected.resourceType === "repository",
+  };
   // The bucket provider also maps mutations and signed downloads to read.
   if (provider === objectStore.kind) {
-    return type === "bucket" && module === objectStore.resourceTypes.bucket.module &&
+    return type === "bucket" && selected.type.module === objectStore.resourceTypes.bucket.module &&
       operation === "listObjects";
   }
   if (repository) return operation === "get";
-  if (operation === "list" || (module === "sites" && (operation === "publish" || operation === "publication"))) {
+  if (operation === "list" || (selected.type.module === "sites" && (operation === "publish" || operation === "publication"))) {
     return false;
   }
   return true;
 }
 
-/** Offline help has a provider and its possible types, but no organization's binding or grants. */
-export function operationsForType({ provider, type, definition }: {
-  readonly provider: string;
-  readonly type: string;
-  readonly definition: ResourceTypeDefinition;
-}) {
-  const repository = provider === gitHost.kind && type === "repository";
-  return new Map([...resourceOperations(definition)].filter(([operation, declared]) =>
-    allowedOperation({ provider, type, module: definition.module, repository, operation }) &&
+export function callableOperations(selected: ResolvedResource | ProviderResourceType) {
+  return new Map([...resourceOperations(selected.type)].filter(([operation, declared]) =>
+    callableOperation({ selected, operation }) &&
     (operation !== "provision" || idempotentProvision(declared))));
 }
 
