@@ -254,12 +254,13 @@ ownership and access to both signing and SSH transport. With that provider, `jiv
 `jive pkg load <owner> <repo>` use the same organization checks, including on a repeat load.
 
 `jive init` checks the workspace repositories. A load checks the requested repository, its dependencies and
-existing nested checkouts. For each repository, Jive matches your memberships to its registered owners and
-lists each eligible Git host connection by organization. A single match is automatic. If several connections
+existing nested checkouts. Each organization declares its repositories. Jive checks the declarations of the
+organizations you belong to and lists each eligible Git host connection. A single match is automatic. If several connections
 qualify, even in one organization, you choose one per repository in a single prompt.
 
-The selected connection supplies that repository's `user.name` and `user.email`. The organization supplies
-the signing and transport keys. Your choice stays local and leaves the organization's CI account unchanged.
+The Git host resource provider supplies the selected connection's `user.name` and `user.email`. Git uses
+the same organization key for signing and transport. Jive writes all Git settings to the repository's
+local configuration and leaves the organization's CI account unchanged.
 This mode never copies author details from your personal Jive profile or workspace root.
 
 If no organization you belong to owns a repository, Jive warns, skips fetching it and removes stale
@@ -269,6 +270,25 @@ settings alone and never retries with an account key.
 Before installing a package, Jive configures the selected signing key, SSH identity and origin. It refuses
 conflicting SSH overrides, URL rewrites and mismatched fetch or push destinations. If a submodule was
 deinitialized, its saved origin must still match the repository in `.gitmodules`.
+
+### Organization SSH keys
+
+The organization keeps its private key and authorizes signatures. Login caches the public key at
+`~/.jive/ssh/<org>.pub`. Logout removes the managed public keys. When an owner authorizes registration,
+the Git host connector adds missing authentication and signing entries. On GitHub, new entries for
+`acme` are titled `Jive - acme`. The connector recognizes an existing key by its contents and preserves its title.
+
+Git passes the repository's key path to `jive-ssh` with `-i` and to `jive-ssh-sign` with `-f`.
+Only current organization owners can use the key for direct SSH and file signing outside Git.
+With organization support enabled, an owner can select a default for a single command.
+
+```sh
+JIVE_SSH_ORG=acme jive-ssh user@host
+JIVE_SSH_ORG=acme jive-ssh-sign -Y sign -n file release.tar
+```
+
+An explicit key path takes precedence over the shell default. A refused selection stops the command.
+Older releases ignore `JIVE_SSH_ORG` and may offer the personal key.
 
 ## Workspace links
 

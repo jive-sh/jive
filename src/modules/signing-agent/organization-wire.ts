@@ -28,7 +28,7 @@ export function signData(input: { readonly message: Uint8Array; readonly keyBlob
   return e.Option.some(request.data);
 }
 
-export function signedFile(use: Extract<OrganizationUse, { _tag: "GitSign" | "SignFile" }>) {
+export function signedFile(use: Extract<OrganizationUse, { _tag: "GitSign" }> | Omit<Extract<OrganizationUse, { _tag: "SignFile" }>, "publicKeyFile">) {
   const namespace = use._tag === "GitSign" ? "git" : use.namespace;
   const digest = Buffer.from(use.digest, "hex");
   return e.Bytes.concat([

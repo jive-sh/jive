@@ -131,15 +131,24 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
           })),
         });
       }
-      case "StartSignIn":
+      case "StartSignIn": {
+        if (request.requireOrganizationKeys && (!request.bindAttempt || !isInstalledJive || isInstalledNativeHost ||
+            isInstalledSkillSync || input.organizationAgentOwner ||
+            e.Option.isNone(yield* e.Effect.serviceOption(modules.organizationKeyDirectory)))) {
+          return { _tag: "SignInFailed", reason: "The installed Jive CLI could not start an organization sign-in." };
+        }
+        const start = e.Effect.gen(() => machineSignIn.startOrJoin(caller));
         return yield* e.pipe(
-          e.Effect.gen(() => machineSignIn.startOrJoin(caller)),
+          // Older clients and the browser can still sign in before all deployments support organization SSH.
+          request.requireOrganizationKeys ? start : e.Effect.updateContext(start,
+            (context: e.Context.Context<never>) => e.Context.omit(modules.organizationKeyDirectory)(context)),
           e.Effect.map((attempt): DaemonResponse => ({
             ...signingIn(attempt),
             ...(request.bindAttempt ? { attemptId: attempt.attemptId } : {}),
           })),
           e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "SignInFailed", reason })),
         );
+      }
       case "AwaitSignIn":
         return yield* e.pipe(
           e.Effect.gen(() => machineSignIn.awaitEnd(request.attemptId)),

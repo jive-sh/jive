@@ -11,9 +11,9 @@ import { SignInFailed, type ISignInRoute } from "./interface";
  * to store the session.
  */
 export class ThroughDaemonSignInRouteImpl extends implementing(modules.signInRoute).uses(modules.daemonClient, modules.signInPrompt) implements ISignInRoute {
-  *signIn(): ReturnType<ISignInRoute["signIn"]> {
+  *signIn(input?: Parameters<ISignInRoute["signIn"]>[0]): ReturnType<ISignInRoute["signIn"]> {
     const { daemonClient, signInPrompt } = this.dependencies;
-    const page = yield* e.pipe(e.Effect.gen(() => daemonClient.startSignIn()), e.Effect.catchTags(unreachableDaemon));
+    const page = yield* e.pipe(e.Effect.gen(() => daemonClient.startSignIn(input)), e.Effect.catchTags(unreachableDaemon));
     yield* signInPrompt.show(page);
     return yield* e.pipe(
       e.Effect.gen(() => daemonClient.awaitSignIn({ attemptId: page.attemptId, until: page.expiresAt })),

@@ -15,6 +15,7 @@ const openMessage = (input: { readonly publicKey: string; readonly signedAt: num
 const claimMessage = (requestId: string): string => `jive-sign-in-claim\n${requestId}`;
 
 interface Attempt {
+  readonly organizationKeys: boolean;
   readonly attemptId: string;
   readonly opened: e.Deferred.Deferred<OpenedSignInRequest, SignInFailed>;
   readonly ended: e.Deferred.Deferred<PublishedSession, SignInFailed>;
@@ -48,14 +49,21 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
     return { attemptId: attempt.attemptId, loginUrl, expiresAt, approvalDevices };
   }
 
-  private *register(caller: SignInCaller): EffectGen<{ readonly attempt: Attempt; readonly joining: boolean }> {
+  private *register(caller: SignInCaller): EffectGen<{ readonly attempt: Attempt; readonly joining: boolean }, SignInFailed> {
+    const organizationKeys = e.Option.isSome(yield* e.Effect.serviceOption(modules.organizationKeyDirectory));
     const current = yield* e.Ref.get(this.attempt);
     if (e.Option.isSome(current) && !(yield* e.Deferred.isDone(current.value.ended))) {
       const opening = !(yield* e.Deferred.isDone(current.value.opened));
-      if (opening || e.Option.isSome(yield* this.waiting())) return { attempt: current.value, joining: true };
+      if (opening || e.Option.isSome(yield* this.waiting())) {
+        if (current.value.organizationKeys !== organizationKeys) {
+          return yield* new SignInFailed({ reason: "A different kind of Jive sign-in is already in progress." });
+        }
+        return { attempt: current.value, joining: true };
+      }
     }
     yield* this.cancelAttempt();
     const attempt: Attempt = {
+      organizationKeys,
       attemptId: crypto.randomUUID(),
       opened: yield* e.Deferred.make<OpenedSignInRequest, SignInFailed>(),
       ended: yield* e.Deferred.make<PublishedSession, SignInFailed>(),

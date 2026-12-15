@@ -127,5 +127,5 @@ export interface ISignInPrompt {
  * session; inside the daemon, nothing signs in through `ISession`, so its route refuses.
  */
 export interface ISignInRoute {
-  signIn(): EffectGen<{ readonly generation: number }, SignInFailed>;
+  signIn(input?: { readonly requireOrganizationKeys?: boolean }): EffectGen<{ readonly generation: number }, SignInFailed>;
 }
