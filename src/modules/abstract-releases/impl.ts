@@ -18,7 +18,7 @@ export const RELEASE_CHECK_INTERVAL = e.Duration.minutes(5);
 
 /** 2: each package says who published it when that isn't jive's own account. A file of another format is started again. */
 const CacheFile = e.Schema.fromJsonString(e.Schema.Struct({ format: e.Schema.Literal(2), packages: e.Schema.Array(CachedPackage) }));
-const decodeCacheFile = e.Schema.decodeUnknownOption(CacheFile);
+export const decodeCacheFile = e.Schema.decodeUnknownOption(CacheFile);
 const encodeCacheFile = e.Schema.encodeSync(CacheFile);
 
 const nameOf = (cached: CachedPackage): string => cached._tag === "Creatable" ? cached.package.name : cached.name;

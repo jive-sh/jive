@@ -75,13 +75,11 @@ or its code runs. `jive create` then imports the code itself only to run its hoo
 skips the cache: its code is imported from `packages/<name>/dist/base` and its options computed each time. When the
 daemon can't be asked, `jive create` loads the abstract from npm itself, and says the same about its publisher.
 
-**Connectors** give packages access to resources in outside systems. `jive-abstract-connector` is the shared base.
-Each provider abstract defines its resource types and operations: `jive-abstract-connector-backend-host`,
-`jive-abstract-connector-domain-host`, `jive-abstract-connector-git-host`, `jive-abstract-connector-package-registry`,
-`jive-abstract-connector-static-site-host`, and `jive-abstract-connector-task-board`. A connector implements a provider
-for one outside system. An organization configures one implementation per kind, and callers name only the kind:
-`jive provision connector-package-registry @scope/name` makes sure that package exists on whichever registry the
-organization uses. Public *ecosystem* packages (abstracts, connectors) are shared; a *usage* package consumes them.
+**Connectors** let an organization use accounts on outside systems. `jive-abstract-connector` is the shared base.
+A provider defines the resource types and operations that a connector can implement. For example,
+`jive-connector-github` implements the `git-host` provider. An organization can connect several accounts.
+Each [named resource](#connectors-and-named-resources) identifies one instance on one connection.
+Public *ecosystem* packages include abstracts and connectors. A *usage* package consumes them.
 
 ### Creating an organization
 
@@ -160,6 +158,10 @@ you, a scheduled task on Windows).
 
 ## Commands
 
+**CLI v2 preview.** These changes are unreleased. The default CLI in the preview includes
+[connector management and named resources](#connectors-and-named-resources). It still uses the account key
+for `jive load` and `jive init`. [Organization Git access](#organization-git-access) and `jive pkg load` remain disabled.
+
 Use `jive pkg` for GitHub repositories and `jive user` for the session on this machine. For example, run
 `jive load acme widget`, then `jive pkg on acme widget git -- status --short`. Here `acme` is the GitHub owner.
 For `jive org studio workflow list`, `studio` is a Jive organization. Press Tab after `jive org` to see your memberships.
@@ -171,17 +173,17 @@ The organization must have a managed deployment with the corresponding
 [member queries](https://github.com/jive-sh/jive-abstract-organization#workflow-views-090). A refused or unavailable
 query fails the command without printing partial results. Upgrade the CLI and restart `jive-daemon` together.
 
-In the v2 draft, `jive org studio workflow release task <task-id> move-to review` moves a task directly to
-the `review` step without replaying its event. Choose the step even when it has several incoming queues.
-In that case, Jive uses a dedicated queue for manual moves. If a run is active, Jive shows the running
-step and leaves the task untouched. If Jive cannot confirm the outcome, inspect the task before trying
-again. The CLI never retries a move automatically. The draft limits task creation and moves to organization
-owners. Eligibility is still under review.
+The preview disables task creation and manual moves. Who may create or move tasks is still undecided.
+In the approved design, `jive org studio workflow release task <task-id> move-to review` makes `review` the
+next step without replaying an event. If several queues lead to `review`, Jive uses its dedicated manual-entry
+queue. If the task is running, Jive names the running step and refuses the move. The task stays in place.
+Jive schedules no move for later.
+
+Use `jive pkg create library --help` or `jive create library --help` to see usage before creating a package.
+Neither command prompts for inputs, runs template code or writes files.
 
 Existing scripts can still use `jive create`, `jive load`, `jive unload`, `jive on`, `jive login` and `jive whoami`.
-Deployment jobs keep their existing `jive provision` arguments and JSON output.
-This release uses the account key for `jive load` and `jive init`. It does not offer `jive pkg load`.
-See [Organization Git access](#organization-git-access) for the behavior under development.
+Keep each deployment job's pinned CLI, sign-in steps, `jive provision` arguments and JSON output handling.
 
 | Command | What it does |
 | --- | --- |
@@ -195,6 +197,9 @@ See [Organization Git access](#organization-git-access) for the behavior under d
 | `jive pkg unload <owner> <repo>` | Removes workspace links to the package, runs `bun install` in affected dependents to restore their registry copies, then forcibly removes the checkout and its Git directory. Save local work first. Both `jive pkg unload` and `jive unload` reject extra arguments, including those after `--`, before removing links. |
 | `jive pkg on <owner> <repo> <command> [-- <args…>]` | Runs the command in a loaded checkout and forwards its exit code. Use `--` to pass flags to the command. Tab completes loaded owners and repositories. |
 | `jive org <organization> connector list` | Prints each installed connector mount once, one per line, including connectors with no connected accounts. An empty list prints nothing. You must be a signed-in member of a managed organization whose deployment provides `connectors:groups`. |
+| `jive org <organization> connector install <connector>` | An owner chooses an available connector by its short name, such as `github`. In a terminal, select resource types by number. All start unchecked. Installation grants no access and connects no account. |
+| `jive org <organization> connector uninstall <mount>` | An owner requests removal by the installed name from `connector list`. The standard template lacks the [checks required for removal](#connectors-and-named-resources). |
+| `jive org <organization> resource <provider>.<resource-name> <operation> [--input <json>]` | Runs an operation on a [named resource](#connectors-and-named-resources) with your existing permissions. Supply only the provider's arguments as a JSON object. Never include credentials. |
 | `jive org <organization> workflow list` | Prints one installed workflow name per line. Requires a signed-in member and a managed organization deployment with the workflow list query. The daemon checks membership even when you type the name yourself. |
 | `jive org <organization> workflow <workflow> get` | Prints the registered version, budgets and graph as JSON, including the steps, lines and end states. |
 | `jive org <organization> workflow <workflow> counts` | Prints task counts by line, step and end state in the current graph as JSON. A line out of an end state shares its queue, so adding the counts can double-count tasks. |
@@ -229,6 +234,35 @@ Two more commands are installed beside `jive`, for git and for you:
 
 A repository jive 0.7.0 configured names `jive-ssh-keygen` as git's `gpg.ssh.program`, which 0.9.1 no longer installs, so
 its commits fail until `jive init` runs in it.
+
+### Connectors and named resources
+
+For connector changes and named resources, use the CLI installed alongside a matching `jive-daemon`.
+Sign in as a person. Jive's `organizations:currentMember` must confirm your session, membership, role and
+the selected organization's managed deployment. Each action must report version 1 support for the exact
+operation. The daemon repeats the checks when you run the command. Tab completion grants no access.
+
+**Connector changes.** Both `dependencies:connectorIndex` and `dependencies:changeConnector` must support
+the requested operation, `Install` or `Uninstall`. The organization must already have one Git host connection
+selected for its source repository with `read` and `write-source` permissions. Removal also requires proof
+that the connector is unused and will stay unused through deployment. An accepted change updates the
+organization's repository. Its pipeline still has to deploy the change.
+
+**Named resources.** The standard template publishes none. Suppose `acme` publishes the GitHub repository
+`team/web` as `git-host.site`. The assigned connection must have repositories enabled. You must already
+have `read` permission for that repository on that connection.
+
+```sh
+jive org acme resource git-host.site get
+```
+
+The deployment must support `Index` on `namedResources:index` and `GetRepository` on `namedResources:call`.
+Repositories allow only `get`. Other resource types require `Operation` on `namedResources:call` and a
+matching provider operation. The connector checks your access to the instance on each call.
+
+Named provisioning also requires `Provision` on `namedResources:call`. The bundled providers `git-host`
+and `static-site-host` do not declare an idempotent `provision` operation. Tab omits it and the CLI
+rejects it if typed. The CLI never substitutes `create` or the deployment command `jive provision`.
 
 ## Workspace layout
 
