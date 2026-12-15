@@ -34,6 +34,7 @@ const publicKey = (fill: number) => "ssh-ed25519 " + Buffer.from([
 ]).toString("base64");
 const acmeTenant = { ...acme, publicKey: publicKey(1) };
 const studioTenant = { ...studio, publicKey: publicKey(2) };
+const newStudio = { ...studioTenant, id: "org-3", url: "https://tenant-three.convex.cloud" };
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const success = (value: unknown) => Response.json({ status: "success", value });
 const refused = () => Response.json({ status: "error", errorMessage: "private membership diagnostic" });
@@ -211,6 +212,52 @@ test("a selected key stays live independently, an outage preserves files, and re
     expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
   }));
 
+test("a selected rotation retries publication after a conflict and requires another live read before use", () =>
+  run(function* ({ directory, sessions, fs, ssh }) {
+    const { generation } = yield* (yield* sessions.beginSignIn()).adopt(directory.session);
+    const select = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: studio.name }));
+    const file = path.join(ssh, "studio.pub");
+    const conflict = file + ".pending";
+    yield* fs.writeFileString(conflict, "unmanaged");
+    directory.tenants = [acmeTenant, { ...studioTenant, publicKey: publicKey(3) }];
+    directory.issuedFor.length = 0;
+    directory.keyReads.length = 0;
+    expect(e.Result.isFailure(yield* e.Effect.result(select()))).toBe(true);
+    expect(directory.keyReads).toEqual([studio.name]);
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "studio.pub.pending"]);
+    expect(yield* fs.readFileString(conflict)).toBe("unmanaged");
+
+    yield* fs.remove(conflict);
+    const latest = { ...studioTenant, publicKey: publicKey(4) };
+    directory.tenants = [acmeTenant, latest];
+    expect(yield* select()).toEqual(e.Option.none());
+    expect(directory.keyReads).toEqual([studio.name, studio.name]);
+    expect(yield* fs.readFileString(file)).toBe(latest.publicKey + "\n");
+    expect(yield* select()).toEqual(e.Option.some({
+      organization: studio.name, organizationId: studio.id, publicKey: latest.publicKey,
+    }));
+    expect(directory.keyReads).toEqual([studio.name, studio.name, studio.name]);
+    expect(directory.issuedFor).toEqual(directory.keyReads);
+  }));
+
+test("a damaged cached file blocks only its own organization during selected refresh", () =>
+  run(function* ({ directory, sessions, fs, agent, ssh }) {
+    const { generation } = yield* (yield* sessions.beginSignIn()).adopt(directory.session);
+    const damaged = path.join(ssh, "studio.pub");
+    yield* fs.writeFileString(damaged, "damaged\n");
+    directory.issuedFor.length = 0;
+    directory.keyReads.length = 0;
+    expect(yield* readAgentKey({ ...agent, organization: acme.name })).toEqual({
+      _tag: "OrganizationAgentKey", generation, organization: acme.name, organizationId: acme.id,
+      accountId: "person", publicKey: acmeTenant.publicKey,
+    });
+    expect(new Set(directory.issuedFor)).toEqual(new Set([acme.name]));
+    expect(directory.keyReads).toEqual([acme.name]);
+    expect(yield* sessions.currentOrganizationKey({ generation, organization: studio.name })).toEqual(e.Option.none());
+    expect(directory.keyReads).toEqual([acme.name, studio.name]);
+    expect(yield* fs.readFileString(damaged)).toBe("damaged\n");
+  }));
+
 test.each([
   { change: "key rotation", next: { ...acmeTenant, publicKey: publicKey(3) } },
   { change: "rename", next: { ...acmeTenant, name: "atelier" } },
@@ -266,9 +313,18 @@ test("a selected refresh cannot retire an unread organization or move its key to
     const { generation } = yield* (yield* sessions.beginSignIn()).adopt(directory.session);
     const renamed = { ...acmeTenant, name: "atelier" };
     directory.tenants = [renamed, studioTenant];
+    directory.issuedFor.length = 0;
     directory.keyReads.length = 0;
     expect(e.Option.isSome(yield* sessions.currentOrganizationKey({ generation, organization: studio.name }))).toBe(true);
+    expect(directory.issuedFor).toEqual([studio.name]);
     expect(directory.keyReads).toEqual([studio.name]);
+    directory.unbound.add(studio.name);
+    directory.issuedFor.length = 0;
+    directory.keyReads.length = 0;
+    expect(yield* sessions.currentOrganizationKey({ generation, organization: studio.name })).toEqual(e.Option.none());
+    expect(directory.issuedFor).toEqual([studio.name]);
+    expect(directory.keyReads).toEqual([]);
+    directory.unbound.clear();
     expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "studio.pub"]);
     expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation, organization: renamed.name }))).toBe(true);
     expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "studio.pub"]);
@@ -280,33 +336,47 @@ test("a selected refresh cannot retire an unread organization or move its key to
     }));
   }));
 
-test("selecting the old name before user whoami refuses the stale signer without losing a verified rename", () =>
-  run(function* ({ directory, sessions, fs, agent, ssh }) {
-    yield* sessions.adopt(directory.session);
-    const { generation, organization, organizationId, accountId } = yield* readAgentKey({ ...agent, organization: studio.name });
-    const use = {
-      _tag: "SignFile", organization, organizationId, accountId, publicKeyFile: path.join(ssh, "studio.pub"),
-      namespace: "file", digest: "02".repeat(64),
-    } as const;
-    const signer = yield* authorizeInvocation({ ...agent, generation, use });
-    const renamed = { ...studioTenant, name: "atelier", publicKey: publicKey(3) };
-    directory.tenants = [acmeTenant, renamed];
+function* studioSigner({ directory, sessions, agent, ssh }: Fixture) {
+  yield* sessions.adopt(directory.session);
+  const { generation, organization, organizationId, accountId } = yield* readAgentKey({ ...agent, organization: studio.name });
+  const use = {
+    _tag: "SignFile", organization, organizationId, accountId, publicKeyFile: path.join(ssh, "studio.pub"),
+    namespace: "file", digest: "02".repeat(64),
+  } as const;
+  const signer = yield* authorizeInvocation({ ...agent, generation, use });
+  const sign = () => e.Effect.gen(() => signer.sign({ data: signedFile(use), sessionBinding: e.Option.none() }));
+  return { generation, use, sign };
+}
+
+test.each([
+  { change: "vacant old name", holders: [], key: publicKey(3) },
+  { change: "reused old name", holders: [{ ...newStudio, publicKey: publicKey(3) }], key: studioTenant.publicKey },
+  { change: "reused old name and rotated key", holders: [newStudio], key: publicKey(3) },
+])("selecting the old name before user whoami refuses the stale signer and preserves a verified rename ($change)", ({ holders, key }) =>
+  run(function* (fixture) {
+    const { directory, sessions, fs, agent, ssh } = fixture;
+    const { generation, use, sign } = yield* studioSigner(fixture);
+    const { organization, organizationId, accountId } = use;
+    const renamed = { ...studioTenant, name: "atelier", publicKey: key };
+    directory.tenants = [acmeTenant, renamed, ...holders];
     const selectOld = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization }));
+    directory.keyReads.length = 0;
     directory.fault = "outage";
     expect(e.Result.isFailure(yield* e.Effect.result(selectOld()))).toBe(true);
+    expect(directory.keyReads).toEqual([renamed.name]);
     expect(yield* fs.readFileString(use.publicKeyFile)).toBe(studioTenant.publicKey + "\n");
 
     directory.fault = "";
     directory.issuedFor.length = 0;
     directory.keyReads.length = 0;
     expect(yield* selectOld()).toEqual(e.Option.none());
-    expect(directory.issuedFor).toEqual([renamed.name]);
+    expect(directory.issuedFor).toEqual([...holders.map(holder => holder.name), renamed.name]);
     expect(directory.keyReads).toEqual([renamed.name]);
-    const stale = yield* e.Effect.result(e.Effect.gen(() => signer.sign({
-      data: signedFile(use), sessionBinding: e.Option.none(),
-    })));
-    expect(e.Result.isFailure(stale)).toBe(true);
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "atelier.pub"]);
+    expect(yield* fs.readFileString(path.join(ssh, "atelier.pub"))).toBe(renamed.publicKey + "\n");
+    expect(e.Result.isFailure(yield* e.Effect.result(sign()))).toBe(true);
     expect(directory.signRequests).toEqual([]);
+    expect(directory.keyReads).toEqual([renamed.name]);
 
     const who = yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
     expect(who._tag).toBe("Confirmed");
@@ -315,6 +385,27 @@ test("selecting the old name before user whoami refuses the stale signer without
     expect(yield* readAgentKey({ ...agent, organization: renamed.name })).toEqual({
       _tag: "OrganizationAgentKey", generation, organization: renamed.name, organizationId, accountId, publicKey: renamed.publicKey,
     });
+    expect(yield* selectOld()).toEqual(e.Option.none());
+  }));
+
+test("a stale signer retires a reused name without reading the new holder's identical key when the original ID is gone", () =>
+  run(function* (fixture) {
+    const { directory, sessions, fs, ssh } = fixture;
+    const { generation, use: { organization }, sign } = yield* studioSigner(fixture);
+    directory.tenants = [acmeTenant, newStudio];
+    directory.issuedFor.length = 0;
+    directory.keyReads.length = 0;
+    expect(e.Result.isFailure(yield* e.Effect.result(sign()))).toBe(true);
+    expect(directory.signRequests).toEqual([]);
+    expect(directory.issuedFor).toEqual([studio.name]);
+    expect(directory.keyReads).toEqual([]);
+    expect(yield* fs.readDirectory(ssh)).toEqual(["acme.pub"]);
+    expect(yield* sessions.currentOrganizationKey({ generation, organization })).toEqual(e.Option.none());
+
+    directory.tenants = [acmeTenant, studioTenant];
+    yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
+    expect(yield* sessions.currentOrganizationKey({ generation, organization })).toEqual(e.Option.none());
+    expect(yield* fs.readDirectory(ssh)).toEqual(["acme.pub"]);
   }));
 
 test("a removed name stays retired when a new managed destination has the same key but a different ID", () =>

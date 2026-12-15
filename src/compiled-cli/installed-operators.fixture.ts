@@ -25,6 +25,7 @@ const connector = [...org, "connector"];
 const resource = [...org, "resource"];
 const site = [...resource, "git-host.site"];
 const task = [...org, "workflow", "release", "task"];
+const namedList = [...org, "workflow", "list"];
 
 await e.Effect.runPromise(e.pipe(
   e.Effect.gen(function* () {
@@ -127,6 +128,19 @@ await e.Effect.runPromise(e.pipe(
     assert.match(yield* run({ args: [...connector, "install", "--help"] }), /choose the resource types/);
     assert.match(yield* run({ args: [...connector, "uninstall", "--help"] }), /installed mount name/);
     assert.match(yield* run({ args: [...site, "get", "--help"] }), /--input <value>/);
+    const workflowHelp = yield* run({ args: [...namedList, "get", "--help"] });
+    assert.match(workflowHelp, /Usage: jive org acme workflow list get \[flags\]/);
+    assert.match(workflowHelp, /show the registered workflow graph and version/);
+    assert.match(yield* run({ args: [...namedList, "task", "-h"] }), /Usage: jive org acme workflow list task <choice>/);
+    assert.match(yield* run({ args: [...namedList, "task", "task-1", "notes", "-h"] }),
+      /Usage: jive org acme workflow list task task-1 notes \[flags\]/);
+    assert.equal(yield* run({ args: ["--compgen", ...namedList, "get", "--h"] }), "--help\tShow this help\n");
+    assert.equal(yield* run({ args: ["--compgen", ...namedList, "task", "task-1", "-"] }), "--help\n-h\n");
+    assert.deepEqual(yield* complete([...namedList, "task", "task-1"]), ["get", "notes"]);
+    yield* run({ args: [...namedList, "task", "create", "--fields", "{}"], exitCode: 2 });
+    yield* run({ args: [...namedList, "task", "task-1", "move-to", "review"], exitCode: 2 });
+    assert.deepEqual(fixture.history, []);
+    assert.deepEqual(fixture.calls, []);
     for (const prefix of [[], ["user"]]) {
       const login = yield* run({ args: [...prefix, "login", "--help"] });
       assert.match(login, /account's public key/);

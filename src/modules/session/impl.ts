@@ -9,7 +9,7 @@ import { JIVE_API_AUDIENCE, jiveServerFailure, type JiveServerError, type Sessio
 import { memberOrganizationNames } from "@/modules/organizations/repository";
 import { SessionChanged, SignedInAccount, SignInFailed, type ConfirmedAccount, type ISession, type PendingSignIn, type SessionCheck } from "./interface";
 import type { KeyRefresh } from "./org-key-cache/impl";
-import { keysUnavailable, type OrganizationKeySnapshot } from "./org-key-cache/interface";
+import { keysUnavailable, type OrganizationKeyRefresh, type OrganizationKeySnapshot } from "./org-key-cache/interface";
 import { sessionDatabaseFile, withSessionLock, type SessionLock } from "./session-lock";
 
 /**
@@ -106,7 +106,7 @@ export class SessionImpl extends implementing(modules.session).uses(
   /** Only the daemon with an injected directory can populate or refresh organization keys. */
   private *readOrganizationKeys(input: {
     readonly session: Session;
-    readonly refresh?: { readonly organization?: string };
+    readonly refresh?: OrganizationKeyRefresh;
   }): EffectGen<e.Option.Option<OrganizationKeySnapshot>, SignInFailed> {
     const directory = yield* e.Effect.serviceOption(modules.organizationKeyDirectory);
     if (e.Option.isNone(directory)) return e.Option.none();
@@ -124,8 +124,9 @@ export class SessionImpl extends implementing(modules.session).uses(
 
   *currentOrganizationKey({ generation, organization }: Parameters<ISession["currentOrganizationKey"]>[0]): ReturnType<ISession["currentOrganizationKey"]> {
     const { session: current, maybeRefresh } = yield* this.snapshot({ generation, organization });
-    if (e.Option.isNone(current) || e.Option.isNone(maybeRefresh)) return e.Option.none();
-    const maybeKeys = yield* this.readOrganizationKeys({ session: current.value, refresh: { organization } });
+    if (e.Option.isNone(current) || e.Option.isNone(maybeRefresh) || maybeRefresh.value.organization !== organization) return e.Option.none();
+    const { maybeSelectedId, managedNames } = maybeRefresh.value;
+    const maybeKeys = yield* this.readOrganizationKeys({ session: current.value, refresh: { organization, maybeSelectedId, managedNames } });
     if (e.Option.isNone(maybeKeys)) return e.Option.none();
     const self = this;
     return yield* this.locked(function* (lock) {

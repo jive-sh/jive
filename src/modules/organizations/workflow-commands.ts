@@ -1,5 +1,7 @@
 import * as e from "effect";
 import { Cli } from "jive-abstract-library";
+import { version } from "../../../package.json";
+import { TOOL_NAME } from "@/constants";
 import { BadPreconditionsError, UsageError } from "@/errors";
 import type { Module } from "@/modules";
 import type { IWorkflowClient } from "@/modules/daemon-client/workflows";
@@ -13,6 +15,12 @@ type Target = { readonly name: string; readonly workflow: string };
 type Selection = WorkflowRead | { readonly _tag: "List"; readonly name: string };
 const isWorkflowName = e.Schema.is(WorkflowName);
 const isTaskId = e.Schema.is(TaskId);
+
+// Cli.choose also lists choices for help. Only Tab on a value needs live task IDs or support probes.
+const completingChoice = e.Effect.gen(function* () {
+  const args = yield* (yield* e.Stdio.Stdio).args;
+  return args[0] === "--compgen" && !args.at(-1)?.startsWith("-");
+});
 
 // "list" selects the directory only at the end of the command. A workflow can itself be called "list".
 function selectRead(target: Target, words: ReadonlyArray<string>): e.Option.Option<Selection> {
@@ -85,10 +93,13 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
       return supports ? yield* supports({ name, command }) : writes;
     }
     function* taskActions() {
-      return (yield* available("MoveTo")) ? ["get", "move-to", "notes"] : ["get", "notes"];
+      return (yield* completingChoice) && (yield* available("MoveTo")) ? ["get", "move-to", "notes"] : ["get", "notes"];
     }
     const taskChoices = function* () {
-      const base = (yield* available("Create")) ? ["list", "create"] : ["list"];
+      const discover = yield* completingChoice;
+      const create = discover ? yield* available("Create") : writes && !supports;
+      const base = create ? ["list", "create"] : ["list"];
+      if (!discover) return base;
       const client = yield* daemon;
       const listed = yield* e.Effect.result(e.Effect.gen(() => client.readWorkflow({ _tag: "Tasks", ...target })));
       return e.Result.isSuccess(listed) && listed.success._tag === "Tasks" ? [...new Set([...base, ...listed.success.value])] : base;
@@ -153,16 +164,22 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
       }),
     };
     if (workflow !== "list") return commands;
+    const directory = read([], "list installed workflows, or inspect the workflow named list with get, counts or task");
+    // Keep the workflow name inside the tree so root-only flags cannot run after it.
+    const nested = Cli.make([TOOL_NAME, "org", name, "workflow"].join(" "), { list: commands });
+    const runNested = (args: ReadonlyArray<string>) => e.pipe(
+      Cli.run(nested, { version }),
+      e.Effect.updateService(e.Stdio.Stdio, stdio => e.Stdio.make({ ...stdio, args: e.Effect.succeed(args) })),
+    );
     return Cli.passThroughCommand({
-      ...read([], "list installed workflows, or inspect the workflow named list with get, counts or task"),
-      *complete({ typed }) {
-        if (!typed.length) return Object.keys(commands).sort();
-        if (typed[0] !== "task") return [];
-        if (typed.length === 1) return yield* taskChoices();
-        if (writes && typed[1] === "create") return yield* createChoices(typed.slice(2));
-        if (typed[1] === "list" || !isTaskId(typed[1])) return [];
-        if (typed.length === 2) return yield* taskActions();
-        if (writes && typed.length === 3 && typed[2] === "move-to") return yield* graphChoices("step");
+      description: directory.description,
+      *run({ args }) {
+        if (!args.length) return yield* directory.run({ args });
+        return yield* runNested([workflow, ...args]);
+      },
+      *complete({ typed, current }) {
+        // Cli.run writes the filtered candidates with their descriptions directly to stdout.
+        yield* runNested(["--compgen", workflow, ...typed, current]);
         return [];
       },
     });

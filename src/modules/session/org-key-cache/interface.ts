@@ -18,6 +18,13 @@ export interface OrganizationKeySnapshot {
   readonly unconfirmed: ReadonlySet<string>;
 }
 
+/** The daemon takes these facts from the locked login. A cleanup receipt alone has no selected ID. */
+export type OrganizationKeyRefresh = { readonly organization?: never } | {
+  readonly organization: string;
+  readonly maybeSelectedId: e.Option.Option<string>;
+  readonly managedNames: ReadonlySet<string>;
+};
+
 /**
  * Proposal for the daemon. Provide modules.organizationKeyDirectory to the serving effect.
  * Return a complete live directory for this person, with each key read from its organization
@@ -27,10 +34,7 @@ export interface OrganizationKeySnapshot {
 export interface IOrganizationKeyDirectory {
   publicKeys(session: Session): EffectGen<ReadonlyArray<OrganizationPublicKey>, JiveServerError>;
   /** Proposal for refreshing an existing login. Only the selected organization needs a live key read on use. */
-  refresh?(input: {
-    readonly session: Session;
-    readonly organization?: string;
-  }): EffectGen<OrganizationKeySnapshot, JiveServerError>;
+  refresh?(input: OrganizationKeyRefresh & { readonly session: Session }): EffectGen<OrganizationKeySnapshot, JiveServerError>;
 }
 
 const algorithm = "ssh-ed25519";

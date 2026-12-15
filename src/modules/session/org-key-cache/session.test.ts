@@ -1,4 +1,5 @@
 import { BunServices } from "@effect/platform-bun";
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
@@ -16,6 +17,7 @@ import { sshString } from "@/modules/signing-agent/protocol";
 import { platformWithHome } from "@/test-platform";
 import { SessionImpl } from "../impl";
 import type { ISession, SessionChanged, SignInFailed } from "../interface";
+import { sessionDatabaseFile } from "../session-lock";
 import { InsideDaemonSignInRouteImpl } from "../sign-in-route";
 import type { IOrganizationKeyDirectory, OrganizationPublicKey } from "./interface";
 
@@ -44,10 +46,10 @@ interface Fixture {
 function withSession(input: {
   readonly directory?: IOrganizationKeyDirectory;
   readonly ended?: boolean;
-  readonly interceptLink?: (destination: string) => void;
+  readonly interceptLink?: (link: { readonly source: string; readonly destination: string }) => void;
   readonly denyRemoval?: (file: string) => boolean;
   readonly openFailure?: (file: string) => "PermissionDenied" | "Unknown" | undefined;
-  readonly denyInspection?: (file: string) => boolean;
+  readonly inspectStage?: (file: string) => "deny" | "omit inode" | "inspect";
   run(fixture: Fixture): EffectGen<void, SignInFailed | SessionChanged | JiveServerError | string>;
 }) {
   const home = mkdtempSync(path.resolve(import.meta.dir, "../../../../node_modules/jive-organization-keys-"));
@@ -82,18 +84,21 @@ function withSession(input: {
           _tag: failure, module: "FileSystem", method: "open", description: "private details",
         }));
         const opened = fs.open(file, options);
-        if (!input.denyInspection || options?.flag !== "wx" || !file.endsWith(".pub.pending")) return opened;
+        if (!input.inspectStage || options?.flag !== "wx" || path.dirname(file) !== paths.sshDirectory) return opened;
         return e.Effect.map(opened, handle => {
           const stat = handle.stat;
-          return Object.defineProperty(handle, "stat", { value: e.Effect.suspend(() =>
-            input.denyInspection?.(file) ? e.Effect.fail(e.PlatformError.systemError({
-              _tag: "PermissionDenied", module: "FileSystem", method: "stat", description: "transient inspection failure",
-            })) : stat,
-          ) });
+          return Object.defineProperty(handle, "stat", { value: e.Effect.suspend(() => {
+            const inspection = input.inspectStage?.(file);
+            if (inspection === "deny") return e.Effect.fail(e.PlatformError.systemError({
+              _tag: "PermissionDenied", module: "FileSystem", method: "stat", description: "inspection failure",
+            }));
+            if (inspection === "omit inode") return e.Effect.map(stat, info => ({ ...info, ino: e.Option.none<bigint>() }));
+            return stat;
+          }) });
         });
       },
       link(source, destination) {
-        input.interceptLink?.(destination);
+        input.interceptLink?.({ source, destination });
         return fs.link(source, destination);
       },
       remove(file, options) {
@@ -532,13 +537,14 @@ test.each([
 test.each([
   { name: "a case collision", file: "RENAMED.PUB", race: false },
   { name: "an occupied staging path", file: "renamed.pub.pending", race: false },
+  { name: "a competing staging file", file: "renamed.pub.pending", race: true },
   { name: "a competing publication", file: "renamed.pub", race: true },
 ])("a rename preserves $name and can retry after the conflict clears", ({ file, race }) => {
   let live = [acme, studio];
   let competing = race;
   return withSession({
     directory: { *publicKeys() { return live; } },
-    interceptLink(destination) {
+    interceptLink({ destination }) {
       if (competing && path.basename(destination) === file) writeFileSync(destination, "unmanaged", { flag: "wx" });
     },
     *run({ sessions, paths, acmeFile, studioFile }) {
@@ -557,6 +563,53 @@ test.each([
       yield* sessions.whoIsSignedIn(fullRefresh);
       expect(readdirSync(paths.sshDirectory).sort()).toEqual(["acme.pub", "renamed.pub"]);
       expect(readFileSync(path.join(paths.sshDirectory, "renamed.pub"), "utf8")).toBe(studio.publicKey + "\n");
+    },
+  });
+});
+
+test.each([
+  { file: "renamed.pub.pending", interrupted: false },
+  { file: "renamed.pub.pending", interrupted: true },
+  { file: "renamed.pub", interrupted: false },
+  { file: "renamed.pub", interrupted: true },
+])("a competing hard link at $file survives rollback and blocks retry (interrupted: $interrupted)", ({ file, interrupted }) => {
+  let live = [acme, studio];
+  let deny = interrupted;
+  let linkedSource = "";
+  let inode = 0n;
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    interceptLink({ source, destination }) {
+      if (linkedSource || path.basename(destination) !== file) return;
+      linkedSource = source;
+      inode = lstatSync(source, { bigint: true }).ino;
+      linkSync(source, destination);
+      expect(lstatSync(destination).nlink).toBe(2);
+    },
+    denyRemoval: candidate => deny && candidate === linkedSource,
+    *run({ sessions, paths, acmeFile }) {
+      yield* sessions.adopt(login);
+      live = [acme, renamed];
+      const renew = () => e.Effect.gen(() => sessions.whoIsSignedIn(fullRefresh));
+      const conflict = path.join(paths.sshDirectory, file);
+      const expected = file.endsWith(".pending") ? "" : renamed.publicKey + "\n";
+      expect(e.Result.isFailure(yield* e.Effect.result(renew()))).toBe(true);
+      expect(linkedSource).not.toBe("");
+      expect(existsSync(linkedSource)).toBe(interrupted);
+      expect(lstatSync(conflict, { bigint: true }).ino).toBe(inode);
+      expect(readFileSync(conflict, "utf8")).toBe(expected);
+
+      deny = false;
+      expect(e.Result.isFailure(yield* e.Effect.result(renew()))).toBe(true);
+      expect(readdirSync(paths.sshDirectory).sort()).toEqual(["acme.pub", file]);
+      expect(lstatSync(conflict, { bigint: true }).ino).toBe(inode);
+      expect(readFileSync(conflict, "utf8")).toBe(expected);
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([acme]));
+
+      unlinkSync(conflict);
+      yield* renew();
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([acme, renamed]));
     },
   });
 });
@@ -839,7 +892,7 @@ test.each([
 
 test("losing the second filename race rolls back only the files published by this attempt", () => withSession({
   directory: directory([acme, studio]),
-  interceptLink(destination) {
+  interceptLink({ destination }) {
     if (path.basename(destination) === "studio.pub") writeFileSync(destination, "other owner", { flag: "wx" });
   },
   *run({ sessions, paths, studioFile }) {
@@ -1025,10 +1078,10 @@ test("a transient failure inspecting a newly created pending key leaves rotation
   let live = [acme, studio];
   let inspections = 0;
   return withSession({
-    denyInspection(file) {
-      if (live[0] !== rotated || path.basename(file) !== "acme.pub.pending" || ++inspections > 1) return false;
+    inspectStage(file) {
+      if (live[0] !== rotated || !path.basename(file).startsWith("acme.pub.pending.") || ++inspections > 1) return "inspect";
       expect(lstatSync(file).size).toBe(0);
-      return true;
+      return "deny";
     },
     directory: { *publicKeys() { return live; } },
     *run({ sessions, paths, acmeFile }) {
@@ -1047,3 +1100,140 @@ test("a transient failure inspecting a newly created pending key leaves rotation
     },
   });
 });
+
+test.each([
+  { name: "two failed inspections", missingInode: false },
+  { name: "an unobservable inode", missingInode: true },
+])("after $name a fresh live rotation skips the empty unverified file, even at logout", ({ missingInode }) => {
+  let live = [acme, studio];
+  const attempts: string[] = [];
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    inspectStage(file) {
+      if (live[0] !== rotated) return "inspect";
+      attempts.push(file);
+      expect(lstatSync(file).size).toBe(0);
+      return missingInode ? "omit inode" : "deny";
+    },
+    *run({ sessions, paths, acmeFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: acme.organization }));
+      live = [rotated, studio];
+      expect(e.Result.isFailure(yield* e.Effect.result(lookup()))).toBe(true);
+      const orphan = attempts[0]!;
+      expect(attempts).toEqual(missingInode ? [orphan] : [orphan, orphan]);
+      expect(orphan.startsWith(acmeFile + ".pending.")).toBe(true);
+      const original = lstatSync(orphan);
+      expect(original.size).toBe(0);
+      expect(readdirSync(paths.sshDirectory).sort()).toEqual([path.basename(orphan), "studio.pub"]);
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([studio]));
+
+      const latest = { ...acme, publicKey: publicKey(7) };
+      live = [latest, studio];
+      expect(yield* lookup()).toEqual(e.Option.none());
+      expect(readFileSync(acmeFile, "utf8")).toBe(latest.publicKey + "\n");
+      expect(yield* lookup()).toEqual(e.Option.some(latest));
+      yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory)).toEqual([path.basename(orphan)]);
+      expect(lstatSync(orphan).ino).toBe(original.ino);
+      expect(lstatSync(orphan).size).toBe(0);
+    },
+  });
+});
+
+test.each([
+  { name: "both inspections fail", deny: true, symlink: false },
+  { name: "the original handle is identifiable", deny: false, symlink: false },
+  { name: "a symlink replaces the private file", deny: false, symlink: true },
+])("login refuses a substituted staging entry when $name and can retry without adopting it", ({ deny, symlink }) => {
+  let inspections = 0;
+  let substituted = "";
+  let retry = false;
+  return withSession({
+    directory: directory([studio, acme]),
+    inspectStage(file) {
+      if (retry || !path.basename(file).startsWith("acme.pub.")) return "inspect";
+      if (++inspections === 1) {
+        substituted = file;
+        renameSync(file, file + ".original");
+        if (symlink) symlinkSync(file + ".original", file);
+        else writeFileSync(file, "", { flag: "wx" });
+      }
+      return deny ? "deny" : "inspect";
+    },
+    *run({ sessions, paths, acmeFile, studioFile }) {
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.adopt(login)));
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(inspections).toBe(deny ? 2 : 1);
+      expect(e.Option.isNone(yield* sessions.current())).toBe(true);
+      expect(existsSync(studioFile)).toBe(false);
+      expect(existsSync(acmeFile + ".pending")).toBe(false);
+      const replacement = lstatSync(substituted);
+      expect(replacement.isSymbolicLink()).toBe(symlink);
+      expect(lstatSync(substituted + ".original").size).toBe(0);
+      retry = true;
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      expect(yield* sessions.currentOrganizationKey({ generation, organization: acme.organization })).toEqual(e.Option.some(acme));
+      expect(readFileSync(studioFile, "utf8")).toBe(studio.publicKey + "\n");
+      yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory).sort()).toEqual([path.basename(substituted), path.basename(substituted) + ".original"]);
+      expect(lstatSync(substituted).ino).toBe(replacement.ino);
+      expect(readFileSync(substituted, "utf8")).toBe("");
+      expect(lstatSync(substituted + ".original").size).toBe(0);
+    },
+  });
+});
+
+test.each([{ edited: false }, { edited: true }])("logout removes only an intact private staging file on retry (edited: $edited)", ({ edited }) => {
+  let deny = true;
+  return withSession({
+    directory: directory([acme]),
+    denyRemoval: file => deny && path.basename(file).startsWith("acme.pub.pending."),
+    *run({ sessions, paths }) {
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.adopt(login))))).toBe(true);
+      const remaining = readdirSync(paths.sshDirectory);
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]?.startsWith("acme.pub.pending.")).toBe(true);
+      const file = path.join(paths.sshDirectory, remaining[0]!);
+      expect(lstatSync(file).size).toBe(0);
+      const prefix = acme.publicKey.slice(0, 10);
+      if (edited) writeFileSync(file, prefix);
+      deny = false;
+      yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory)).toEqual(edited ? remaining : []);
+      if (edited) expect(readFileSync(file, "utf8")).toBe(prefix);
+    },
+  });
+});
+
+test.each([
+  { name: "honors a legacy pending receipt", legacy: true },
+  { name: "rejects an arbitrary staging suffix", legacy: false },
+])("logout $name", ({ legacy }) => withSession({
+  directory: directory([]),
+  *run({ sessions, paths, acmeFile }) {
+    const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+    mkdirSync(paths.sshDirectory);
+    const stagingId = "unmanaged";
+    const file = acmeFile + ".pending" + (legacy ? "" : "." + stagingId);
+    writeFileSync(file, legacy ? acme.publicKey.slice(0, 10) : "");
+    const info = lstatSync(file, { bigint: true });
+    const receipt = { ...acme, device: info.dev.toString(), inode: info.ino.toString(), ...(legacy ? {} : { stagingId }) };
+    const database = new Database(sessionDatabaseFile(paths.sessionFile));
+    try {
+      database.run("UPDATE organization_key_cache SET snapshot = ? WHERE id = 1", [
+        JSON.stringify({ generation, keys: [], cleanup: [receipt] }),
+      ]);
+    } finally {
+      database.close(true);
+    }
+    const result = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    if (legacy) {
+      expect(e.Result.isSuccess(result)).toBe(true);
+      expect(existsSync(file)).toBe(false);
+    } else {
+      expect(e.Result.isFailure(result) && result.failure).toBe(keyCleanupFailure);
+      expect(lstatSync(file, { bigint: true }).ino).toBe(info.ino);
+    }
+  },
+}));
