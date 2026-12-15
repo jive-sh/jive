@@ -55,7 +55,11 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
           if (maybeSelected === "unsupported" || e.Option.isNone(maybeSelected)) return [];
           const selected = maybeSelected.value;
           const declared = resourceOperations(selected.type);
-          if (!directory.call) return [...new Set([...declared.keys(), "provision"])].sort();
+          if (!directory.call) {
+            const choices = [...declared.keys()];
+            if (!Object.hasOwn(selected.type.operations, "provision")) choices.push("provision");
+            return choices.sort();
+          }
           const choices: string[] = [];
           const support = new Map<string, boolean>();
           for (const [operation, definition] of declared) {
