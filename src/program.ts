@@ -7,6 +7,7 @@ import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError }
 import { modules } from "@/modules";
 import { userWhoamiOutput } from "./whoami";
 import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
+import { showCreateKindHelp } from "@/modules/abstracts/create-help";
 import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
 import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT, abstractNameForKind, checkChoiceOptions, checkChoiceValue, newPackageName, parseCreateArguments, pinAbstractDependency } from "@/modules/abstracts/new-package";
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
@@ -127,6 +128,7 @@ const packageCommands = (prefix: ReadonlyArray<string>) => ({
       return inputCandidates({ cached, flagWords: position.flagWords, current });
     },
     *run({ args }) {
+      if (yield* showCreateKindHelp([...prefix, "create", ...args])) return;
       // Scoped so what loading the create code unpacked stays until its hook has run.
       yield* e.Effect.scoped(e.Effect.gen(function* () {
         const { kindWords, flags } = yield* fromResult(parseCreateArguments(args), "arguments");
@@ -468,7 +470,13 @@ export const organizationJive = e.Effect.gen(function* () {
   });
 });
 
-// Keep the installed CLI on its existing checkout authority until the organization signer is available.
+// Organization checkout and task writes have separate rollout decisions.
+export const installedJive = e.Effect.gen(function* () {
+  const { maybeConnectorManagement, maybeResourceDirectory } = installedOperators(yield* modules.daemonClient);
+  return commandsForAuthorities({ authority: accountGit, maybeConnectorManagement, maybeResourceDirectory });
+});
+
+// Keep the legacy tree for callers without connector management or a resource directory.
 export const jive = commandsForGit(accountGit);
 
 /** The pipeline a person names with `--repository <owner>/<name>` and `--environment`; none in a deploy job. */
