@@ -38,9 +38,11 @@ config job reads.
 
 ## Hook inputs
 
-Every hook is invoked as `bun run <script-name>`, without positional arguments. `get-config`,
-`build`, and `audit` receive no input at all — they derive everything from the repository
-they are running in.
+Every hook is invoked as `bun run <script-name>`, without positional arguments. `get-config`
+and `build` receive no input at all — they derive everything from the repository they are
+running in. `audit` also receives `GITHUB_TOKEN`, the run's own token with the permissions the
+caller grants, so it can read the run history of the branch it builds (`jive-library` tests
+only what changed since the branch's last passed run).
 
 Two environment variables carry what the rest need.
 
@@ -103,7 +105,7 @@ above. The `get-config` output is JSON, and so is the `deploy:plan` output, a `D
 | --- | --- | --- |
 | `jive:cicd:get-config` | `none` | `JivePackageConfig` — the package's `jive` block, validated (see below) |
 | `jive:cicd:build` | `none` | `void` |
-| `jive:cicd:audit` | `none` | `void` |
+| `jive:cicd:audit` | `GITHUB_TOKEN: string` | `void` |
 | `jive:cicd:deploy:plan` | `JIVE_DEPLOY_ENVIRONMENT: string` + `JIVE_PIPELINE_CONTEXT: PipelineContext` | `DeployPlan` |
 | `jive:cicd:upload-artifacts` | `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |
 | `jive:cicd:deploy` | `JIVE_DEPLOY_ENVIRONMENT: string` + `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |

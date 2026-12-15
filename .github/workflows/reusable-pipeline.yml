@@ -98,6 +98,10 @@ jobs:
       - name: Audit
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
+        # The run's own token, with the permissions the caller grants (contents: read), so the audit can read the
+        # branch's run history and test only what changed since its last passed run.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bun run jive:cicd:audit
       - name: Sequence Deploys
         id: sequence-deploys
