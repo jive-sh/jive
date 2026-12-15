@@ -115,7 +115,9 @@ export const workflowCommands = ({ name, daemon, maybeWriter = e.Option.none<IWo
       };
       if (!writes) return reads;
       const move = Cli.passThroughCommand({
-        ...read(["task", task, "move-to"], "move this task directly to <step> without replaying its event"),
+        ...read(["task", task, "move-to"],
+          "Move this task to <step> without replaying its event. Choose the step even if it has several incoming queues. " +
+          "If a run is active, Jive shows the running step and leaves the task untouched."),
         *complete({ typed }) { return typed.length ? [] : yield* graphChoices("step"); },
       });
       if (!supports) return { ...reads, "move-to": move };

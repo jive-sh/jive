@@ -1,6 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { BadPreconditionsError, UsageError } from "@/errors";
+import { ActiveTaskRun, WorkflowWord, type OperatorFailure } from "@/modules/jive-server/operator-protocol";
 import { MemberOrganizationName } from "./repository";
 import { TaskId, WorkflowName } from "./workflow-read";
 
@@ -12,22 +13,19 @@ export type TaskWrite = e.Data.TaggedEnum<{
 /**
  * Proposal only. A trusted peer must select the deployment from the current sign-in, require a live
  * organization decision on every write and screen replies for credentials. Never retry a lost response.
- * Creation returns the public task ID. A confirmed move returns null.
+ * Creation returns the public task ID. A confirmed move returns null. Only a refused move can name a running step.
  */
 export interface IWorkflowTaskWriter {
   /** Discovery only. Execution must always recheck the exact mounted action and current authorization. */
   supports?(input: { readonly name: string; readonly command: TaskWrite["_tag"] }): EffectGen<boolean>;
-  write(input: { readonly name: string; readonly request: TaskWrite }): EffectGen<
-    string | null, "refused" | "unavailable" | "unsupported" | "active" | "ambiguous"
-  >;
+  write(input: { readonly name: string; readonly request: TaskWrite }): EffectGen<string | null, OperatorFailure>;
 }
 
 const validOrganization = e.Schema.is(MemberOrganizationName.check(e.Schema.isTrimmed()));
 const validWorkflow = e.Schema.is(WorkflowName);
 const validTask = e.Schema.is(TaskId);
-export const validWorkflowWord = e.Schema.is(e.Schema.NonEmptyString.check(
-  e.Schema.isTrimmed(), e.Schema.isPattern(/^(?!-)[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u),
-));
+export const validWorkflowWord = e.Schema.is(WorkflowWord);
+const activeRun = e.Schema.decodeUnknownOption(ActiveTaskRun, { onExcessProperty: "error" });
 const fieldsFromJson = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.JsonObject));
 
 // The workflow named "list" passes all its words through. Give both paths the same strict flag grammar.
@@ -78,12 +76,17 @@ export function* writeTask(input: {
       cause: "This organization deployment does not support the requested task change.",
       fix: "Check the organization's deployed workflow actions",
     });
-    if (result.failure === "active") return yield* new BadPreconditionsError({
-      cause: "The task has an active run.", fix: "Inspect the run before requesting a move",
-    });
-    if (result.failure === "ambiguous") return yield* new BadPreconditionsError({
-      cause: "The workflow has no unambiguous destination for this move.", fix: "Check the step's input queues",
-    });
+    if (request._tag === "MoveTo") {
+      const active = activeRun(result.failure);
+      if (e.Option.isSome(active)) return yield* new BadPreconditionsError({
+        cause: `The task was not moved. The active run is at step “${active.value.step}”.`,
+        fix: "Wait for the run to finish before requesting a move",
+      });
+      if (result.failure === "ambiguous") return yield* new BadPreconditionsError({
+        cause: "This deployment could not choose a queue for the destination step.",
+        fix: "Check whether the deployed workflow supports manual entry at this step",
+      });
+    }
     if (result.failure === "refused") return yield* new BadPreconditionsError({
       cause: "The organization refused this task operation.", fix: "Check your access and the workflow's current state",
     });

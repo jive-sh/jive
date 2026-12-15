@@ -65,25 +65,38 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
   }
 
   *publicKeys(session: Parameters<IOrganizationKeyDirectory["publicKeys"]>[0]): ReturnType<IOrganizationKeyDirectory["publicKeys"]> {
-    const { destinations, sessionExpiresAt } = yield* this.issuer.directory({ session });
+    return (yield* this.refresh({ session })).keys;
+  }
+
+  *refresh(input: Parameters<NonNullable<IOrganizationKeyDirectory["refresh"]>>[0]): ReturnType<NonNullable<IOrganizationKeyDirectory["refresh"]>> {
+    const { session } = input;
+    const { names, destinations, sessionExpiresAt } = yield* this.issuer.directory({ session });
+    // Only a confirmed absence from the roster or an authoritative key read can retire an old file.
+    const unconfirmed = new Set(names);
     const keys: OrganizationPublicKey[] = [];
     const accounts = new Set<string>();
     const ids = new Set<string>();
     const checks = [];
     for (const [organization, deployment] of destinations) {
-      const access = yield* this.issuer.open({ session, organization, deployment, sessionExpiresAt });
-      accounts.add(access.member.account);
-      if (accounts.size !== 1 || ids.has(access.member.organizationId)) return yield* unavailable();
+      if (input.organization !== undefined && organization !== input.organization) continue;
+      const { account, maybeAccess } = yield* this.issuer.membership({ session, organization, deployment, sessionExpiresAt });
+      accounts.add(account);
+      if (accounts.size !== 1) return yield* unavailable();
+      if (e.Option.isNone(maybeAccess)) continue;
+      const access = maybeAccess.value;
+      if (ids.has(access.member.organizationId)) return yield* unavailable();
       ids.add(access.member.organizationId);
       const maybeKey = yield* this.readKey(access);
+      unconfirmed.delete(organization);
       if (e.Option.isSome(maybeKey)) keys.push(maybeKey.value);
       checks.push(access.confirm);
     }
     // A later organization's response may have raced a removal or reassignment in an earlier one.
     const latest = yield* this.issuer.directory({ session });
-    if (!e.Equal.equals(destinations, latest.destinations)) return yield* unavailable();
+    if (!e.Equal.equals(names, latest.names) || !e.Equal.equals(destinations, latest.destinations)) return yield* unavailable();
     for (const check of checks) yield* check();
-    return yield* e.Effect.fromOption(validateOrganizationKeys(keys), unavailable);
+    if (sessionExpiresAt <= Date.now() || latest.sessionExpiresAt <= Date.now()) return yield* unavailable();
+    return { keys: yield* e.Effect.fromOption(validateOrganizationKeys(keys), unavailable), unconfirmed };
   }
 
   private *selected(input: Selection) {

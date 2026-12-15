@@ -11,7 +11,7 @@ const refused = e.Effect.fail("refused" as const);
 const indexOf = e.Schema.decodeUnknownOption(ResourceIndex, { onExcessProperty: "error" });
 
 function failure(reply: OperatorReply) {
-  if (reply._tag !== "Failure" || reply.reason === "active" || reply.reason === "ambiguous") return unavailable;
+  if (reply._tag !== "Failure" || typeof reply.reason !== "string" || reply.reason === "ambiguous") return unavailable;
   return e.Effect.fail(reply.reason);
 }
 
@@ -20,11 +20,9 @@ export function installedOperators(client: Pick<IDaemonClient, "operate">) {
   const writer: IWorkflowTaskWriter = {
     *write({ name, request }) {
       const reply = yield* client.operate({ _tag: "WriteTask", name, request });
-      if (reply._tag === "Failure") {
-        if (request._tag === "Create" && (reply.reason === "active" || reply.reason === "ambiguous")) return yield* unavailable;
-        return yield* e.Effect.fail(reply.reason);
-      }
-      if (reply._tag !== "WriteTask" || (request._tag === "MoveTo") !== (reply.value === null)) return yield* unavailable;
+      if (reply._tag === "Failure" && request._tag === "MoveTo") return yield* e.Effect.fail(reply.reason);
+      if (reply._tag !== "WriteTask") return yield* failure(reply);
+      if ((request._tag === "MoveTo") !== (reply.value === null)) return yield* unavailable;
       return reply.value;
     },
   };

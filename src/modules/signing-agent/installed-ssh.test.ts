@@ -11,7 +11,11 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     const fs = yield* e.FileSystem.FileSystem;
     const os = yield* OSPlatform;
     const root = path.resolve(import.meta.dir, "../../..");
-    const home = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: ".ssh-ci-" });
+    const scratch = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ directory: root, prefix: ".ssh-ci-" }));
+    const home = path.join(scratch, "h");
+    const sshdDir = path.join(scratch, "sshd");
+    yield* fs.makeDirectory(home, { mode: 0o700 });
+    yield* fs.makeDirectory(sshdDir, { mode: 0o700 });
     const env = { HOME: home, TMPDIR: home, CI: "true", PATH: process.env["PATH"] };
     const runtime = path.join(home, "bun");
     const wrapper = path.join(home, SSH_COMMAND_NAME);
@@ -21,7 +25,7 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     yield* fs.chmod(runtime, 0o755);
     yield* fs.chmod(wrapper, 0o755);
 
-    const hostKey = path.join(home, "host_key");
+    const hostKey = path.join(sshdDir, "host_key");
     const generated = yield* os.spawnProcess({
       command: "/usr/bin/ssh-keygen", args: ["-q", "-t", "ed25519", "-N", "", "-f", hostKey], cwd: home, env,
     });
@@ -29,20 +33,27 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     const port = listener.port;
     listener.stop(true);
-    yield* fs.makeDirectory(path.join(home, ".ssh"), { mode: 0o700 });
+    const ssh = path.join(home, ".ssh");
+    yield* fs.makeDirectory(ssh, { mode: 0o700 });
     const pin = yield* fs.readFileString(hostKey + ".pub");
-    yield* fs.writeFileString(path.join(home, ".ssh", "known_hosts"), `[127.0.0.1]:${port} ${pin}`);
-    yield* fs.writeFileString(path.join(home, "sshd_config"), [
-      `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey ${hostKey}`,
-      `AuthorizedKeysFile ${path.join(home, "authorized_keys")}`, "PidFile none",
+    yield* fs.writeFileString(path.join(ssh, "known_hosts"), `[127.0.0.1]:${port} ${pin}`, { mode: 0o600 });
+    yield* fs.writeFileString(path.join(sshdDir, "sshd_config"), [
+      `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey "${hostKey}"`,
+      `AuthorizedKeysFile "${path.join(home, "authorized_keys")}"`, "PidFile none", "LogLevel VERBOSE",
       "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
       "PermitUserRC no", "DisableForwarding yes", "AuthenticationMethods publickey", "",
-    ].join("\n"));
-    yield* startTestSshd({ sshdDir: home, port });
+    ].join("\n"), { mode: 0o600 });
+    yield* startTestSshd({ sshdDir, port });
     const result = yield* os.spawnProcess({
       command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port)],
       cwd: home, env, timeoutMs: 70_000,
     });
-    expect(result).toEqual({ exitCode: 0, stdout: "", stderr: "" });
-    expect(yield* fs.readFileString(path.join(home, "sshd.log"))).toContain("Accepted publickey");
+    const log = yield* fs.readFileString(path.join(sshdDir, "sshd.log"));
+    // Keep the order of server events on failure without printing keys, usernames or command lines.
+    const events = log.match(
+      /Accepted publickey|Failed publickey|Starting session|Close session|Received disconnect|Connection (?:closed|reset)|Permission denied|Operation not permitted|bad ownership or modes|fatal|signal \d+/gi,
+    ) ?? [];
+    const diagnostics = `sshd events: ${events.join(", ")}`;
+    expect(result, diagnostics).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    expect(events.filter(event => event === "Accepted publickey"), diagnostics).toHaveLength(2);
   }), e.Effect.scoped, e.Effect.provide(OSPlatformImpl.Layer), e.Effect.provide(BunServices.layer))), 90_000);

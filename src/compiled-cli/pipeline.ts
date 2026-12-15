@@ -25,24 +25,25 @@ export const pipelineFetch: typeof globalThis.fetch = Object.assign(async (
     if (request.url === audience(JIVE_API_AUDIENCE)) return Response.json({ value: directoryToken });
     if (request.url === audience("jive-organization:acme")) return Response.json({ value: organizationToken });
   }
-  if (request.method !== "POST") return denied();
+  if (request.method !== "POST" || request.redirect !== "error") return denied();
   const body: unknown = await request.json();
-  const matches = (path: string, args: object = {}) => e.Equal.equals(body, { path, args, format: "convex_encoded_json" });
+  const matches = (call: { path: string; args: object }) => e.Equal.equals(body, { ...call, format: "convex_encoded_json" });
   if (request.url === convexUrl + "/api/action") {
-    if (authorization === "Bearer " + directoryToken && matches(getFunctionName(api.pipelineSessions.signIn))) {
+    if (authorization === "Bearer " + directoryToken && matches({ path: getFunctionName(api.pipelineSessions.signIn), args: {} })) {
       return success({ status: "signedIn", sessionToken, expiresAt: Date.now() + 3_600_000 });
     }
-    if (authorization === null && matches(getFunctionName(api.provision.default), {
-      sessionToken, kind: "convex-deployment", instance: { name: "acme" },
+    if (authorization === null && matches({
+      path: getFunctionName(api.provision.default),
+      args: { sessionToken, kind: "convex-deployment", instance: { name: "acme" } },
     })) {
       return success({ status: "ready", instanceId: "deployment", instance: {}, outputs: { url: "https://acme.invalid" } });
     }
   }
   if (request.url === convexUrl + "/api/query" && authorization === "Bearer " + directoryToken &&
-      matches("organizationBuildPlan:authenticatedOrganization")) {
+      matches({ path: "organizationBuildPlan:authenticatedOrganization", args: {} })) {
     return success({ name: "acme", url: "https://acme-org.convex.cloud" });
   }
-  if (request.url === "https://acme-org.convex.site/ci/package-registry/provision" && request.redirect === "error" &&
+  if (request.url === "https://acme-org.convex.site/ci/package-registry/provision" &&
       authorization === "Bearer " + organizationToken && e.Equal.equals(body, { packageName: "@acme/example" })) {
     return Response.json({ status: "ready", instanceId: "npm", instance: {} });
   }

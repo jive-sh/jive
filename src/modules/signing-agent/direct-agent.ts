@@ -63,12 +63,31 @@ export class DirectAgent {
     if (pin.host !== binding.host || pin.port !== binding.port) return yield* denied();
   }
 
+  private *checkSession() {
+    const { sessions, session } = this.input;
+    const maybeLive = yield* sessions.checkWithServer(session, { renew: false });
+    if (e.Option.isNone(maybeLive) || maybeLive.value.session.sessionToken !== session.sessionToken ||
+        !(maybeLive.value.session.expiresAt > Date.now())) return yield* denied();
+    yield* this.current();
+  }
+
+  private *confirmOwner(identity: Identity) {
+    // A refused issuance stops this connection even if the owner was re-added. Only a fresh
+    // account and directory check for the original login can retire the cached public key.
+    yield* e.Effect.tapErrorTag(e.Effect.gen(() => identity.confirm()), "JiveServerRefused", () =>
+      e.Effect.gen({ self: this }, function* () {
+        yield* this.current();
+        yield* this.checkSession();
+        yield* this.input.sessions.currentOrganizationKey({
+          generation: this.input.session.generation, organization: identity.selection.organization,
+        });
+      }));
+  }
+
   private *list() {
     const { sessions, session, ssh, active, homeDirectory } = this.input;
     const isCurrent = function* () { return active() && (yield* sessions.isCurrent(session)) && active(); };
-    const maybeLive = yield* sessions.checkWithServer(session, { renew: false });
-    if (e.Option.isNone(maybeLive) || maybeLive.value.session.sessionToken !== session.sessionToken ||
-        !(maybeLive.value.session.expiresAt > Date.now()) || !(yield* isCurrent())) return yield* denied();
+    yield* this.checkSession();
     const login = yield* sessions.signingLogin();
     const keys = yield* e.Effect.fromOption(login.maybeKeys, unavailable);
     const identities: Identity[] = [];
@@ -92,7 +111,7 @@ export class DirectAgent {
       });
     }
     // A change while another organization was answering invalidates this list.
-    for (const identity of identities) yield* identity.confirm();
+    for (const identity of identities) yield* this.confirmOwner(identity);
     const checked = yield* e.Effect.fromOption((yield* sessions.signingLogin()).maybeKeys, unavailable);
     for (const identity of identities) {
       const { organization, organizationId } = identity.selection;
@@ -133,7 +152,7 @@ export class DirectAgent {
     const matches = state.identities.filter(identity => sameBytes(identity.keyBlob, auth.keyBlob));
     const selected = matches[0];
     if (!selected || matches.length !== 1 || !(selected.expiresAt > Date.now())) return failure();
-    yield* selected.confirm();
+    yield* this.confirmOwner(selected);
     yield* this.checkPin(binding);
     const use: DirectUse = {
       _tag: "Ssh", ...selected.selection, user: auth.user, host: binding.host, port: binding.port,
@@ -141,10 +160,10 @@ export class DirectAgent {
     const signer = yield* authorizeInvocation({ ...this.input, use, generation: this.input.session.generation });
     if (!sameBytes(signer.identity.keyBlob, auth.keyBlob) ||
         !e.Option.exists(signer.hostKey, key => sameBytes(key, binding.hostKey))) return failure();
-    yield* selected.confirm();
+    yield* this.confirmOwner(selected);
     const signature = yield* signer.sign({ data: auth.data, sessionBinding: e.Option.some(binding.message) });
     yield* this.checkPin(binding);
-    yield* selected.confirm();
+    yield* this.confirmOwner(selected);
     yield* this.current();
     return signer.current() && selected.expiresAt > Date.now() && validSignature(signature) ? signResponse(signature) : failure();
   }
