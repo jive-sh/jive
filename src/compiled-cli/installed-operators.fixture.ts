@@ -139,8 +139,8 @@ await e.Effect.runPromise(e.pipe(
     assert.deepEqual(yield* complete([...namedList, "task", "task-1"]), ["get", "notes"]);
     yield* run({ args: [...namedList, "task", "create", "--fields", "{}"], exitCode: 2 });
     yield* run({ args: [...namedList, "task", "task-1", "move-to", "review"], exitCode: 2 });
-    assert.deepEqual(fixture.history, []);
-    assert.deepEqual(fixture.calls, []);
+    assert.equal(fixture.history.length, 0);
+    assert.equal(fixture.calls.length, 0);
     for (const prefix of [[], ["user"]]) {
       const login = yield* run({ args: [...prefix, "login", "--help"] });
       assert.match(login, /account's public key/);
