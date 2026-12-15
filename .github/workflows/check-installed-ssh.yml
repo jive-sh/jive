@@ -1,0 +1,22 @@
+name: Installed SSH isolation
+on:
+  push:
+    branches: [check/jive-cli-v2-ssh-ci-20261215]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run jive:cicd:build
+      - name: Installed SSH in a fresh test process
+        run: bun test ./src/modules/signing-agent/installed-ssh.test.ts
+      - name: Stock client on the same runner
+        if: always()
+        run: bun test ./src/modules/signing-agent/direct-client.test.ts
