@@ -105,6 +105,7 @@ const whoamiSessions = {
 const accountChecks: boolean[] = [];
 const organizationReads: Array<string> = [];
 const connectorReads: Array<string> = [];
+const connectorOperations: string[] = [];
 const workflowReads: Array<WorkflowRead> = [];
 const release = {
   version: "v1", budgets: { agents: 1, cpu: 2 },
@@ -147,6 +148,12 @@ const fakeServer = JiveServerImpl.mockLayer({
       ...(session.sessionToken === whoamiSessions.multiple ? [{ name: "studio", codeRepositories: [] }] : []),
       { name: "dance", codeRepositories: [] },
     ];
+  },
+  *operate({ session, operation }) {
+    yield* beginMemberRead(session);
+    connectorOperations.push(operation._tag);
+    // This older deployment provides the member list query but no management actions.
+    return yield* e.Effect.fail("unsupported" as const);
   },
   *listConnectors({ session, name }) {
     yield* beginMemberRead(session);
@@ -1167,6 +1174,7 @@ describe("refusals", () => {
     await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
     const root = ["org", "studio", "connector"];
     const before = connectorReads.length;
+    const beforeOperations = connectorOperations.length;
     const previousOrganizations = organizationReads.length;
     try {
       expect((await command("--compgen", "org", "")).stdout).toBe("dance\nstudio\n");
@@ -1179,11 +1187,22 @@ describe("refusals", () => {
       expect(denied.stdout).toBe("");
       expect(denied.stderr).toContain("No access to this organization");
       expect(denied.stderr).not.toContain(sessionToken);
-      for (const args of [["list", "extra"], ["list", "--url", "https://other.invalid"], ["install", "github"], ["uninstall", "github"]]) {
+      for (const args of [["list", "extra"], ["list", "--url", "https://other.invalid"], ["install"], ["uninstall", "github", "extra"]]) {
         expect((await command(...root, ...args)).exitCode).toBe(2);
       }
+      for (const action of ["install", "uninstall"]) {
+        const unsupported = await command(...root, action, "github");
+        expect(unsupported.exitCode).toBe(1);
+        expect(unsupported.stdout).toBe("");
+        expect(unsupported.stderr).toContain("does not support the requested connector operation");
+        expect(unsupported.stderr).not.toContain(sessionToken);
+      }
+      expect(connectorOperations.slice(beforeOperations)).toEqual([
+        "CommandSupport", "CommandSupport", "ConnectorIndex", "ConnectorIndex",
+      ]);
       expect(connectorReads.slice(before)).toEqual(["studio", "dance", "team"]);
     } finally {
+      connectorOperations.splice(beforeOperations);
       connectorReads.splice(before);
       organizationReads.splice(previousOrganizations);
       server.honoured.delete(sessionToken);
