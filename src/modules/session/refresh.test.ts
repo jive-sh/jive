@@ -1,12 +1,12 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import * as e from "effect";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { ProvisionAnswer } from "@/modules/jive-server/interface";
+import { JiveServerUnreachable, ProvisionAnswer } from "@/modules/jive-server/interface";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { ProvisioningImpl } from "@/modules/provisioning/impl";
 import { StandardOutputImpl } from "@/modules/standard-output/impl";
@@ -113,6 +113,103 @@ test.each([
       expect(memberships).toBe(duringMemberships ? 1 : 0);
     }),
     e.Effect.provide(layer),
+    e.Effect.ensuring(e.Effect.sync(() => rmSync(home, { recursive: true, force: true }))),
+  ));
+});
+
+test.each([
+  { name: "confirmed memberships", fault: "write", names: ["studio", "dance", "studio"] },
+  { name: "a confirmed empty directory", fault: "write", names: [] },
+  { name: "a failed read before the directory request", fault: "renewal", names: ["studio"] },
+  { name: "a failed read after the directory request", fault: "directory", names: ["studio"] },
+  { name: "a failed read after the cache write fails", fault: "fallback", names: ["studio"] },
+  { name: "a legacy logout during the failed cache write", fault: "logout", names: ["studio"] },
+  { name: "a revoked session even when caching its end fails", fault: "revoked", names: [] },
+])("user whoami distinguishes $name", async ({ fault, names }) => {
+  const home = mkdtempSync(path.join(process.env["HOME"]!, "refresh-cache-"));
+  const { sessionFile } = jiveHomePaths(home);
+  const check = { renew: true, includeOrganizations: true };
+  const denied = (method: string) => e.PlatformError.systemError({
+    _tag: "PermissionDenied", module: "FileSystem", method, description: "private filesystem details",
+  });
+  let failNextRead = false;
+  let failRename = false;
+  let failedWrites = 0;
+  let directories = 0;
+  const layer = e.pipe(
+    SessionImpl.Layer,
+    e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(JiveServerImpl.mockLayer({
+      *accountOf() {
+        if (fault === "revoked") {
+          failRename = true;
+          return e.Option.none();
+        }
+        failNextRead = fault === "renewal";
+        return e.Option.some({ username: "tester", sessionExpiresAt: 42 });
+      },
+      *memberOrganizations() {
+        directories++;
+        if (directories > 1) {
+          return yield* new JiveServerUnreachable({ call: "organizations:list", url: "https://api.jive.example", transportFailure: "TransportError" });
+        }
+        failNextRead = fault === "directory";
+        failRename = true;
+        return names.map((name) => ({ name, codeRepositories: [] }));
+      },
+    })),
+    e.Layer.provideMerge(platformWithHome(home)),
+  );
+  await e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      const session = yield* modules.session;
+      yield* session.adopt({ sessionToken: "fixture-refresh", expiresAt: 1 });
+      const before = readFileSync(sessionFile);
+      const result = yield* e.Effect.result(e.Effect.gen(() => session.whoIsSignedIn(check)));
+      expect(directories).toBe(fault === "renewal" || fault === "revoked" ? 0 : 1);
+      expect(failedWrites).toBe(fault === "renewal" || fault === "directory" ? 0 : 1);
+      expect(existsSync(sessionFile + ".pending")).toBe(false);
+      if (fault === "logout" || fault === "revoked") {
+        expect(e.Result.isSuccess(result) && result.success._tag).toBe("SignedOut");
+        expect(existsSync(sessionFile)).toBe(fault === "revoked");
+        expect(e.Option.isNone(yield* session.readCurrent())).toBe(true);
+        return;
+      }
+      expect(readFileSync(sessionFile).equals(before)).toBe(true);
+      if (fault !== "write") {
+        expect(e.Result.isFailure(result) && result.failure._tag).toBe("SignInFailed");
+        expect(JSON.stringify(result)).not.toContain("private filesystem details");
+        return;
+      }
+      if (e.Result.isFailure(result) || result.success._tag !== "Confirmed") return yield* e.Effect.die("Expected a confirmed account");
+      expect(result.success.username).toBe("tester");
+      expect(result.success.session.expiresAt).toBe(42);
+      expect(result.success.organizations).toEqual(names.length ? ["dance", "studio"] : []);
+      // A later check must consult the directory again and must not reuse the previous names.
+      const next = yield* session.whoIsSignedIn(check);
+      expect(directories).toBe(2);
+      expect(next._tag === "Confirmed" && next.organizations === undefined).toBe(true);
+      expect(readFileSync(sessionFile, "utf8").includes("organizations")).toBe(false);
+    }),
+    e.Effect.provide(layer),
+    e.Effect.updateService(e.FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      readFileString: (file, encoding) => {
+        if (file !== sessionFile || !failNextRead) return fs.readFileString(file, encoding);
+        failNextRead = false;
+        return e.Effect.fail(denied("readFileString"));
+      },
+      rename: (from, to) => {
+        if (to !== sessionFile || !failRename) return fs.rename(from, to);
+        failRename = false;
+        failedWrites++;
+        failNextRead = fault === "fallback";
+        const failure = e.Effect.fail(denied("rename"));
+        return fault === "logout" ? e.Effect.andThen(fs.remove(sessionFile), failure) : failure;
+      },
+    })),
+    e.Effect.provide(BunServices.layer),
     e.Effect.ensuring(e.Effect.sync(() => rmSync(home, { recursive: true, force: true }))),
   ));
 });

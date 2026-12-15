@@ -100,6 +100,10 @@ const session = { sessionToken: "jive_session", expiresAt: Date.now() + 3_600_00
 const signedIn = SessionImpl.mockLayer({
   *current() { return e.Option.some(session); },
   *isCurrent(original) { return original === session; },
+  *publishIfCurrent({ session: original, publish }) {
+    expect(original === session).toBe(true);
+    yield* publish();
+  },
   *ensureSignedIn() { return session; },
   *whoIsSignedIn() { return SignedInAccount.Confirmed({ username: "tester", session }); },
 });

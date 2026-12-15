@@ -4,11 +4,15 @@ import type { EffectGen } from "effective-modules";
 import { SignInFailed } from "./interface";
 
 const unavailable = () => new SignInFailed({ reason: "Could not lock the saved Jive session on this machine" });
-const busy = e.Schema.is(e.Schema.Struct({ code: e.Schema.Literal("SQLITE_BUSY") }));
+const busy = e.Schema.is(e.Schema.Struct({ code: e.Schema.Literals(["SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT"]) }));
+const close = (database: Database) => e.Effect.sync(() => database.close(true));
 
 export interface SessionLock {
   readonly generation: number;
+  /** A personal logout during a pipeline session cancels claims without replacing the job's generation. */
+  readonly personalLogout: number;
   readonly maybeBinding: e.Option.Option<string>;
+  keepPipeline(digest: string): EffectGen<void, SignInFailed>;
   /** Commit a signed-out generation before replacing or removing the file. */
   invalidate(): EffectGen<number, SignInFailed>;
   /** Commit a revocation before changing the file, or publish a new login only once the file is durable. */
@@ -16,7 +20,43 @@ export interface SessionLock {
 }
 
 /**
- * One connection per operation. Exclusive locking mode keeps the lock across the intermediate COMMIT
+ * In exclusive locking mode even a failed BEGIN can leave a shared lock behind. Two contenders
+ * retrying on those connections can keep each other out indefinitely. Close before every retry,
+ * including on failure to initialize the schema. Never retry the caller's file operations.
+ */
+const acquire = (sessionFile: string) => e.Effect.acquireRelease(
+  e.Effect.gen(function* () {
+    const database = yield* e.Effect.try({ try: () => new Database(`${sessionFile}.sqlite`), catch: (cause) => cause });
+    return yield* e.pipe(
+      e.Effect.try({
+        try: () => {
+          database.run("PRAGMA busy_timeout = 0");
+          database.run("PRAGMA synchronous = FULL");
+          database.run("PRAGMA locking_mode = EXCLUSIVE");
+          database.run("BEGIN EXCLUSIVE");
+          database.run("CREATE TABLE IF NOT EXISTS session_generation (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, binding TEXT, personal_logout INTEGER NOT NULL DEFAULT 0)");
+          const columns = database.query<{ name: string }, []>("PRAGMA table_info(session_generation)").all();
+          if (!columns.some(({ name }) => name === "binding")) {
+            database.run("ALTER TABLE session_generation ADD COLUMN binding TEXT");
+          }
+          if (!columns.some(({ name }) => name === "personal_logout")) {
+            database.run("ALTER TABLE session_generation ADD COLUMN personal_logout INTEGER NOT NULL DEFAULT 0");
+          }
+          const row = database.query<{ generation: number; binding: string | null; personalLogout: number }, []>(
+            "SELECT generation, binding, personal_logout AS personalLogout FROM session_generation WHERE id = 1",
+          ).get();
+          return { database, row };
+        },
+        catch: (cause) => cause,
+      }),
+      e.Effect.onError(() => close(database)),
+    );
+  }),
+  ({ database }) => close(database),
+);
+
+/**
+ * Exclusive locking mode keeps the lock across the intermediate COMMIT
  * until close or process death. Never unlink the database, even at logout. A crash before publication
  * leaves a durable signed-out generation, including when there was no previous file.
  */
@@ -25,21 +65,9 @@ export function* withSessionLock<A>({ sessionFile, run }: {
   readonly run: (lock: SessionLock) => EffectGen<A, SignInFailed>;
 }): EffectGen<A, SignInFailed> {
   return yield* e.Effect.scoped(e.Effect.gen(function* () {
-    const database = yield* e.Effect.acquireRelease(
-      e.Effect.try({ try: () => new Database(`${sessionFile}.sqlite`), catch: unavailable }),
-      (database) => e.Effect.sync(() => database.close(true)),
-    );
     // Another fiber on this event loop may own the lock while awaiting the filesystem.
-    yield* e.pipe(
-      e.Effect.try({
-        try: () => {
-          database.run("PRAGMA busy_timeout = 0");
-          database.run("PRAGMA locking_mode = EXCLUSIVE");
-          database.run("PRAGMA synchronous = FULL");
-          database.run("BEGIN EXCLUSIVE");
-        },
-        catch: (cause) => cause,
-      }),
+    const { database, row } = yield* e.pipe(
+      acquire(sessionFile),
       e.Effect.retry({
         while: busy,
         schedule: e.Schedule.spaced("10 millis"),
@@ -49,22 +77,23 @@ export function* withSessionLock<A>({ sessionFile, run }: {
     );
     // A filesystem callback can outlive an interrupted fiber. Keep the lock through its completion.
     return yield* e.Effect.uninterruptible(e.Effect.gen(function* () {
-      const row = yield* e.Effect.try({
-        try: () => {
-          database.run("CREATE TABLE IF NOT EXISTS session_generation (id INTEGER PRIMARY KEY, generation INTEGER NOT NULL, binding TEXT)");
-          if (!database.query<{ name: string }, []>("PRAGMA table_info(session_generation)").all().some(({ name }) => name === "binding")) {
-            database.run("ALTER TABLE session_generation ADD COLUMN binding TEXT");
-          }
-          return database.query<{ generation: number; binding: string | null }, []>(
-            "SELECT generation, binding FROM session_generation WHERE id = 1",
-          ).get();
-        },
-        catch: unavailable,
-      });
       const generation = row === null ? 0 : row.generation;
       const result = yield* run({
         generation,
+        personalLogout: row === null ? 0 : row.personalLogout,
         maybeBinding: e.Option.fromNullishOr(row?.binding),
+        *keepPipeline(digest) {
+          yield* e.Effect.try({
+            try: () => {
+              // Bind legacy job files too, so a delayed personal refresh cannot replace one after logout.
+              database.run(
+                "INSERT INTO session_generation (id, generation, binding, personal_logout) VALUES (1, 0, ?, 1) " +
+                "ON CONFLICT(id) DO UPDATE SET binding = excluded.binding, personal_logout = personal_logout + 1", [digest],
+              );
+            },
+            catch: unavailable,
+          });
+        },
         *invalidate() {
           return yield* e.Effect.try({
             try: () => {

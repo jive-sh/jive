@@ -30,25 +30,31 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
   }
 
   private *loadKey({ readGitIdentity, maybeLogin }: { readonly readGitIdentity: boolean; readonly maybeLogin: e.Option.Option<Session> }): ReturnType<IAccountKey["forWorkspace"]> {
-    const { jiveServer } = this.dependencies;
-    const { publicKey, gitIdentity } = yield* this.interactive({
+    const { jiveServer, session: sessions } = this.dependencies;
+    const { publicKey, gitIdentity, session } = yield* this.interactive({
       maybeLogin,
       *call(session) {
         const publicKey = yield* jiveServer.sshPublicKey(session);
-        const gitIdentity = readGitIdentity
+        const gitIdentity = readGitIdentity && (yield* sessions.isCurrent(session))
           ? e.Option.flatten(yield* e.Effect.option(e.Effect.gen(() => jiveServer.gitIdentityOf(session))))
           : e.Option.none();
-        return { publicKey, gitIdentity };
+        return { publicKey, gitIdentity, session };
       },
     });
     const publicKeyFile = yield* this.publicKeyFile();
     const fs = this.getDependency(e.FileSystem.FileSystem);
     yield* e.pipe(
-      e.Effect.gen(function* () {
-        yield* fs.makeDirectory(path.dirname(publicKeyFile), { recursive: true, mode: 0o700 });
-        yield* fs.writeFileString(publicKeyFile, `${publicKey}\n`);
-      }),
-      e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
+      e.Effect.scoped(e.Effect.gen(function* () {
+        const directory = path.dirname(publicKeyFile);
+        yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+        const staged = yield* fs.makeTempFileScoped({ directory });
+        yield* fs.writeFileString(staged, `${publicKey}\n`);
+        yield* sessions.publishIfCurrent({
+          session,
+          *publish() { yield* fs.rename(staged, publicKeyFile); },
+        });
+      })),
+      e.Effect.catchTag("PlatformError", (error) => e.Effect.fail(new AccountKeyNotSaved({ publicKeyFile, detail: error.message }))),
     );
     return { key: { publicKey, publicKeyFile }, gitIdentity };
   }

@@ -36,7 +36,7 @@ const binding = (session: StoredSession) => createHash("sha256").update(JSON.str
 const personal = (stored: StoredSession) => !stored.pipeline && !stored.endedByServer;
 const matches = (session: LocalSession) => (stored: StoredSession) =>
   personal(stored) && stored.sessionToken === session.sessionToken &&
-  (session.generation === undefined || stored.generation === session.generation);
+  session.generation !== undefined && stored.generation === session.generation;
 const tokenOf = ({ sessionToken }: Session) => sessionToken;
 const stagingFile = (sessionFile: string) => `${sessionFile}.pending`;
 const unavailable = ({ reason }: SignInFailed) => e.Effect.as(e.Effect.logWarning(reason), e.Option.none());
@@ -59,7 +59,18 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *isCurrent(session: LocalSession): EffectGen<boolean> {
-    return session.generation !== undefined && e.Option.exists(yield* this.stored(), matches(session));
+    return e.Option.exists(yield* this.stored(), matches(session));
+  }
+
+  *publishIfCurrent({ session, publish }: Parameters<ISession["publishIfCurrent"]>[0]): ReturnType<ISession["publishIfCurrent"]> {
+    const self = this;
+    const result = yield* this.locked(function* (lock) {
+      if (!e.Option.exists(yield* self.read(lock), matches(session))) {
+        return yield* new SignInFailed({ reason: "The Jive session changed. Run the command again." });
+      }
+      return yield* e.Effect.result(e.Effect.gen(publish));
+    });
+    if (e.Result.isFailure(result)) return yield* e.Effect.fail(result.failure);
   }
 
   *currentPipeline(): EffectGen<e.Option.Option<Session>> {
@@ -67,9 +78,11 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *signIn(): EffectGen<Session, SignInFailed> {
-    yield* this.dependencies.signInRoute.signIn();
-    const maybeSession = yield* this.current();
-    if (e.Option.isNone(maybeSession)) return yield* new SignInFailed({ reason: "jive-daemon finished signing in but no session was stored" });
+    const { generation } = yield* this.dependencies.signInRoute.signIn();
+    const maybeSession = yield* this.readCurrent();
+    if (e.Option.isNone(maybeSession) || maybeSession.value.generation !== generation) {
+      return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
+    }
     return maybeSession.value;
   }
 
@@ -91,15 +104,17 @@ export class SessionImpl extends implementing(modules.session).uses(
     return {
       previousSession: e.Option.filter(snapshot.session, (stored) => !stored.pipeline),
       *adopt({ sessionToken, expiresAt }) {
-        yield* self.locked(function* (lock) {
+        return yield* self.locked(function* (lock) {
           const current = yield* self.read(lock);
-          if (lock.generation !== snapshot.generation || !e.Equal.equals(e.Option.map(current, tokenOf), e.Option.map(snapshot.session, tokenOf))) {
+          if (lock.generation !== snapshot.generation || (!pipeline && lock.personalLogout !== snapshot.personalLogout) ||
+            !e.Equal.equals(e.Option.map(current, tokenOf), e.Option.map(snapshot.session, tokenOf))) {
             return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
           }
           const generation = yield* lock.invalidate();
           const next: StoredSession = { sessionToken, expiresAt, generation, ...(pipeline ? { pipeline: true } : {}) };
           yield* self.store(next);
           yield* lock.bind(binding(next));
+          return { sessionToken, expiresAt, generation };
         });
       },
     };
@@ -174,7 +189,10 @@ export class SessionImpl extends implementing(modules.session).uses(
         const ended = { ...stored, endedByServer: true } as const;
         // Retire this credential before touching the file. An already requested replacement can still finish.
         yield* lock.bind(binding(ended));
-        yield* self.store(ended);
+        yield* e.pipe(
+          e.Effect.gen(() => self.store(ended)),
+          e.Effect.catchTag("PlatformError", () => e.Effect.logWarning("Could not cache the end of the Jive session on this machine")),
+        );
         return e.Option.none();
       }
       const { username, session: renewed } = confirmed.value;
@@ -222,6 +240,11 @@ export class SessionImpl extends implementing(modules.session).uses(
     const self = this;
     yield* e.pipe(
       e.Effect.gen(() => this.locked(function* (lock) {
+        const current = yield* self.read(lock);
+        if (e.Option.isSome(current) && current.value.pipeline) {
+          // Cancel even a claim already queued on this lock, without rewriting the job's session file.
+          return yield* lock.keepPipeline(binding(current.value));
+        }
         yield* lock.invalidate();
         yield* fs.remove(sessionFile, { force: true });
         yield* self.syncDirectory(sessionFile);
@@ -253,7 +276,7 @@ export class SessionImpl extends implementing(modules.session).uses(
   private *snapshot() {
     const self = this;
     return yield* this.locked(function* (lock) {
-      return { generation: lock.generation, session: yield* self.read(lock) };
+      return { generation: lock.generation, personalLogout: lock.personalLogout, session: yield* self.read(lock) };
     });
   }
 

@@ -6,7 +6,7 @@ import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
-import { SignInFailed, type SessionCheck, type SignInPage } from "@/modules/session/interface";
+import { SignInFailed, type SessionCheck } from "@/modules/session/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import { ProvisionAnswer, type NamedPipeline, type NewOrganization } from "@/modules/jive-server/interface";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
@@ -63,11 +63,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
-  *startSignIn(): EffectGen<SignInPage & { readonly expiresAt: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed> {
-    const response = yield* this.ask({ _tag: "StartSignIn" });
+  *startSignIn(): ReturnType<IDaemonClient["startSignIn"]> {
+    const response = yield* this.ask({ _tag: "StartSignIn", bindAttempt: true });
     switch (response._tag) {
       case "SigningIn":
-        return { loginUrl: response.loginUrl, approvalDevices: response.approvalDevices !== undefined ? response.approvalDevices : 0, expiresAt: Date.parse(response.expiresAt) };
+        if (response.attemptId === undefined) return yield* loginUnconfirmed();
+        return {
+          attemptId: response.attemptId, loginUrl: response.loginUrl, expiresAt: Date.parse(response.expiresAt),
+          approvalDevices: response.approvalDevices !== undefined ? response.approvalDevices : 0,
+        };
       case "SignInFailed":
         return yield* new SignInFailed({ reason: response.reason });
       case "Failed":
@@ -77,11 +81,12 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
-  *awaitSignIn({ until }: { readonly until: number }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed> {
-    const response = yield* this.ask({ _tag: "AwaitSignIn" }, e.Duration.millis(Math.max(0, until - Date.now()) + AWAIT_MARGIN_MS));
+  *awaitSignIn({ attemptId, until }: Parameters<IDaemonClient["awaitSignIn"]>[0]): ReturnType<IDaemonClient["awaitSignIn"]> {
+    const response = yield* this.ask({ _tag: "AwaitSignIn", attemptId }, e.Duration.millis(Math.max(0, until - Date.now()) + AWAIT_MARGIN_MS));
     switch (response._tag) {
       case "SignInFinished":
-        return;
+        if (response.attemptId !== attemptId || response.generation === undefined) return yield* loginUnconfirmed();
+        return { generation: response.generation };
       case "SignInFailed":
         return yield* new SignInFailed({ reason: response.reason });
       case "Failed":
@@ -227,7 +232,8 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   /** One request on a connection of its own: one line out, the first line back, within `timeout`. */
   private *ask(request: DaemonRequest, timeout: e.Duration.Duration = ANSWER_TIMEOUT): EffectGen<DaemonResponse, DaemonNotRunning | DaemonDidNotAnswer> {
     const { daemonSocket } = jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
-    const requestId = request._tag === "SignOutAndConfirm" || request._tag === "ReadRegisteredRepositories" ? crypto.randomUUID() : "1";
+    const login = request._tag === "StartSignIn" || request._tag === "AwaitSignIn";
+    const requestId = login || request._tag === "SignOutAndConfirm" || request._tag === "ReadRegisteredRepositories" ? crypto.randomUUID() : "1";
     const line = yield* e.Effect.timeoutOrElse(
       e.Effect.callback<string, DaemonNotRunning | DaemonDidNotAnswer>((resume) => {
         const socket = createConnection(daemonSocket);
@@ -261,6 +267,9 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     );
     // A response may carry a deploy key (`ProvisionReady`), so the line is never quoted.
     const maybeEnvelope = decodeResponseLine(line);
+    if (login && !e.Option.exists(maybeEnvelope, (answer) => answer.requestId === requestId)) {
+      return yield* new DaemonDidNotAnswer({ detail: "the daemon did not confirm this sign-in request. Upgrade Jive and restart jive-daemon." });
+    }
     // A v1 daemon that predates SignOutAndConfirm answers unknown requests with an empty request id.
     if (request._tag === "SignOutAndConfirm" && !e.Option.exists(maybeEnvelope, (answer) => answer.requestId === requestId)) {
       return yield* logoutUnconfirmed();
@@ -272,6 +281,10 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     return maybeEnvelope.value.response;
   }
 }
+
+const loginUnconfirmed = () => new SignInFailed({
+  reason: "The daemon did not confirm this sign-in attempt. Upgrade Jive and restart jive-daemon.",
+});
 
 const logoutUnconfirmed = () => new DaemonDidNotAnswer({
   detail: `logout was not confirmed. Upgrade ${TOOL_NAME}, restart jive-daemon and retry \`${TOOL_NAME} user logout\``,

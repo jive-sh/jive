@@ -51,6 +51,9 @@ export const OneTimeCode = e.Schema.Struct({
 });
 export type OneTimeCode = typeof OneTimeCode.Type;
 
+/** Random per daemon attempt, independent of the server's claim secret and session token. */
+const AttemptId = e.Schema.String.check(e.Schema.isUUID(4));
+
 export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("GetWorkerToken", { organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]) }),
   /**
@@ -66,10 +69,10 @@ export const DaemonRequest = e.Schema.Union([
    * person signs in with their passkey. The daemon names the program from the socket's peer process, never from the
    * request. The session then goes from Jive to the daemon, never through the program.
    */
-  e.Schema.TaggedStruct("StartSignIn", {}),
-  /** Answers when the sign-in under way ends: `SignInFinished` once the session is stored, or `SignInFailed`. */
-  e.Schema.TaggedStruct("AwaitSignIn", {}),
-  /** Signs this machine out of Jive: the session `jive login` and the extension share is forgotten. */
+  e.Schema.TaggedStruct("StartSignIn", { bindAttempt: e.Schema.optionalKey(e.Schema.Literal(true)) }),
+  /** Legacy v1 callers wait without an ID. A bound wait can only finish the attempt the caller started or joined. */
+  e.Schema.TaggedStruct("AwaitSignIn", { attemptId: e.Schema.optionalKey(AttemptId) }),
+  /** Cancels a personal login and forgets the person's session, preserving any published pipeline session. */
   e.Schema.TaggedStruct("SignOut", {}),
   /** Only the installed CLI can request explicit confirmation. Older daemons ignore errors on SignOut. */
   e.Schema.TaggedStruct("SignOutAndConfirm", {}),
@@ -161,7 +164,10 @@ export const SessionStatus = e.Schema.Union([
    * Waiting for the person to sign in on `loginUrl` before `expiresAt` (ISO-8601); `approvalDevices` is how many of
    * the account's phones were asked.
    */
-  e.Schema.TaggedStruct("SigningIn", { loginUrl: e.Schema.String, expiresAt: e.Schema.String, approvalDevices: e.Schema.optionalKey(e.Schema.Number) }),
+  e.Schema.TaggedStruct("SigningIn", {
+    loginUrl: e.Schema.String, expiresAt: e.Schema.String, approvalDevices: e.Schema.optionalKey(e.Schema.Number),
+    attemptId: e.Schema.optionalKey(AttemptId),
+  }),
   /**
    * Signed in as `username`; `expiresAt` (ISO-8601) is when Jive ends this machine's session unless it is used before
    * then. `confirmedByServer` is false when the server at `unreachableServerUrl` could not be reached: `username` and
@@ -228,12 +234,15 @@ export const DaemonResponse = e.Schema.Union([
     deployment: e.Schema.String, token: e.Schema.String, expiresAt: e.Schema.Number,
   }),
   ...SessionStatus.members,
-  /** SignOutAndConfirm completed cancellation and durable local deletion, including an already absent file. */
+  /** SignOutAndConfirm completed cancellation and confirmed that no personal session remains. */
   e.Schema.TaggedStruct("SessionRemoved", {}),
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),
-  /** The sign-in finished: the session is stored. */
-  e.Schema.TaggedStruct("SignInFinished", {}),
+  /** Bound waits echo the attempt and the generation committed with its session. Legacy replies omit both. */
+  e.Schema.TaggedStruct("SignInFinished", {
+    attemptId: e.Schema.optionalKey(AttemptId),
+    generation: e.Schema.optionalKey(e.Schema.Int.check(e.Schema.isGreaterThan(0))),
+  }),
   ...NpmConnectionReadiness.members,
   ...PostOutcome.members,
   ...ProvisionOutcome.members,

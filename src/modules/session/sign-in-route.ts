@@ -1,5 +1,5 @@
 import * as e from "effect";
-import { implementing, type EffectGen } from "effective-modules";
+import { implementing } from "effective-modules";
 import { modules } from "@/modules";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import type { DaemonDidNotAnswer, DaemonNotRunning } from "@/modules/daemon-client/interface";
@@ -11,11 +11,14 @@ import { SignInFailed, type ISignInRoute } from "./interface";
  * to store the session.
  */
 export class ThroughDaemonSignInRouteImpl extends implementing(modules.signInRoute).uses(modules.daemonClient, modules.signInPrompt) implements ISignInRoute {
-  *signIn(): EffectGen<void, SignInFailed> {
+  *signIn(): ReturnType<ISignInRoute["signIn"]> {
     const { daemonClient, signInPrompt } = this.dependencies;
     const page = yield* e.pipe(e.Effect.gen(() => daemonClient.startSignIn()), e.Effect.catchTags(unreachableDaemon));
     yield* signInPrompt.show(page);
-    yield* e.pipe(e.Effect.gen(() => daemonClient.awaitSignIn({ until: page.expiresAt })), e.Effect.catchTags(unreachableDaemon));
+    return yield* e.pipe(
+      e.Effect.gen(() => daemonClient.awaitSignIn({ attemptId: page.attemptId, until: page.expiresAt })),
+      e.Effect.catchTags(unreachableDaemon),
+    );
   }
 }
 
@@ -27,7 +30,7 @@ const unreachableDaemon = { DaemonNotRunning: daemonFailure, DaemonDidNotAnswer:
 
 /** Inside \`jive-daemon\`, which signs in through \`IMachineSignIn\` on its API socket; nothing there signs in through \`ISession\`. */
 export class InsideDaemonSignInRouteImpl extends implementing(modules.signInRoute) implements ISignInRoute {
-  *signIn(): EffectGen<void, SignInFailed> {
+  *signIn(): ReturnType<ISignInRoute["signIn"]> {
     return yield* new SignInFailed({ reason: "jive-daemon signs in only when a program asks it on its socket" });
   }
 }

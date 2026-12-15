@@ -4,10 +4,10 @@ import { OSPlatform } from "jive-abstract-library";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection, type JiveServerError, type OpenedSignInRequest } from "@/modules/jive-server/interface";
+import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection, type JiveServerError } from "@/modules/jive-server/interface";
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
-import { SignedInAccount } from "@/modules/session/interface";
+import { SignedInAccount, type SignInPage } from "@/modules/session/interface";
 import type { DaemonPeer, IExtensionDaemon } from "./interface";
 import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
@@ -122,13 +122,19 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       case "StartSignIn":
         return yield* e.pipe(
           e.Effect.gen(() => machineSignIn.startOrJoin(caller)),
-          e.Effect.map(signingIn),
+          e.Effect.map((attempt): DaemonResponse => ({
+            ...signingIn(attempt),
+            ...(request.bindAttempt ? { attemptId: attempt.attemptId } : {}),
+          })),
           e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "SignInFailed", reason })),
         );
       case "AwaitSignIn":
         return yield* e.pipe(
-          e.Effect.gen(() => machineSignIn.awaitEnd()),
-          e.Effect.as<DaemonResponse>({ _tag: "SignInFinished" }),
+          e.Effect.gen(() => machineSignIn.awaitEnd(request.attemptId)),
+          e.Effect.map(({ generation }): DaemonResponse => ({
+            _tag: "SignInFinished",
+            ...(request.attemptId === undefined ? {} : { attemptId: request.attemptId, generation }),
+          })),
           e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "SignInFailed", reason })),
         );
       case "SignOut":
@@ -224,9 +230,12 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     if (e.Result.isFailure(checked)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
     const live = checked.success;
     if (e.Option.isNone(live)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
-    const signingSession = live.value.session;
+    // checkWithServer returns the renewed expiry, but the original local session carries the generation.
+    const signingSession = maybeSession.value;
+    const changed = { _tag: "SecurityKeyRefused", reason: sessionChanged } as const;
     const challenge = readBase64Url(request.challenge);
     if (challenge._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the challenge is not base64url" };
+    if (!(yield* session.isCurrent(signingSession))) return changed;
     const ensured = yield* e.Effect.result(e.Effect.gen(() => jiveServer.ensureSigningPasskey({
       session: signingSession,
       repositoryOwner: prepared.value.repositoryOwner,
@@ -247,6 +256,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       publicKeySpki: publicKeySpki.bytes,
     });
     if (built._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: built.reason };
+    if (!(yield* session.isCurrent(signingSession))) return changed;
     const signed = yield* e.Effect.result(e.Effect.gen(() => jiveServer.signWithSigningPasskey({
       session: signingSession,
       repositoryOwner: prepared.value.repositoryOwner,
@@ -254,6 +264,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       challenge: built.ceremony.signedBytes,
     })));
     if (e.Result.isFailure(signed)) return refused(signed.failure);
+    if (!(yield* session.isCurrent(signingSession))) return changed;
     const ceremony = built.ceremony;
     const credential = bytesToBase64(credentialId.bytes);
     const clientDataJSON = bytesToBase64(ceremony.clientDataJSON);
@@ -407,6 +418,6 @@ const refused = (error: JiveServerError): DaemonResponse => {
   return { _tag: "SecurityKeyRefused", reason };
 };
 
-function signingIn(request: OpenedSignInRequest): DaemonResponse {
+function signingIn(request: SignInPage & { readonly expiresAt: number }): Extract<DaemonResponse, { readonly _tag: "SigningIn" }> {
   return { _tag: "SigningIn", loginUrl: request.loginUrl, expiresAt: isoTime(request.expiresAt), approvalDevices: request.approvalDevices };
 }
