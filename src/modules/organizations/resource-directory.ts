@@ -3,6 +3,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { isSafeId, type ProviderDefinition, type ResourceTypeDefinition } from "jive-abstract-connector";
 import { gitHost } from "jive-abstract-resource-provider-git-host";
+import { objectStore } from "jive-abstract-resource-provider-object-store";
 import { staticSiteHost } from "jive-abstract-resource-provider-static-site-host";
 import { Groups } from "@/modules/git/registered-repositories";
 import { MemberOrganizationName } from "./repository";
@@ -11,7 +12,7 @@ import { GitHubId, RepositoryRead, type ObservedConnection } from "./repository-
 import { repositoryId } from "./resolve-repositories";
 import { ProviderName, ResourceName, validResourceFunction, type ResourceTarget } from "./resource-input";
 
-export const installedResourceProviders: ReadonlyArray<ProviderDefinition> = [gitHost, staticSiteHost];
+export const installedResourceProviders: ReadonlyArray<ProviderDefinition> = [gitHost, objectStore, staticSiteHost];
 
 const NamedResource = e.Schema.Struct({
   name: ResourceName,

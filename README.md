@@ -263,9 +263,37 @@ Repositories allow only `get`. For a Git host organization or a static site, `ge
 `remove` require `Operation` on `namedResources:call`. The connector must implement the operation and
 allow you to perform it on that instance.
 
-Named provisioning also requires `Provision` on `namedResources:call`. The bundled providers `git-host`
-and `static-site-host` do not declare an idempotent `provision` operation. Tab omits it and the CLI
+Named provisioning also requires `Provision` on `namedResources:call`. None of the bundled providers
+(`git-host`, `static-site-host` and `object-store`) declares an idempotent `provision` operation. Tab omits it and the CLI
 rejects it if you type it. The CLI never substitutes `create` or the deployment command `jive provision`.
+
+**List objects in a bound bucket (unreleased CLI v2 proposal).** The published
+`jive-abstract-resource-provider-object-store@0.2.0` defines `listObjects`. The proposed CLI command
+lists keys and sizes in one bucket. It requires `Index` on `namedResources:index` and `Operation` on
+`namedResources:call`.
+
+Suppose `acme` explicitly registers `object-store.build-artifacts` in the organization template's
+`src/convex/resources.ts`. The binding identifies one bucket (`account/location/name`) and one
+connection (`<mount>:<connection-id>`). That exact account must have buckets enabled, and you must
+already have explicit `read` permission on that bucket through that connection. Neither installing a
+connector nor binding a workflow resource registers a CLI name. Registration grants no access.
+Jive never tries another account.
+
+```sh
+jive org acme resource object-store.build-artifacts listObjects --input '{"prefix":"releases/"}'
+```
+
+Each successful page has the shape
+`{ status: "listed", objects: [{ key: string, size: number }], cursor: string | null }`.
+Sizes are in bytes. A `null` cursor ends the listing. Otherwise, keep the prefix identical and pass
+the opaque cursor unchanged as a JSON string. This example assumes the page returned `"n8Jv2Q=="`.
+
+```sh
+jive org acme resource object-store.build-artifacts listObjects --input '{"prefix":"releases/","cursor":"n8Jv2Q=="}'
+```
+
+The proposed object-store command excludes bucket enumeration, `getObject`, signed downloads,
+mutations and provisioning.
 
 ### Deployment jobs and personal provisioning
 

@@ -1,5 +1,6 @@
 import * as e from "effect";
 import { Cli } from "jive-abstract-library";
+import { objectStore } from "jive-abstract-resource-provider-object-store";
 import { BadPreconditionsError, UsageError } from "@/errors";
 import { modules } from "@/modules";
 import { boundRepositoryRead, resourceDirectory, type IResourceDirectory } from "./resource-directory";
@@ -55,7 +56,7 @@ export function resourceCommands({ name, directory }: { readonly name: string; r
           if (maybeSelected === "unsupported" || e.Option.isNone(maybeSelected)) return [];
           const selected = maybeSelected.value;
           const declared = resourceOperations(selected.type);
-          if (!directory.call) {
+          if (!directory.call && selected.binding.provider !== objectStore.kind) {
             const choices = [...declared.keys()];
             if (!Object.hasOwn(selected.type.operations, "provision")) choices.push("provision");
             return choices.sort();

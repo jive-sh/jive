@@ -3,14 +3,15 @@ import { v } from "convex/values";
 import * as e from "effect";
 import { Cli } from "jive-abstract-library";
 import { gitHost } from "jive-abstract-resource-provider-git-host";
+import { objectStore, type ListObjectsResult } from "jive-abstract-resource-provider-object-store";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonRefused } from "@/modules/daemon-client/interface";
 import { Groups } from "@/modules/git/registered-repositories";
 import type { ObservedConnection, RepositoryRead } from "./repository-read";
 import { resourceCommands } from "./resource-commands";
-import { ResourceIndex, type IResourceDirectory } from "./resource-directory";
+import { installedResourceProviders, ResourceIndex, type IResourceDirectory } from "./resource-directory";
 import type { ResourceTarget } from "./resource-input";
-import { ResourceCall, type ResourceResult } from "./resource-protocol";
+import { ResourceCall, ResourceResult, resourceResult } from "./resource-protocol";
 
 const name = "acme";
 const connection = "forge:second";
@@ -99,7 +100,7 @@ async function run(input: {
 }
 
 type Call = NonNullable<IResourceDirectory["call"]>;
-const bucket = { provider: "object-store", name: "artifacts", type: "bucket", instance: "assets", connection };
+const bucket = { provider: "test-store", name: "artifacts", type: "bucket", instance: "assets", connection };
 const word = bucket.provider + "." + bucket.name;
 
 class CallingDirectory extends Directory {
@@ -147,6 +148,141 @@ class CallingDirectory extends Directory {
 }
 
 const provisionWords = [word, "provision", "--input", '{"region":"west"}'];
+
+const artifacts = {
+  provider: objectStore.kind, name: "build-artifacts", type: "bucket", instance: "acme/default/assets", connection,
+};
+const artifactsWord = "object-store.build-artifacts";
+const listing = {
+  _tag: "Operation", binding: artifacts, operation: "listObjects", input: { prefix: "releases/" },
+} as const satisfies ResourceCall;
+const firstPage = {
+  status: "listed", objects: [{ key: "releases/cli.zip", size: 0 }, { key: "releases/cli.tar", size: 4096 }],
+  cursor: 'v2/+== "next"\\page雪',
+} satisfies ListObjectsResult;
+
+function objectStoreDirectory() {
+  const directory = new CallingDirectory();
+  directory.providers = installedResourceProviders;
+  directory.current = {
+    organization: name, bindings: [artifacts], groups: { categories: [{ kind: artifacts.provider, connectors: [{
+      mount: mount.mount, resourceTypes: [artifacts.type], connections: [{
+        connectionId: connection, enabled: [{ provider: artifacts.provider, resourceType: artifacts.type }],
+      }],
+    }] }] },
+  };
+  directory.result = firstPage;
+  return directory;
+}
+
+test("the published object store lists one page and accepts its opaque cursor through --input", async () => {
+  const directory = objectStoreDirectory();
+  const complete = { words: [artifactsWord, ""], complete: true };
+  expect((await run({ directory, ...complete })).stdout).toBe("listObjects\n");
+  expect(directory.probes).toEqual(["Operation"]);
+  const legacy = new Directory();
+  legacy.providers = directory.providers;
+  legacy.current = directory.current;
+  expect((await run({ directory: legacy, ...complete })).stdout).toBe("listObjects\n");
+  expect(directory.calls).toEqual([]);
+
+  const words = [artifactsWord, "listObjects", "--input"];
+  const first = await run({ directory, words: [...words, '{"prefix":"releases/"}'] });
+  expect(first.result).toEqual(e.Result.succeed(undefined));
+  expect(first.stdout).toBe(JSON.stringify(firstPage) + "\n");
+  expect(first.stderr).toBe("");
+  const wire = e.Schema.fromJsonString(ResourceResult);
+  const page = e.Schema.decodeUnknownSync(wire)(e.Schema.encodeSync(wire)(firstPage));
+  expect(page).toEqual(firstPage);
+  if (!("objects" in page)) throw new Error("Missing objects");
+  const input = { ...listing.input, cursor: page.cursor };
+  directory.result = { status: "listed", objects: [], cursor: null };
+  const last = await run({ directory, words: [...words, JSON.stringify(input)] });
+  expect(last.result).toEqual(e.Result.succeed(undefined));
+  expect(last.stdout).toBe('{"status":"listed","objects":[],"cursor":null}\n');
+  expect(directory.calls).toEqual([
+    { organization: name, request: listing },
+    { organization: name, request: { ...listing, input: { ...listing.input, cursor: firstPage.cursor } } },
+  ]);
+  expect(directory.requested).toEqual([]);
+});
+
+test.each([
+  { operation: "create", input: { spec: { account: "acme", location: "default", name: "assets" } } },
+  { operation: "update", input: { changes: {} } },
+  { operation: "remove", input: {} },
+  { operation: "get", input: {} },
+  { operation: "getObject", input: { key: "releases/cli.zip" } },
+  { operation: "list", input: { parent: {} } },
+  { operation: "provision", input: {} },
+  { operation: "listObjects", input: {} },
+  { operation: "listObjects", input: { prefix: 42 } },
+  { operation: "listObjects", input: { prefix: "releases/", cursor: null } },
+  { operation: "listObjects", input: { prefix: "releases/", cursor: 1 } },
+  { operation: "listObjects", input: { prefix: "releases/", cursor: " " } },
+  { operation: "listObjects", input: { prefix: "releases/\n" } },
+  { operation: "listObjects", input: { prefix: "releases/", bucket: "other" } },
+])("blocks object-store $operation with $input before dispatch", async ({ operation, input }) => {
+  const directory = objectStoreDirectory();
+  const answer = await run({ directory, words: [artifactsWord, operation, "--input", JSON.stringify(input)] });
+  expect(e.Result.isFailure(answer.result)).toBe(true);
+  expect(answer.stdout).toBe("");
+  expect(directory.calls).toEqual([]);
+});
+
+test("listObjects requires a canonical bucket ID on the enabled connection", async () => {
+  const directory = objectStoreDirectory();
+  for (const binding of [
+    { ...artifacts, instance: "assets" },
+    { ...artifacts, instance: "acme/default/*" },
+    { ...artifacts, connection: "forge:first" },
+  ]) {
+    directory.current = { ...directory.current, bindings: [binding] };
+    const answer = await run({ directory, words: [artifactsWord, listing.operation, "--input", JSON.stringify(listing.input)] });
+    expect(e.Result.isFailure(answer.result)).toBe(true);
+    expect(answer.stdout).toBe("");
+  }
+  expect(directory.calls).toEqual([]);
+});
+
+test("listObjects withholds the entire page on foreign results, leaks or invalid items", async () => {
+  const directory = objectStoreDirectory();
+  const words = [artifactsWord, listing.operation, "--input", JSON.stringify(listing.input)];
+  for (const result of [
+    { status: "listed" }, { status: "found" }, { status: "missing" }, { status: "removed" },
+    { status: "inProgress", retryAfterSeconds: 1 },
+    { status: "ready", url: "https://private-url", expiresAt: 1234 },
+    { ...firstPage, token: "private-token" },
+    { ...firstPage, objects: [...firstPage.objects, { key: "other/private-file", size: 1 }] },
+    { ...firstPage, objects: [...firstPage.objects, { key: "releases/private-file", size: 1, url: "private-url" }] },
+    ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1].map((size) => ({
+      ...firstPage, objects: [...firstPage.objects, { key: "releases/private-file", size }],
+    })),
+  ] as const) {
+    directory.result = result;
+    const answer = await run({ directory, words });
+    expect(e.Result.isFailure(answer.result)).toBe(true);
+    expect(answer.stdout).toBe("");
+    expect(JSON.stringify(answer.result) + answer.stderr).not.toContain("private-");
+  }
+});
+
+test("only a complete bucket listing matches the listObjects request", () => {
+  const continuation = { ...listing, input: { ...listing.input, cursor: firstPage.cursor } };
+  expect(resourceResult({ request: continuation, value: firstPage })).toEqual(e.Option.none());
+  for (const value of [
+    { ...firstPage, cursor: " " }, { ...firstPage, cursor: "https://private-download.invalid/" },
+    { ...firstPage, objects: [{ key: "releases/https://private-download.invalid/", size: 1 }] },
+    { ...firstPage, objects: [{ key: "releases/\n", size: 1 }] },
+    { status: "listed", objects: [] }, { status: "listed", cursor: null },
+    { ...firstPage, cursor: 1 }, { ...firstPage, objects: [{ key: "releases/a" }] },
+    { ...firstPage, objects: [{ key: 1, size: 0 }] }, { ...firstPage, objects: [{ key: "releases/a", size: "1" }] },
+  ]) expect(resourceResult({ request: listing, value })).toEqual(e.Option.none());
+  for (const request of [
+    { ...listing, binding: bucket }, { ...listing, binding: { ...artifacts, type: "other" } },
+    { ...listing, operation: "getObject" },
+  ]) expect(resourceResult({ request, value: firstPage })).toEqual(e.Option.none());
+});
 
 test("the CLI sends the exact binding and distinct operation and provision requests", async () => {
   const directory = new CallingDirectory();
@@ -235,7 +371,7 @@ test("the organization index round-trips without connection credentials", () => 
 
 test("a different provider supplies both operation names and input schemas without enabling calls", async () => {
   const directory = new Directory();
-  const provider = "object-store";
+  const provider = "test-store";
   const type = "bucket";
   const name = "build-artifacts";
   const word = provider + "." + name;

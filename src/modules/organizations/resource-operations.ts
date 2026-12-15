@@ -1,9 +1,10 @@
 import type { GenericValidator, PropertyValidators } from "convex/values";
 import * as e from "effect";
 import type { OperationDefinition, ResourceTypeDefinition } from "jive-abstract-connector";
+import { objectStore } from "jive-abstract-resource-provider-object-store";
 import { validResourceFunction } from "./resource-input";
 import type { ResolvedResource } from "./resource-directory";
-import type { ResourceCall } from "./resource-protocol";
+import { listingInput, type ResourceCall } from "./resource-protocol";
 
 type ProviderOperation = Pick<OperationDefinition, "args" | "requires">;
 
@@ -41,6 +42,11 @@ export function callableOperation({ selected, operation }: {
   readonly selected: ResolvedResource;
   readonly operation: string;
 }) {
+  // The bucket provider also maps mutations and signed downloads to read.
+  if (selected.binding.provider === objectStore.kind) {
+    return selected.binding.type === "bucket" && selected.type.module === objectStore.resourceTypes.bucket.module &&
+      operation === "listObjects";
+  }
   if (selected.binding.repository) return operation === "get";
   if (operation === "list" || (selected.type.module === "sites" && (operation === "publish" || operation === "publication"))) {
     return false;
@@ -56,6 +62,7 @@ export function boundResourceCall({ selected, operation, input }: {
 }): e.Option.Option<ResourceCall> {
   const { binding, type } = selected;
   if (binding.repository || !callableOperation({ selected, operation })) return e.Option.none();
+  if (binding.provider === objectStore.kind && e.Option.isNone(listingInput(input))) return e.Option.none();
   const declared = resourceOperations(type).get(operation);
   if (!declared || !validResourceArguments({ args: declared.args, input })) return e.Option.none();
   if (operation === "provision") {

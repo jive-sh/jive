@@ -9,15 +9,17 @@ import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
-import { OperatorFixture } from "@/modules/jive-server/operator-fixture";
 import { DaemonLayer } from "@/modules/runtime";
+import { binding, firstPage, lastPage, ObjectStoreFixture, spec } from "./installed-operators.object-store";
 
 // Run only the API socket. The unmodified peer check looks for jive beside this private Bun executable.
 const home = homedir();
 if (process.env["CI"] !== "true" || home !== process.cwd() || path.dirname(process.execPath) !== home) {
   throw new Error("Expected the private installed CLI fixture");
 }
-const fixture = new OperatorFixture();
+const bucketScenario = process.argv[2] === "object-store";
+const fixture = new ObjectStoreFixture();
+if (bucketScenario) fixture.role = "member";
 const org = ["org", "acme"];
 const connector = [...org, "connector"];
 const resource = [...org, "resource"];
@@ -31,7 +33,7 @@ await e.Effect.runPromise(e.pipe(
     const sessions = yield* modules.session;
     const installed = path.join(home, TOOL_NAME);
     const run = function* ({ args, command = installed, exitCode = 0 }: {
-      readonly args: readonly string[]; readonly command?: string; readonly exitCode?: number;
+      readonly args: readonly string[]; readonly command?: string; readonly exitCode?: number | "unsupported";
     }) {
       const result = yield* os.spawnProcess({
         command, args, cwd: home, env: { HOME: home, TMPDIR: home, CI: "true", PATH: home }, timeoutMs: 15_000,
@@ -39,7 +41,15 @@ await e.Effect.runPromise(e.pipe(
       const output = result.stdout + result.stderr;
       assert(!output.includes(fixture.session.sessionToken) && !/membershipCheck|private diagnostic|eyJ[\w-]+\./.test(output),
         "The CLI exposed private session or server data");
-      assert.equal(result.exitCode, exitCode, args.join(" "));
+      if (bucketScenario) {
+        assert(!/private-download|X-Amz-Signature|fixture-private-signature/.test(output), "The CLI exposed a signed URL");
+        assert(!output.includes(binding.instance) && !/store:(first|second)/.test(output), "The CLI exposed the binding");
+        if (exitCode !== 0) assert(!output.includes("releases/") && !output.includes(firstPage.cursor), "The CLI exposed bucket data");
+      }
+      if (exitCode === "unsupported") {
+        assert(result.exitCode === 1 || result.exitCode === 2, args.join(" "));
+        assert.match(result.stderr, /unavailable|does not (support|declare)/);
+      } else assert.equal(result.exitCode, exitCode, args.join(" "));
       if (exitCode === 0) assert.equal(result.stderr, "");
       else assert.equal(result.stdout, "");
       return output;
@@ -50,6 +60,67 @@ await e.Effect.runPromise(e.pipe(
     };
     yield* sessions.adopt(fixture.session);
     yield* serveExtensionDaemon(jiveHomePaths(home).daemonSocket);
+
+    if (bucketScenario) {
+      const bucket = [...resource, "object-store.build-artifacts"];
+      const list = [...bucket, "listObjects", "--input"];
+      const input = { prefix: "releases/" };
+      const args = [...list, JSON.stringify(input)];
+      const operation = (input: e.Schema.JsonObject) => ({
+        path: "namedResources:call", request: { _tag: "Operation", binding, operation: "listObjects", input },
+      });
+      const dispatched = () => fixture.commands.filter(call =>
+        call.path !== "namedResources:index" || !e.Equal.equals(call.request, { _tag: "Index" }));
+
+      assert.deepEqual(yield* complete(resource), ["object-store.build-artifacts"]);
+      assert.deepEqual(yield* complete(bucket), ["listObjects"]);
+      assert.deepEqual(dispatched(), []);
+      const probe = { path: "namedResources:call", request: { _tag: "Support", operation: "Operation" } };
+      const calls = () => fixture.calls.filter(call => call.path === "namedResources:call");
+      assert.deepEqual(calls(), [probe]);
+      const page = yield* run({ args });
+      assert.equal(page, JSON.stringify(firstPage) + "\n");
+      assert.deepEqual(calls(), [probe, probe, operation(input)]);
+      const { cursor } = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Struct({ cursor: e.Schema.String })))(page);
+      const next = yield* run({ args: [...list, JSON.stringify({ ...input, cursor })] });
+      assert.equal(next, JSON.stringify(lastPage) + "\n");
+      const pages = [operation(input), operation({ ...input, cursor: firstPage.cursor })];
+      assert.deepEqual(calls(), [probe, probe, pages[0], probe, pages[1]]);
+      assert.deepEqual(dispatched(), pages);
+
+      for (const invalid of [{ prefix: 5 }, { ...input, cursor: 5 }, { ...input, connection: "store:first" }]) {
+        assert.match(yield* run({ args: [...list, JSON.stringify(invalid)], exitCode: 2 }), /input/i);
+      }
+      for (const { name, value } of [
+        { name: "create", value: { spec } }, { name: "remove", value: {} },
+        { name: "getObject", value: { key: "releases/one.zip" } }, { name: "provision", value: {} },
+      ]) {
+        yield* run({ args: [...bucket, name, "--input", JSON.stringify(value)], exitCode: "unsupported" });
+      }
+      fixture.registered = false;
+      assert.deepEqual(yield* complete(resource), []);
+      assert.deepEqual(yield* complete(bucket), []);
+      assert.match(yield* run({ args, exitCode: 1 }), /could not confirm/);
+      fixture.registered = true;
+      fixture.live = false;
+      assert.deepEqual(yield* complete(bucket), []);
+      assert.match(yield* run({ args, exitCode: 1 }), /could not confirm/);
+      fixture.live = true;
+      fixture.fault = "unsupported Operation";
+      assert.deepEqual(yield* complete(bucket), []);
+      assert.match(yield* run({ args, exitCode: 1 }), /does not support/);
+      assert.deepEqual(dispatched(), pages);
+
+      fixture.fault = "grant lost";
+      assert.match(yield* run({ args, exitCode: 1 }), /could not confirm/);
+      assert.deepEqual(dispatched(), [...pages, operation(input)]);
+      fixture.fault = "";
+      fixture.malformed = true;
+      assert.match(yield* run({ args, exitCode: 1 }), /could not confirm/);
+      assert.deepEqual(dispatched(), [...pages, operation(input), operation(input)]);
+      assert.deepEqual(fixture.violations, []);
+      return;
+    }
 
     const help = yield* run({ args: [...org, "--help"] });
     for (const name of ["connector", "resource", "workflow"]) assert(help.includes("  " + name));
@@ -141,6 +212,6 @@ await e.Effect.runPromise(e.pipe(
   e.Effect.provide(DaemonLayer),
   e.Effect.provide(OSPlatformImpl.Layer),
   e.Effect.provide(BunServices.layer),
-  e.Effect.provideService(FetchHttpClient.Fetch, fixture.fetch),
+  e.Effect.provideService(FetchHttpClient.Fetch, bucketScenario ? fixture.fetchBucket : fixture.fetch),
   e.Effect.provideService(e.References.MinimumLogLevel, "None"),
 ));
