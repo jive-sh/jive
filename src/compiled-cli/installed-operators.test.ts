@@ -51,18 +51,25 @@ test.skipIf(skip)("the built jive sets up and removes completion only in its pri
     expect(yield* fs.readFileString(profile)).toBe(installed);
   }), e.Effect.scoped, e.Effect.provide(host))), 60_000);
 
-test.skipIf(skip)("the built jive discovers connector and resource operations independently of checkout and task writes", () =>
-  e.Effect.runPromise(e.pipe(e.Effect.gen(function* () {
+function runOperators(scenario: "operators" | "object-store") {
+  return e.Effect.runPromise(e.pipe(e.Effect.gen(function* () {
     const { home, os, fs } = yield* install();
     // The daemon identifies its installed peer beside its own executable.
     const runtime = path.join(home, "bun");
     yield* fs.copyFile(process.execPath, runtime);
     yield* fs.chmod(runtime, 0o755);
     const result = yield* os.spawnProcess({
-      command: runtime, args: [path.join(import.meta.dir, "installed-operators.fixture.ts")],
+      command: runtime, args: [path.join(import.meta.dir, "installed-operators.fixture.ts"), scenario],
       cwd: home, env: { HOME: home, TMPDIR: home, CI: "true", PATH: process.env["PATH"] }, timeoutMs: 90_000,
     });
-    expect(/fixture-private-session|membershipCheck|private diagnostic|eyJ[\w-]+\./.test(result.stderr)).toBe(false);
+    expect(/fixture-private-session|membershipCheck|private diagnostic|eyJ[\w-]+\.|private-download|X-Amz-Signature/.test(result.stderr)).toBe(false);
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout.length).toBe(0);
-  }), e.Effect.scoped, e.Effect.provide(host))), 100_000);
+  }), e.Effect.scoped, e.Effect.provide(host)));
+}
+
+test.skipIf(skip)("the built jive discovers connector and resource operations independently of checkout and task writes",
+  () => runOperators("operators"), 100_000);
+
+test.skipIf(skip)("the built jive offers only listObjects on a registered bucket and prints one page per invocation",
+  () => runOperators("object-store"), 100_000);

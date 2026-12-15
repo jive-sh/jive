@@ -12,7 +12,7 @@ import type { ResourceIndex } from "./resource-directory";
 import type { ResourceCall } from "./resource-protocol";
 
 const organization = "acme";
-const binding = { provider: "object-store", type: "bucket", name: "artifacts", connection: "store:second", instance: "assets" };
+const binding = { provider: "test-store", type: "bucket", name: "artifacts", connection: "store:second", instance: "assets" };
 const provision = {
   idempotent: true, args: { region: v.string() }, requires: "administer",
   returns: v.object({ status: v.literal("ready"), resource: v.object({ id: v.string() }) }),

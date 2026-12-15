@@ -26,7 +26,20 @@ export const ResourceCall = e.Schema.Union([
 ]);
 export type ResourceCall = typeof ResourceCall.Type;
 
+const objectText = e.Schema.String.check(e.Schema.makeFilter((text) =>
+  !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|https?:\/\//iu.test(text)));
+const cursor = objectText.check(e.Schema.makeFilter((text) => text.trim().length > 0));
+export const listingInput = e.Schema.decodeUnknownOption(e.Schema.Struct({
+  prefix: objectText, cursor: e.Schema.optionalKey(cursor),
+}), { onExcessProperty: "error" });
+const ObjectListing = e.Schema.Struct({
+  status: e.Schema.Literal("listed"),
+  objects: e.Schema.Array(e.Schema.Struct({ key: objectText.check(e.Schema.isNonEmpty()), size: e.Schema.Natural })),
+  cursor: e.Schema.NullOr(cursor),
+});
 export const ResourceResult = e.Schema.Union([
+  // Encode the complete page before considering the status-only result of other providers.
+  ObjectListing,
   e.Schema.Struct({
     status: e.Schema.Literals(["ready", "found"]),
     resource: e.Schema.optionalKey(e.Schema.Struct({ id: e.Schema.NonEmptyString })),
@@ -41,6 +54,14 @@ const decode = e.Schema.decodeUnknownOption(ResourceResult, { onExcessProperty: 
 export function resourceResult({ request, value }: { readonly request: ResourceCall; readonly value: unknown }) {
   return e.Option.filter(decode(value), (reply) => {
     const operation = request._tag === "Provision" ? "provision" : request.operation;
+    if (request.binding.provider === "object-store") {
+      const input = listingInput(request.input);
+      if (e.Option.isNone(input)) return false;
+      const { prefix, cursor } = input.value;
+      return request.binding.type === "bucket" && operation === "listObjects" && "objects" in reply &&
+        reply.cursor !== cursor && reply.objects.every(({ key }) => key.startsWith(prefix));
+    }
+    if ("objects" in reply) return false;
     if (reply.status === "missing") return operation !== "provision" && operation !== "create";
     if (reply.status === "inProgress") return operation !== "get" && operation !== "remove";
     if (operation === "remove") return reply.status === "removed";
