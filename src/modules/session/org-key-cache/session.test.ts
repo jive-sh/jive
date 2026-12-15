@@ -348,7 +348,7 @@ test.each([
   const started = e.Deferred.makeUnsafe<void>();
   const finish = e.Deferred.makeUnsafe<void>();
   let pause = false;
-  let live = [acme];
+  let live: ReadonlyArray<OrganizationPublicKey> = [acme];
   return withSession({
     directory: {
       *publicKeys() {
@@ -473,7 +473,7 @@ test.each([
       expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([acme]));
       if (e.Option.isSome(pending)) {
         yield* e.Deferred.succeed(finish, undefined);
-        expect(yield* e.Fiber.join(pending)).toEqual(e.Option.none());
+        expect(yield* e.Fiber.join(pending.value)).toEqual(e.Option.none());
         expect(existsSync(acmeFile)).toBe(false);
       }
       live = [rotated, studio];
