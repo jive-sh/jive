@@ -1,6 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import { jiveServerFailure, type JiveServerError } from "@/modules/jive-server/interface";
+import { jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import type { GitIdentity } from "@/modules/git/identity";
 import type { SignInFailed } from "@/modules/session/interface";
 
@@ -20,6 +20,9 @@ export interface AccountKey {
 /** This machine has no Jive session, or the server has ended the one it had; `jive login` makes a new one. */
 export class NoJiveSession extends e.Data.TaggedError("NoJiveSession")<{}> {}
 
+/** The key requested by the SSH client does not belong to the current account. */
+export class AccountKeyMismatch extends e.Data.TaggedError("AccountKeyMismatch")<{}> {}
+
 /** The public key came back from the server but could not be written to `publicKeyFile`. */
 export class AccountKeyNotSaved extends e.Data.TaggedError("AccountKeyNotSaved")<{
   readonly publicKeyFile: string;
@@ -27,10 +30,12 @@ export class AccountKeyNotSaved extends e.Data.TaggedError("AccountKeyNotSaved")
 }> {}
 
 /** What went wrong with the account key, in words for a log or a person. */
-export function accountKeyFailure(error: NoJiveSession | AccountKeyNotSaved | SignInFailed | JiveServerError): string {
+export function accountKeyFailure(error: NoJiveSession | AccountKeyMismatch | AccountKeyNotSaved | SignInFailed | JiveServerError): string {
   switch (error._tag) {
     case "NoJiveSession":
       return "this machine is not signed in to Jive";
+    case "AccountKeyMismatch":
+      return "the requested SSH key does not match the current Jive account. Run `jive login` to refresh the public key";
     case "AccountKeyNotSaved":
       return `could not write ${error.publicKeyFile}: ${error.detail}`;
     case "SignInFailed":
@@ -42,8 +47,10 @@ export function accountKeyFailure(error: NoJiveSession | AccountKeyNotSaved | Si
 }
 
 export interface IAccountKey {
-  /** Signs in when needed, fetches the account key's public half from the server (`ssh:publicKey`), and keeps it on this machine. */
-  ensure(): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved>;
+  /** Read the profile identity for an organization checkout without requesting the person's SSH key. */
+  workspaceIdentity(): EffectGen<e.Option.Option<GitIdentity>, SignInFailed | JiveServerError>;
+  /** Fetch the public key for an explicit login, or sign in if needed when starting a new command. */
+  ensure(session?: Session): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved>;
   /** Get the key and the optional Git profile with the same account session. */
   forWorkspace(): EffectGen<{ readonly key: AccountKey; readonly gitIdentity: e.Option.Option<GitIdentity> }, SignInFailed | JiveServerError | AccountKeyNotSaved>;
   /** The public key this machine kept, without reaching the server. */
@@ -52,5 +59,5 @@ export interface IAccountKey {
    * Signs `data` with the account's key, using this machine's session and never signing in: the signing agent runs
    * with nobody watching, so a missing or ended session fails with `NoJiveSession` for the person to run `jive login`.
    */
-  sign(data: Uint8Array): EffectGen<Uint8Array, NoJiveSession | JiveServerError>;
+  sign(input: { readonly keyBlob: Uint8Array; readonly data: Uint8Array }): EffectGen<Uint8Array, NoJiveSession | AccountKeyMismatch | JiveServerError>;
 }

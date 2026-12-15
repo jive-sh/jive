@@ -3,7 +3,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { BunServices } from "@effect/platform-bun";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -26,11 +26,12 @@ import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { peerIsInstalledJive } from "@/modules/caller-chain/peer-program";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
+import type { WorkflowRead } from "@/modules/organizations/workflow-read";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
 import { ExtensionDaemonImpl } from "./impl";
 import { extensionIdOf } from "./native-messaging/extension-id";
 import { encodeFrame, FrameReader } from "./native-messaging/framing";
-import { EXTENSION_PUBLIC_KEY, NATIVE_HOST_NAME, PROTOCOL_VERSION, type DaemonRequest, type NpmCredential } from "./protocol";
+import { EXTENSION_PUBLIC_KEY, NATIVE_HOST_NAME, PROTOCOL_VERSION, RequestEnvelope, type DaemonRequest, type NpmCredential } from "./protocol";
 import { runExtensionDaemon } from "./run";
 
 /**
@@ -90,7 +91,90 @@ let signingKey: CryptoKey | undefined;
 let verifyingKey: CryptoKey | undefined;
 let signingSpki = "";
 
+const whoamiSessions = {
+  multiple: "fixture-whoami-memberships",
+  empty: "fixture-no-organizations",
+  timedOut: "fixture-stalled-directory",
+  refused: "fixture-memberships-refused",
+  revoked: "fixture-revoked-after-renewal",
+  unreachable: "fixture-unreachable-directory",
+  replaced: "fixture-account-changing",
+  replacement: "fixture-new-account",
+};
+const accountChecks: boolean[] = [];
+const organizationReads: Array<string> = [];
+const connectorReads: Array<string> = [];
+const workflowReads: Array<WorkflowRead> = [];
+const release = {
+  version: "v1", budgets: { agents: 1, cpu: 2 },
+  graph: { name: "release", steps: [], lines: [], events: [], endStates: [] },
+};
+const activity = { lines: [], steps: [{ step: "review", tasks: 1 }], ends: [] };
+const releaseTask = { workflow: "release", id: "t1", fields: { name: "package" }, files: [], places: [], stepRuns: [] };
+const notes = [{ step: "review", at: 5, note: "approved" }];
+const pausedReads = new Map<string, { readonly started: PromiseWithResolvers<void>; readonly resume: PromiseWithResolvers<void> }>();
+
+function* beginMemberRead(session: Session) {
+  expect(session.sessionToken === storedSessionToken()).toBe(true);
+  const pause = pausedReads.get(session.sessionToken);
+  if (pause) {
+    pause.started.resolve();
+    yield* e.Effect.promise(() => pause.resume.promise);
+  }
+}
+
 const fakeServer = JiveServerImpl.mockLayer({
+  *memberOrganizations(session: Session) {
+    yield* beginMemberRead(session);
+    organizationReads.push("memberships");
+    if (session.sessionToken === whoamiSessions.empty) return [];
+    if (session.sessionToken === whoamiSessions.timedOut) return yield* e.Effect.never;
+    if (session.sessionToken === whoamiSessions.unreachable) {
+      return yield* new JiveServerUnreachable({ call: "organizations:list", url: "https://api.jive.example", transportFailure: "TransportError" });
+    }
+    if (session.sessionToken === whoamiSessions.revoked) server.honoured.delete(session.sessionToken);
+    if (session.sessionToken === whoamiSessions.refused || session.sessionToken === whoamiSessions.revoked) {
+      return yield* new JiveServerRefused({ call: "organizations:list", reason: "Private directory failure" });
+    }
+    if (session.sessionToken === whoamiSessions.replaced) {
+      // A different account signs in after the server has received the original membership query.
+      yield* saveSession({ sessionToken: whoamiSessions.replacement, expiresAt: server.sessionEndsAt });
+    }
+    if (session.sessionToken === whoamiSessions.replacement) return [{ name: "other", codeRepositories: [] }];
+    return [
+      { name: "studio", codeRepositories: [{ owner: "team", name: "site" }] },
+      ...(session.sessionToken === whoamiSessions.multiple ? [{ name: "studio", codeRepositories: [] }] : []),
+      { name: "dance", codeRepositories: [] },
+    ];
+  },
+  *listConnectors({ session, name }) {
+    yield* beginMemberRead(session);
+    connectorReads.push(name);
+    if (name === "studio") return ["github", "taskBoardJira"];
+    if (name === "dance") return [];
+    return yield* new JiveServerRefused({ call: "organizations:list", reason: "No access to this organization" });
+  },
+  *listWorkflows({ session, name }: { readonly session: Session; readonly name: string }) {
+    yield* beginMemberRead(session);
+    organizationReads.push(name);
+    if (name !== "studio") return yield* new JiveServerRefused({ call: "organizations:list", reason: "No access to this organization" });
+    return ["release", "review"];
+  },
+  *readWorkflow({ session, read }) {
+    yield* beginMemberRead(session);
+    workflowReads.push(read);
+    if (read.name === "studio" && read.workflow === "list" && read._tag === "Counts") return { _tag: read._tag, value: activity };
+    if (read.name !== "studio" || read.workflow !== "release" || ("task" in read && read.task !== "t1")) {
+      return yield* new JiveServerRefused({ call: "workflowView:task", reason: "This workflow read was denied" });
+    }
+    switch (read._tag) {
+      case "Workflow": return { _tag: read._tag, value: release };
+      case "Counts": return { _tag: read._tag, value: activity };
+      case "Tasks": return { _tag: read._tag, value: ["t1", "t2"] };
+      case "Task": return { _tag: read._tag, value: releaseTask };
+      case "Notes": return { _tag: read._tag, value: notes };
+    }
+  },
   *workerToken(input) {
     if (input.session.sessionToken !== storedSessionToken() || !(yield* input.sign("fixture organization proof"))) throw new Error("fixture did not receive a machine-signed request");
     return { deployment: "https://fixture.convex.cloud", token: "fixture.worker.token", expiresAt: Date.now() + 180_000 };
@@ -123,10 +207,12 @@ const fakeServer = JiveServerImpl.mockLayer({
     return SignInClaim.Approved({ session: { sessionToken, expiresAt: Date.now() + 12 * 3_600_000 } });
   },
   *accountOf(session: Session, input?: { readonly renew?: boolean }) {
+    accountChecks.push(input?.renew === true);
     if (input?.renew === true) server.explicitRenewals.push(session.sessionToken);
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
-    return live ? e.Option.some({ username: "tester", sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
+    const username = session.sessionToken === whoamiSessions.replacement ? "another" : "tester";
+    return live ? e.Option.some({ username, sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
   },
   *provision({ session, kind, instance, maybePipeline }: { readonly session: Session; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }) {
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "provision", url: "https://api.jive.example", transportFailure: "TransportError" });
@@ -292,6 +378,15 @@ const TEST_CALLER: SignInCaller = { programs: ["extension-daemon.test"] };
 
 const storedSessionToken = () => JSON.parse(readFileSync(paths.sessionFile, "utf8")).sessionToken as string;
 
+/** These fixtures simulate fresh logins, including after logout, through the same generation change as the daemon. */
+function saveSession(session: Session): e.Effect.Effect<void> {
+  return e.pipe(
+    e.Effect.gen(function* () { yield* (yield* modules.session).adopt(session); }),
+    e.Effect.provide(daemonLayer(recordingPoster)),
+    e.Effect.orDie,
+  );
+}
+
 let stopDaemon: () => Promise<void>;
 let host: NativeHost;
 
@@ -393,14 +488,14 @@ describe("signing in", () => {
   });
 
   test("a session the server has ended reads as signed out, before its saved end", async () => {
-    writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_ended", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
+    await e.Effect.runPromise(saveSession({ sessionToken: "jive_session_ended", expiresAt: Date.now() + 3_600_000 }));
     expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
     expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ sessionToken: "jive_session_ended", endedByServer: true });
   });
 
   test("a session `jive login` stored is the one the extension sees, past its saved end, with the end the server gives", async () => {
     server.honoured.add("jive_session_from_jive_login");
-    writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_from_jive_login", expiresAt: Date.now() - 1000 })}\n`, { mode: 0o600 });
+    await e.Effect.runPromise(saveSession({ sessionToken: "jive_session_from_jive_login", expiresAt: Date.now() - 1000 }));
     expect(await host.request({ _tag: "GetSession" })).toEqual({
       _tag: "SignedIn", username: "tester", expiresAt: new Date(server.sessionEndsAt).toISOString(), confirmedByServer: true,
     });
@@ -410,7 +505,7 @@ describe("signing in", () => {
   test("a direct whoami renews its account session and extension status checks do not", async () => {
     const sessionToken = "jive_session_whoami";
     server.honoured.add(sessionToken);
-    writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: Date.now() + 1000 }), { mode: 0o600 });
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 1000 }));
     const renewals = server.explicitRenewals.length;
     expect(await host.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SignedIn" });
     expect(await host.request({ _tag: "WhoAmI" })).toMatchObject({ _tag: "Failed" });
@@ -683,10 +778,10 @@ describe("connecting a system", () => {
   const oneTimeCode = { code: "the-code", codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:51739/callback" };
   const request = { _tag: "ConnectSystem", system: "github", oneTimeCode } as const;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     const sessionToken = "jive_session_github_fixture";
     server.honoured.add(sessionToken);
-    writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: Date.now() + 3_600_000 }), { mode: 0o600 });
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 3_600_000 }));
   });
 
   test("lists the organizations the account owns", async () => {
@@ -758,13 +853,13 @@ describe("the signing passkey", () => {
   const rpId = "www.npmjs.com";
   const origin = "https://www.npmjs.com";
 
-  const remember = () => {
+  const remember = async () => {
     server.honoured.add("jive_session_passkey");
-    writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_passkey", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
+    await e.Effect.runPromise(saveSession({ sessionToken: "jive_session_passkey", expiresAt: Date.now() + 3_600_000 }));
   };
 
   test("refuses when no repository was prepared, and the reason does not contain the challenge", async () => {
-    remember();
+    await remember();
     const response = await host.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
@@ -780,7 +875,7 @@ describe("the signing passkey", () => {
   });
 
   test("refuses when this machine is signed out", async () => {
-    writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_passkey_dead", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
+    await e.Effect.runPromise(saveSession({ sessionToken: "jive_session_passkey_dead", expiresAt: Date.now() + 3_600_000 }));
     expect(await onSocket({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
     const response = await host.request({
       _tag: "AnswerSecurityKey",
@@ -794,7 +889,7 @@ describe("the signing passkey", () => {
   });
 
   test("a get is signed over authenticatorData concatenated with sha256(clientDataJSON)", async () => {
-    remember();
+    await remember();
     expect(await onSocket({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
     const response = await host.request({
       _tag: "AnswerSecurityKey",
@@ -845,7 +940,7 @@ describe("the signing passkey", () => {
   });
 
   test("a new daemon answers with the repository the last prepare stored", async () => {
-    remember();
+    await remember();
     const prepare = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
@@ -895,6 +990,483 @@ describe("refusals", () => {
     expect(await host.request({ _tag: "GetNpmConnectionReadiness" })).toMatchObject({ _tag: "NotReady" });
     expect(await host.request({ _tag: "PostNpmCredential", credential: { npmUser: "u", token: "t" } }))
       .toMatchObject({ _tag: "Refused" });
+  });
+
+  const commandIn = async ({ home, args }: { readonly home: string; readonly args: ReadonlyArray<string> }) => {
+    const cli = Bun.spawn(["bun", path.join(import.meta.dir, "..", "..", "entrypoints", "jive.ts"), ...args], {
+      env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([cli.exited, new Response(cli.stdout).text(), new Response(cli.stderr).text()]);
+    return { exitCode, stdout, stderr };
+  };
+  const command = (...args: ReadonlyArray<string>) => commandIn({ home: scratch, args });
+
+  const requests: ReadonlyArray<DaemonRequest> = [
+    { _tag: "ListConnectors", name: "studio" },
+    { _tag: "ListMemberOrganizations" },
+    { _tag: "ListWorkflows", name: "studio" },
+    { _tag: "ReadWorkflow", read: { _tag: "Notes", name: "studio", workflow: "release", task: "t1" } },
+  ];
+
+  test("only the installed CLI can read memberships, connectors or workflows, and typing an unoffered name cannot grant access", { timeout: 30_000 }, async () => {
+    const sessionToken = "jive_session_member_commands";
+    server.honoured.add(sessionToken);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
+    try {
+      const before = workflowReads.length;
+      peer.isJive = false;
+      for (const request of requests) {
+        expect(await host.request(request)).toMatchObject({ _tag: "Failed" });
+        expect(await onSocket(request)).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("only for the jive installed") });
+      }
+      expect(organizationReads).toEqual([]);
+      peer.isJive = true;
+      expect(await command("--compgen", "org", "")).toEqual({ exitCode: 0, stdout: "dance\nstudio\n", stderr: "" });
+      expect(await command("org", "studio", "workflow", "list")).toEqual({ exitCode: 0, stdout: "release\nreview\n", stderr: "" });
+      const denied = await command("org", "team", "workflow", "list");
+      expect(denied.exitCode).toBe(1);
+      expect(denied.stderr).toContain("No access to this organization");
+      expect(denied.stdout + denied.stderr).not.toContain(sessionToken);
+      expect(organizationReads).toEqual(["memberships", "studio", "team"]);
+      rmSync(paths.sessionFile);
+      for (const request of requests) expect(await onSocket(request)).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("not signed in") });
+      expect(connectorReads).toEqual([]);
+      expect(organizationReads).toHaveLength(3);
+      expect(workflowReads).toHaveLength(before);
+    } finally {
+      peer.isJive = true;
+      rmSync(paths.sessionFile, { force: true });
+    }
+  });
+
+  test.each([{ change: "logout" }, { change: "account switch" }, { change: "token reissue" }])(
+    "the daemon discards delayed member replies after $change",
+    async ({ change }) => {
+      const sessionToken = "fixture-delayed-member";
+      const expiresAt = server.sessionEndsAt;
+      const original = { sessionToken, expiresAt };
+      const replacement = { sessionToken: change === "token reissue" ? sessionToken : whoamiSessions.replacement, expiresAt };
+      const before = { organizations: organizationReads.length, connectors: connectorReads.length, workflows: workflowReads.length };
+      server.honoured.add(sessionToken);
+      server.honoured.add(replacement.sessionToken);
+      try {
+        for (const request of [...requests, { _tag: "WhoAmI", includeOrganizations: true } as const]) {
+          await e.Effect.runPromise(saveSession(original));
+          const started = Promise.withResolvers<void>();
+          const resume = Promise.withResolvers<void>();
+          pausedReads.set(sessionToken, { started, resume });
+          const pending = onSocket(request);
+          try {
+            expect(await Promise.race([started.promise.then(() => true), pending.then(() => false)])).toBe(true);
+            if (change !== "account switch") expect(await onSocket({ _tag: "SignOutAndConfirm" })).toEqual({ _tag: "SessionRemoved" });
+            if (change !== "logout") await e.Effect.runPromise(saveSession(replacement));
+          } finally {
+            pausedReads.delete(sessionToken);
+            resume.resolve();
+          }
+          const response = await pending;
+          if (change === "logout" && request._tag === "WhoAmI") {
+            expect(response).toEqual({ _tag: "SignedOut" });
+          } else {
+            const reason = change === "logout" ? "this machine is not signed in to Jive; run `jive login` first" : "the Jive session changed";
+            expect(response).toEqual({ _tag: "Refused", reason });
+          }
+          if (change === "logout") expect(existsSync(paths.sessionFile)).toBe(false);
+          else expect(storedSessionToken() === replacement.sessionToken).toBe(true);
+        }
+      } finally {
+        server.honoured.delete(sessionToken);
+        server.honoured.delete(replacement.sessionToken);
+        organizationReads.splice(before.organizations);
+        connectorReads.splice(before.connectors);
+        workflowReads.splice(before.workflows);
+        await onSocket({ _tag: "SignOutAndConfirm" });
+      }
+    }, 30_000,
+  );
+
+  test("connector list checks typed names even after completion and only prints mount names", { timeout: 60_000 }, async () => {
+    const sessionToken = "jive_session_connector_commands";
+    server.honoured.add(sessionToken);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
+    const root = ["org", "studio", "connector"];
+    const before = connectorReads.length;
+    const previousOrganizations = organizationReads.length;
+    try {
+      expect((await command("--compgen", "org", "")).stdout).toBe("dance\nstudio\n");
+      const choices = await command("--compgen", ...root, "");
+      expect(choices.stdout.trim().split("\n").map((line) => line.split("\t")[0])).toEqual(["list"]);
+      expect(await command(...root, "list")).toEqual({ exitCode: 0, stdout: "github\ntaskBoardJira\n", stderr: "" });
+      expect(await command("org", "dance", "connector", "list")).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+      const denied = await command("org", "team", "connector", "list");
+      expect(denied.exitCode).toBe(1);
+      expect(denied.stdout).toBe("");
+      expect(denied.stderr).toContain("No access to this organization");
+      expect(denied.stderr).not.toContain(sessionToken);
+      for (const args of [["list", "extra"], ["list", "--url", "https://other.invalid"], ["install", "github"], ["uninstall", "github"]]) {
+        expect((await command(...root, ...args)).exitCode).toBe(2);
+      }
+      expect(connectorReads.slice(before)).toEqual(["studio", "dance", "team"]);
+    } finally {
+      connectorReads.splice(before);
+      organizationReads.splice(previousOrganizations);
+      server.honoured.delete(sessionToken);
+      rmSync(paths.sessionFile, { force: true });
+    }
+  });
+
+  test("workflow commands route typed names through the installed peer, including after completion", { timeout: 60_000 }, async () => {
+    const sessionToken = "jive_session_workflow_commands";
+    server.honoured.add(sessionToken);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
+    const root = ["org", "studio", "workflow"];
+    const target = { name: "studio", workflow: "release" };
+    const previousOrganizations = organizationReads.length;
+    const previousWorkflows = workflowReads.length;
+    try {
+      expect((await command("--compgen", ...root, "")).stdout.split("\n").filter(Boolean).sort()).toEqual(["list", "release", "review"]);
+      expect((await command("--compgen", ...root, "release", "task", "t")).stdout).toBe("t1\nt2\n");
+      for (const { args, expected, read } of [
+        { args: ["get"], expected: release, read: { _tag: "Workflow", ...target } },
+        { args: ["counts"], expected: activity, read: { _tag: "Counts", ...target } },
+        { args: ["task", "t1", "get"], expected: releaseTask, read: { _tag: "Task", ...target, task: "t1" } },
+        { args: ["task", "t1", "notes"], expected: notes, read: { _tag: "Notes", ...target, task: "t1" } },
+      ] as const) {
+        const response = await command(...root, "release", ...args);
+        expect(response.exitCode).toBe(0);
+        expect(response.stderr).toBe("");
+        expect(JSON.parse(response.stdout)).toEqual(expected);
+        expect(workflowReads.at(-1)).toEqual(read);
+        expect(response.stdout).not.toContain(sessionToken);
+      }
+      expect(await command(...root, "release", "task", "list")).toEqual({ exitCode: 0, stdout: "t1\nt2\n", stderr: "" });
+      const namedList = await command(...root, "list", "counts");
+      expect(namedList.exitCode).toBe(0);
+      expect(JSON.parse(namedList.stdout)).toEqual(activity);
+      expect(workflowReads.at(-1)).toEqual({ _tag: "Counts", name: "studio", workflow: "list" });
+      const denied = await command(...root, "release", "task", "t2", "get");
+      expect(denied.exitCode).toBe(1);
+      expect(denied.stderr).toContain("This workflow read was denied");
+      expect(denied.stdout).toBe("");
+      expect(denied.stderr).not.toContain(sessionToken);
+      const before = workflowReads.length;
+      for (const args of [["get", "extra"], ["task", "list", "extra"], ["task", "t1", "move-to", "review"], ["task", "create", "--fields", "{}"]]) {
+        expect((await command(...root, "release", ...args)).exitCode).toBe(2);
+      }
+      expect(workflowReads).toHaveLength(before);
+    } finally {
+      organizationReads.splice(previousOrganizations);
+      workflowReads.splice(previousWorkflows);
+      rmSync(paths.sessionFile, { force: true });
+    }
+  });
+
+  const signedOut = { exitCode: 3, stdout: "", stderr: "ERROR: You are not logged in\nERROR: Fix: Run `jive login`\n" };
+  const signedIn = (message: string) => ({ exitCode: 0, stdout: `tester\n\n${message}\n`, stderr: "" });
+
+  test("only the installed user whoami gets Jive names, and legacy whoami never asks for them", { timeout: 30_000 }, async () => {
+    const sessionToken = whoamiSessions.multiple;
+    const before = organizationReads.length;
+    const request = { _tag: "WhoAmI", includeOrganizations: true } as const;
+    const status = { _tag: "SignedIn", username: "tester", expiresAt: new Date(server.sessionEndsAt).toISOString(), confirmedByServer: true };
+    server.honoured.add(sessionToken);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: server.sessionEndsAt }));
+    try {
+      expect(await host.request(request)).toMatchObject({ _tag: "Failed" });
+      expect(await host.request({ _tag: "GetSession" })).toEqual(status);
+      peer.isJive = false;
+      expect(await onSocket(request)).toEqual(status);
+      expect(await command("user", "whoami")).toEqual({ exitCode: 0, stdout: "tester\n\nOrganizations unavailable\n", stderr: "" });
+      peer.isJive = true;
+      expect(await command("whoami")).toEqual({ exitCode: 0, stdout: "tester\n", stderr: "" });
+      expect(organizationReads).toHaveLength(before);
+      expect(await onSocket(request)).toEqual({ ...status, organizations: ["dance", "studio"] });
+      expect(await command("user", "whoami")).toEqual({ exitCode: 0, stdout: "tester\n\nOrganizations\n  dance\n  studio\n", stderr: "" });
+      expect(organizationReads.slice(before)).toEqual(["memberships", "memberships"]);
+
+      server.reachable = false;
+      const offline = "tester (not confirmed: can't reach Jive's server)\n";
+      expect(await command("user", "whoami")).toEqual({ exitCode: 0, stdout: offline + "\nOrganizations unavailable\n", stderr: "" });
+      expect(await command("whoami")).toEqual({ exitCode: 0, stdout: offline, stderr: "" });
+      expect(organizationReads).toHaveLength(before + 2);
+    } finally {
+      server.reachable = true;
+      peer.isJive = true;
+      organizationReads.splice(before);
+      server.honoured.delete(sessionToken);
+      rmSync(paths.sessionFile, { force: true });
+    }
+  });
+
+  test.each([
+    { name: "a confirmed empty list", sessionToken: whoamiSessions.empty, expected: signedIn("No organizations") },
+    { name: "a stalled directory lookup", sessionToken: whoamiSessions.timedOut, expected: signedIn("Organizations unavailable") },
+    { name: "a refused directory lookup", sessionToken: whoamiSessions.refused, expected: signedIn("Organizations unavailable") },
+    { name: "an unreachable directory", sessionToken: whoamiSessions.unreachable, expected: signedIn("Organizations unavailable") },
+    { name: "revocation between renewal and the directory query", sessionToken: whoamiSessions.revoked, expected: signedOut },
+    { name: "a session replaced during the lookup", sessionToken: whoamiSessions.replaced, expected: {
+      exitCode: 1, stdout: "",
+      stderr: "ERROR: jive's daemon could not check your session: the Jive session changed\nERROR: Fix: run the command again\n",
+    } },
+  ])("user whoami distinguishes $name", async ({ sessionToken, expected }) => {
+    const before = organizationReads.length;
+    const checks = accountChecks.length;
+    server.honoured.add(sessionToken);
+    server.honoured.add(whoamiSessions.replacement);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: server.sessionEndsAt }));
+    try {
+      expect(await command("user", "whoami")).toEqual(expected);
+      expect(organizationReads.slice(before)).toEqual(["memberships"]);
+      const refused = sessionToken === whoamiSessions.refused || sessionToken === whoamiSessions.revoked;
+      expect(accountChecks.slice(checks)).toEqual(refused ? [true, false] : [true]);
+      if (sessionToken === whoamiSessions.revoked) {
+        expect(await command("whoami")).toEqual(signedOut);
+        expect(accountChecks).toHaveLength(checks + 2);
+      }
+      if (sessionToken === whoamiSessions.replaced) {
+        expect(storedSessionToken() === whoamiSessions.replacement).toBe(true);
+        expect(await command("user", "whoami")).toEqual({ exitCode: 0, stdout: "another\n\nOrganizations\n  other\n", stderr: "" });
+      }
+    } finally {
+      organizationReads.splice(before);
+      server.honoured.delete(sessionToken);
+      server.honoured.delete(whoamiSessions.replacement);
+      rmSync(paths.sessionFile, { force: true });
+    }
+  }, 30_000);
+
+  test("a malformed daemon reply cannot inject organization names into user whoami or completion", { timeout: 30_000 }, async () => {
+    const home = mkdtempSync(path.join(scratch, "m"));
+    const local = jiveHomePaths(home);
+    mkdirSync(local.jiveHome);
+    const requests: string[] = [];
+    const daemon = createServer((socket) => {
+      let line = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => {
+        line += chunk;
+        if (!line.includes("\n")) return;
+        const { requestId, request } = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(RequestEnvelope))(line);
+        requests.push(request._tag);
+        const names = ["dance", "studio\nforged\u001b[2J"];
+        const response = request._tag === "WhoAmI"
+          ? { _tag: "SignedIn", confirmedByServer: true, username: "tester", expiresAt: new Date(server.sessionEndsAt).toISOString(), organizations: names }
+          : { _tag: "MemberOrganizations", organizations: names.map((name) => ({ name, codeRepositories: [] })) };
+        socket.end(`${JSON.stringify({ requestId, response })}\n`);
+      });
+    });
+    await new Promise<void>((resolve, reject) => daemon.once("error", reject).listen(local.daemonSocket, resolve));
+    try {
+      const whoami = await commandIn({ home, args: ["user", "whoami"] });
+      expect(whoami.exitCode).toBe(1);
+      expect(whoami.stdout).toBe("");
+      expect(whoami.stderr).toContain("not a response of this jive's protocol");
+      expect(whoami.stderr).not.toContain("forged");
+      expect(await commandIn({ home, args: ["--compgen", "org", ""] })).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+      expect(requests).toEqual(["WhoAmI", "ListMemberOrganizations"]);
+    } finally {
+      await new Promise<void>((resolve) => daemon.close(() => resolve()));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("user whoami renews the session and user logout signs this machine out for both clients", { timeout: 30_000 }, async () => {
+    const sessionToken = "jive_session_user_commands";
+    server.honoured.add(sessionToken);
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
+    const renewed = server.explicitRenewals.length;
+    const account = await command("user", "whoami");
+    expect(account.exitCode).toBe(0);
+    expect(account.stdout).toContain("tester");
+    expect(server.explicitRenewals.slice(renewed)).toEqual([sessionToken]);
+    expect((await command("user", "logout", "another-person")).exitCode).toBe(2);
+    expect(existsSync(paths.sessionFile)).toBe(true);
+    const logout = await command("user", "logout");
+    expect(logout.exitCode).toBe(0);
+    expect(logout.stdout + logout.stderr).not.toContain(sessionToken);
+    expect(existsSync(paths.sessionFile)).toBe(false);
+    expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+    const reads = organizationReads.length;
+    expect(await command("user", "whoami")).toEqual(signedOut);
+    expect(await command("whoami")).toEqual(signedOut);
+    expect(organizationReads).toHaveLength(reads);
+    expect((await command("user", "logout")).exitCode).toBe(0);
+  });
+
+  test("only the v1 SignOut path is open to the installed native host", async () => {
+    const answer = (request: DaemonRequest) => e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.extensionDaemon).answerLine({
+          caller: TEST_CALLER, isInstalledJive: false, isInstalledNativeHost: true,
+          line: JSON.stringify({ protocolVersion: 1, requestId: "v1", request }),
+        });
+      }),
+      e.Effect.provide(daemonLayer(recordingPoster)),
+    ));
+    await e.Effect.runPromise(saveSession({ sessionToken: "fixture-host", expiresAt: 1 }));
+    expect((await answer({ _tag: "SignOutAndConfirm" })).response._tag).toBe("Refused");
+    expect(existsSync(paths.sessionFile)).toBe(true);
+    expect(await answer({ _tag: "SignOut" })).toEqual({ requestId: "v1", response: { _tag: "SignedOut" } });
+    expect(existsSync(paths.sessionFile)).toBe(false);
+  });
+
+  test("neither a relayed confirmation nor an untrusted socket can cancel sign-in or delete the session", async () => {
+    const request = { _tag: "SignOutAndConfirm" } as const;
+    const sessionToken = "fixture-peer";
+    await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
+    try {
+      expect(await host.request({ _tag: "StartSignIn" })).toMatchObject({ _tag: "SigningIn" });
+      expect(await host.request(request)).toMatchObject({ _tag: "Failed" });
+      peer.isJive = false;
+      expect(await onSocket(request)).toMatchObject({ _tag: "Refused" });
+      expect(await onSocket({ _tag: "SignOut" })).toMatchObject({ _tag: "Refused" });
+      expect(storedSessionToken()).toBe(sessionToken);
+      rmSync(paths.sessionFile);
+      expect(await host.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SigningIn" });
+    } finally {
+      peer.isJive = true;
+      await onSocket(request);
+    }
+  });
+
+  test("user logout cancels a pending machine sign-in", { timeout: 15_000 }, async () => {
+    expect(await host.request({ _tag: "StartSignIn" })).toMatchObject({ _tag: "SigningIn" });
+    const pending = {
+      exitCode: 1, stdout: "",
+      stderr: "ERROR: Jive sign-in is in progress\nERROR: Fix: Finish the sign-in, then run the command again\n",
+    };
+    expect(await command("user", "whoami")).toEqual(pending);
+    expect(await command("whoami")).toEqual(pending);
+    expect((await command("user", "logout")).exitCode).toBe(0);
+    expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+    expect(existsSync(paths.sessionFile)).toBe(false);
+  });
+
+  test.each([
+    { name: "0.29.0", reply: "unknown" },
+    { name: "a legacy SignedOut acknowledgement", reply: "status" },
+    { name: "another request's deletion acknowledgement", reply: "mismatched" },
+  ])("user logout fails closed against $name", async ({ reply }) => {
+    const home = mkdtempSync(path.join(scratch, "v"));
+    const old = jiveHomePaths(home);
+    mkdirSync(old.jiveHome);
+    mkdirSync(old.sessionFile); // 0.29.0 ignored a removal failure.
+    writeFileSync(path.join(old.sessionFile, "keep"), "fixture");
+    const requests: Array<string> = [];
+    const daemon = createServer((socket) => {
+      let line = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk) => {
+        line += chunk;
+        if (!line.includes("\n")) return;
+        const { requestId, request, protocolVersion } = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(RequestEnvelope))(line);
+        requests.push(`${protocolVersion}:${request._tag}`);
+        // The old daemon understood only SignOut. An undecodable envelope has no request id.
+        const answer = request._tag === "SignOut" || reply === "status"
+          ? { requestId, response: { _tag: "SignedOut" } }
+          : reply === "mismatched"
+            ? { requestId: "wrong", response: { _tag: "SessionRemoved" } }
+            : { requestId: "", response: { _tag: "Failed", message: "the daemon could not read that request" } };
+        socket.end(`${JSON.stringify(answer)}\n`);
+      });
+    });
+    await new Promise<void>((resolve, reject) => daemon.once("error", reject).listen(old.daemonSocket, resolve));
+    try {
+      const logout = await commandIn({ home, args: ["user", "logout"] });
+      expect(requests).toEqual(["1:SignOutAndConfirm"]);
+      expect(logout.exitCode).toBe(1);
+      expect(logout.stderr).toContain("restart jive-daemon");
+      expect(logout.stdout).not.toContain("Signed out");
+      expect(existsSync(path.join(old.sessionFile, "keep"))).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => daemon.close(() => resolve()));
+    }
+  }, 15_000);
+
+  const writer = (pauseAt: "refresh" | "pipeline" | "rename") =>
+    Bun.spawn(["bun", path.join(import.meta.dir, "..", "session", "paused-writer.fixture.ts"), pauseAt], {
+      env: { ...process.env, HOME: scratch }, stdin: "pipe", stdout: "pipe", stderr: "pipe",
+    });
+
+  test.each([{ name: "refresh" }, { name: "pipeline" }] as const)(
+    "a paused $name response in another process cannot sign the machine back in after logout",
+    async ({ name }) => {
+      if (name === "refresh") {
+        const sessionToken = "fixture-paused-refresh";
+        server.honoured.add(sessionToken);
+        await e.Effect.runPromise(saveSession({ sessionToken, expiresAt: Date.now() + 60_000 }));
+      }
+      const child = writer(name);
+      try {
+        expect((await child.stdout.getReader().read()).value).toEqual(new TextEncoder().encode("!"));
+        expect((await command("user", "logout")).exitCode).toBe(0);
+        expect(existsSync(paths.sessionFile)).toBe(false);
+        child.stdin.end();
+        expect(await child.exited).toBe(0);
+        expect(existsSync(paths.sessionFile)).toBe(false);
+        host.close();
+        await stopDaemon();
+        stopDaemon = await startDaemon();
+        host = startNativeHost();
+        expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+      } finally {
+        if (child.exitCode === null) child.kill();
+        await child.exited;
+      }
+    }, 30_000,
+  );
+
+  test.each([{ name: "completes" }, { name: "crashes" }])(
+    "logout contends with a refresh at rename, then deletes the session when that process $name",
+    async ({ name }) => {
+      await e.Effect.runPromise(saveSession({ sessionToken: "fixture-crash", expiresAt: 1 }));
+      const child = writer("rename");
+      let contended = false;
+      try {
+        expect((await child.stdout.getReader().read()).value).toEqual(new TextEncoder().encode("!"));
+        expect(statSync(`${paths.sessionFile}.pending`).mode & 0o777).toBe(0o600);
+        // Release the writer on logout's first lock retry, never on a timer. This forces the original
+        // check/rename interleaving and fails if either writer stops taking the shared lock.
+        await e.Effect.runPromise(e.pipe(
+          e.Effect.gen(function* () { yield* (yield* modules.machineSignIn).signOut(); }),
+          e.Effect.provide(daemonLayer(recordingPoster)),
+          e.Effect.updateService(e.Clock.Clock, (clock) => ({
+            ...clock,
+            currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+            currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+            monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+            sleep: () => e.Effect.promise(async () => {
+              if (contended) return;
+              contended = true;
+              if (name === "crashes") child.kill("SIGKILL");
+              else child.stdin.end();
+              await child.exited;
+            }),
+          })),
+        ));
+        expect(contended).toBe(true);
+        if (name === "completes") expect(child.exitCode).toBe(0);
+        else expect(child.signalCode).toBe("SIGKILL");
+        expect(existsSync(paths.sessionFile)).toBe(false);
+        expect(existsSync(`${paths.sessionFile}.pending`)).toBe(false);
+      } finally {
+        if (!contended) child.kill();
+        await child.exited;
+      }
+    }, 30_000,
+  );
+
+  test("user logout surfaces a failure to remove the local session", { timeout: 15_000 }, async () => {
+    mkdirSync(paths.sessionFile);
+    try {
+      writeFileSync(path.join(paths.sessionFile, "keep"), "not a session");
+      const result = await command("user", "logout");
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("Could not remove the saved Jive session");
+      expect(result.stdout).not.toContain("Signed out");
+    } finally {
+      rmSync(paths.sessionFile, { recursive: true, force: true });
+    }
   });
 
   test("a second daemon stands down while the pidfile names a live one, and leaves its socket", { timeout: 30_000 }, async () => {

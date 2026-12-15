@@ -2,6 +2,14 @@ import type { EffectGen } from "effective-modules";
 import type { SignInCaller } from "@/modules/jive-server/interface";
 import type { ResponseEnvelope } from "./protocol";
 
+/** Derived from the connected process, never from the request envelope or the displayed caller name. */
+export interface DaemonPeer {
+  readonly caller: SignInCaller;
+  readonly isInstalledJive: boolean;
+  readonly isInstalledSkillSync?: boolean;
+  readonly isInstalledNativeHost?: boolean;
+}
+
 /**
  * What `jive-daemon` answers the Jive browser extension (`./protocol`): this machine's Jive session, which
  * is the one `jive login` writes, signing in and out, and posting the npm credential the extension collects; and
@@ -15,5 +23,5 @@ export interface IExtensionDaemon {
    * (`modules/caller-chain`); a sign-in it starts names it. `isInstalledJive` is whether that program is the `jive`
    * installed beside this daemon, decided from its executable file, and only it is handed a credential. A line that isn't a request of this protocol version is refused.
    */
-  answerLine(input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean; readonly isInstalledSkillSync?: boolean }): EffectGen<ResponseEnvelope>;
+  answerLine(input: DaemonPeer & { readonly line: string }): EffectGen<ResponseEnvelope>;
 }

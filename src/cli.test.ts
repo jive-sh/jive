@@ -27,7 +27,7 @@ test("--version prints the package's version", async () => {
 test("--help lists the commands", async () => {
   const { exitCode, stdout } = await jive("--help");
   expect(exitCode).toBe(0);
-  for (const command of ["load", "unload", "on", "login", "whoami"]) expect(stdout).toContain(command);
+  for (const command of ["pkg", "user", "load", "unload", "on", "login", "whoami"]) expect(stdout).toContain(command);
   // ssh runs as `jive-ssh`, and signing as `jive-ssh-sign`.
   expect(stdout).not.toMatch(/^  ssh /m);
   expect(stdout).not.toMatch(/^  version/m);
@@ -37,6 +37,35 @@ test("--help lists the commands", async () => {
 
 test("Tab answers from the workspace the shell is in", async () => {
   expect(await jive("--compgen", "on", "")).toEqual({ exitCode: 0, stdout: "acme\n", stderr: "" });
+});
+
+test("pkg on completes GitHub owners, and an account-only installation keeps load on its existing path", async () => {
+  expect(await jive("--compgen", "pkg", "on", "")).toEqual({ exitCode: 0, stdout: "acme\n", stderr: "" });
+  const commands = await jive("--compgen", "pkg", "");
+  expect(commands.exitCode).toBe(0);
+  const names = commands.stdout.trimEnd().split("\n").map((line) => line.split("\t")[0]);
+  expect(names).not.toContain("load");
+  expect(names).toContain("unload");
+});
+
+test.each([
+  { name: "an extra word", tail: ["extra"] },
+  { name: "a flag after --", tail: ["--", "--force"] },
+  { name: "a trailing separator", tail: ["--"] },
+])("pkg unload rejects $name before looking up the checkout", async ({ tail }) => {
+  const result = await jive("pkg", "unload", "acme", "widget", ...tail);
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr).toContain("Usage: jive pkg unload acme widget");
+  expect(result.stderr).toContain("unload takes only a GitHub owner and repository");
+});
+
+test("user login offers CI sign-in and user logout refuses extra arguments before contacting the daemon", async () => {
+  expect((await jive("user", "login", "--help")).stdout).toContain("--cicd");
+  const refused = await jive("user", "logout", "someone");
+  expect(refused.exitCode).toBe(2);
+  expect(refused.stderr).toContain("logout takes no arguments");
+  expect((await jive("user", "logout")).stderr).toContain("daemon is not running");
+  expect(await jive("user", "whoami")).toEqual(await jive("whoami"));
 });
 
 test("no test can open a browser: the openers a sign-in would run refuse", () => {

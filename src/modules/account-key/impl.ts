@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import type { JiveServerError, Session } from "@/modules/jive-server/interface";
-import type { SignInFailed } from "@/modules/session/interface";
-import { AccountKeyNotSaved, NoJiveSession, type AccountKey, type IAccountKey } from "./interface";
+import { parsePublicKeyLine, sameBytes } from "@/modules/signing-agent/protocol";
+import { SignInFailed } from "@/modules/session/interface";
+import { AccountKeyMismatch, AccountKeyNotSaved, NoJiveSession, type AccountKey, type IAccountKey } from "./interface";
 
 const OPENSSH_ED25519_PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+=* \S+$/;
 
@@ -16,18 +17,22 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
   OSPlatform,
   e.FileSystem.FileSystem,
 ) implements IAccountKey {
-  *ensure(): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved> {
-    return (yield* this.loadKey(false)).key;
+  *ensure(session?: Session): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved> {
+    return (yield* this.loadKey({ readGitIdentity: false, maybeLogin: e.Option.fromUndefinedOr(session) })).key;
+  }
+
+  *workspaceIdentity(): ReturnType<IAccountKey["workspaceIdentity"]> {
+    return yield* this.interactive({ maybeLogin: e.Option.none(), call: (session) => this.dependencies.jiveServer.gitIdentityOf(session) });
   }
 
   *forWorkspace(): ReturnType<IAccountKey["forWorkspace"]> {
-    return yield* this.loadKey(true);
+    return yield* this.loadKey({ readGitIdentity: true, maybeLogin: e.Option.none() });
   }
 
-  private *loadKey(readGitIdentity: boolean): ReturnType<IAccountKey["forWorkspace"]> {
-    const { jiveServer, session: sessions } = this.dependencies;
-    const { publicKey, gitIdentity } = yield* this.withSession({
-      session: () => sessions.ensureSignedIn(),
+  private *loadKey({ readGitIdentity, maybeLogin }: { readonly readGitIdentity: boolean; readonly maybeLogin: e.Option.Option<Session> }): ReturnType<IAccountKey["forWorkspace"]> {
+    const { jiveServer } = this.dependencies;
+    const { publicKey, gitIdentity } = yield* this.interactive({
+      maybeLogin,
       *call(session) {
         const publicKey = yield* jiveServer.sshPublicKey(session);
         const gitIdentity = readGitIdentity
@@ -60,33 +65,44 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
     );
   }
 
-  *sign(data: Uint8Array): EffectGen<Uint8Array, NoJiveSession | JiveServerError> {
+  *sign({ keyBlob, data }: Parameters<IAccountKey["sign"]>[0]): ReturnType<IAccountKey["sign"]> {
     const { jiveServer, session: sessions } = this.dependencies;
-    return yield* this.withSession({
-      *session() {
-        const maybeSession = yield* sessions.current();
-        return e.Option.isSome(maybeSession) ? maybeSession.value : yield* new NoJiveSession();
-      },
-      call: (session) => jiveServer.signWithSshKey(session, data),
-    });
+    const current = yield* sessions.current();
+    if (e.Option.isNone(current)) return yield* new NoJiveSession();
+    const session = current.value;
+    // A cached key can outlive logout. Check the server's key with the exact credential that will sign.
+    const publicKey = yield* this.once({ session, call: () => jiveServer.sshPublicKey(session) });
+    if (!OPENSSH_ED25519_PUBLIC_KEY.test(publicKey) || !sameBytes(keyBlob, parsePublicKeyLine(publicKey).keyBlob)) {
+      return yield* new AccountKeyMismatch();
+    }
+    if (!(yield* sessions.isCurrent(session))) return yield* new NoJiveSession();
+    const signature = yield* this.once({ session, call: () => jiveServer.signWithSshKey(session, data) });
+    if (!(yield* sessions.isCurrent(session))) return yield* new NoJiveSession();
+    return signature;
   }
 
-  /**
-   * Runs `call` with the session `session` gives. When `call` is refused, the server is asked whether it still
-   * honours the session before the session is blamed; one it has ended is dropped, and `call` runs once more with
-   * what `session` gives then. An unreachable server can't answer that question either, so it fails at once.
-   */
-  private *withSession<A, E>({ session, call }: {
-    readonly session: () => EffectGen<Session, E>;
+  private *interactive<A>({ maybeLogin, call }: {
+    readonly maybeLogin: e.Option.Option<Session>;
     readonly call: (session: Session) => EffectGen<A, JiveServerError>;
-  }): EffectGen<A, E | JiveServerError> {
-    const first = yield* session();
-    const attempt = yield* e.Effect.result(e.Effect.gen(() => call(first)));
+  }): EffectGen<A, SignInFailed | JiveServerError> {
+    const sessions = this.dependencies.session;
+    const changed = () => new SignInFailed({ reason: "The Jive session changed. Run the command again." });
+    const session = e.Option.isSome(maybeLogin) ? maybeLogin.value : yield* sessions.ensureSignedIn();
+    if (e.Option.isSome(maybeLogin) && !(yield* sessions.isCurrent(session))) return yield* changed();
+    const result = yield* this.once({ session, call: () => call(session) });
+    if (!(yield* sessions.isCurrent(session))) return yield* changed();
+    return result;
+  }
+
+  /** A refusal can mark the original session ended. Only a new user action may start another sign-in. */
+  private *once<A>({ session, call }: {
+    readonly session: Session;
+    readonly call: () => EffectGen<A, JiveServerError>;
+  }): EffectGen<A, JiveServerError> {
+    const attempt = yield* e.Effect.result(e.Effect.gen(call));
     if (e.Result.isSuccess(attempt)) return attempt.success;
-    if (attempt.failure._tag === "JiveServerUnreachable") return yield* e.Effect.fail(attempt.failure);
-    const maybeLive = yield* this.dependencies.session.checkWithServer(first);
-    if (e.Option.isSome(maybeLive)) return yield* e.Effect.fail(attempt.failure);
-    return yield* call(yield* session());
+    if (attempt.failure._tag === "JiveServerRefused") yield* this.dependencies.session.checkWithServer(session);
+    return yield* e.Effect.fail(attempt.failure);
   }
 
   private *publicKeyFile(): EffectGen<string> {

@@ -1,9 +1,12 @@
 import * as e from "effect";
-import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { EffectGen } from "effective-modules";
 import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/jive-server/interface";
 import type { SessionStatus } from "@/modules/extension-daemon/protocol";
-import type { SignInFailed, SignInPage } from "@/modules/session/interface";
+import type { RepositoryAnswer, RepositoryRead } from "@/modules/organizations/repository-read";
+import type { IConnectorClient } from "./connectors";
+import type { IWorkflowClient } from "./workflows";
+import type { SessionCheck, SignInFailed, SignInPage } from "@/modules/session/interface";
 import type { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 
@@ -22,9 +25,11 @@ export class DaemonDidNotAnswer extends e.Data.TaggedError("DaemonDidNotAnswer")
 /** The daemon answered that it could not handle the request, with its own words. */
 export class DaemonRefused extends e.Data.TaggedError("DaemonRefused")<{ readonly message: string }> {}
 
-export interface IDaemonClient {
+export interface IDaemonClient extends IConnectorClient, IWorkflowClient {
   /** The daemon's `GetSession` answer: signed out, waiting for a sign-in, or signed in and as whom. */
-  getSession(input?: { readonly renew?: boolean }): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  getSession(input?: SessionCheck): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /** Cancels the machine's pending sign-in and removes its saved session. */
+  signOut(): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this
    * program to the one waiting. Answers with the page to approve it on and when it expires (epoch milliseconds).
@@ -42,6 +47,8 @@ export interface IDaemonClient {
    * Convex server's address. The session token never leaves the daemon; the server's refusal is a `DaemonRefused`.
    */
   createOrganization(organization: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  memberOrganizations(): EffectGen<MemberOrganizations, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  readRegisteredRepositories(read: RepositoryRead): EffectGen<RepositoryAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;

@@ -204,7 +204,7 @@ async function create(input: {
     e.Effect.provide(pickApache),
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
-    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...(input.kind === "" ? [] : [input.kind !== undefined ? input.kind : "licensed"]), ...input.args, "--repository", "acme/widgets"]) })),
+    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["pkg", "create", ...(input.kind === "" ? [] : [input.kind !== undefined ? input.kind : "licensed"]), ...input.args, "--repository", "acme/widgets"]) })),
     e.Effect.provide(BunServices.layer),
     e.Effect.exit,
   ));
@@ -221,7 +221,7 @@ async function complete(input: { readonly words: ReadonlyArray<string>; readonly
     e.Effect.provide(ModulesLayer),
     e.Effect.provide(scratchHost),
     e.Effect.provide(e.Stdio.layerTest({
-      args: e.Effect.succeed(["--compgen", "create", ...input.words]),
+      args: e.Effect.succeed(["--compgen", "pkg", "create", ...input.words]),
       stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => { stdout.push(String(chunk)); })),
     })),
     e.Effect.provide(BunServices.layer),

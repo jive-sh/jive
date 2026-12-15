@@ -1,13 +1,30 @@
 import * as e from "effect";
 import { chmodSync, rmSync } from "node:fs";
+import * as path from "node:path";
+import { installedCommandPath, NATIVE_HOST_COMMAND_NAME } from "@/constants";
 import { modules, type Module } from "@/modules";
-import { resolveCallerChainUnix } from "@/modules/caller-chain/peer-process";
-import { peerIsInstalledJive, peerIsInstalledSkillSync } from "@/modules/caller-chain/peer-program";
+import { getPeerPidFromFd, resolveCallerChainUnix } from "@/modules/caller-chain/peer-process";
+import { fileIdentity, peerIsInstalledJive, peerIsInstalledSkillSync, peerProgramOfPid } from "@/modules/caller-chain/peer-program";
 import { programNamesOf } from "@/modules/caller-chain/program-names";
 import type { SignInCaller } from "@/modules/jive-server/interface";
+import type { DaemonPeer } from "./interface";
 import { ResponseEnvelope } from "./protocol";
+import { SocketReplies } from "./socket-replies";
 
 const encodeResponseLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseEnvelope));
+
+/** Legacy SignOut comes through the extension's installed relay, a different command in the same binary. */
+function peerIsInstalledNativeHost(fd: unknown): boolean {
+  if (typeof fd !== "number") return false;
+  try {
+    const peer = peerProgramOfPid(getPeerPidFromFd(fd));
+    if (path.basename(peer.argument0) !== NATIVE_HOST_COMMAND_NAME) return false;
+    const host = fileIdentity(installedCommandPath(process.execPath, NATIVE_HOST_COMMAND_NAME));
+    return peer.executable.device === host.device && peer.executable.inode === host.inode;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The program on the socket's other end and its ancestors, by name; a chain the kernel won't give is named as such.
@@ -25,16 +42,15 @@ function callerOf(socket: object): SignInCaller {
 
 /**
  * Serves the extension daemon on a unix socket until the scope closes, then removes the socket: newline-delimited
- * JSON, one response line per request line, answered in the order each connection sent them. Only the native host
- * connects. The socket is the owner's only, so another user on the machine can't reach this user's session; any
- * process of the same user can, which is the trust boundary every jive daemon has. `isInstalledJive` decides who is
- * handed a credential from the connected socket's descriptor; only a test passes its own.
+ * JSON, one response line per request line, answered in the order each connection sent them. Any process running
+ * as the socket owner can connect. The daemon uses the peer identity captured at connection time to restrict
+ * sensitive requests to the installed CLI, native host or skill-sync daemon as appropriate.
  */
 export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: unknown) => boolean = peerIsInstalledJive): e.Effect.Effect<void, string, Module.extensionDaemon | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const daemon = yield* modules.extensionDaemon;
     const context = yield* e.Effect.context<never>();
-    const answer = (input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean; readonly isInstalledSkillSync: boolean }) => e.Effect.runPromiseWith(context)(e.Effect.map(e.Effect.gen(() => daemon.answerLine(input)), encodeResponseLine));
+    const run = e.Effect.runPromiseWith(context);
     // The kernel's limit on a unix socket path, terminator included (`sun_path`): 104 bytes on macOS, 108 on Linux.
     const limit = process.platform === "darwin" ? 104 : 108;
     if (Buffer.byteLength(socketPath) >= limit) {
@@ -45,13 +61,19 @@ export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: u
       e.Effect.try({
         try: () => {
           rmSync(socketPath, { force: true });
-          const listener = Bun.listen<{ decoder: TextDecoder; received: string; answered: Promise<void>; caller: SignInCaller; isInstalledJive: boolean; isInstalledSkillSync: boolean }>({
+          const listener = Bun.listen<{ decoder: TextDecoder; received: string; replies: SocketReplies; peer: DaemonPeer }>({
             unix: socketPath,
             socket: {
               open(socket) {
                 // Read at connect, while the peer is surely alive, from the kernel's record of who connected.
                 const fd: unknown = Reflect.get(socket, "fd");
-                socket.data = { decoder: new TextDecoder(), received: "", answered: Promise.resolve(), caller: callerOf(socket), isInstalledJive: isInstalledJive(fd), isInstalledSkillSync: peerIsInstalledSkillSync(fd) };
+                const peer = {
+                  caller: callerOf(socket),
+                  isInstalledJive: isInstalledJive(fd),
+                  isInstalledNativeHost: peerIsInstalledNativeHost(fd),
+                  isInstalledSkillSync: peerIsInstalledSkillSync(fd),
+                };
+                socket.data = { decoder: new TextDecoder(), received: "", replies: new SocketReplies(socket), peer };
               },
               data(socket, chunk) {
                 // Streaming, so a character split across chunks decodes whole.
@@ -61,10 +83,23 @@ export const serveExtensionDaemon = (socketPath: string, isInstalledJive: (fd: u
                   const line = socket.data.received.slice(0, newline).trim();
                   socket.data.received = socket.data.received.slice(newline + 1);
                   if (line === "") continue;
-                  socket.data.answered = socket.data.answered.then(async () => {
-                    socket.write(`${await answer({ line, caller: socket.data.caller, isInstalledJive: socket.data.isInstalledJive, isInstalledSkillSync: socket.data.isInstalledSkillSync })}\n`);
-                  });
+                  const { replies, peer } = socket.data;
+                  replies.enqueue((signal) => run(
+                    e.Effect.map(e.Effect.gen(() => daemon.answerLine({ line, ...peer })), encodeResponseLine),
+                    { signal },
+                  ));
                 }
+              },
+              drain(socket) {
+                socket.data.replies.drain();
+              },
+              close(socket) {
+                socket.data?.replies.close();
+              },
+              error(socket) {
+                // Bun also calls error if open threw before assigning the connection state.
+                if (socket.data === undefined) socket.terminate();
+                else socket.data.replies.error();
               },
             },
           });

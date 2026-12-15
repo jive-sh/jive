@@ -6,7 +6,7 @@ import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
-import { SignInFailed, type SignInPage } from "@/modules/session/interface";
+import { SignInFailed, type SessionCheck, type SignInPage } from "@/modules/session/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import { ProvisionAnswer, type NamedPipeline, type NewOrganization } from "@/modules/jive-server/interface";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
@@ -25,21 +25,41 @@ const CREATABLE_PACKAGE_TIMEOUT = e.Duration.minutes(2);
 
 /** How long `Provision` and `CreateOrganization` wait: the server may create something on an outside system before answering. */
 const PROVISION_TIMEOUT = e.Duration.minutes(2);
+/** A single task listing can span many pages on the organization's server. */
+const WORKFLOW_LIST_TIMEOUT = e.Duration.minutes(2);
 
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
 
 export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OSPlatform) implements IDaemonClient {
-  *getSession({ renew = false }: { readonly renew?: boolean } = {}): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: renew ? "WhoAmI" : "GetSession" });
+  *getSession({ renew, includeOrganizations }: SessionCheck = {}): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask(renew
+      ? { _tag: "WhoAmI", ...(includeOrganizations ? { includeOrganizations: true } : {}) }
+      : { _tag: "GetSession" });
     switch (response._tag) {
       case "SignedOut":
       case "SigningIn":
       case "SignedIn":
         return response;
+      case "Refused":
+        return yield* new DaemonRefused({ message: response.reason });
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered GetSession with ${response._tag}` });
+    }
+  }
+
+  *signOut(): ReturnType<IDaemonClient["signOut"]> {
+    const response = yield* this.ask({ _tag: "SignOutAndConfirm" });
+    switch (response._tag) {
+      case "SessionRemoved":
+        return;
+      case "Refused":
+        return yield* new DaemonRefused({ message: response.reason });
+      case "Failed":
+        return yield* new DaemonRefused({ message: response.message });
+      default:
+        return yield* logoutUnconfirmed();
     }
   }
 
@@ -109,6 +129,59 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
+  *memberOrganizations(): ReturnType<IDaemonClient["memberOrganizations"]> {
+    const response = yield* this.ask({ _tag: "ListMemberOrganizations" });
+    switch (response._tag) {
+      case "MemberOrganizations": return response.organizations;
+      case "Refused": return yield* new DaemonRefused({ message: response.reason });
+      case "Failed": return yield* new DaemonRefused({ message: response.message });
+      default: return yield* new DaemonDidNotAnswer({ detail: `it answered ListMemberOrganizations with ${response._tag}` });
+    }
+  }
+
+  *readRegisteredRepositories(read: Parameters<IDaemonClient["readRegisteredRepositories"]>[0]): ReturnType<IDaemonClient["readRegisteredRepositories"]> {
+    const response = yield* this.ask({ _tag: "ReadRegisteredRepositories", read }, e.Duration.minutes(2));
+    if (response._tag === "RepositoryAnswer") {
+      const { answer } = response;
+      if (read._tag === "Inventory" && answer._tag === "Inventory") return answer;
+      if (read._tag === "Recheck" && answer._tag === "Recheck" && answer.observationId === read.candidate.observationId) return answer;
+    }
+    if (response._tag === "Refused") return yield* new DaemonRefused({ message: response.reason });
+    return yield* new DaemonDidNotAnswer({ detail: "the repository read was not confirmed. Upgrade the CLI and restart jive-daemon." });
+  }
+
+  *listConnectors(name: string): ReturnType<IDaemonClient["listConnectors"]> {
+    const response = yield* this.ask({ _tag: "ListConnectors", name });
+    switch (response._tag) {
+      case "Connectors": return response.mounts;
+      case "Refused": return yield* new DaemonRefused({ message: response.reason });
+      case "Failed": return yield* new DaemonRefused({ message: "The daemon could not list connectors. Upgrade the CLI and restart jive-daemon." });
+      default: return yield* new DaemonDidNotAnswer({ detail: `it answered ListConnectors with ${response._tag}` });
+    }
+  }
+
+  *listWorkflows(name: string): ReturnType<IDaemonClient["listWorkflows"]> {
+    const response = yield* this.ask({ _tag: "ListWorkflows", name });
+    switch (response._tag) {
+      case "Workflows": return response.names;
+      case "Refused": return yield* new DaemonRefused({ message: response.reason });
+      case "Failed": return yield* new DaemonRefused({ message: response.message });
+      default: return yield* new DaemonDidNotAnswer({ detail: `it answered ListWorkflows with ${response._tag}` });
+    }
+  }
+
+  *readWorkflow(read: Parameters<IDaemonClient["readWorkflow"]>[0]): ReturnType<IDaemonClient["readWorkflow"]> {
+    const response = yield* this.ask({ _tag: "ReadWorkflow", read }, read._tag === "Tasks" ? WORKFLOW_LIST_TIMEOUT : ANSWER_TIMEOUT);
+    switch (response._tag) {
+      case "WorkflowAnswer":
+        if (response.answer._tag === read._tag) return response.answer;
+        return yield* new DaemonDidNotAnswer({ detail: "it answered a different workflow request" });
+      case "Refused": return yield* new DaemonRefused({ message: response.reason });
+      case "Failed": return yield* new DaemonRefused({ message: "The daemon could not read this workflow request. Upgrade the CLI and restart jive-daemon." });
+      default: return yield* new DaemonDidNotAnswer({ detail: `it answered ReadWorkflow with ${response._tag}` });
+    }
+  }
+
   *chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
     const response = yield* this.ask({ _tag: "ChooseOrganizationRepository", ...input }, PROVISION_TIMEOUT);
     switch (response._tag) {
@@ -154,6 +227,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   /** One request on a connection of its own: one line out, the first line back, within `timeout`. */
   private *ask(request: DaemonRequest, timeout: e.Duration.Duration = ANSWER_TIMEOUT): EffectGen<DaemonResponse, DaemonNotRunning | DaemonDidNotAnswer> {
     const { daemonSocket } = jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
+    const requestId = request._tag === "SignOutAndConfirm" || request._tag === "ReadRegisteredRepositories" ? crypto.randomUUID() : "1";
     const line = yield* e.Effect.timeoutOrElse(
       e.Effect.callback<string, DaemonNotRunning | DaemonDidNotAnswer>((resume) => {
         const socket = createConnection(daemonSocket);
@@ -162,7 +236,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         socket.setEncoding("utf8");
         socket.on("connect", () => {
           connected = true;
-          socket.write(`${encodeRequestLine({ protocolVersion: PROTOCOL_VERSION, requestId: "1", request })}\n`);
+          socket.write(`${encodeRequestLine({ protocolVersion: PROTOCOL_VERSION, requestId, request })}\n`);
         });
         socket.on("data", (chunk: string) => {
           received += chunk;
@@ -187,7 +261,18 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     );
     // A response may carry a deploy key (`ProvisionReady`), so the line is never quoted.
     const maybeEnvelope = decodeResponseLine(line);
+    // A v1 daemon that predates SignOutAndConfirm answers unknown requests with an empty request id.
+    if (request._tag === "SignOutAndConfirm" && !e.Option.exists(maybeEnvelope, (answer) => answer.requestId === requestId)) {
+      return yield* logoutUnconfirmed();
+    }
     if (e.Option.isNone(maybeEnvelope)) return yield* new DaemonDidNotAnswer({ detail: "its answer was not a response of this jive's protocol" });
+    if (request._tag === "ReadRegisteredRepositories" && maybeEnvelope.value.requestId !== requestId) {
+      return yield* new DaemonDidNotAnswer({ detail: "the daemon did not answer this repository request. Upgrade the CLI and restart jive-daemon." });
+    }
     return maybeEnvelope.value.response;
   }
 }
+
+const logoutUnconfirmed = () => new DaemonDidNotAnswer({
+  detail: `logout was not confirmed. Upgrade ${TOOL_NAME}, restart jive-daemon and retry \`${TOOL_NAME} user logout\``,
+});

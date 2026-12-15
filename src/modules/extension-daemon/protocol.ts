@@ -1,16 +1,19 @@
 import * as e from "effect";
 import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
-import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
+import { ConnectorMounts } from "../organizations/connector-list";
+import { MemberOrganizationName, MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
+import { RepositoryAnswer, RepositoryRead } from "../organizations/repository-read";
+import { WorkflowAnswer, WorkflowRead } from "../organizations/workflow-read";
 
 /**
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
  * for the session and for posting an npm credential: it reaches the daemon through Chrome native messaging, and the
  * native host (`jive-native-host`) relays each message to the daemon's socket. A program that opens npm's
  * security-key page sends `PrepareSigningPasskey` on that socket directly, not through the native host, because the
- * page does not name a repository. The native host relays only `RELAYED_REQUESTS`. `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too
+ * page does not name a repository. The native host relays only `RELAYED_REQUESTS`. `jive-ssh` and `jive-ssh-sign` send `GetSession` directly too
  * (`./client`), and `jive create` asks for the create cache (`modules/create-cache`). Both sides import this module,
  * so a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create
- * cache's schema, which imports only `effect`, so the extension can import it from jive's source.
+ * cache and organization schemas, which import only `effect`, so the extension can import it from jive's source.
  *
  * Every request carries `protocolVersion`. A daemon refuses another version with a message saying which side to
  * upgrade; there is no compatibility layer.
@@ -56,7 +59,7 @@ export const DaemonRequest = e.Schema.Union([
    */
   e.Schema.TaggedStruct("GetSession", {}),
   /** A direct whoami command counts as foreground use. The native host relays only GetSession. */
-  e.Schema.TaggedStruct("WhoAmI", {}),
+  e.Schema.TaggedStruct("WhoAmI", { includeOrganizations: e.Schema.optionalKey(e.Schema.Literal(true)) }),
   /**
    * Starts signing this machine in for the program asking: the daemon opens a sign-in request signed with the
    * machine's key, or adds that program to the request already waiting, and answers with the jive.sh page, where the
@@ -68,6 +71,8 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("AwaitSignIn", {}),
   /** Signs this machine out of Jive: the session `jive login` and the extension share is forgotten. */
   e.Schema.TaggedStruct("SignOut", {}),
+  /** Only the installed CLI can request explicit confirmation. Older daemons ignore errors on SignOut. */
+  e.Schema.TaggedStruct("SignOutAndConfirm", {}),
   /** Whether a collected npm credential could be posted now; asked before anything on npm changes. */
   e.Schema.TaggedStruct("GetNpmConnectionReadiness", {}),
   /** Posts the credential to Jive with this machine's session. The daemon keeps no copy. */
@@ -123,6 +128,12 @@ export const DaemonRequest = e.Schema.Union([
   }),
   /** A separate installed-jive request after the CLI has received confirmation of creation. */
   e.Schema.TaggedStruct("ChooseOrganizationRepository", OrganizationRepositoryRequest.fields),
+  /** Installed CLI only. The daemon resolves the server and keeps both session and organization credentials. */
+  e.Schema.TaggedStruct("ListMemberOrganizations", {}),
+  e.Schema.TaggedStruct("ReadRegisteredRepositories", { read: RepositoryRead }),
+  e.Schema.TaggedStruct("ListConnectors", { name: e.Schema.NonEmptyString }),
+  e.Schema.TaggedStruct("ListWorkflows", { name: e.Schema.NonEmptyString }),
+  e.Schema.TaggedStruct("ReadWorkflow", { read: WorkflowRead }),
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
@@ -132,7 +143,7 @@ export type DaemonRequest = typeof DaemonRequest.Type;
 
 /**
  * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
- * the session token or a deploy key. Provisioning, organization creation and repository selection require the installed
+ * the session token or a deploy key. Provisioning and organization reads and changes require the installed
  * CLI on the socket. `PrepareSigningPasskey` and the create cache's requests also come from programs on the socket.
  */
 export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey", "ListConnectable", "ConnectSystem"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
@@ -161,6 +172,8 @@ export const SessionStatus = e.Schema.Union([
     username: e.Schema.optionalKey(e.Schema.NonEmptyString),
     expiresAt: e.Schema.String,
     confirmedByServer: e.Schema.Boolean,
+    /** Only for the installed CLI's explicit WhoAmI request. Missing means unconfirmed, [] means no memberships. */
+    organizations: e.Schema.optionalKey(e.Schema.Array(MemberOrganizationName)),
     unreachableServerUrl: e.Schema.optionalKey(e.Schema.String),
   }),
 ]);
@@ -215,6 +228,8 @@ export const DaemonResponse = e.Schema.Union([
     deployment: e.Schema.String, token: e.Schema.String, expiresAt: e.Schema.Number,
   }),
   ...SessionStatus.members,
+  /** SignOutAndConfirm completed cancellation and durable local deletion, including an already absent file. */
+  e.Schema.TaggedStruct("SessionRemoved", {}),
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),
   /** The sign-in finished: the session is stored. */
@@ -225,6 +240,11 @@ export const DaemonResponse = e.Schema.Union([
   ...ConnectOutcome.members,
   e.Schema.TaggedStruct("Connectables", { organizations: e.Schema.Array(e.Schema.NonEmptyString) }),
   ...CreateOrganizationOutcome.members,
+  e.Schema.TaggedStruct("MemberOrganizations", { organizations: MemberOrganizations }),
+  e.Schema.TaggedStruct("RepositoryAnswer", { answer: RepositoryAnswer }),
+  e.Schema.TaggedStruct("Connectors", { mounts: ConnectorMounts }),
+  e.Schema.TaggedStruct("Workflows", { names: e.Schema.Array(e.Schema.NonEmptyString) }),
+  e.Schema.TaggedStruct("WorkflowAnswer", { answer: WorkflowAnswer }),
   e.Schema.TaggedStruct("OrganizationRepositorySelection", { selection: RepositorySelection }),
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),

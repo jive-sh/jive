@@ -54,6 +54,11 @@ const publicKeyLine = `ssh-ed25519 ${Buffer.from(keyBlob).toString("base64")} te
 const server = { reachable: true, signatures: 0 };
 const unreachable = (call: string) => new JiveServerUnreachable({ call, url: SERVER_URL, transportFailure: "TransportError" });
 const fakeServer = JiveServerImpl.mockLayer({
+  *sshPublicKey(session) {
+    if (!server.reachable) return yield* unreachable("ssh:publicKey");
+    expect(session.sessionToken === "jive_session").toBe(true);
+    return publicKeyLine;
+  },
   *accountOf(session: Session) {
     if (!server.reachable) return yield* unreachable("accounts:me");
     return session.sessionToken === "jive_session" ? e.Option.some({ username: "tester", sessionExpiresAt: Date.now() + 86_400_000 }) : e.Option.none();

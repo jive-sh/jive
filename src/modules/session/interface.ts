@@ -12,12 +12,27 @@ import type { JiveServerError, JiveServerRefused, Session } from "@/modules/jive
 /** Signing in did not finish: the request expired or was claimed elsewhere, or the server could not be reached. */
 export class SignInFailed extends e.Data.TaggedError("SignInFailed")<{ readonly reason: string }> {}
 
+/** A different personal sign-in superseded a pending account check. */
+export class SessionChanged extends e.Data.TaggedError("SessionChanged")<{}> {}
+
+/** Only a direct whoami request can renew a session or request current organization names. */
+export interface SessionCheck {
+  readonly renew?: boolean;
+  readonly includeOrganizations?: boolean;
+}
+
+export interface ConfirmedAccount {
+  readonly username: string;
+  readonly session: Session;
+  readonly organizations?: ReadonlyArray<string>;
+}
+
 /** Who this machine is signed in to Jive as. */
 export type SignedInAccount = e.Data.TaggedEnum<{
   /** No session, or one the server has ended. */
   SignedOut: {};
   /** The server honours the session and named its account just now. */
-  Confirmed: { readonly username: string; readonly session: Session };
+  Confirmed: ConfirmedAccount;
   /**
    * The server at `unreachableUrl` could not be reached, so the stored session stands unchecked. The username is the
    * one saved when the server last confirmed the session; a session file saved before jive kept usernames has none.
@@ -26,18 +41,29 @@ export type SignedInAccount = e.Data.TaggedEnum<{
 }>;
 export const SignedInAccount = e.Data.taggedEnum<SignedInAccount>();
 
+/** A machine sign-in may finish only if no logout or other sign-in has superseded it. */
+export interface PendingSignIn {
+  readonly previousSession: e.Option.Option<Session>;
+  adopt(session: Session): EffectGen<void, SignInFailed>;
+}
+
 export interface ISession {
   /**
-   * The stored session, whatever its saved end: every use extends a session on the server, so only the server can say
-   * it has ended (`checkWithServer`, or a refused call).
+   * The person's session, whatever its saved end. Only the server can say whether it has ended.
+   * Pipeline sessions are available separately to provisioning.
    */
   current(): EffectGen<e.Option.Option<Session>>;
+  /** Status and member reads must distinguish a missing personal login from a failed local check. */
+  readCurrent(): EffectGen<e.Option.Option<Session>, SignInFailed>;
+  /** Recheck the original personal session, including its local generation, before using a delayed response. */
+  isCurrent(session: Session): EffectGen<boolean>;
   /** The stored session when it is a CI/CD job's, opened with `signInAsPipeline`; none for a person's. */
   currentPipeline(): EffectGen<e.Option.Option<Session>>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
   signIn(): EffectGen<Session, SignInFailed>;
   /** The stored session even when the server has ended it: the one a new sign-in request names so the account's phones are asked. */
   lastIssued(): EffectGen<e.Option.Option<Session>>;
+  beginSignIn(): EffectGen<PendingSignIn, SignInFailed>;
   /** Stores a session `jive-daemon` just claimed, replacing any stored one. */
   adopt(session: Session): EffectGen<void, SignInFailed>;
   /**
@@ -46,8 +72,7 @@ export interface ISession {
    */
   signInAsPipeline(): EffectGen<Session, SignInFailed>;
   /**
-   * The stored session, or a new one when there is none. Concurrent callers share one sign-in, so a burst of sign
-   * requests to the agent shows the person one page.
+   * An interactive caller can start sign-in when no person is signed in. The signing agent never does.
    */
   ensureSignedIn(): EffectGen<Session, SignInFailed>;
   /**
@@ -57,9 +82,9 @@ export interface ISession {
    */
   checkWithServer(session: Session, input?: { readonly renew?: boolean }): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
   /** The stored session checked with the server as `checkWithServer` does; an unreachable server leaves it unconfirmed. */
-  whoIsSignedIn(input?: { readonly renew?: boolean }): EffectGen<SignedInAccount, JiveServerRefused>;
+  whoIsSignedIn(input?: SessionCheck): EffectGen<SignedInAccount, JiveServerRefused | SessionChanged | SignInFailed>;
   /** Drops the stored session: signing out. */
-  forget(): EffectGen<void>;
+  forget(): EffectGen<void, string>;
 }
 
 /** The page the person approves a sign-in on, and how many of their phones were asked to. */

@@ -99,6 +99,7 @@ const fakeServer = JiveServerImpl.mockLayer({
 const session = { sessionToken: "jive_session", expiresAt: Date.now() + 3_600_000 };
 const signedIn = SessionImpl.mockLayer({
   *current() { return e.Option.some(session); },
+  *isCurrent(original) { return original === session; },
   *ensureSignedIn() { return session; },
   *whoIsSignedIn() { return SignedInAccount.Confirmed({ username: "tester", session }); },
 });
