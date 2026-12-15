@@ -25,6 +25,9 @@ const publicKey = (fill: number) => "ssh-ed25519 " + Buffer.from([
 ]).toString("base64");
 const acme = { organization: "acme", organizationId: "org-1", publicKey: publicKey(1) };
 const studio = { organization: "studio", organizationId: "org-2", publicKey: publicKey(2) };
+const rotated = { ...acme, publicKey: publicKey(3) };
+const renamed = { ...studio, organization: "renamed" };
+const fullRefresh = { renew: true, includeOrganizations: true };
 const login = { sessionToken: "personal-login-fixture", expiresAt: 100 };
 const job = { sessionToken: "pipeline-login-fixture", expiresAt: 200 };
 const keyCleanupFailure = "Could not remove all cached Jive SSH public keys on this machine";
@@ -43,6 +46,8 @@ function withSession(input: {
   readonly ended?: boolean;
   readonly interceptLink?: (destination: string) => void;
   readonly denyRemoval?: (file: string) => boolean;
+  readonly openFailure?: (file: string) => "PermissionDenied" | "Unknown" | undefined;
+  readonly denyInspection?: (file: string) => boolean;
   run(fixture: Fixture): EffectGen<void, SignInFailed | SessionChanged | JiveServerError | string>;
 }) {
   const home = mkdtempSync(path.resolve(import.meta.dir, "../../../../node_modules/jive-organization-keys-"));
@@ -71,6 +76,22 @@ function withSession(input: {
     e.Effect.provide(input.directory ? e.Layer.succeed(modules.organizationKeyDirectory, input.directory) : e.Layer.empty),
     e.Effect.updateService(e.FileSystem.FileSystem, fs => ({
       ...fs,
+      open(file, options) {
+        const failure = input.openFailure?.(file);
+        if (failure) return e.Effect.fail(e.PlatformError.systemError({
+          _tag: failure, module: "FileSystem", method: "open", description: "private details",
+        }));
+        const opened = fs.open(file, options);
+        if (!input.denyInspection || options?.flag !== "wx" || !file.endsWith(".pub.pending")) return opened;
+        return e.Effect.map(opened, handle => {
+          const stat = handle.stat;
+          return Object.defineProperty(handle, "stat", { value: e.Effect.suspend(() =>
+            input.denyInspection?.(file) ? e.Effect.fail(e.PlatformError.systemError({
+              _tag: "PermissionDenied", module: "FileSystem", method: "stat", description: "transient inspection failure",
+            })) : stat,
+          ) });
+        });
+      },
       link(source, destination) {
         input.interceptLink?.(destination);
         return fs.link(source, destination);
@@ -217,9 +238,7 @@ test("a confirmed end of the login clears all organization files but keeps the p
 
 test.each([
   { name: "revocation", keys: [studio] },
-  { name: "rename", keys: [studio, { ...acme, organization: "renamed" }] },
   { name: "name reused under another stable ID", keys: [studio, { ...acme, organizationId: "org-3" }] },
-  { name: "key rotation", keys: [studio, { ...acme, publicKey: publicKey(3) }] },
 ])("a live $name retires the old file without granting a replacement", ({ keys }) => {
   let live = [acme, studio];
   return withSession({
@@ -236,6 +255,236 @@ test.each([
   });
 });
 
+test("whoami rotates and renames published IDs only, including when another organization takes the old name", () => {
+  let live = [acme, studio];
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    *run({ sessions, paths, acmeFile, studioFile }) {
+      const published = yield* (yield* sessions.beginSignIn()).adopt(login);
+      writeFileSync(paths.machineKeyFile, "device");
+      writeFileSync(paths.accountPublicKeyFile, "legacy");
+      const other = path.join(paths.sshDirectory, "other.pub");
+      writeFileSync(other, "unrelated");
+      const next = path.join(paths.sshDirectory, "renamed.pub");
+      live = [
+        { ...rotated, publicKey: rotated.publicKey + " comment" }, renamed,
+        { ...studio, organizationId: "new-id", publicKey: publicKey(4) },
+        { organization: "additional", organizationId: "extra-id", publicKey: publicKey(5) },
+      ];
+      yield* sessions.whoIsSignedIn();
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect(existsSync(studioFile)).toBe(true);
+      expect((yield* sessions.whoIsSignedIn(fullRefresh))._tag).toBe("Confirmed");
+      expect(yield* sessions.isCurrent(published)).toBe(true);
+      expect(readdirSync(paths.sshDirectory).sort()).toEqual(["account.pub", "acme.pub", "other.pub", "renamed.pub"]);
+      expect(readFileSync(acmeFile, "utf8")).toBe(rotated.publicKey + "\n");
+      expect(readFileSync(next, "utf8")).toBe(renamed.publicKey + "\n");
+      expect(lstatSync(acmeFile).nlink).toBe(1);
+      expect(lstatSync(next).mode & 0o077).toBe(0);
+      expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe("legacy");
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([rotated, renamed]));
+      const lookup = (organization: string) => e.Effect.gen(() =>
+        sessions.currentOrganizationKey({ generation: published.generation, organization }));
+      expect(yield* lookup("studio")).toEqual(e.Option.none());
+      expect(yield* lookup("additional")).toEqual(e.Option.none());
+      expect(yield* lookup("renamed")).toEqual(e.Option.some(renamed));
+      yield* sessions.forget();
+      expect(readdirSync(paths.sshDirectory)).toEqual(["other.pub"]);
+      expect(readFileSync(other, "utf8")).toBe("unrelated");
+      expect(readFileSync(paths.machineKeyFile, "utf8")).toBe("device");
+    },
+  });
+});
+
+test("access refreshes only the selected key and requires a fresh selection after rotation", () => {
+  let live = [acme, studio];
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    *run({ sessions, acmeFile, studioFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: "acme" }));
+      const original = lstatSync(studioFile);
+      live = [rotated, { ...studio, publicKey: publicKey(4) }];
+      expect(yield* lookup()).toEqual(e.Option.none());
+      expect(readFileSync(acmeFile, "utf8")).toBe(rotated.publicKey + "\n");
+      expect(yield* lookup()).toEqual(e.Option.some(rotated));
+      expect(readFileSync(studioFile, "utf8")).toBe(studio.publicKey + "\n");
+      expect(lstatSync(studioFile).ino).toBe(original.ino);
+    },
+  });
+});
+
+test("an unconfirmed member keeps its file but cannot use a conflicting response or another member's key", () => {
+  let conflict = true;
+  return withSession({
+    directory: {
+      *publicKeys() { return [acme, studio]; },
+      *refresh() {
+        return conflict ? { keys: [rotated], unconfirmed: new Set(["acme", "studio"]) }
+          : { keys: [{ ...acme, publicKey: studio.publicKey }], unconfirmed: new Set(["studio"]) };
+      },
+    },
+    *run({ sessions, acmeFile, studioFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: "acme" }));
+      expect(yield* lookup()).toEqual(e.Option.none());
+      yield* sessions.whoIsSignedIn(fullRefresh);
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      conflict = false;
+      expect(yield* lookup()).toEqual(e.Option.none());
+      expect(readFileSync(studioFile, "utf8")).toBe(studio.publicKey + "\n");
+      expect(existsSync(acmeFile)).toBe(false);
+    },
+  });
+});
+
+test.each([
+  { older: "access", newer: "whoami", delayed: [rotated], latest: [acme] },
+  { older: "whoami", newer: "access", delayed: [acme], latest: [rotated] },
+  { older: "whoami", newer: "whoami", delayed: [{ ...acme, organization: "former" }], latest: [rotated] },
+  { older: "access", newer: "access", delayed: [rotated], latest: [] },
+  { older: "whoami", newer: "access", delayed: [], latest: [acme] },
+])("a delayed $older result cannot undo a newer $newer result in the same login", ({ older, newer, delayed, latest }) => {
+  const started = e.Deferred.makeUnsafe<void>();
+  const finish = e.Deferred.makeUnsafe<void>();
+  let pause = false;
+  let live = [acme];
+  return withSession({
+    directory: {
+      *publicKeys() {
+        if (!pause) return live;
+        yield* e.Deferred.succeed(started, undefined);
+        yield* e.Deferred.await(finish);
+        return delayed;
+      },
+    },
+    *run({ sessions, paths, acmeFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const refresh = (kind: string) => e.Effect.gen(function* () {
+        if (kind === "whoami") {
+          yield* sessions.whoIsSignedIn(fullRefresh);
+          return e.Option.none<OrganizationPublicKey>();
+        }
+        return yield* sessions.currentOrganizationKey({ generation, organization: "acme" });
+      });
+      pause = true;
+      const pending = yield* e.Effect.forkChild(refresh(older));
+      yield* e.Deferred.await(started);
+      pause = false;
+      live = latest;
+      yield* refresh(newer);
+      yield* e.Deferred.succeed(finish, undefined);
+      expect(yield* e.Fiber.join(pending)).toEqual(e.Option.none());
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some(latest));
+      expect(readdirSync(paths.sshDirectory)).toEqual(latest.length ? ["acme.pub"] : []);
+      if (latest[0]) expect(readFileSync(acmeFile, "utf8")).toBe(latest[0].publicKey + "\n");
+      else {
+        live = [rotated];
+        yield* refresh("whoami");
+        expect(yield* refresh("access")).toEqual(e.Option.none());
+        expect(existsSync(acmeFile)).toBe(false);
+      }
+    },
+  });
+});
+
+test.each([
+  { name: "a published key", retry: false },
+  { name: "a pending replacement", retry: true },
+])("an unconfirmed read cannot mask a delayed revocation of $name", ({ retry }) => {
+  const started = e.Deferred.makeUnsafe<void>();
+  const finish = e.Deferred.makeUnsafe<void>();
+  let live = { keys: [rotated], unconfirmed: new Set<string>() };
+  let deny = retry;
+  return withSession({
+    directory: {
+      *publicKeys() { return [acme]; },
+      *refresh({ organization }) {
+        if (organization === undefined) return live;
+        yield* e.Deferred.succeed(started, undefined);
+        yield* e.Deferred.await(finish);
+        return { keys: [], unconfirmed: new Set<string>() };
+      },
+    },
+    denyRemoval: file => deny && path.basename(file) === "acme.pub",
+    *run({ sessions, acmeFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const renew = () => e.Effect.gen(() => sessions.whoIsSignedIn(fullRefresh));
+      if (retry) {
+        expect(e.Result.isFailure(yield* e.Effect.result(renew()))).toBe(true);
+        deny = false;
+      }
+      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: "acme" }));
+      const pending = yield* e.Effect.forkChild(lookup());
+      yield* e.Deferred.await(started);
+      live = { keys: [], unconfirmed: new Set(["acme"]) };
+      yield* renew();
+      expect(existsSync(acmeFile)).toBe(!retry);
+      yield* e.Deferred.succeed(finish, undefined);
+      expect(yield* e.Fiber.join(pending)).toEqual(e.Option.none());
+      expect(existsSync(acmeFile)).toBe(false);
+      live = { keys: [acme], unconfirmed: new Set<string>() };
+      yield* renew();
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
+      expect(existsSync(acmeFile)).toBe(false);
+    },
+  });
+});
+
+test.each([
+  { name: "a delayed revocation", revoke: true },
+  { name: "a fresh rotation", revoke: false },
+])("whoami reports a failed source inspection, retires other revoked keys and allows $name", ({ revoke }) => {
+  const started = e.Deferred.makeUnsafe<void>();
+  const finish = e.Deferred.makeUnsafe<void>();
+  let live = [acme, studio];
+  let denyRead = false;
+  return withSession({
+    openFailure(file) {
+      if (denyRead && path.basename(file) === "acme.pub") return revoke ? "PermissionDenied" : "Unknown";
+      return undefined;
+    },
+    directory: {
+      *publicKeys() {
+        if (live.length) return live;
+        yield* e.Deferred.succeed(started, undefined);
+        yield* e.Deferred.await(finish);
+        return [];
+      },
+    },
+    *run({ sessions, paths, acmeFile, studioFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const other = path.join(paths.sshDirectory, "other.pub");
+      writeFileSync(other, "unmanaged");
+      const original = lstatSync(acmeFile);
+      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: "acme" }));
+      live = [];
+      const pending = revoke ? e.Option.some(yield* e.Effect.forkChild(lookup())) : e.Option.none();
+      if (e.Option.isSome(pending)) yield* e.Deferred.await(started);
+      live = [rotated];
+      denyRead = true;
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.whoIsSignedIn(fullRefresh)));
+      denyRead = false;
+      expect(e.Result.isFailure(result) && result.failure._tag === "SignInFailed" && result.failure.reason)
+        .toBe("Could not update the saved organization SSH public keys on this machine.");
+      expect(lstatSync(acmeFile).ino).toBe(original.ino);
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect(existsSync(studioFile)).toBe(false);
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([acme]));
+      if (e.Option.isSome(pending)) {
+        yield* e.Deferred.succeed(finish, undefined);
+        expect(yield* e.Fiber.join(pending)).toEqual(e.Option.none());
+        expect(existsSync(acmeFile)).toBe(false);
+      }
+      live = [rotated, studio];
+      yield* sessions.whoIsSignedIn(fullRefresh);
+      expect(yield* lookup()).toEqual(revoke ? e.Option.none() : e.Option.some(rotated));
+      expect(existsSync(studioFile)).toBe(false);
+      expect(readFileSync(other, "utf8")).toBe("unmanaged");
+    },
+  });
+});
+
 test("an explicit membership renewal prunes revoked public keys", () => {
   let live = [acme, studio];
   return withSession({
@@ -245,6 +494,117 @@ test("an explicit membership renewal prunes revoked public keys", () => {
       live = [studio];
       expect((yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true }))._tag).toBe("Confirmed");
       expect(readdirSync(paths.sshDirectory)).toEqual(["studio.pub"]);
+    },
+  });
+});
+
+test.each([
+  { name: "revocation", response: [] },
+  { name: "rotation", response: [rotated] },
+])("a failed unlink during $name disables that key immediately and retries only a verified replacement", ({ response }) => {
+  let deny = false;
+  let live = [acme, studio];
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    denyRemoval: file => deny && path.basename(file) === "acme.pub",
+    *run({ sessions, acmeFile, studioFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      live = [...response, studio];
+      deny = true;
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.whoIsSignedIn(fullRefresh)));
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([studio]));
+      expect(yield* sessions.currentOrganizationKey({ generation, organization: "studio" })).toEqual(e.Option.some(studio));
+      deny = false;
+      const next = { ...acme, publicKey: publicKey(6) };
+      live = [next, studio];
+      yield* sessions.whoIsSignedIn(fullRefresh);
+      const lookup = yield* sessions.currentOrganizationKey({ generation, organization: "acme" });
+      expect(lookup).toEqual(response.length ? e.Option.some(next) : e.Option.none());
+      if (response.length) expect(readFileSync(acmeFile, "utf8")).toBe(next.publicKey + "\n");
+      else expect(existsSync(acmeFile)).toBe(false);
+      expect(readFileSync(studioFile, "utf8")).toBe(studio.publicKey + "\n");
+    },
+  });
+});
+
+test.each([
+  { name: "a case collision", file: "RENAMED.PUB", race: false },
+  { name: "an occupied staging path", file: "renamed.pub.pending", race: false },
+  { name: "a competing publication", file: "renamed.pub", race: true },
+])("a rename preserves $name and can retry after the conflict clears", ({ file, race }) => {
+  let live = [acme, studio];
+  let competing = race;
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    interceptLink(destination) {
+      if (competing && path.basename(destination) === file) writeFileSync(destination, "unmanaged", { flag: "wx" });
+    },
+    *run({ sessions, paths, acmeFile, studioFile }) {
+      yield* sessions.adopt(login);
+      live = [acme, renamed];
+      const conflict = path.join(paths.sshDirectory, file);
+      if (!race) writeFileSync(conflict, "unmanaged");
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.whoIsSignedIn(fullRefresh)));
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(existsSync(studioFile)).toBe(false);
+      expect(readFileSync(conflict, "utf8")).toBe("unmanaged");
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([acme]));
+      competing = false;
+      unlinkSync(conflict);
+      yield* sessions.whoIsSignedIn(fullRefresh);
+      expect(readdirSync(paths.sshDirectory).sort()).toEqual(["acme.pub", "renamed.pub"]);
+      expect(readFileSync(path.join(paths.sshDirectory, "renamed.pub"), "utf8")).toBe(studio.publicKey + "\n");
+    },
+  });
+});
+
+test.each([{ logout: true }, { logout: false }])("an interrupted rotation retains cleanup receipts until retry (logout: $logout)", ({ logout }) => {
+  let deny = false;
+  let live = [acme];
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    denyRemoval: file => deny && path.basename(file) === "acme.pub.pending",
+    *run({ sessions, paths, acmeFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const lookup = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization: "acme" }));
+      deny = true;
+      live = [rotated];
+      expect(e.Result.isFailure(yield* e.Effect.result(lookup()))).toBe(true);
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
+      expect(readdirSync(paths.sshDirectory)).toEqual(["acme.pub.pending"]);
+      expect(readFileSync(acmeFile + ".pending", "utf8")).toBe(rotated.publicKey + "\n");
+      deny = false;
+      if (logout) {
+        yield* sessions.forget();
+        expect(readdirSync(paths.sshDirectory)).toEqual([]);
+        expect(yield* lookup()).toEqual(e.Option.none());
+      } else {
+        expect(yield* lookup()).toEqual(e.Option.none());
+        expect(readdirSync(paths.sshDirectory)).toEqual(["acme.pub"]);
+        expect(yield* lookup()).toEqual(e.Option.some(rotated));
+      }
+    },
+  });
+});
+
+test("a substituted source cannot be renamed or refreshed over, even with the original bytes", () => {
+  let live = [acme, studio];
+  return withSession({
+    directory: { *publicKeys() { return live; } },
+    *run({ sessions, paths, acmeFile, studioFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      renameSync(acmeFile, acmeFile + ".original");
+      writeFileSync(acmeFile, acme.publicKey + "\n");
+      writeFileSync(studioFile, "edited");
+      live = [rotated, renamed];
+      yield* sessions.whoIsSignedIn(fullRefresh);
+      expect(yield* sessions.currentOrganizationKey({ generation, organization: "acme" })).toEqual(e.Option.none());
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      expect(readFileSync(studioFile, "utf8")).toBe("edited");
+      expect(existsSync(path.join(paths.sshDirectory, "renamed.pub"))).toBe(false);
     },
   });
 });
@@ -660,3 +1020,30 @@ test("a replaced SSH directory cannot redirect cleanup or keep the session curre
     expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
   },
 }));
+
+test("a transient failure inspecting a newly created pending key leaves rotation retryable", () => {
+  let live = [acme, studio];
+  let inspections = 0;
+  return withSession({
+    denyInspection(file) {
+      if (live[0] !== rotated || path.basename(file) !== "acme.pub.pending" || ++inspections > 1) return false;
+      expect(lstatSync(file).size).toBe(0);
+      return true;
+    },
+    directory: { *publicKeys() { return live; } },
+    *run({ sessions, paths, acmeFile }) {
+      const { generation } = yield* (yield* sessions.beginSignIn()).adopt(login);
+      const selection = { generation, organization: acme.organization };
+      expect(readFileSync(acmeFile, "utf8")).toBe(acme.publicKey + "\n");
+      live = [rotated, studio];
+      const result = yield* e.Effect.result(e.Effect.gen(() => sessions.currentOrganizationKey(selection)));
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(inspections).toBe(2);
+      expect(readdirSync(paths.sshDirectory)).toEqual(["studio.pub"]);
+      expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([studio]));
+      expect(yield* sessions.currentOrganizationKey(selection)).toEqual(e.Option.none());
+      expect(readFileSync(acmeFile, "utf8")).toBe(rotated.publicKey + "\n");
+      expect(yield* sessions.currentOrganizationKey(selection)).toEqual(e.Option.some(rotated));
+    },
+  });
+});

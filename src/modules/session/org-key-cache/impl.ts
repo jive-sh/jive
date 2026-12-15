@@ -4,16 +4,34 @@ import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
 import { jiveHomePaths, organizationPublicKeyFile } from "@/jive-home";
 import { SignInFailed } from "../interface";
-import { keysUnavailable, OrganizationPublicKey, validateOrganizationKeys, type OrganizationKeySnapshot } from "./interface";
+import { canonicalOrganizationPublicKey, keysUnavailable, OrganizationPublicKey, validateOrganizationKeys, type OrganizationKeySnapshot } from "./interface";
 
-const CachedKey = e.Schema.Struct({
+const CheckedKey = e.Schema.Struct({
   ...OrganizationPublicKey.fields,
+  checked: e.Schema.optionalKey(e.Schema.Int),
+});
+type CheckedKey = typeof CheckedKey.Type;
+const CachedKey = e.Schema.Struct({
+  ...CheckedKey.fields,
   device: e.Schema.String,
   inode: e.Schema.String,
 });
 type CachedKey = typeof CachedKey.Type;
-const Snapshot = e.Schema.Struct({ generation: e.Schema.Int, keys: e.Schema.Array(CachedKey) });
+const Snapshot = e.Schema.Struct({
+  generation: e.Schema.Int,
+  keys: e.Schema.Array(CachedKey),
+  sequence: e.Schema.optionalKey(e.Schema.Int),
+  // Only a verified replacement of an intact publication can be retried. Cleanup alone never permits publication.
+  retry: e.Schema.optionalKey(e.Schema.Array(CheckedKey)),
+  cleanup: e.Schema.optionalKey(e.Schema.Array(CachedKey)),
+});
 type Snapshot = typeof Snapshot.Type;
+export interface KeyRefresh {
+  readonly generation: number;
+  readonly sequence: number;
+  readonly organization?: string;
+  readonly maybeSelected: e.Option.Option<OrganizationPublicKey>;
+}
 const decodeSnapshot = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(Snapshot));
 const failed = () => new SignInFailed({ reason: "Could not update the saved organization SSH public keys on this machine." });
 type CacheError = SignInFailed | e.PlatformError.PlatformError;
@@ -41,8 +59,12 @@ export class OrganizationKeyCache {
     });
     if (row === null) return e.Option.none();
     const snapshot = yield* e.Effect.fromOption(decodeSnapshot(row.snapshot), failed);
-    const validated = yield* e.Effect.fromOption(validateOrganizationKeys(snapshot.keys), failed);
-    if (validated.some((key, index) => key.publicKey !== snapshot.keys[index]?.publicKey)) return yield* failed();
+    const active = [...snapshot.keys, ...(snapshot.retry ?? [])];
+    const validated = yield* e.Effect.fromOption(validateOrganizationKeys(active), failed);
+    if (validated.some((key, index) => key.publicKey !== active[index]?.publicKey)) return yield* failed();
+    for (const key of snapshot.cleanup ?? []) {
+      if (!e.Option.contains(canonicalOrganizationPublicKey(key.publicKey), key.publicKey)) return yield* failed();
+    }
     return e.Option.some(snapshot);
   }
 
@@ -113,7 +135,7 @@ export class OrganizationKeyCache {
   /** Only the signed-out generation just committed by SessionLock.invalidate may publish a new batch. */
   *publish({ generation, keys }: { readonly generation: number; readonly keys: ReadonlyArray<OrganizationPublicKey> }): EffectGen<void, CacheError> {
     const validated = yield* e.Effect.fromOption(validateOrganizationKeys(keys), keysUnavailable);
-    const { fs, homeDirectory, database } = this.input;
+    const { database } = this.input;
     const pending = yield* e.Effect.try({
       try: () => database.query<{ generation: number }, []>(
         "SELECT generation FROM session_generation WHERE id = 1 AND binding IS NULL",
@@ -121,26 +143,38 @@ export class OrganizationKeyCache {
       catch: failed,
     });
     if (pending?.generation !== generation || e.Option.isSome(yield* this.snapshot())) return yield* failed();
-    if (validated.length === 0) return yield* this.record(e.Option.some({ generation, keys: [] }));
-    const directory = yield* e.Effect.fromOption(yield* this.directory(true), failed);
+    yield* this.install({ keys: validated, previous: { generation, keys: [] }, login: true });
+  }
+
+  private *install({ keys, previous, login }: {
+    readonly keys: ReadonlyArray<CheckedKey>;
+    readonly previous: Snapshot;
+    readonly login: boolean;
+  }): EffectGen<void, CacheError> {
+    if (keys.length === 0) return yield* this.record(e.Option.some(previous));
+    const { fs, homeDirectory } = this.input;
+    const directory = yield* e.Effect.fromOption(yield* this.directory(login), failed);
     const existing = new Set((yield* fs.readDirectory(directory)).map(name => name.toLowerCase()));
-    for (const key of validated) {
+    for (const key of keys) {
       const file = yield* this.file(key.organization);
       if (existing.has(path.basename(file)) || existing.has(path.basename(file) + ".pending")) return yield* failed();
     }
     const staged: CachedKey[] = [];
     const self = this;
     const result = yield* e.Effect.result(e.Effect.gen(function* () {
-      for (const key of validated) {
+      for (const key of keys) {
         const file = yield* self.file(key.organization);
         yield* e.Effect.fromOption(yield* self.directory(false), failed);
         yield* e.Effect.scoped(e.Effect.gen(function* () {
           const handle = yield* fs.open(file + ".pending", { flag: "wx", mode: 0o600, noFollow: true });
-          const info = yield* handle.stat;
+          // Retry only for rollback. A lookup by name could identify a substituted file.
+          const inspection = yield* e.Effect.result(handle.stat);
+          const info = e.Result.isSuccess(inspection) ? inspection.success : yield* handle.stat;
           const inode = yield* e.Effect.fromOption(info.ino, failed);
           staged.push({ ...key, device: info.dev.toString(), inode: inode.toString() });
           // Journal the identity before writing any bytes, including for an interrupted batch.
-          yield* self.record(e.Option.some({ generation, keys: staged }));
+          yield* self.record(e.Option.some({ ...previous, cleanup: [...(previous.cleanup ?? []), ...staged] }));
+          if (e.Result.isFailure(inspection)) return yield* e.Effect.fail(inspection.failure);
           yield* handle.writeAll(contents(key));
           yield* handle.sync;
         }));
@@ -156,11 +190,16 @@ export class OrganizationKeyCache {
       }
       yield* self.sync(directory);
       yield* self.sync(jiveHomePaths(homeDirectory).jiveHome);
-      yield* self.requireCurrent(generation);
+      yield* self.checkFiles(staged);
+      const published = new Set(staged.map(key => key.organizationId));
+      yield* self.record(e.Option.some({
+        ...previous, keys: [...previous.keys, ...staged],
+        retry: (previous.retry ?? []).filter(key => !published.has(key.organizationId)),
+      }));
     }));
     if (e.Result.isFailure(result)) {
       yield* this.remove({ keys: staged });
-      yield* this.record(e.Option.none());
+      yield* this.record(login ? e.Option.none() : e.Option.some(previous));
       return yield* e.Effect.fail(result.failure);
     }
   }
@@ -194,42 +233,106 @@ export class OrganizationKeyCache {
     yield* this.checkFiles(snapshot.keys);
   }
 
-  /** Call under the session lock after pruning against the complete live directory. This is never a grant. */
-  *currentKey({ generation, organization }: {
+  /** Order requests across processes before any network read. A newer no-op also supersedes older results. */
+  *beginRefresh(input: {
     readonly generation: number;
-    readonly organization: string;
-  }): EffectGen<e.Option.Option<OrganizationPublicKey>, SignInFailed> {
-    const snapshot = yield* this.snapshot();
-    if (e.Option.isNone(snapshot) || snapshot.value.generation !== generation) return e.Option.none();
-    const key = snapshot.value.keys.find(candidate => candidate.organization === organization);
-    if (!key) return e.Option.none();
-    const checked = yield* e.Effect.result(e.Effect.gen(() => this.checkFiles([key])));
-    if (e.Result.isFailure(checked)) return e.Option.none();
-    return e.Option.some({ organization, organizationId: key.organizationId, publicKey: key.publicKey });
+    readonly organization?: string;
+  }): EffectGen<e.Option.Option<KeyRefresh>, SignInFailed> {
+    const maybeSnapshot = yield* this.snapshot();
+    if (e.Option.isNone(maybeSnapshot) || maybeSnapshot.value.generation !== input.generation) return e.Option.none();
+    const snapshot = maybeSnapshot.value;
+    const selected = (key: OrganizationPublicKey) => key.organization === input.organization;
+    const maybeSelected = e.Option.fromUndefinedOr(snapshot.keys.find(selected));
+    if (input.organization !== undefined && e.Option.isNone(maybeSelected) &&
+        !snapshot.retry?.some(selected) && !snapshot.cleanup?.some(selected)) return e.Option.none();
+    const sequence = (snapshot.sequence ?? 0) + 1;
+    if (!Number.isSafeInteger(sequence)) return yield* failed();
+    yield* this.record(e.Option.some({ ...snapshot, sequence }));
+    return e.Option.some({ ...input, sequence, maybeSelected });
   }
 
-  /** A membership loss, rename, reused name or rotation can only retire keys, never add one to this login. */
-  *prune({ generation, keys, unconfirmed }: OrganizationKeySnapshot & { readonly generation: number }): EffectGen<void, CacheError> {
+  /** Only previously published IDs participate. An access that discovers a change cannot sign with its replacement. */
+  *reconcile({ request, keys, unconfirmed }: OrganizationKeySnapshot & {
+    readonly request: KeyRefresh;
+  }): EffectGen<e.Option.Option<OrganizationPublicKey>, CacheError> {
     const maybeSnapshot = yield* this.snapshot();
-    if (e.Option.isNone(maybeSnapshot) || maybeSnapshot.value.generation !== generation) return;
+    if (e.Option.isNone(maybeSnapshot)) return e.Option.none();
+    const snapshot = maybeSnapshot.value;
+    const { generation, sequence, organization, maybeSelected } = request;
+    if (snapshot.generation !== generation || snapshot.sequence === undefined || sequence > snapshot.sequence) return e.Option.none();
     const live = yield* e.Effect.fromOption(validateOrganizationKeys(keys), keysUnavailable);
     const byId = new Map(live.map(key => [key.organizationId, key]));
+    const unavailable = new Set(Array.from(unconfirmed, name => name.toLowerCase()));
+    const previous = [...snapshot.keys, ...(snapshot.retry ?? [])];
+    const files = new Map(snapshot.keys.map(key => [key.organizationId, key]));
     const keep: CachedKey[] = [];
-    const remove: CachedKey[] = [];
-    for (const key of maybeSnapshot.value.keys) {
-      const current = byId.get(key.organizationId);
-      if (unconfirmed.has(key.organization) && !current) keep.push(key);
-      else if (current?.organization === key.organization && current.publicKey === key.publicKey) keep.push(key);
-      else remove.push(key);
+    const retry: CheckedKey[] = [];
+    const cleanup: CachedKey[] = [];
+    const deferred: CachedKey[] = [];
+    for (const key of snapshot.cleanup ?? []) {
+      // A failed rename may still have a receipt at the old path. Leave unrelated cleanup to its own refresh.
+      if (organization === undefined || key.organization === organization || previous.some(candidate =>
+        candidate.organization === organization && candidate.organizationId === key.organizationId)) cleanup.push(key);
+      else deferred.push(key);
     }
-    if (remove.length === 0) return;
-    yield* this.remove({ keys: remove });
-    yield* this.record(e.Option.some({ generation, keys: keep }));
+    const publish: CheckedKey[] = [];
+    let selected = e.Option.none<CachedKey>();
+    let inspectionFailed = false;
+    for (const key of previous) {
+      const file = files.get(key.organizationId);
+      const applies = (organization === undefined || organization === key.organization) && sequence > (key.checked ?? 0);
+      const current = byId.get(key.organizationId);
+      if (!applies || unavailable.has(key.organization) || (current && unavailable.has(current.organization))) {
+        // An unknown result must not supersede a pending revocation.
+        if (file) keep.push(file);
+        else retry.push(key);
+        continue;
+      }
+      if (file && current?.organization === file.organization && current.publicKey === file.publicKey) {
+        keep.push({ ...file, checked: sequence });
+        if (organization === file.organization && e.Option.exists(maybeSelected, original =>
+          original.organizationId === file.organizationId && original.publicKey === file.publicKey)) {
+          selected = e.Option.some(file);
+        }
+        continue;
+      }
+      if (current && file) {
+        // A missing, edited or substituted source is not permission to create another file.
+        const intact = yield* e.Effect.result(e.Effect.gen(() => this.checkFiles([file])));
+        if (e.Result.isFailure(intact)) {
+          if (intact.failure._tag === "PlatformError" && intact.failure.reason._tag !== "NotFound") {
+            inspectionFailed = true;
+            keep.push(file);
+          } else keep.push({ ...file, checked: sequence });
+          continue;
+        }
+      }
+      if (file) cleanup.push(file);
+      if (!current || previous.some(other => other.organizationId !== key.organizationId &&
+          (other.organization === current.organization || other.publicKey === current.publicKey))) continue;
+      const replacement = { ...current, checked: sequence };
+      retry.push(replacement);
+      publish.push(replacement);
+    }
+    const next = { generation, sequence: snapshot.sequence, keys: keep, retry, cleanup: deferred };
+    // Commit losses before unlinking. Interrupted replacements can only be retried after another live check.
+    if (cleanup.length) {
+      yield* this.record(e.Option.some({ ...next, cleanup: [...deferred, ...cleanup] }));
+      yield* this.remove({ keys: cleanup });
+    }
+    yield* this.record(e.Option.some(next));
+    if (publish.length) yield* this.install({ keys: publish, previous: next, login: false });
+    if (inspectionFailed) return yield* failed();
+    if (e.Option.isNone(selected)) return e.Option.none();
+    const file = selected.value;
+    const checked = yield* e.Effect.result(e.Effect.gen(() => this.checkFiles([file])));
+    if (e.Result.isFailure(checked)) return e.Option.none();
+    return e.Option.some({ organization: file.organization, organizationId: file.organizationId, publicKey: file.publicKey });
   }
 
   *clear(input?: { readonly logout: true }): EffectGen<void, CacheError> {
     const maybeSnapshot = yield* this.snapshot();
-    const keys = e.Option.isSome(maybeSnapshot) ? maybeSnapshot.value.keys : [];
+    const keys = e.Option.isSome(maybeSnapshot) ? [...maybeSnapshot.value.keys, ...(maybeSnapshot.value.cleanup ?? [])] : [];
     yield* this.remove({ keys, logout: input?.logout === true });
     if (e.Option.isSome(maybeSnapshot)) yield* this.record(e.Option.none());
   }

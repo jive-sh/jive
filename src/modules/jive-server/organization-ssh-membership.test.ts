@@ -11,7 +11,8 @@ import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { SessionImpl } from "@/modules/session/impl";
 import type { ISession } from "@/modules/session/interface";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
-import { readAgentKey, type AgentDependencies } from "@/modules/signing-agent/organization-authority";
+import { authorizeInvocation, readAgentKey, type AgentDependencies } from "@/modules/signing-agent/organization-authority";
+import { signedFile } from "@/modules/signing-agent/organization-wire";
 import { sshString } from "@/modules/signing-agent/protocol";
 import { platformWithHome } from "@/test-platform";
 import { acme, runDeclaredGit, site, studio } from "./declared-git-fixture";
@@ -21,17 +22,18 @@ import { OrganizationKeyDirectoryLayer } from "./organization-ssh";
 
 const managed = ({ name, url }: { readonly name: string; readonly url: string }) =>
   ({ name, convexServer: { hosting: "managed", url } });
-const mixed = [
+const ineligible = [
   { name: "offline", convexServer: { hosting: "selfHosted", url: "https://private.invalid" } },
   { name: "undeployed" }, managed({ name: "account", url: "https://reserved.convex.cloud" }),
   managed({ name: "Legacy team", url: "https://seeded.convex.cloud" }),
   managed({ name: "../escape", url: "https://escape.convex.cloud" }),
   managed({ name: "older", url: "https://older.invalid" }),
-  managed(studio), managed(acme),
 ];
 const publicKey = (fill: number) => "ssh-ed25519 " + Buffer.from([
   ...sshString(Buffer.from("ssh-ed25519")), ...sshString(new Uint8Array(32).fill(fill)),
 ]).toString("base64");
+const acmeTenant = { ...acme, publicKey: publicKey(1) };
+const studioTenant = { ...studio, publicKey: publicKey(2) };
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const success = (value: unknown) => Response.json({ status: "success", value });
 const refused = () => Response.json({ status: "error", errorMessage: "private membership diagnostic" });
@@ -39,16 +41,18 @@ const decode = e.Schema.decodeUnknownSync(e.Schema.Struct({
   path: e.Schema.String, args: e.Schema.JsonObject, format: e.Schema.Literal("convex_encoded_json"),
 }));
 
-/** Core knows all memberships. Only the two managed tenants can ever receive their own bound credentials. */
+/** Core lists names and deployments. Stable IDs come from bound credentials and the tenant's key response. */
 class Directory {
   readonly session = { sessionToken: "fixture-person", expiresAt: Date.now() + 3_600_000 };
   readonly unbound = new Set<string>();
   readonly issuedFor: string[] = [];
   readonly keyReads: string[] = [];
+  readonly signRequests: string[] = [];
   readonly violations: string[] = [];
-  private readonly bearers = new Map<string, string>();
-  private readonly pending = new Set<string>();
-  members = mixed;
+  private readonly bearers = new Map<string, typeof acmeTenant>();
+  private readonly pending = new Map<string, typeof acmeTenant>();
+  tenants = [studioTenant, acmeTenant];
+  otherMembers = [...ineligible];
   fault = "";
 
   readonly fetch: typeof globalThis.fetch = Object.assign(async (
@@ -56,26 +60,30 @@ class Directory {
   ) => {
     const request = target instanceof Request ? new Request(target, init) : new Request(String(target), init);
     const { path: operation, args } = decode(await request.json());
+    if (operation === "ssh:sign") this.signRequests.push(request.url);
     const bearer = request.headers.get("authorization");
-    const tenant = [acme, studio].find(entry => request.url === entry.url + "/api/action");
+    const tenant = this.tenants.find(entry => request.url === entry.url + "/api/action");
     if (tenant) {
-      if (operation !== "ssh:publicKey" || !bearer || this.bearers.get(bearer) !== tenant.name || Object.keys(args).length) {
+      if (operation !== "ssh:publicKey" || !bearer || this.bearers.get(bearer) !== tenant || Object.keys(args).length) {
         this.violations.push("unexpected tenant credential or operation");
         return refused();
       }
       this.keyReads.push(tenant.name);
-      if (tenant === studio && this.fault === "outage") return refused();
-      if (tenant === studio && this.fault === "unprovisioned") return success(null);
-      return success({ organization: tenant.name, organizationId: tenant.id, publicKey: publicKey(tenant === acme ? 1 : 2) + " jive.sh" });
+      if (tenant.id === studio.id && this.fault === "outage") return refused();
+      if (tenant.id === studio.id && this.fault === "unprovisioned") return success(null);
+      return success({ organization: tenant.name, organizationId: tenant.id, publicKey: tenant.publicKey + " jive.sh" });
     }
     if (bearer || !request.url.startsWith(convexUrl + "/api/")) this.violations.push("unexpected core destination");
     if (operation === "organizations:currentMember") {
       const { membershipCheck, ...member } = args;
-      if (typeof membershipCheck !== "string" || !this.pending.has(membershipCheck)) {
+      const issued = typeof membershipCheck === "string" && this.pending.get(membershipCheck);
+      if (!issued || issued.name !== member["organization"] || issued.id !== member["organizationId"] ||
+          issued.url !== member["deployment"]) {
         this.violations.push("unbound membership challenge");
         return refused();
       }
-      return success(this.fault === "revoked" ? null : member);
+      const current = this.tenants.some(entry => entry.id === issued.id && entry.name === issued.name && entry.url === issued.url);
+      return success(this.fault === "revoked" || !current ? null : member);
     }
     if (args["sessionToken"] !== this.session.sessionToken) this.violations.push("wrong session");
     if (operation === "accounts:me" || operation === "sessions:renew") {
@@ -83,10 +91,11 @@ class Directory {
     }
     if (operation === "organizations:list") {
       if (this.fault === "unreachable") return refused();
-      const rows = this.fault === "removed during lookup" && this.keyReads.length ? [] : this.members;
+      const rows = this.fault === "removed during lookup" && this.keyReads.length
+        ? [] : [...this.otherMembers, ...this.tenants.map(managed)];
       return success(rows.map(entry => ({ ...entry, codeRepositories: [] })));
     }
-    const selected = [acme, studio].find(entry => entry.name === args["organization"]);
+    const selected = this.tenants.find(entry => entry.name === args["organization"]);
     if (!selected || operation !== "organizations:accessToken") {
       this.violations.push("credential requested for ineligible member");
       return refused();
@@ -99,13 +108,13 @@ class Directory {
     const header = encode({ alg: "ES256", typ: "jive-organization-access+jwt", kid: "fixture" });
     const payload = encode({
       iss: JIVE_API_AUDIENCE, aud: "jive-organization-access:" + selected.name, organization: selected.name,
-      sub: this.fault === "mixed accounts" && selected === studio ? "other-person" : "person", role: "owner", iat, exp,
+      sub: this.fault === "mixed accounts" && selected.id === studio.id ? "other-person" : "person", role: "owner", iat, exp,
       ...(bound ? { organizationId: selected.id, deployment: selected.url, membershipExpiresAt: exp * 1000, membershipCheck } : {}),
     });
     const token = [header, payload, "A".repeat(86)].join(".");
     if (bound) {
-      this.pending.add(membershipCheck);
-      this.bearers.set("Bearer " + token, selected.name);
+      this.pending.set(membershipCheck, selected);
+      this.bearers.set("Bearer " + token, selected);
     } else if (this.fault === "upgrade during read") this.unbound.delete(selected.name);
     return success({ token, expiresAt: exp * 1000 });
   }, { preconnect: globalThis.fetch.preconnect });
@@ -155,7 +164,7 @@ test("login publishes only eligible keys while whoami retains every live members
     expect(directory.keyReads).toEqual([acme.name]);
     expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["account.pub", "acme.pub"]);
     const who = yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
-    expect(who._tag === "Confirmed" && who.organizations).toEqual(mixed.map(row => row.name).sort());
+    expect(who._tag === "Confirmed" && who.organizations).toEqual([...ineligible, studio, acme].map(row => row.name).sort());
     const key = yield* readAgentKey({ ...agent, organization: acme.name });
     expect(key.organizationId).toBe(acme.id);
     for (const organization of [studio.name, "account", "offline", "undeployed", "Legacy team", "../escape", "older"]) {
@@ -188,11 +197,12 @@ test("a selected key stays live independently, an outage preserves files, and re
     directory.fault = "";
     directory.unbound.add(studio.name);
     expect(e.Option.isNone(yield* select(studio.name))).toBe(true);
-    directory.members = [managed(studio)];
+    directory.tenants = [studioTenant];
     yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
     expect(yield* fs.readDirectory(ssh)).toEqual(["studio.pub"]);
-    directory.members = mixed;
+    directory.tenants = [studioTenant, acmeTenant];
     directory.unbound.clear();
+    yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
     expect(e.Option.isNone(yield* select(acme.name))).toBe(true);
     expect(e.Option.isSome(yield* select(studio.name))).toBe(true);
     directory.fault = "unprovisioned";
@@ -201,14 +211,163 @@ test("a selected key stays live independently, an outage preserves files, and re
     expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([]));
   }));
 
+test.each([
+  { change: "key rotation", next: { ...acmeTenant, publicKey: publicKey(3) } },
+  { change: "rename", next: { ...acmeTenant, name: "atelier" } },
+  { change: "rename and key rotation", next: { ...acmeTenant, name: "atelier", publicKey: publicKey(3) } },
+])("user whoami refreshes the same organization after a verified $change and rejects the old signing request", ({ next }) =>
+  run(function* ({ directory, sessions, fs, agent, ssh }) {
+    directory.otherMembers = [];
+    yield* sessions.adopt(directory.session);
+    const unrelated = path.join(ssh, "unmanaged.pub");
+    yield* fs.writeFileString(unrelated, "unrelated key\n");
+    const original = path.join(ssh, "acme.pub");
+    const { generation, organization, organizationId, accountId } = yield* readAgentKey({ ...agent, organization: acme.name });
+    const use = {
+      _tag: "SignFile", organization, organizationId, accountId, publicKeyFile: original,
+      namespace: "file", digest: "02".repeat(64),
+    } as const;
+    const signer = yield* authorizeInvocation({ ...agent, generation, use });
+
+    // The first key reply alone cannot replace any file if the second tenant fails.
+    directory.tenants = [next, studioTenant];
+    directory.fault = "outage";
+    directory.keyReads.length = 0;
+    const refresh = { renew: true, includeOrganizations: true };
+    expect((yield* sessions.whoIsSignedIn(refresh))._tag).toBe("Confirmed");
+    expect(directory.keyReads).toEqual([next.name, studio.name]);
+    expect(yield* fs.readFileString(original)).toBe(acmeTenant.publicKey + "\n");
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "studio.pub", "unmanaged.pub"]);
+
+    directory.fault = "";
+    directory.unbound.add(studio.name);
+    const who = yield* sessions.whoIsSignedIn(refresh);
+    expect(who._tag === "Confirmed" && who.organizations).toEqual([next.name, studio.name]);
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual([next.name + ".pub", "studio.pub", "unmanaged.pub"]);
+    expect(yield* fs.readFileString(path.join(ssh, next.name + ".pub"))).toBe(next.publicKey + "\n");
+    expect(yield* fs.readFileString(path.join(ssh, "studio.pub"))).toBe(studioTenant.publicKey + "\n");
+    expect(yield* fs.readFileString(unrelated)).toBe("unrelated key\n");
+    expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation, organization: studio.name }))).toBe(true);
+
+    const stale = yield* e.Effect.result(e.Effect.gen(() => signer.sign({
+      data: signedFile(use), sessionBinding: e.Option.none(),
+    })));
+    expect(e.Result.isFailure(stale)).toBe(true);
+    expect(directory.signRequests).toEqual([]);
+    expect(yield* readAgentKey({ ...agent, organization: next.name })).toEqual({
+      _tag: "OrganizationAgentKey", generation, organization: next.name, organizationId: acme.id, accountId, publicKey: next.publicKey,
+    });
+    directory.unbound.clear();
+    expect((yield* readAgentKey({ ...agent, organization: studio.name })).publicKey).toBe(studioTenant.publicKey);
+  }));
+
+test("a selected refresh cannot retire an unread organization or move its key to a new name", () =>
+  run(function* ({ directory, sessions, fs, ssh }) {
+    const { generation } = yield* (yield* sessions.beginSignIn()).adopt(directory.session);
+    const renamed = { ...acmeTenant, name: "atelier" };
+    directory.tenants = [renamed, studioTenant];
+    directory.keyReads.length = 0;
+    expect(e.Option.isSome(yield* sessions.currentOrganizationKey({ generation, organization: studio.name }))).toBe(true);
+    expect(directory.keyReads).toEqual([studio.name]);
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "studio.pub"]);
+    expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation, organization: renamed.name }))).toBe(true);
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "studio.pub"]);
+    expect(yield* fs.readFileString(path.join(ssh, "acme.pub"))).toBe(acmeTenant.publicKey + "\n");
+    yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["atelier.pub", "studio.pub"]);
+    expect(yield* sessions.currentOrganizationKey({ generation, organization: renamed.name })).toEqual(e.Option.some({
+      organization: renamed.name, organizationId: acme.id, publicKey: acmeTenant.publicKey,
+    }));
+  }));
+
+test("selecting the old name before user whoami refuses the stale signer without losing a verified rename", () =>
+  run(function* ({ directory, sessions, fs, agent, ssh }) {
+    yield* sessions.adopt(directory.session);
+    const { generation, organization, organizationId, accountId } = yield* readAgentKey({ ...agent, organization: studio.name });
+    const use = {
+      _tag: "SignFile", organization, organizationId, accountId, publicKeyFile: path.join(ssh, "studio.pub"),
+      namespace: "file", digest: "02".repeat(64),
+    } as const;
+    const signer = yield* authorizeInvocation({ ...agent, generation, use });
+    const renamed = { ...studioTenant, name: "atelier", publicKey: publicKey(3) };
+    directory.tenants = [acmeTenant, renamed];
+    const selectOld = () => e.Effect.gen(() => sessions.currentOrganizationKey({ generation, organization }));
+    directory.fault = "outage";
+    expect(e.Result.isFailure(yield* e.Effect.result(selectOld()))).toBe(true);
+    expect(yield* fs.readFileString(use.publicKeyFile)).toBe(studioTenant.publicKey + "\n");
+
+    directory.fault = "";
+    directory.issuedFor.length = 0;
+    directory.keyReads.length = 0;
+    expect(yield* selectOld()).toEqual(e.Option.none());
+    expect(directory.issuedFor).toEqual([renamed.name]);
+    expect(directory.keyReads).toEqual([renamed.name]);
+    const stale = yield* e.Effect.result(e.Effect.gen(() => signer.sign({
+      data: signedFile(use), sessionBinding: e.Option.none(),
+    })));
+    expect(e.Result.isFailure(stale)).toBe(true);
+    expect(directory.signRequests).toEqual([]);
+
+    const who = yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
+    expect(who._tag).toBe("Confirmed");
+    expect((yield* fs.readDirectory(ssh)).sort()).toEqual(["acme.pub", "atelier.pub"]);
+    expect(yield* fs.readFileString(path.join(ssh, "atelier.pub"))).toBe(renamed.publicKey + "\n");
+    expect(yield* readAgentKey({ ...agent, organization: renamed.name })).toEqual({
+      _tag: "OrganizationAgentKey", generation, organization: renamed.name, organizationId, accountId, publicKey: renamed.publicKey,
+    });
+  }));
+
+test("a removed name stays retired when a new managed destination has the same key but a different ID", () =>
+  run(function* ({ directory, sessions, fs, ssh }) {
+    const { generation } = yield* (yield* sessions.beginSignIn()).adopt(directory.session);
+    const unrelated = { ...acmeTenant, name: "atelier", id: "org-3" };
+    directory.tenants = [studioTenant, unrelated];
+    directory.issuedFor.length = 0;
+    directory.keyReads.length = 0;
+    expect(yield* sessions.currentOrganizationKey({ generation, organization: acme.name })).toEqual(e.Option.none());
+    expect(directory.issuedFor).toEqual([unrelated.name]);
+    expect(directory.keyReads).toEqual([]);
+    expect(yield* fs.readDirectory(ssh)).toEqual(["studio.pub"]);
+    directory.tenants = [studioTenant, acmeTenant];
+    yield* sessions.whoIsSignedIn({ renew: true, includeOrganizations: true });
+    expect(yield* sessions.currentOrganizationKey({ generation, organization: acme.name })).toEqual(e.Option.none());
+    expect(yield* fs.readDirectory(ssh)).toEqual(["studio.pub"]);
+  }));
+
+test("user whoami cannot transfer a cached key to a new ID or restore the original membership", () =>
+  run(function* ({ directory, sessions, fs, ssh }) {
+    directory.otherMembers = [];
+    const { generation } = yield* (yield* sessions.beginSignIn()).adopt(directory.session);
+    const replacement = { ...acmeTenant, id: "org-3", url: "https://tenant-three.convex.cloud" };
+    directory.tenants = [replacement, studioTenant];
+    const refresh = { renew: true, includeOrganizations: true };
+    yield* sessions.whoIsSignedIn(refresh);
+    expect(yield* fs.readDirectory(ssh)).toEqual(["studio.pub"]);
+    expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation, organization: acme.name }))).toBe(true);
+
+    const added = { ...replacement, name: "third", publicKey: publicKey(3) };
+    directory.tenants = [acmeTenant, added, studioTenant];
+    directory.keyReads.length = 0;
+    const who = yield* sessions.whoIsSignedIn(refresh);
+    expect(who._tag === "Confirmed" && who.organizations).toEqual([acme.name, studio.name, added.name]);
+    expect(directory.keyReads.sort()).toEqual([acme.name, studio.name, added.name]);
+    expect((yield* sessions.signingLogin()).maybeKeys).toEqual(e.Option.some([
+      { organization: studio.name, organizationId: studio.id, publicKey: studioTenant.publicKey },
+    ]));
+    for (const organization of [acme.name, added.name]) {
+      expect(e.Option.isNone(yield* sessions.currentOrganizationKey({ generation, organization }))).toBe(true);
+    }
+    expect(yield* fs.readDirectory(ssh)).toEqual(["studio.pub"]);
+  }));
+
 test.each(["case collision", "repeated name", "shared destination", "mixed accounts", "removed during lookup"].map(fault => ({ fault })))(
   "an ambiguous or changing roster cannot publish a login ($fault)", ({ fault }) =>
     run(function* ({ directory, sessions }) {
       directory.fault = fault;
       directory.unbound.add(studio.name);
-      if (fault === "case collision") directory.members = [...mixed, { name: "Acme" }];
-      if (fault === "repeated name") directory.members = [...mixed, { name: acme.name }];
-      if (fault === "shared destination") directory.members = [...mixed, managed({ name: "alias", url: acme.url })];
+      if (fault === "case collision") directory.otherMembers.push({ name: "Acme" });
+      if (fault === "repeated name") directory.otherMembers.push({ name: acme.name });
+      if (fault === "shared destination") directory.otherMembers.push(managed({ name: "alias", url: acme.url }));
       const result = yield* e.Effect.result(e.Effect.gen(() => sessions.adopt(directory.session)));
       expect(e.Result.isFailure(result)).toBe(true);
       expect(e.Option.isNone(yield* sessions.current())).toBe(true);

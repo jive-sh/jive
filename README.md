@@ -361,9 +361,14 @@ deinitialized, its saved origin must still match the repository in `.gitmodules`
 ### Organization SSH keys
 
 The organization keeps its private key and authorizes signatures. Login caches the public key at
-`~/.jive/ssh/<org>.pub`. Logout removes the managed public keys. When an owner authorizes registration,
-the Git host connector adds missing authentication and signing entries. On GitHub, new entries for
-`acme` are titled `Jive - acme`. The connector recognizes an existing key by its contents and preserves its title.
+`~/.jive/ssh/<org>.pub`. With organization SSH enabled, run `jive user whoami` after a key rotation or
+rename. Jive checks the stable organization ID before replacing the key or moving it to the new name.
+When Jive confirms you no longer belong to an organization, it removes that key. Sign in again to
+load keys for new memberships. Logout removes the managed public keys.
+
+When an owner authorizes registration, the Git host connector adds missing authentication and signing
+entries. On GitHub, new entries for `acme` are titled `Jive - acme`. The connector recognizes an existing key
+by its contents and preserves its title.
 
 Git passes the repository's key path to `jive-ssh` with `-i` and to `jive-ssh-sign` with `-f`.
 Only current organization owners can use the key for direct SSH and file signing outside Git.

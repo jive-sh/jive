@@ -69,16 +69,34 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
   }
 
   *refresh(input: Parameters<NonNullable<IOrganizationKeyDirectory["refresh"]>>[0]): ReturnType<NonNullable<IOrganizationKeyDirectory["refresh"]>> {
-    const { session } = input;
+    const { session, organization: selected } = input;
     const { names, destinations, sessionExpiresAt } = yield* this.issuer.directory({ session });
     // Only a confirmed absence from the roster or an authoritative key read can retire an old file.
     const unconfirmed = new Set(names);
+    const candidates = new Set(selected === undefined ? destinations.keys() : [selected]);
+    let maybeRenamedId = e.Option.none<string>();
+    if (selected !== undefined && !names.has(selected) && destinations.size > 0) {
+      // The roster has no IDs. Only a name outside this login's published keys can be a rename.
+      const sessions = yield* e.Effect.fromOption(yield* e.Effect.serviceOption(modules.session), unavailable);
+      const login = yield* e.pipe(e.Effect.gen(() => sessions.signingLogin()), e.Effect.mapError(unavailable));
+      if (login.session.sessionToken !== session.sessionToken) return yield* unavailable();
+      const published = yield* e.Effect.fromOption(login.maybeKeys, unavailable);
+      const original = published.find(key => key.organization === selected);
+      if (original) {
+        maybeRenamedId = e.Option.some(original.organizationId);
+        for (const name of destinations.keys()) candidates.add(name);
+        for (const key of published) candidates.delete(key.organization);
+      } else {
+        // A pending cleanup or retry is not a published identity to search for.
+        unconfirmed.add(selected);
+      }
+    }
     const keys: OrganizationPublicKey[] = [];
     const accounts = new Set<string>();
     const ids = new Set<string>();
     const checks = [];
     for (const [organization, deployment] of destinations) {
-      if (input.organization !== undefined && organization !== input.organization) continue;
+      if (!candidates.has(organization)) continue;
       const { account, maybeAccess } = yield* this.issuer.membership({ session, organization, deployment, sessionExpiresAt });
       accounts.add(account);
       if (accounts.size !== 1) return yield* unavailable();
@@ -86,10 +104,11 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
       const access = maybeAccess.value;
       if (ids.has(access.member.organizationId)) return yield* unavailable();
       ids.add(access.member.organizationId);
+      checks.push(access.confirm);
+      if (e.Option.isSome(maybeRenamedId) && access.member.organizationId !== maybeRenamedId.value) continue;
       const maybeKey = yield* this.readKey(access);
       unconfirmed.delete(organization);
       if (e.Option.isSome(maybeKey)) keys.push(maybeKey.value);
-      checks.push(access.confirm);
     }
     // A later organization's response may have raced a removal or reassignment in an earlier one.
     const latest = yield* this.issuer.directory({ session });

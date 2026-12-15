@@ -8,6 +8,7 @@ import { modules } from "@/modules";
 import { JIVE_API_AUDIENCE, jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import { memberOrganizationNames } from "@/modules/organizations/repository";
 import { SessionChanged, SignedInAccount, SignInFailed, type ConfirmedAccount, type ISession, type PendingSignIn, type SessionCheck } from "./interface";
+import type { KeyRefresh } from "./org-key-cache/impl";
 import { keysUnavailable, type OrganizationKeySnapshot } from "./org-key-cache/interface";
 import { sessionDatabaseFile, withSessionLock, type SessionLock } from "./session-lock";
 
@@ -122,17 +123,14 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *currentOrganizationKey({ generation, organization }: Parameters<ISession["currentOrganizationKey"]>[0]): ReturnType<ISession["currentOrganizationKey"]> {
-    const current = yield* this.readCurrent();
-    if (e.Option.isNone(current) || current.value.generation !== generation) return e.Option.none();
+    const { session: current, maybeRefresh } = yield* this.snapshot({ generation, organization });
+    if (e.Option.isNone(current) || e.Option.isNone(maybeRefresh)) return e.Option.none();
     const maybeKeys = yield* this.readOrganizationKeys({ session: current.value, refresh: { organization } });
     if (e.Option.isNone(maybeKeys)) return e.Option.none();
     const self = this;
     return yield* this.locked(function* (lock) {
-      if (!e.Option.exists(yield* self.read(lock), matches(current.value))) return e.Option.none();
-      yield* lock.organizationKeys.prune({ generation, ...maybeKeys.value });
-      if (maybeKeys.value.unconfirmed.has(organization) ||
-          !maybeKeys.value.keys.some(key => key.organization === organization)) return e.Option.none();
-      return yield* lock.organizationKeys.currentKey({ generation, organization });
+      if (!lock.organizationLogin || !e.Option.exists(yield* self.read(lock), matches(current.value))) return e.Option.none();
+      return yield* lock.organizationKeys.reconcile({ ...maybeKeys.value, request: maybeRefresh.value });
     });
   }
 
@@ -222,7 +220,7 @@ export class SessionImpl extends implementing(modules.session).uses(
     );
   }
 
-  private *checkAccount(session: StoredSession, input?: SessionCheck): EffectGen<e.Option.Option<ConfirmedAccount>, JiveServerError | SignInFailed> {
+  private *checkAccount(session: StoredSession, input?: SessionCheck & { readonly refresh?: KeyRefresh }): EffectGen<e.Option.Option<ConfirmedAccount>, JiveServerError | SignInFailed> {
     const self = this;
     const { jiveServer } = this.dependencies;
     let maybeAccount = yield* jiveServer.accountOf(session, { renew: input?.renew === true });
@@ -240,7 +238,7 @@ export class SessionImpl extends implementing(modules.session).uses(
         maybeOrganizations = e.Option.some(memberOrganizationNames(directory.success));
         // Names alone cannot establish identity. An unavailable key directory does not mean revocation.
         if (!e.Option.exists(yield* this.readCurrent(), matches(session))) return e.Option.none();
-        maybeKeys = yield* e.pipe(
+        if (input.refresh) maybeKeys = yield* e.pipe(
           e.Effect.gen(() => this.readOrganizationKeys({ session: renewed, refresh: {} })),
           e.Effect.timeout(e.Duration.seconds(5)),
           e.Effect.catch(() => e.Effect.succeed(e.Option.none())),
@@ -270,7 +268,9 @@ export class SessionImpl extends implementing(modules.session).uses(
         yield* lock.organizationKeys.clear();
         return e.Option.none();
       }
-      if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.prune({ generation: lock.generation, ...maybeKeys.value });
+      if (lock.organizationLogin && input?.refresh && e.Option.isSome(maybeKeys)) {
+        yield* lock.organizationKeys.reconcile({ ...maybeKeys.value, request: input.refresh });
+      }
       const { username, session: renewed } = confirmed.value;
       if (stored.expiresAt !== session.expiresAt && stored.expiresAt > renewed.expiresAt) {
         return e.Option.some({ username, session: { sessionToken: stored.sessionToken, expiresAt: stored.expiresAt } });
@@ -289,10 +289,12 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *whoIsSignedIn(input?: SessionCheck): ReturnType<ISession["whoIsSignedIn"]> {
-    const maybeStored = yield* this.readCurrent();
+    const { session: stored, maybeRefresh } = yield* this.snapshot(input?.renew && input.includeOrganizations ? {} : undefined);
+    const maybeStored = e.Option.filter(stored, personal);
     if (e.Option.isNone(maybeStored)) return SignedInAccount.SignedOut();
     const session = maybeStored.value;
-    const checked = yield* e.Effect.result(e.Effect.gen(() => this.checkAccount(session, input)));
+    const check = e.Option.isSome(maybeRefresh) ? { ...input, refresh: maybeRefresh.value } : input;
+    const checked = yield* e.Effect.result(e.Effect.gen(() => this.checkAccount(session, check)));
     if (e.Result.isSuccess(checked) && e.Option.isSome(checked.success)) return SignedInAccount.Confirmed(checked.success.value);
     if (e.Result.isFailure(checked) && checked.failure._tag === "SignInFailed") return yield* checked.failure;
 
@@ -397,10 +399,15 @@ export class SessionImpl extends implementing(modules.session).uses(
     });
   }
 
-  private *snapshot() {
+  private *snapshot(refresh?: { readonly generation?: number; readonly organization?: string }) {
     const self = this;
     return yield* this.locked(function* (lock) {
-      return { generation: lock.generation, personalLogout: lock.personalLogout, session: yield* self.read(lock) };
+      const session = yield* self.read(lock);
+      const maybeRefresh = refresh && lock.organizationLogin && e.Option.isSome(lock.maybeBinding) &&
+        e.Option.exists(session, personal) && (refresh.generation === undefined || refresh.generation === lock.generation)
+        ? yield* lock.organizationKeys.beginRefresh({ ...refresh, generation: lock.generation })
+        : e.Option.none<KeyRefresh>();
+      return { generation: lock.generation, personalLogout: lock.personalLogout, session, maybeRefresh };
     });
   }
 
