@@ -125,7 +125,7 @@ test("a config probe needs no credentials and a missing integration never invoke
 
 test("direct SSH and standalone file signing require independent live grants and never read Git config", () =>
   e.Effect.runPromise(e.Effect.gen(function* () {
-    const { state, children, uses, run, ssh, sign, selection, file } = yield* fixture();
+    const { state, children, uses, run, ssh, sign, selection, file, homeDirectory } = yield* fixture();
     const login = ssh(["-NL", "9000:localhost:80", "alex@example.test", "-p", "2222"]);
     const release = sign(["-Y", "sign", "-n", "file", file]);
     state.grants.add("GitTransport").add("GitSign");
@@ -140,6 +140,11 @@ test("direct SSH and standalone file signing require independent live grants and
       { ...selection, _tag: "SignFile", namespace: "file", digest },
     ]);
     expect(children[0]?.args).toContain("IdentityFile=none");
+    expect(children[0]?.env?.["HOME"]).toBe(homeDirectory);
+    expect(children[0]?.args).toContain("UserKnownHostsFile=${HOME}/.ssh/known_hosts");
+    expect(children[0]?.args).toContain("StrictHostKeyChecking=yes");
+    expect(children[0]?.args).toContain("HostKeyAlgorithms=ssh-ed25519");
+    expect(children[0]?.args).toContain("UpdateHostKeys=no");
     expect(children[0]?.args).toContain("9000:localhost:80");
     expect(children[1]?.args).toEqual(["-Y", "sign", "-U", "-n", "file", "-f", selection.publicKeyFile, "-O", "hashalg=sha512", "--", file]);
     expect(yield* run(sign(["-q", "-Ysign", "-nfile", "-Ohashalg=sha256", file]))).toEqual(e.Option.some(7));

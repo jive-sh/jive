@@ -11,12 +11,14 @@ const close = (database: Database) => e.Effect.sync(() => database.close(true));
 export interface SessionLock {
   readonly generation: number;
   readonly organizationKeys: OrganizationKeyCache;
+  /** Missing cache state must never switch a published organization login to the account signer. */
+  readonly organizationLogin: boolean;
   /** A personal logout during a pipeline session cancels claims without replacing the job's generation. */
   readonly personalLogout: number;
   readonly maybeBinding: e.Option.Option<string>;
   keepPipeline(digest: string): EffectGen<void, SignInFailed>;
   /** Commit a signed-out generation before replacing or removing the file. */
-  invalidate(): EffectGen<number, SignInFailed>;
+  invalidate(input?: { readonly organizationLogin: boolean }): EffectGen<number, SignInFailed>;
   /** Commit a revocation before changing the file, or publish a new login only once the file is durable. */
   bind(digest: string): EffectGen<void, SignInFailed>;
 }
@@ -45,8 +47,12 @@ const acquire = (sessionFile: string) => e.Effect.acquireRelease(
           if (!columns.some(({ name }) => name === "personal_logout")) {
             database.run("ALTER TABLE session_generation ADD COLUMN personal_logout INTEGER NOT NULL DEFAULT 0");
           }
-          const row = database.query<{ generation: number; binding: string | null; personalLogout: number }, []>(
-            "SELECT generation, binding, personal_logout AS personalLogout FROM session_generation WHERE id = 1",
+          if (!columns.some(({ name }) => name === "organization_login")) {
+            database.run("ALTER TABLE session_generation ADD COLUMN organization_login INTEGER NOT NULL DEFAULT 0");
+            database.run("UPDATE session_generation SET organization_login = 1 WHERE EXISTS (SELECT 1 FROM organization_key_cache WHERE id = 1)");
+          }
+          const row = database.query<{ generation: number; binding: string | null; personalLogout: number; organizationLogin: number }, []>(
+            "SELECT generation, binding, personal_logout AS personalLogout, organization_login AS organizationLogin FROM session_generation WHERE id = 1",
           ).get();
           return { database, row };
         },
@@ -85,6 +91,7 @@ export function* withSessionLock<A>({ sessionFile, homeDirectory, fs, run }: {
       const generation = row === null ? 0 : row.generation;
       const result = yield* run({
         organizationKeys: new OrganizationKeyCache({ database, homeDirectory, fs }),
+        organizationLogin: row !== null && row.organizationLogin !== 0,
         generation,
         personalLogout: row === null ? 0 : row.personalLogout,
         maybeBinding: e.Option.fromNullishOr(row?.binding),
@@ -100,10 +107,13 @@ export function* withSessionLock<A>({ sessionFile, homeDirectory, fs, run }: {
             catch: unavailable,
           });
         },
-        *invalidate() {
+        *invalidate(input) {
           return yield* e.Effect.try({
             try: () => {
-              database.run("INSERT OR REPLACE INTO session_generation (id, generation) VALUES (1, ?)", [generation + 1]);
+              database.run(
+                "INSERT OR REPLACE INTO session_generation (id, generation, organization_login) VALUES (1, ?, ?)",
+                [generation + 1, input?.organizationLogin ? 1 : 0],
+              );
               database.run("COMMIT");
               database.run("BEGIN EXCLUSIVE");
               return generation + 1;

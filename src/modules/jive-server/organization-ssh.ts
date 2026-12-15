@@ -9,7 +9,7 @@ import {
 import type { OrganizationSsh } from "@/modules/signing-agent/organization-authority";
 import { OpenOrganizationAgent } from "@/modules/signing-agent/organization-protocol";
 import {
-  authentication, organizationIdentity, signedFile, validSignature, verifiedSession,
+  organizationIdentity, signedFile, validAuthentication, validSignature, verifiedSession,
 } from "@/modules/signing-agent/organization-wire";
 import { sameBytes } from "@/modules/signing-agent/protocol";
 import { SignatureValue } from "./contract";
@@ -97,8 +97,11 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
   }
 
   *currentMember(input: Selection): ReturnType<OrganizationSsh["currentMember"]> {
-    const { member } = yield* this.selected(input);
-    return { organization: member.organization, organizationId: member.organizationId, accountId: member.account };
+    const { member, confirm } = yield* this.selected(input);
+    return {
+      organization: member.organization, organizationId: member.organizationId, accountId: member.account,
+      ...(member.role === "owner" ? { owner: { expiresAt: member.expiresAt, confirm } } : {}),
+    };
   }
 
   private *owner(input: File | Host) {
@@ -152,7 +155,9 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
       const sessionId = yield* e.Effect.fromOption(verifiedSession({
         hostKey: expected.hostKey, message: sessionBinding.value,
       }), unavailable);
-      if (!sameBytes(new Uint8Array(data), authentication({ sessionId, user: target.user, keyBlob }))) return yield* unavailable();
+      if (!validAuthentication({
+        data: new Uint8Array(data), sessionId, user: target.user, keyBlob, hostKey: expected.hostKey,
+      })) return yield* unavailable();
       use = { operation: "ssh", user: target.user };
     } else return yield* unavailable();
 

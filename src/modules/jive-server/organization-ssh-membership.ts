@@ -2,6 +2,7 @@ import { api } from "@jive-sh/server-client";
 import { makeFunctionReference, type FunctionArgs, type FunctionReference } from "convex/server";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { MemberOrganizationName } from "@/modules/organizations/repository";
 import { OrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
 import { AccountValue } from "./contract";
 import { JIVE_API_AUDIENCE, JiveServerRefused, type JiveServerError, type MemberRead } from "./interface";
@@ -25,6 +26,7 @@ export interface SshCall {
 
 const Deployment = e.Schema.String.check(e.Schema.isPattern(/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.convex\.cloud$/));
 const managed = e.Schema.is(Deployment);
+const memberName = e.Schema.is(MemberOrganizationName);
 const safeName = e.Schema.is(OrganizationPublicKey.fields.organization);
 const { organization, organizationId } = OrganizationPublicKey.fields;
 const Membership = e.Schema.Struct({
@@ -39,12 +41,18 @@ const currentMember = makeFunctionReference<"mutation", typeof Confirmation.Type
 const header = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Struct({
   alg: e.Schema.Literal("ES256"), typ: e.Schema.Literal("jive-organization-access+jwt"), kid: e.Schema.NonEmptyString,
 })), { onExcessProperty: "error" });
-const claims = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Struct({
+const Person = e.Schema.Struct({
   iss: e.Schema.Literal(JIVE_API_AUDIENCE), aud: e.Schema.String, sub: Membership.fields.account,
-  iat: e.Schema.Int, exp: e.Schema.Int, organization, organizationId, deployment: Deployment,
-  role: Membership.fields.role, membershipExpiresAt: e.Schema.Int,
+  iat: e.Schema.Int, exp: e.Schema.Int, organization, role: Membership.fields.role,
+});
+const BoundPerson = e.Schema.Struct({
+  ...Person.fields, organizationId, deployment: Deployment, membershipExpiresAt: e.Schema.Int,
   membershipCheck: e.Schema.String.check(e.Schema.isPattern(/^[A-Za-z0-9_-]{43}$/)),
-})), { onExcessProperty: "error" });
+});
+// Core omits the entire binding for legacy access. A partial binding or a device claim is never legacy.
+const claims = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Union([BoundPerson, Person])), {
+  onExcessProperty: "error",
+});
 
 interface Destination {
   readonly organization: string;
@@ -56,7 +64,9 @@ interface Destination {
  * constraints, never authority. The issuer must confirm the issuance, live session and membership
  * with a new nonce before we send the bearer. Convex authenticates it again at the destination.
  */
-function issued(input: Destination & { readonly access: typeof OrganizationAccess.Type; readonly sessionExpiresAt: number }) {
+function issued(input: Destination & {
+  readonly access: typeof OrganizationAccess.Type; readonly sessionExpiresAt: number;
+}): e.Option.Option<typeof Person.Type | typeof BoundPerson.Type> {
   const { access, deployment, organization } = input;
   const parts = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]{86}$/.exec(access.token);
   if (!parts || e.Option.isNone(header(Buffer.from(parts[1]!, "base64url").toString("utf8")))) return e.Option.none();
@@ -64,14 +74,12 @@ function issued(input: Destination & { readonly access: typeof OrganizationAcces
   if (e.Option.isNone(payload)) return e.Option.none();
   const value = payload.value;
   if (value.organization !== organization || value.aud !== "jive-organization-access:" + organization ||
-      value.deployment !== deployment || value.iat >= value.exp || value.exp * 1000 !== access.expiresAt ||
-      value.membershipExpiresAt !== access.expiresAt || access.expiresAt > input.sessionExpiresAt ||
+      value.iat >= value.exp || value.exp * 1000 !== access.expiresAt || access.expiresAt > input.sessionExpiresAt ||
       access.expiresAt <= Date.now()) return e.Option.none();
-  return e.Option.some({
-    membershipCheck: value.membershipCheck,
-    member: { organization, deployment, organizationId: value.organizationId, account: value.sub,
-      role: value.role, expiresAt: access.expiresAt },
-  });
+  if ("membershipCheck" in value && (value.deployment !== deployment || value.membershipExpiresAt !== access.expiresAt)) {
+    return e.Option.none();
+  }
+  return e.Option.some(value);
 }
 
 export class OrganizationSshIssuer {
@@ -99,15 +107,24 @@ export class OrganizationSshIssuer {
     }
     yield* this.current(login);
     const entries = yield* this.call({ kind: "query", fn: api.organizations.list, args, schema: OrganizationServers });
+    // Validate the issuer's whole list before projecting SSH destinations. An ineligible spelling
+    // must not hide a collision with a selectable name, even on a case-insensitive filesystem.
+    const spellings = new Set<string>();
+    const names = new Set<string>();
+    const deployments = new Set<string>();
     const destinations = new Map<string, string>();
     for (const { name, convexServer } of entries) {
-      if (!safeName(name) || destinations.has(name) ||
-          convexServer?.hosting !== "managed" || !managed(convexServer.url)) return yield* unavailable();
-      destinations.set(name, convexServer.url);
+      if (!memberName(name) || spellings.has(name.toLowerCase())) return yield* unavailable();
+      spellings.add(name.toLowerCase());
+      names.add(name);
+      if (convexServer?.hosting !== "managed" || !managed(convexServer.url)) continue;
+      if (deployments.has(convexServer.url)) return yield* unavailable();
+      deployments.add(convexServer.url);
+      if (safeName(name)) destinations.set(name, convexServer.url);
     }
-    if (new Set(destinations.values()).size !== destinations.size) return yield* unavailable();
     yield* this.current(login);
-    return { destinations, sessionExpiresAt: account.sessionExpiresAt };
+    if (account.sessionExpiresAt <= Date.now()) return yield* unavailable();
+    return { names, destinations, sessionExpiresAt: account.sessionExpiresAt };
   }
 
   /** Only this issuance reference can cross a CLI prompt. A verifier holds neither login nor bearer. */
@@ -127,20 +144,30 @@ export class OrganizationSshIssuer {
   }
 
   *open(input: MemberRead & Destination & { readonly sessionExpiresAt: number }) {
+    const { maybeAccess } = yield* this.membership(input);
+    return yield* e.Effect.fromOption(maybeAccess, unavailable);
+  }
+
+  *membership(input: MemberRead & Destination & { readonly sessionExpiresAt: number }) {
     yield* this.current(input);
     const { organization, deployment, session, sessionExpiresAt } = input;
     const access = yield* this.call({
       kind: "action", fn: api.organizations.accessToken, args: { sessionToken: session.sessionToken, organization },
       schema: OrganizationAccess,
     });
-    const { member, membershipCheck } = yield* e.Effect.fromOption(
+    yield* this.current(input);
+    const value = yield* e.Effect.fromOption(
       issued({ organization, deployment, access, sessionExpiresAt }), unavailable,
     );
+    const { sub: account, role } = value;
+    if (!("membershipCheck" in value)) return { account, maybeAccess: e.Option.none<never>() };
+    const { organizationId, membershipCheck } = value;
+    const member = { organization, deployment, organizationId, account, role, expiresAt: access.expiresAt };
     const self = this;
     const verifyIssuance = this.verifier({ member, membershipCheck });
     const confirm = () => verifyIssuance(input);
     yield* confirm();
-    return {
+    return { account, maybeAccess: e.Option.some({
       member, confirm, verifyIssuance,
       *action<F extends FunctionReference<"action">, A>(request: {
         readonly fn: F; readonly args: FunctionArgs<F>; readonly schema: e.Schema.Codec<A, unknown>;
@@ -153,6 +180,6 @@ export class OrganizationSshIssuer {
         yield* confirm();
         return result;
       },
-    };
+    }) };
   }
 }

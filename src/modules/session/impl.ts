@@ -8,7 +8,7 @@ import { modules } from "@/modules";
 import { JIVE_API_AUDIENCE, jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import { memberOrganizationNames } from "@/modules/organizations/repository";
 import { SessionChanged, SignedInAccount, SignInFailed, type ConfirmedAccount, type ISession, type PendingSignIn, type SessionCheck } from "./interface";
-import { keysUnavailable, type OrganizationPublicKey } from "./org-key-cache/interface";
+import { keysUnavailable, type OrganizationKeySnapshot } from "./org-key-cache/interface";
 import { withSessionLock, type SessionLock } from "./session-lock";
 
 /**
@@ -59,6 +59,17 @@ export class SessionImpl extends implementing(modules.session).uses(
     return e.Option.filter((yield* this.snapshot()).session, personal);
   }
 
+  *signingLogin(): ReturnType<ISession["signingLogin"]> {
+    const self = this;
+    return yield* this.locked(function* (lock) {
+      const current = yield* e.Effect.fromOption(e.Option.filter(yield* self.read(lock), personal), keysUnavailable);
+      const session = { ...current, generation: lock.generation };
+      const maybeKeys = yield* lock.organizationKeys.agentKeys(session.generation);
+      if (lock.organizationLogin && e.Option.isNone(maybeKeys)) return yield* keysUnavailable();
+      return { session, maybeKeys };
+    });
+  }
+
   *isCurrent(session: LocalSession): EffectGen<boolean> {
     return e.Option.exists(yield* this.stored(), matches(session));
   }
@@ -92,11 +103,19 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   /** Only the daemon with an injected directory can populate or refresh organization keys. */
-  private *readOrganizationKeys(session: Session): EffectGen<e.Option.Option<ReadonlyArray<OrganizationPublicKey>>, SignInFailed> {
+  private *readOrganizationKeys(input: {
+    readonly session: Session;
+    readonly refresh?: { readonly organization?: string };
+  }): EffectGen<e.Option.Option<OrganizationKeySnapshot>, SignInFailed> {
     const directory = yield* e.Effect.serviceOption(modules.organizationKeyDirectory);
     if (e.Option.isNone(directory)) return e.Option.none();
+    const { sessionToken, expiresAt } = input.session;
+    const session = { sessionToken, expiresAt };
     return yield* e.pipe(
-      e.Effect.gen(() => directory.value.publicKeys({ sessionToken: session.sessionToken, expiresAt: session.expiresAt })),
+      e.Effect.gen(function* () {
+        if (input.refresh && directory.value.refresh) return yield* directory.value.refresh({ session, ...input.refresh });
+        return { keys: yield* directory.value.publicKeys(session), unconfirmed: new Set<string>() };
+      }),
       e.Effect.map(e.Option.some),
       e.Effect.mapError(keysUnavailable),
     );
@@ -105,12 +124,14 @@ export class SessionImpl extends implementing(modules.session).uses(
   *currentOrganizationKey({ generation, organization }: Parameters<ISession["currentOrganizationKey"]>[0]): ReturnType<ISession["currentOrganizationKey"]> {
     const current = yield* this.readCurrent();
     if (e.Option.isNone(current) || current.value.generation !== generation) return e.Option.none();
-    const maybeKeys = yield* this.readOrganizationKeys(current.value);
+    const maybeKeys = yield* this.readOrganizationKeys({ session: current.value, refresh: { organization } });
     if (e.Option.isNone(maybeKeys)) return e.Option.none();
     const self = this;
     return yield* this.locked(function* (lock) {
       if (!e.Option.exists(yield* self.read(lock), matches(current.value))) return e.Option.none();
-      yield* lock.organizationKeys.prune({ generation, keys: maybeKeys.value });
+      yield* lock.organizationKeys.prune({ generation, ...maybeKeys.value });
+      if (maybeKeys.value.unconfirmed.has(organization) ||
+          !maybeKeys.value.keys.some(key => key.organization === organization)) return e.Option.none();
       return yield* lock.organizationKeys.currentKey({ generation, organization });
     });
   }
@@ -134,21 +155,21 @@ export class SessionImpl extends implementing(modules.session).uses(
       previousSession: e.Option.filter(snapshot.session, (stored) => !stored.pipeline),
       *adopt({ sessionToken, expiresAt }) {
         // Resolve the complete directory outside the lock. A cancelled claim cannot publish its response.
-        const maybeKeys = pipeline ? e.Option.none() : yield* self.readOrganizationKeys({ sessionToken, expiresAt });
+        const maybeKeys = pipeline ? e.Option.none() : yield* self.readOrganizationKeys({ session: { sessionToken, expiresAt } });
         return yield* self.locked(function* (lock) {
           const current = yield* self.read(lock);
           if (lock.generation !== snapshot.generation || (!pipeline && lock.personalLogout !== snapshot.personalLogout) ||
             !e.Equal.equals(e.Option.map(current, tokenOf), e.Option.map(snapshot.session, tokenOf))) {
             return yield* new SignInFailed({ reason: "The session changed while signing in. Sign in again." });
           }
-          const generation = yield* lock.invalidate();
+          const generation = yield* lock.invalidate({ organizationLogin: e.Option.isSome(maybeKeys) });
           const cleared = yield* e.Effect.result(e.Effect.gen(() => lock.organizationKeys.clear()));
           if (e.Result.isFailure(cleared)) {
             if (!pipeline) return yield* e.Effect.fail(cleared.failure);
             yield* e.Effect.logWarning("Could not remove the previous login's organization public keys");
           }
           const next: StoredSession = { sessionToken, expiresAt, generation, ...(pipeline ? { pipeline: true } : {}) };
-          if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.publish({ generation, keys: maybeKeys.value });
+          if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.publish({ generation, keys: maybeKeys.value.keys });
           const saved = yield* e.Effect.result(e.Effect.gen(function* () {
             yield* self.store(next);
             yield* lock.bind(binding(next));
@@ -204,7 +225,7 @@ export class SessionImpl extends implementing(modules.session).uses(
     const { jiveServer } = this.dependencies;
     let maybeAccount = yield* jiveServer.accountOf(session, { renew: input?.renew === true });
     let maybeOrganizations = e.Option.none<ReadonlyArray<string>>();
-    let maybeKeys = e.Option.none<ReadonlyArray<OrganizationPublicKey>>();
+    let maybeKeys = e.Option.none<OrganizationKeySnapshot>();
     if (input?.renew && input.includeOrganizations && e.Option.isSome(maybeAccount)) {
       if (!e.Option.exists(yield* this.readCurrent(), matches(session))) return e.Option.none();
       const renewed = { sessionToken: session.sessionToken, expiresAt: maybeAccount.value.sessionExpiresAt };
@@ -218,7 +239,7 @@ export class SessionImpl extends implementing(modules.session).uses(
         // Names alone cannot establish identity. An unavailable key directory does not mean revocation.
         if (!e.Option.exists(yield* this.readCurrent(), matches(session))) return e.Option.none();
         maybeKeys = yield* e.pipe(
-          e.Effect.gen(() => this.readOrganizationKeys(renewed)),
+          e.Effect.gen(() => this.readOrganizationKeys({ session: renewed, refresh: {} })),
           e.Effect.timeout(e.Duration.seconds(5)),
           e.Effect.catch(() => e.Effect.succeed(e.Option.none())),
         );
@@ -247,7 +268,7 @@ export class SessionImpl extends implementing(modules.session).uses(
         yield* lock.organizationKeys.clear();
         return e.Option.none();
       }
-      if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.prune({ generation: lock.generation, keys: maybeKeys.value });
+      if (e.Option.isSome(maybeKeys)) yield* lock.organizationKeys.prune({ generation: lock.generation, ...maybeKeys.value });
       const { username, session: renewed } = confirmed.value;
       if (stored.expiresAt !== session.expiresAt && stored.expiresAt > renewed.expiresAt) {
         return e.Option.some({ username, session: { sessionToken: stored.sessionToken, expiresAt: stored.expiresAt } });

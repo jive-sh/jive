@@ -22,9 +22,10 @@ import { SessionImpl } from "@/modules/session/impl";
 import type { ISession } from "@/modules/session/interface";
 import { TerminalSignInPromptImpl } from "@/modules/session/sign-in-prompt";
 import { ThroughDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
+import { DirectAgent } from "@/modules/signing-agent/direct-agent";
 import { authorizeInvocation, readAgentKey, type AgentDependencies } from "@/modules/signing-agent/organization-authority";
 import { authentication, signedFile, validSignature } from "@/modules/signing-agent/organization-wire";
-import { sshString } from "@/modules/signing-agent/protocol";
+import { failure, identitiesAnswer, signResponse, sshString } from "@/modules/signing-agent/protocol";
 import { JiveServerImpl } from "./impl";
 import { OrganizationKeyDirectoryLayer } from "./organization-ssh";
 
@@ -62,6 +63,7 @@ class Issuer {
   account = "account-1";
   session = "fixture-personal-session-one";
   role = "owner";
+  readonly membersOnly = new Set<string>();
   members = [acme, studio];
   fault = "";
   readonly calls: string[] = [];
@@ -151,16 +153,17 @@ class Issuer {
     if (name === "organizations:accessToken") {
       if (Object.keys(args).sort().join(",") !== "organization,sessionToken") this.violations.push("unexpected token arguments");
       const selected = this.members.find(member => member.name === args["organization"])!;
+      const role = this.membersOnly.has(selected.name) ? "member" : this.role;
       const iat = Math.floor(Date.now() / 1000);
       const exp = this.fault === "expired" ? iat - 1 : iat + 600;
       const header = encode({ alg: "ES256", typ: "jive-organization-access+jwt", kid: "fixture" });
       const membershipCheck = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
       this.issued.set(membershipCheck, {
         account: this.account, organization: selected.name, organizationId: selected.id,
-        deployment: selected.url, role: this.role, expiresAt: exp * 1000,
+        deployment: selected.url, role, expiresAt: exp * 1000,
       });
       const payload = encode({
-        iss: convexUrl, aud: "jive-organization-access:" + selected.name, sub: this.account, role: this.role, iat, exp,
+        iss: convexUrl, aud: "jive-organization-access:" + selected.name, sub: this.account, role, iat, exp,
         organization: selected.name, organizationId: selected.id,
         deployment: this.fault === "retargeted" ? "https://unrelated.convex.cloud" : selected.url,
         membershipCheck: this.fault === "legacy" ? undefined : membershipCheck,
@@ -247,6 +250,92 @@ function* selection({ sessions, agent, acmeFile }: Fixture) {
   const ssh = { ...identity, _tag: "Ssh", user: "dev", host: "host.invalid", port: 2222 } as const;
   return { file, ssh, generation };
 }
+
+function* boundClient({ sessions, agent, fs }: Fixture) {
+  const known = path.join(agent.homeDirectory, ".ssh", "known_hosts");
+  yield* fs.makeDirectory(path.dirname(known), { recursive: true, mode: 0o700 });
+  yield* fs.writeFileString(known, "[host.invalid]:2222 " + host.line + "\n", { mode: 0o600 });
+  const { session } = yield* sessions.signingLogin();
+  const connection = new DirectAgent({ ...agent, sessions, session });
+  const sessionId = crypto.getRandomValues(new Uint8Array(32));
+  const bind = e.Bytes.concat([
+    Uint8Array.of(27), field("session-bind@openssh.com"), sshString(host.keyBlob),
+    sshString(sessionId), sshString(host.signature(sessionId)), Uint8Array.of(0),
+  ]);
+  expect(yield* connection.answer(bind)).toEqual(Uint8Array.of(6));
+  const list = () => connection.answer(Uint8Array.of(11));
+  const request = (input: { readonly key: typeof host; readonly hostKey?: Uint8Array }) => {
+    const { key, hostKey } = input;
+    const data = authentication({ sessionId, user: "dev", keyBlob: key.keyBlob, ...(hostKey ? { hostKey } : {}) });
+    const message = e.Bytes.concat([Uint8Array.of(13), sshString(key.keyBlob), sshString(data), new Uint8Array(4)]);
+    return { data, send: () => connection.answer(message) };
+  };
+  return { list, request, known, rebind: () => connection.answer(bind) };
+}
+
+test("the shared agent advertises only owners and signs only the exact listed key on that transport", () =>
+  run(function* (fixture) {
+    const { issuer, sessions } = fixture;
+    issuer.membersOnly.add(acme.name);
+    yield* sessions.signIn(organizationLogin);
+    const owned = identitiesAnswer([{ keyBlob: studio.key.keyBlob, comment: studio.name }]);
+    for (const maybeHostKey of [e.Option.none<Uint8Array>(), e.Option.some(host.keyBlob)]) {
+      const client = yield* boundClient(fixture);
+      expect(yield* client.list()).toEqual(owned);
+      const selected = client.request({ key: studio.key, ...(e.Option.isSome(maybeHostKey) ? { hostKey: maybeHostKey.value } : {}) });
+      expect(yield* selected.send()).toEqual(signResponse(studio.key.signature(selected.data)));
+      expect(yield* selected.send()).toEqual(failure());
+    }
+    for (const request of [{ key: acme.key }, { key: host }, { key: studio.key, hostKey: acme.key.keyBlob }]) {
+      const client = yield* boundClient(fixture);
+      expect(yield* client.list()).toEqual(owned);
+      expect(yield* client.request(request).send()).toEqual(failure());
+      expect(yield* client.request({ key: studio.key }).send()).toEqual(failure());
+    }
+    const rebound = yield* boundClient(fixture);
+    expect(yield* rebound.rebind()).toEqual(failure());
+    expect(yield* rebound.list()).toEqual(failure());
+    const unlisted = yield* boundClient(fixture);
+    expect(yield* unlisted.request({ key: studio.key }).send()).toEqual(failure());
+    issuer.role = "member";
+    const empty = yield* boundClient(fixture);
+    expect(yield* empty.list()).toEqual(identitiesAnswer([]));
+    expect(yield* empty.request({ key: studio.key }).send()).toEqual(failure());
+    expect(issuer.uses).toEqual(Array(2).fill({ operation: "ssh", user: "dev" }));
+  }), 30_000);
+
+test.each([
+  "replacement owner", "role lost", "replacement login", "reused name", "revoked", "ambiguous host",
+  "changed pin", "linked pin", "key substitution", "wrong signer", "revoke after sign",
+].map(change => ({ change })))("the shared agent withholds a signature after $change", ({ change }) =>
+  run(function* (fixture) {
+    const { issuer, sessions, fs, acmeFile } = fixture;
+    issuer.members = [acme];
+    yield* sessions.signIn(organizationLogin);
+    const client = yield* boundClient(fixture);
+    expect(yield* client.list()).toEqual(identitiesAnswer([{ keyBlob: acme.key.keyBlob, comment: acme.name }]));
+    switch (change) {
+      case "replacement owner": issuer.replaceMembership(); break;
+      case "role lost": issuer.role = "member"; break;
+      case "replacement login":
+        issuer.account = "account-2";
+        issuer.session = "replacement-session-fixture";
+        yield* sessions.signIn(organizationLogin);
+        break;
+      case "reused name": issuer.members = [{ ...acme, id: "new-org" }]; break;
+      case "changed pin": yield* fs.writeFileString(client.known, "[other.invalid]:2222 " + host.line + "\n"); break;
+      case "linked pin": yield* fs.link(client.known, client.known + ".other"); break;
+      case "key substitution":
+        yield* fs.rename(acmeFile, acmeFile + ".old");
+        yield* fs.writeFileString(acmeFile, acme.key.line + "\n");
+        break;
+      default: issuer.fault = change;
+    }
+    const selected = client.request({ key: acme.key, hostKey: host.keyBlob });
+    expect(yield* selected.send()).toEqual(failure());
+    expect(yield* selected.send()).toEqual(failure());
+    expect(issuer.uses).toHaveLength(change === "wrong signer" || change === "revoke after sign" ? 1 : 0);
+  }));
 
 test("an installed login publishes the complete directory, prunes a revoked key and never revives it without re-login", () =>
   run(function* (fixture) {
@@ -396,17 +485,36 @@ test("direct SSH requires the independently pinned host and the exact session bi
     expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() =>
       authorizeInvocation({ ...agent, generation, use: { ...file, namespace: "git" } }))))).toBe(true);
     const sessionId = crypto.getRandomValues(new Uint8Array(32));
-    const sessionBinding = e.Option.some(e.Bytes.concat([
-      Uint8Array.of(27), field("session-bind@openssh.com"), sshString(host.keyBlob),
-      sshString(sessionId), sshString(host.signature(sessionId)), Uint8Array.of(0),
+    const bind = (server: typeof host) => e.Option.some(e.Bytes.concat([
+      Uint8Array.of(27), field("session-bind@openssh.com"), sshString(server.keyBlob),
+      sshString(sessionId), sshString(server.signature(sessionId)), Uint8Array.of(0),
     ]));
-    const data = authentication({ sessionId, user: ssh.user, keyBlob: acme.key.keyBlob });
-    const refused = yield* open(ssh);
-    expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() =>
-      refused.sign({ data, sessionBinding: e.Option.none() }))))).toBe(true);
-    const signer = yield* open(ssh);
-    expect(validSignature(yield* signer.sign({ data, sessionBinding }))).toBe(true);
+    const sessionBinding = bind(host);
+    const fields = { sessionId, user: ssh.user, keyBlob: acme.key.keyBlob };
+    const plain = authentication(fields);
+    const bound = authentication({ ...fields, hostKey: host.keyBlob });
+    const other = authentication({ ...fields, hostKey: studio.key.keyBlob });
+    const forwarded = e.Option.getOrThrow(sessionBinding).slice();
+    forwarded[forwarded.length - 1] = 1;
+    for (const message of [
+      { data: plain, sessionBinding: e.Option.none<Uint8Array>() },
+      { data: bound, sessionBinding: e.Option.none<Uint8Array>() },
+      { data: bound, sessionBinding: e.Option.some(forwarded) },
+      { data: other, sessionBinding }, { data: other, sessionBinding: bind(studio.key) },
+      { data: bound.slice(0, -1), sessionBinding },
+      { data: e.Bytes.concat([plain, sshString(host.keyBlob)]), sessionBinding },
+    ]) {
+      const refused = yield* open(ssh);
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => refused.sign(message))))).toBe(true);
+    }
+    expect(issuer.uses).toEqual([]);
+    for (const data of [plain, bound]) {
+      const signer = yield* open(ssh);
+      expect(validSignature(yield* signer.sign({ data, sessionBinding }))).toBe(true);
+    }
+    const stale = yield* open(ssh);
     issuer.fault = "ambiguous host";
+    expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => stale.sign({ data: bound, sessionBinding }))))).toBe(true);
     expect(e.Result.isFailure(yield* e.Effect.result(open(ssh)))).toBe(true);
-    expect(issuer.uses).toEqual([{ operation: "ssh", user: ssh.user }]);
-  }));
+    expect(issuer.uses).toEqual(Array(2).fill({ operation: "ssh", user: ssh.user }));
+  }), 30_000);

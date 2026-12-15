@@ -59,5 +59,5 @@ export interface IAccountKey {
    * Signs `data` with the account's key, using this machine's session and never signing in: the signing agent runs
    * with nobody watching, so a missing or ended session fails with `NoJiveSession` for the person to run `jive login`.
    */
-  sign(input: { readonly keyBlob: Uint8Array; readonly data: Uint8Array }): EffectGen<Uint8Array, NoJiveSession | AccountKeyMismatch | JiveServerError>;
+  sign(input: { readonly keyBlob: Uint8Array; readonly data: Uint8Array; readonly session?: Session }): EffectGen<Uint8Array, NoJiveSession | AccountKeyMismatch | JiveServerError>;
 }

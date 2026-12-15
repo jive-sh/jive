@@ -264,6 +264,44 @@ test("SSH needs the pinned non-forwarded binding on the same connection and exac
   expect(yield* (yield* open({ ...push, operation: "fetch" })).connection()(binding)).toEqual(failure());
 }));
 
+test("host-bound SSH signs only the verified destination key, session and identity, including for Git transport", () => run(function* () {
+  const { host, push, state, open } = yield* fixture();
+  for (const use of [host, push]) {
+    const agent = yield* open(use);
+    const user = use._tag === "Ssh" ? use.user : "git";
+    const fields = { sessionId, user, keyBlob, hostKey };
+    const data = authentication(fields);
+    const packet = (method: string) => e.Bytes.concat([
+      sshString(sessionId), Uint8Array.of(50), text(user), text("ssh-connection"),
+      text(method), Uint8Array.of(1), text("ssh-ed25519"), sshString(keyBlob), sshString(hostKey),
+    ]);
+    const expected = packet("publickey-hostbound-v00@openssh.com");
+    expect(data).toEqual(expected);
+    const forwarded = binding.slice();
+    forwarded[forwarded.length - 1] = 1;
+    const relay = agent.connection();
+    expect(yield* relay(forwarded)).toEqual(failure());
+    expect(yield* relay(binding)).toEqual(failure());
+    expect(yield* relay(request(data))).toEqual(failure());
+    const answer = agent.connection();
+    expect(yield* answer(request(data))).toEqual(failure());
+    expect(yield* answer(binding)).toEqual(Uint8Array.of(6));
+    const calls = state.calls.length;
+    for (const invalid of [
+      authentication({ ...fields, hostKey: keyBlob }), authentication({ ...fields, keyBlob: hostKey }),
+      authentication({ ...fields, sessionId: new Uint8Array(64) }), authentication({ ...fields, user: "other" }),
+      packet("publickey-hostbound-v01@openssh.com"), packet("publickey"),
+      data.slice(0, -sshString(hostKey).length), data.slice(0, -1), e.Bytes.concat([data, Uint8Array.of(0)]),
+    ]) expect(yield* answer(request(invalid))).toEqual(failure());
+    expect(state.calls).toHaveLength(calls);
+    expect(yield* answer(request(data))).toEqual(signResponse(signature));
+    expect(yield* answer(request(data))).toEqual(failure());
+    expect(state.calls).toHaveLength(calls + 1);
+    expect(new Uint8Array(state.calls[calls]!.request.data)).toEqual(expected);
+    expect(state.calls[calls]!.sessionBinding).toEqual(e.Option.some(binding));
+  }
+}));
+
 test("key lookup projects only the current login and stable public identity", () => run(function* () {
   const { dependencies, state } = yield* fixture();
   const lookup = () => e.Effect.gen(() => readAgentKey({ ...dependencies, organization: "acme" }));

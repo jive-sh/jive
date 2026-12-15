@@ -12,6 +12,12 @@ export const OrganizationPublicKey = e.Schema.Struct({
 });
 export type OrganizationPublicKey = typeof OrganizationPublicKey.Type;
 
+/** A missing membership retires its key. A member we could not verify can neither use nor lose it. */
+export interface OrganizationKeySnapshot {
+  readonly keys: ReadonlyArray<OrganizationPublicKey>;
+  readonly unconfirmed: ReadonlySet<string>;
+}
+
 /**
  * Proposal for the daemon. Provide modules.organizationKeyDirectory to the serving effect.
  * Return a complete live directory for this person, with each key read from its organization
@@ -20,6 +26,11 @@ export type OrganizationPublicKey = typeof OrganizationPublicKey.Type;
  */
 export interface IOrganizationKeyDirectory {
   publicKeys(session: Session): EffectGen<ReadonlyArray<OrganizationPublicKey>, JiveServerError>;
+  /** Proposal for refreshing an existing login. Only the selected organization needs a live key read on use. */
+  refresh?(input: {
+    readonly session: Session;
+    readonly organization?: string;
+  }): EffectGen<OrganizationKeySnapshot, JiveServerError>;
 }
 
 const algorithm = "ssh-ed25519";

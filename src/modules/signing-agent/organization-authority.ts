@@ -69,6 +69,8 @@ export interface OrganizationSsh {
   /** Resolve this live membership from the verified session. Never infer the account ID from a username. */
   currentMember(input: Selection & { readonly organization: string }): EffectGen<{
     readonly accountId: string; readonly organizationId: string; readonly organization: string;
+    /** Proposal for the shared agent. Recheck this exact owner issuance, including after a key is selected. */
+    readonly owner?: { readonly expiresAt: number; confirm(): EffectGen<void, JiveServerError> };
   }, JiveServerError>;
   repository?(input: Selection & { readonly target: Target<GitUse> }): EffectGen<GitGrant, JiveServerError>;
   host?(input: Selection & { readonly target: Target<Extract<OrganizationUse, { _tag: "Ssh" }>> }): EffectGen<Grant, JiveServerError>;

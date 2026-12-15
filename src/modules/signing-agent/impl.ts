@@ -6,7 +6,7 @@ import type { ISigningAgent } from "./interface";
 import { failure, identitiesAnswer, parsePublicKeyLine, parseRequest, sameBytes, signResponse } from "./protocol";
 
 export class SigningAgentImpl extends implementing(modules.signingAgent).uses(modules.accountKey) implements ISigningAgent {
-  *answer(message: Uint8Array): EffectGen<Uint8Array> {
+  *answer(message: Uint8Array, session?: Parameters<ISigningAgent["answer"]>[1]): EffectGen<Uint8Array> {
     const { accountKey } = this.dependencies;
     const request = parseRequest(message);
     if (request._tag === "Unsupported") return failure();
@@ -23,7 +23,7 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
       yield* e.Effect.logWarning("Refused a sign request for a key this agent does not hold");
       return failure();
     }
-    const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(request)));
+    const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(session ? { ...request, session } : request)));
     if (e.Result.isFailure(signed)) {
       yield* e.Effect.logError(`Could not sign: ${accountKeyFailure(signed.failure)}`);
       return failure();
