@@ -1,6 +1,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import * as e from "effect";
+import { ChildProcessSpawner } from "effect/process";
 import { OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
@@ -159,6 +160,132 @@ test("direct SSH and standalone file signing require independent live grants and
     expect(state.closed).toBe(3);
     expect(state.gitCommands).toBe(0);
   }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("stdin signs the same binary bytes authorized by the scoped agent and leaves stdout to ssh-keygen", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { fs, paths, state, children, uses, run, sign, selection } = yield* fixture();
+    state.grants.add("SignFile");
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const original = yield* fs.readDirectory(paths.jiveHome);
+    const binary = Buffer.concat([Buffer.from([0, 255, 192, 128, 13, 10]), Buffer.alloc(150_000, 0x81), Buffer.from([0])]);
+    const namespace = "release@example.test";
+    for (const { hash, args, bytes } of [
+      { hash: "sha512", args: [], bytes: binary },
+      { hash: "sha256", args: ["-f", selection.publicKeyFile, "-Ohashalg=sha256", "-"], bytes: binary },
+      { hash: "sha512", args: ["-"], bytes: Buffer.alloc(0) },
+    ]) {
+      const digest = createHash(hash).update(bytes).digest("hex");
+      const stdin = bytes.length === 0 ? e.Stream.empty : e.Stream.make(bytes.subarray(0, 4), bytes.subarray(4));
+      const replayed: Array<e.Stream.Stream<Uint8Array, e.PlatformError.PlatformError>> = [];
+      const route = sign(["-q", "-Ysign", "-n", namespace, ...args], hash === "sha256" ? "other" : "acme");
+      const code = yield* e.pipe(
+        run(route),
+        e.Effect.provide(e.Stdio.layerTest({ stdin })),
+        e.Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
+          ...spawner,
+          exitCode: command => e.Effect.gen(function* () {
+            if (command._tag !== "StandardCommand") return yield* e.Effect.die("Expected a direct ssh-keygen child");
+            const { options } = command;
+            expect(command.command).toBe("/usr/bin/ssh-keygen");
+            expect(command.args).toEqual(["-q", "-Y", "sign", "-U", "-n", namespace, "-f", selection.publicKeyFile,
+              "-O", "hashalg=" + hash, "--", "-"]);
+            expect(options.env?.["SSH_AUTH_SOCK"]).toBe(state.socketPath);
+            expect(options.stdout).toBe("inherit");
+            expect(options.stderr).toBe("inherit");
+            expect(uses.at(-1)).toEqual({ ...selection, _tag: "SignFile", namespace, digest });
+            expect(yield* fs.readDirectory(paths.jiveHome)).toEqual(original);
+            const input = options.stdin;
+            if (!input || typeof input === "string" || "stream" in input) return yield* e.Effect.die("Expected a byte stream");
+            replayed.push(input);
+            let offset = 0;
+            yield* e.Stream.runForEach(input, chunk => e.Effect.sync(() => {
+              expect(chunk.length).toBeLessThanOrEqual(64 * 1024);
+              expect(bytes.subarray(offset, offset + chunk.length).equals(chunk)).toBe(true);
+              offset += chunk.length;
+            }));
+            expect(offset).toBe(bytes.length);
+            return ChildProcessSpawner.ExitCode(7);
+          }),
+        }),
+      );
+      expect(code).toEqual(e.Option.some(7));
+      expect(replayed).toHaveLength(1);
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Stream.runDrain(replayed[0]!)))).toBe(true);
+      expect(yield* fs.readDirectory(paths.jiveHome)).toEqual(original);
+    }
+    expect(state.gitCommands).toBe(0);
+    expect(state.closed).toBe(3);
+    expect(children).toEqual([]);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("incomplete stdin and a login change before authorization fail closed without leaving a copy", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { fs, paths, state, uses, children, run, sign } = yield* fixture();
+    state.grants.add("SignFile");
+    const original = yield* fs.readDirectory(paths.jiveHome);
+    const route = sign(["-Ysign", "-nfile", "-"]);
+    const failed = e.Stream.concat(e.Stream.make(Buffer.from("prefix")), e.Stream.fail(
+      e.PlatformError.badArgument({ module: "Stdio", method: "stdin" }),
+    ));
+    expect(yield* run(route).pipe(e.Effect.provide(e.Stdio.layerTest({ stdin: failed })))).toEqual(e.Option.some(255));
+    expect(uses).toEqual([]);
+    const changed = e.Stream.fromEffect(e.Effect.sync(() => {
+      state.generation++;
+      return Buffer.from("release\n");
+    }));
+    expect(yield* run(route).pipe(e.Effect.provide(e.Stdio.layerTest({ stdin: changed })))).toEqual(e.Option.some(255));
+    expect(uses).toHaveLength(1);
+    expect(uses[0]).toMatchObject({ _tag: "SignFile", namespace: "file", digest });
+    expect(children).toEqual([]);
+    expect(state.closed).toBe(0);
+    expect(yield* fs.readDirectory(paths.jiveHome)).toEqual(original);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("a failed ssh-keygen launch closes the agent and keeps stdin and diagnostics private", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { fs, paths, state, children, run, sign } = yield* fixture();
+    state.grants.add("SignFile");
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const original = yield* fs.readDirectory(paths.jiveHome);
+    const messages: string[] = [];
+    const marker = "private fixture bytes";
+    const stdin = e.Stream.fromEffect(e.Effect.gen(function* () {
+      expect(yield* fs.readDirectory(paths.jiveHome)).toEqual(original);
+      return Buffer.from(marker);
+    }));
+    const result = yield* e.pipe(
+      run(sign(["-Ysign", "-nfile"])),
+      e.Effect.provide(e.Stdio.layerTest({ stdin })),
+      e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => { messages.push(String(message)); })])),
+      e.Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, {
+        ...spawner,
+        exitCode: () => e.Effect.fail(e.PlatformError.badArgument({
+          module: "ChildProcess", method: "spawn", description: marker,
+        })),
+      }),
+    );
+    expect(result).toEqual(e.Option.some(255));
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).not.toContain(marker);
+    expect(state.closed).toBe(1);
+    expect(children).toEqual([]);
+    expect(yield* fs.readDirectory(paths.jiveHome)).toEqual(original);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))));
+
+test("an owner file grant cannot authorize a Git signature on stdin", () =>
+  e.Effect.runPromise(e.Effect.gen(function* () {
+    const { state, uses, children, run, sign, bind, selection } = yield* fixture();
+    state.grants.add("SignFile");
+    const route = sign(["-Ysign", "-ngit", "-f", selection.publicKeyFile, "-"], "other");
+    const stdin = e.Stdio.layerTest({ stdin: e.Stream.make(Buffer.from(commitData)) });
+    expect(yield* run(route).pipe(e.Effect.provide(stdin))).toEqual(e.Option.some(255));
+    expect(uses).toEqual([]);
+    yield* bind();
+    expect(yield* run(route).pipe(e.Effect.provide(stdin))).toEqual(e.Option.some(255));
+    expect(uses).toEqual([{ ...selection, ...git, _tag: "GitSign", url, digest: commitDigest }]);
+    expect(children).toEqual([]);
+    expect(state.closed).toBe(0);
+  }).pipe(e.Effect.scoped, e.Effect.provide(layer))), 30_000);
 
 test("a renamed organization, unknown name, login change, stale key or substituted file cannot select an identity", () =>
   e.Effect.runPromise(e.Effect.gen(function* () {

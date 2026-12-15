@@ -294,6 +294,13 @@ JIVE_SSH_ORG=acme jive-ssh user@host
 JIVE_SSH_ORG=acme jive-ssh-sign -Y sign -n file release.tar
 ```
 
+To sign standard input, omit the filename or use `-`. The signature goes to standard output.
+Save it separately from the original bytes. The `git` namespace requires repository authorization.
+
+```sh
+JIVE_SSH_ORG=acme jive-ssh-sign -Y sign -n file < release.tar > release.stdin.sig
+```
+
 An explicit key path takes precedence over the shell default. A refused selection stops the command.
 Older releases ignore `JIVE_SSH_ORG` and may offer the personal key.
 
