@@ -24,6 +24,7 @@ import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { sshString } from "@/modules/signing-agent/protocol";
 import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 import { jive } from "@/program";
+import { startTestSshd } from "@/test-sshd";
 
 /**
  * The cutover from ozy to jive, on a scratch copy of a workspace shaped like Alex's: a root repository whose submodule
@@ -148,8 +149,7 @@ async function verifyHeadSignature(repository: string) {
 /** The git config the SSH runs use: the acme repos through the sshd, taking precedence over jive's own rewrite. */
 let sshGitConfig = "";
 
-let closeAgent: () => Promise<void> = async () => {};
-let sshdPid: number | undefined;
+const scope = e.Scope.makeUnsafe();
 
 function freePort(): number {
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -158,7 +158,16 @@ function freePort(): number {
   return port;
 }
 
-beforeAll(async () => {
+const setup = e.Effect.gen(function* () {
+  yield* e.Effect.addFinalizer(() => e.Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
+  yield* e.Effect.addFinalizer(() => e.Effect.sync(() => {
+    for (const name of Object.keys(process.env)) {
+      if (!Object.hasOwn(originalEnv, name)) delete process.env[name];
+    }
+    Object.assign(process.env, originalEnv);
+  }));
+  yield* e.Effect.addFinalizer(() => e.Effect.sync(() => process.chdir(originalDirectory)));
+
   mkdirSync(path.dirname(paths.accountPublicKeyFile), { recursive: true });
   writeFileSync(paths.accountPublicKeyFile, `${publicKeyLine}\n`);
 
@@ -177,12 +186,10 @@ beforeAll(async () => {
   writeFileSync(path.join(sshdDir, "authorized_keys"), `${publicKeyLine}\n`);
   writeFileSync(path.join(sshdDir, "sshd_config"), [
     `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey ${path.join(sshdDir, "host_key")}`,
-    `AuthorizedKeysFile ${path.join(sshdDir, "authorized_keys")}`, `PidFile ${path.join(sshdDir, "sshd.pid")}`,
+    `AuthorizedKeysFile ${path.join(sshdDir, "authorized_keys")}`, "PidFile none",
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "",
   ].join("\n"));
-  sh(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", path.join(sshdDir, "sshd.log")], scratch);
-  for (let attempt = 0; attempt < 50 && !existsSync(path.join(sshdDir, "sshd.pid")); attempt += 1) await Bun.sleep(100);
-  sshdPid = Number.parseInt(readFileSync(path.join(sshdDir, "sshd.pid"), "utf8"), 10);
+  yield* startTestSshd({ sshdDir, port });
 
   // The acme repos: from the local bare repositories while jive init fetches, and through the sshd for the SSH runs.
   // Each prefix is longer than jive's own https://github.com/ rewrite, so git takes it in this test.
@@ -240,25 +247,18 @@ beforeAll(async () => {
     e.Layer.provideMerge(scratchHost),
     e.Layer.provideMerge(BunServices.layer),
   );
-  const scope = await e.Effect.runPromise(e.Scope.make());
-  await e.Effect.runPromise(e.pipe(
+  yield* e.pipe(
     e.Effect.all([serveSigningAgent(paths.agentSocket), serveExtensionDaemon(paths.daemonSocket)]),
-    e.Scope.provide(scope),
     e.Effect.provide(daemonLayer),
-  ));
-  closeAgent = () => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
+  );
 });
 
-afterAll(async () => {
-  await closeAgent();
-  if (sshdPid !== undefined) process.kill(sshdPid, "SIGTERM");
-  process.chdir(originalDirectory);
-  for (const name of Object.keys(process.env)) {
-    if (!(name in originalEnv)) delete process.env[name];
-    else process.env[name] = originalEnv[name];
-  }
-  rmSync(scratch, { recursive: true, force: true });
-});
+beforeAll(() => e.Effect.runPromise(e.pipe(
+  setup,
+  e.Scope.provide(scope),
+  e.Effect.onError((cause) => e.Scope.close(scope, e.Exit.failCause(cause))),
+)), 30_000);
+afterAll(() => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void)));
 
 const widget = () => path.join(checkout, "packages", "@acme", "widget");
 const gadget = () => path.join(widget(), "gadget");
