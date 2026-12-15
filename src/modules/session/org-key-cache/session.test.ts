@@ -297,8 +297,9 @@ test("a failed organization key removal during CI sign-in is retried at logout w
 
 test.each([
   { name: "session", file: "session.json" }, { name: "legacy key", file: "account.pub" },
+  { name: "staging file", file: "session.json.pending" },
 ])("a failed $name removal leaves signing invalidated and allows logout to finish on retry", ({ file }) => {
-  let deny = true;
+  let deny = false;
   return withSession({
     directory: directory([acme]),
     denyRemoval: candidate => deny && path.basename(candidate) === file,
@@ -306,26 +307,76 @@ test.each([
       const published = yield* (yield* sessions.beginSignIn()).adopt(login);
       writeFileSync(paths.accountPublicKeyFile, "legacy");
       expect(yield* sessions.isCurrent(published)).toBe(true);
+      const pending = yield* sessions.beginSignIn();
+      const staging = paths.sessionFile + ".pending";
+      if (file === "session.json.pending") writeFileSync(staging, "interrupted write", { mode: 0o600 });
+      deny = true;
       const result = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
       expect(e.Result.isFailure(result)).toBe(true);
       expect(JSON.stringify(result)).not.toContain("private removal details");
       expect(existsSync(paths.sessionFile)).toBe(file === "session.json");
+      expect(existsSync(staging)).toBe(file === "session.json.pending");
       expect(existsSync(acmeFile)).toBe(false);
       expect(existsSync(paths.accountPublicKeyFile)).toBe(file === "account.pub");
+      deny = false;
       expect(yield* sessions.isCurrent(published)).toBe(false);
       expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.signingLogin())))).toBe(true);
+      const claim = yield* e.Effect.result(e.Effect.gen(() => pending.adopt(login)));
+      expect(e.Result.isFailure(claim) && claim.failure.reason).toContain("session changed");
       const late = yield* e.Effect.result(e.Effect.gen(() => sessions.publishIfCurrent({
         session: published,
         *publish() { return yield* e.Effect.die("A late writer could republish the account key after logout"); },
       })));
       expect(e.Result.isFailure(late) && late.failure._tag).toBe("SignInFailed");
-      deny = false;
       yield* sessions.forget();
       expect(existsSync(paths.sessionFile)).toBe(false);
+      expect(existsSync(staging)).toBe(false);
       expect(readdirSync(paths.sshDirectory)).toEqual([]);
     },
   });
 });
+
+test.each([
+  { name: "symlink", pipeline: false }, { name: "directory", pipeline: false },
+  { name: "hard link", pipeline: false }, { name: "symlink", pipeline: true },
+])("logout cancels personal claims despite a staging $name (pipeline: $pipeline)", ({ name, pipeline }) => withSession({
+  directory: directory([acme]),
+  *run({ sessions, paths, acmeFile }) {
+    const published = yield* (yield* sessions.beginSignIn()).adopt(login);
+    expect((yield* sessions.signingLogin()).session.generation).toBe(published.generation);
+    if (pipeline) yield* sessions.signInAsPipeline();
+    const before = readFileSync(paths.sessionFile);
+    const pending = yield* sessions.beginSignIn();
+    writeFileSync(paths.machineKeyFile, "machine credential");
+    writeFileSync(paths.accountPublicKeyFile, "legacy");
+    const staging = paths.sessionFile + ".pending";
+    if (name === "symlink") symlinkSync(paths.machineKeyFile, staging);
+    else if (name === "hard link") linkSync(paths.machineKeyFile, staging);
+    else mkdirSync(staging);
+    const original = lstatSync(staging);
+
+    const logout = yield* e.Effect.result(e.Effect.gen(() => sessions.forget()));
+    expect(e.Result.isFailure(logout)).toBe(true);
+    expect(existsSync(paths.sessionFile)).toBe(pipeline);
+    expect(existsSync(acmeFile)).toBe(false);
+    expect(existsSync(paths.accountPublicKeyFile)).toBe(false);
+    expect(lstatSync(staging).ino).toBe(original.ino);
+    expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => sessions.signingLogin())))).toBe(true);
+
+    // Replay the original file so its absence cannot mask a missing generation change.
+    if (!pipeline) writeFileSync(paths.sessionFile, before, { mode: 0o600 });
+    expect(yield* sessions.isCurrent(published)).toBe(false);
+    expect(e.Option.isSome(yield* sessions.currentPipeline())).toBe(pipeline);
+    const late = yield* e.Effect.result(e.Effect.gen(() => pending.adopt(login)));
+    expect(e.Result.isFailure(late) && late.failure.reason).toContain("session changed");
+    expect(lstatSync(staging).ino).toBe(original.ino);
+    expect(readFileSync(paths.machineKeyFile, "utf8")).toBe("machine credential");
+    rmSync(staging, { recursive: name === "directory" });
+    yield* sessions.forget();
+    if (pipeline) expect(readFileSync(paths.sessionFile)).toEqual(before);
+    else expect(existsSync(paths.sessionFile)).toBe(false);
+  },
+}));
 
 test.each([
   { name: "legacy account path", organization: "account" },

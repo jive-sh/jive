@@ -43,6 +43,7 @@ const layer = e.pipe(
 const decodeRequest = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(RequestEnvelope));
 const exchanges: Array<{
   readonly cli: boolean; readonly host: boolean; readonly request: string; readonly response: string; readonly matched: boolean;
+  readonly sshKeyCacheCleared?: boolean;
 }> = [];
 await e.Effect.runPromise(e.pipe(
   e.Effect.gen(function* () {
@@ -62,6 +63,7 @@ await e.Effect.runPromise(e.pipe(
       exchanges.push({
         cli: input.isInstalledJive, host: input.isInstalledNativeHost === true,
         request: request._tag, response: answer.response._tag, matched: requestId === answer.requestId,
+        ...(answer.response._tag === "SessionRemoved" ? { sshKeyCacheCleared: answer.response.sshKeyCacheCleared === true } : {}),
       });
       return answer;
     },

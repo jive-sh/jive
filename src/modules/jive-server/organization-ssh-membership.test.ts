@@ -165,9 +165,9 @@ test("login publishes only eligible keys while whoami retains every live members
       session, organization: studio.name, organizationId: studio.id, *isCurrent() { return true; },
     }))))).toBe(true);
     expect(new Set(directory.keyReads)).toEqual(new Set([acme.name]));
-    yield* sessions.forget();
-    expect(yield* fs.readDirectory(ssh)).toEqual(["account.pub"]);
     expect(yield* fs.readFileString(legacyFile)).toBe("personal fixture");
+    yield* sessions.forget();
+    expect(yield* fs.readDirectory(ssh)).toEqual([]);
   }));
 
 test("a selected key stays live independently, an outage preserves files, and revocation is permanent for this login", () =>

@@ -177,7 +177,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         }
         const removed = yield* e.Effect.result(e.Effect.gen(() => machineSignIn.signOut()));
         if (e.Result.isFailure(removed)) return { _tag: "Failed", message: removed.failure };
-        return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved" };
+        return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved", sshKeyCacheCleared: true };
       }
       case "GetNpmConnectionReadiness": {
         if (e.Option.isNone(yield* session.current())) return { _tag: "NotReady", reason: "this machine is not signed in to Jive" };

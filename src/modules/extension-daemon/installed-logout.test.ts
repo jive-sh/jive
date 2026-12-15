@@ -204,6 +204,21 @@ test.skipIf(!built || process.platform === "win32")("only the installed native h
       await confirmLogout();
       expectSignedOut();
 
+      // The personal session can be gone even though the daemon could not safely remove the cached key.
+      await signIn();
+      const extraLink = path.join(home, "linked-account.pub");
+      linkSync(paths.accountPublicKeyFile, extraLink);
+      const incomplete = await logout(installed);
+      expect(incomplete.exitCode).toBe(1);
+      expect(incomplete.stdout).not.toContain("Signed out");
+      expect(incomplete.stderr).toContain("Could not remove the saved Jive session");
+      expect(existsSync(paths.sessionFile)).toBe(false);
+      expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe(legacyKey);
+      expectUnrelatedFiles();
+      rmSync(extraLink);
+      await confirmLogout();
+      expectSignedOut();
+
       await e.Effect.runPromise(e.pipe(
         e.Effect.gen(function* () { yield* (yield* modules.session).signInAsPipeline(); }),
         e.Effect.provide(sessions),
@@ -231,16 +246,21 @@ test.skipIf(!built || process.platform === "win32")("only the installed native h
 
       daemon.stdin.end();
       expect(await daemon.exited).toBe(0);
+      const confirmedExchange = {
+        cli: true, host: false, request: "SignOutAndConfirm", response: "SessionRemoved", matched: true, sshKeyCacheCleared: true,
+      };
       const personalExchanges = [
         { cli: false, host: false, request: "SignOut", response: "Refused", matched: true },
         { cli: false, host: false, request: "SignOutAndConfirm", response: "Refused", matched: true },
         { cli: false, host: true, request: "SignOut", response: "SignedOut", matched: true },
-        { cli: true, host: false, request: "SignOutAndConfirm", response: "SessionRemoved", matched: true },
+        confirmedExchange,
       ];
       expect(await Bun.file(path.join(home, "exchanges.json")).json()).toEqual([
         ...personalExchanges,
         ...personalExchanges,
-        { cli: true, host: false, request: "SignOutAndConfirm", response: "SessionRemoved", matched: true },
+        { cli: true, host: false, request: "SignOutAndConfirm", response: "Failed", matched: true },
+        confirmedExchange,
+        confirmedExchange,
         { cli: false, host: true, request: "SignOut", response: "SignedOut", matched: true },
         { cli: false, host: false, request: "SignOut", response: "Refused", matched: true },
       ]);

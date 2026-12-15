@@ -247,8 +247,8 @@ export const DaemonResponse = e.Schema.Union([
     deployment: e.Schema.String, token: e.Schema.String, expiresAt: e.Schema.Number,
   }),
   ...SessionStatus.members,
-  /** SignOutAndConfirm completed cancellation and confirmed that no personal session remains. */
-  e.Schema.TaggedStruct("SessionRemoved", {}),
+  /** Earlier v1 daemons confirmed session removal without clearing cached SSH public keys. */
+  e.Schema.TaggedStruct("SessionRemoved", { sshKeyCacheCleared: e.Schema.optionalKey(e.Schema.Literal(true)) }),
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),
   /** Bound waits echo the attempt and the generation committed with its session. Legacy replies omit both. */

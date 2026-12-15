@@ -30,7 +30,7 @@ export class DaemonRefused extends e.Data.TaggedError("DaemonRefused")<{ readonl
 export interface IDaemonClient extends IConnectorClient, IWorkflowClient {
   /** The daemon's `GetSession` answer: signed out, waiting for a sign-in, or signed in and as whom. */
   getSession(input?: SessionCheck): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
-  /** Cancels the machine's pending sign-in and removes only its personal session. */
+  /** Requires confirmation that the daemon cancelled pending personal sign-in and cleared the personal session and SSH public key cache. */
   signOut(): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this

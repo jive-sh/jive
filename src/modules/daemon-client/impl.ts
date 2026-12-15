@@ -54,6 +54,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     const response = yield* this.ask({ _tag: "SignOutAndConfirm" });
     switch (response._tag) {
       case "SessionRemoved":
+        if (response.sshKeyCacheCleared !== true) return yield* logoutUnconfirmed();
         return;
       case "Refused":
         return yield* new DaemonRefused({ message: response.reason });
@@ -289,7 +290,9 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
             : new DaemonDidNotAnswer({ detail: cause.code !== undefined ? cause.code : cause.message })));
         });
         // After an answer or an error this changes nothing: only the first resume counts.
-        socket.on("close", () => resume(e.Effect.fail(new DaemonDidNotAnswer({ detail: "it closed the connection without answering" }))));
+        socket.on("close", () => resume(e.Effect.fail(request._tag === "SignOutAndConfirm"
+          ? logoutUnconfirmed()
+          : new DaemonDidNotAnswer({ detail: "it closed the connection without answering" }))));
         return e.Effect.sync(() => socket.destroy());
       }),
       {
@@ -322,5 +325,5 @@ const loginUnconfirmed = () => new SignInFailed({
 });
 
 const logoutUnconfirmed = () => new DaemonDidNotAnswer({
-  detail: `logout was not confirmed. Upgrade ${TOOL_NAME}, restart jive-daemon and retry \`${TOOL_NAME} user logout\``,
+  detail: `logout was not confirmed. Cached SSH public keys may remain. Run \`${TOOL_NAME} upgrade\`, restart jive-daemon and retry \`${TOOL_NAME} user logout\``,
 });

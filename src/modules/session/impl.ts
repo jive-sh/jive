@@ -314,41 +314,63 @@ export class SessionImpl extends implementing(modules.session).uses(
     const self = this;
     yield* e.pipe(
       e.Effect.gen(function* () {
-        // The lock database and the abandoned staging file are touched before the callback runs.
         yield* self.checkLogoutEntry({ file: jiveHome, type: "Directory" });
         yield* self.checkLogoutEntry({ file: sessionDatabaseFile(sessionFile), type: "File" });
-        yield* self.checkLogoutEntry({ file: stagingFile(sessionFile), type: "File" });
       }),
       e.Effect.andThen(e.Effect.gen(() => this.locked(function* (lock) {
         yield* self.checkLogoutEntry({ file: sessionFile, type: "File" });
-        const current = yield* self.read(lock);
+        const current = yield* self.readSessionFile({ lock, sessionFile });
         const pipeline = e.Option.isSome(current) && current.value.pipeline === true;
         if (pipeline) {
           // Cancel even a claim already queued on this lock, without rewriting the job's session file.
           yield* lock.keepPipeline(binding(current.value));
         } else yield* lock.invalidate();
+        // Neither an unsafe staging entry nor a failed unlink may prevent cancellation or key cleanup.
+        const staged = yield* e.Effect.result(e.Effect.gen(() => self.removeStaging({ sessionFile, logout: true })));
         const removed = yield* e.Effect.result(e.Effect.gen(function* () {
           if (pipeline) return;
           yield* fs.remove(sessionFile, { force: true });
           yield* self.syncDirectory(sessionFile);
         }));
         yield* lock.organizationKeys.clear({ logout: true });
+        if (e.Result.isFailure(staged)) return yield* e.Effect.fail(staged.failure);
         if (e.Result.isFailure(removed)) return yield* e.Effect.fail(removed.failure);
       }))),
       e.Effect.mapError(() => "Could not remove the saved Jive session on this machine"),
     );
   }
 
+  private *entry(file: string): EffectGen<e.Option.Option<e.FileSystem.File.Info>, e.PlatformError.PlatformError> {
+    const entry = yield* e.Effect.result(this.getDependency(e.FileSystem.FileSystem).lstat(file));
+    if (e.Result.isFailure(entry)) {
+      if (entry.failure.reason._tag === "NotFound") return e.Option.none();
+      return yield* e.Effect.fail(entry.failure);
+    }
+    return e.Option.some(entry.success);
+  }
+
   private *checkLogoutEntry({ file, type }: {
     readonly file: string;
     readonly type: "Directory" | "File";
   }): EffectGen<void, SignInFailed | e.PlatformError.PlatformError> {
-    const entry = yield* e.Effect.result(this.getDependency(e.FileSystem.FileSystem).lstat(file));
-    if (e.Result.isFailure(entry)) {
-      if (entry.failure.reason._tag === "NotFound") return;
-      return yield* e.Effect.fail(entry.failure);
+    if (e.Option.exists(yield* this.entry(file), info => info.type !== type)) {
+      return yield* new SignInFailed({ reason: "Unexpected entry in the saved Jive session" });
     }
-    if (entry.success.type !== type) return yield* new SignInFailed({ reason: "Unexpected entry in the saved Jive session" });
+  }
+
+  private *removeStaging({ sessionFile, logout }: {
+    readonly sessionFile: string;
+    readonly logout?: true;
+  }): EffectGen<void, SignInFailed | e.PlatformError.PlatformError> {
+    const file = stagingFile(sessionFile);
+    const maybeEntry = yield* this.entry(file);
+    if (e.Option.isNone(maybeEntry)) return;
+    // Reads can still use the committed session. A writer must create its staging file exclusively.
+    if (maybeEntry.value.type !== "File" || !e.Option.contains(maybeEntry.value.nlink, 1n)) {
+      if (logout) return yield* new SignInFailed({ reason: "Unexpected entry in the saved Jive session" });
+      return;
+    }
+    yield* this.getDependency(e.FileSystem.FileSystem).remove(file, { force: true });
   }
 
   private *locked<A>(run: (lock: SessionLock) => EffectGen<A, SignInFailed | e.PlatformError.PlatformError>): EffectGen<A, SignInFailed> {
@@ -361,11 +383,7 @@ export class SessionImpl extends implementing(modules.session).uses(
       sessionFile, homeDirectory, fs,
       *run(lock) {
         return yield* e.pipe(
-          e.Effect.gen(function* () {
-            // A process killed during a write may have left its owner-only staging file behind.
-            yield* fs.remove(stagingFile(sessionFile), { force: true });
-            return yield* run(lock);
-          }),
+          e.Effect.gen(() => run(lock)),
           e.Effect.catchTag("PlatformError", () => e.Effect.fail(failed())),
         );
       },
@@ -387,9 +405,17 @@ export class SessionImpl extends implementing(modules.session).uses(
     );
   }
 
-  private *read(lock: SessionLock): EffectGen<e.Option.Option<StoredSession>, SignInFailed> {
-    const fs = this.getDependency(e.FileSystem.FileSystem);
+  private *read(lock: SessionLock): EffectGen<e.Option.Option<StoredSession>, SignInFailed | e.PlatformError.PlatformError> {
     const { sessionFile } = yield* this.paths();
+    yield* this.removeStaging({ sessionFile });
+    return yield* this.readSessionFile({ lock, sessionFile });
+  }
+
+  private *readSessionFile({ lock, sessionFile }: {
+    readonly lock: SessionLock;
+    readonly sessionFile: string;
+  }): EffectGen<e.Option.Option<StoredSession>, SignInFailed> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
     const contents = yield* e.Effect.result(fs.readFileString(sessionFile));
     if (e.Result.isFailure(contents) && contents.failure.reason._tag === "NotFound") return e.Option.none();
     const decoded = e.Option.flatMap(e.Result.getSuccess(contents), decodeStoredSession);
@@ -409,14 +435,16 @@ export class SessionImpl extends implementing(modules.session).uses(
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { sessionFile } = yield* this.paths();
     const staging = stagingFile(sessionFile);
+    let created = false;
     yield* e.pipe(
       e.Effect.scoped(e.Effect.gen(function* () {
         const file = yield* fs.open(staging, { flag: "wx", mode: 0o600 });
+        created = true;
         yield* file.writeAll(new TextEncoder().encode(`${JSON.stringify(session)}\n`));
         yield* file.sync;
       })),
       e.Effect.andThen(fs.rename(staging, sessionFile)),
-      e.Effect.onError(() => e.Effect.ignore(fs.remove(staging, { force: true }))),
+      e.Effect.onError(() => created ? e.Effect.ignore(e.Effect.gen(() => this.removeStaging({ sessionFile }))) : e.Effect.void),
     );
     yield* this.syncDirectory(sessionFile);
   }

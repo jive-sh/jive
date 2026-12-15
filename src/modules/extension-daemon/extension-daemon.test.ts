@@ -1068,7 +1068,9 @@ describe("refusals", () => {
           const pending = onSocket(request);
           try {
             expect(await Promise.race([started.promise.then(() => true), pending.then(() => false)])).toBe(true);
-            if (change !== "account switch") expect(await onSocket({ _tag: "SignOutAndConfirm" })).toEqual({ _tag: "SessionRemoved" });
+            if (change !== "account switch") {
+              expect(await onSocket({ _tag: "SignOutAndConfirm" })).toEqual({ _tag: "SessionRemoved", sshKeyCacheCleared: true });
+            }
             if (change !== "logout") await e.Effect.runPromise(saveSession(replacement));
           } finally {
             pausedReads.delete(sessionToken);
@@ -1152,8 +1154,9 @@ describe("refusals", () => {
     try {
       try {
         expect(await Promise.race([started.promise.then(() => true), pending.then(() => false)])).toBe(true);
-        if (change === "logout") expect(await onSocket({ _tag: "SignOutAndConfirm" })).toEqual({ _tag: "SessionRemoved" });
-        else await e.Effect.runPromise(saveSession(change === "reissue" ? original : { ...original, sessionToken: whoamiSessions.replacement }));
+        if (change === "logout") {
+          expect(await onSocket({ _tag: "SignOutAndConfirm" })).toEqual({ _tag: "SessionRemoved", sshKeyCacheCleared: true });
+        } else await e.Effect.runPromise(saveSession(change === "reissue" ? original : { ...original, sessionToken: whoamiSessions.replacement }));
       } finally {
         resume.resolve();
       }
@@ -1474,15 +1477,23 @@ describe("refusals", () => {
   });
 
   test.each([
-    { name: "0.29.0", reply: "unknown" },
-    { name: "a legacy SignedOut acknowledgement", reply: "status" },
-    { name: "another request's deletion acknowledgement", reply: "mismatched" },
-  ])("user logout fails closed against $name", async ({ reply }) => {
+    { name: "0.29.0", requestId: "", response: { _tag: "Failed", message: "the daemon could not read that request" } },
+    { name: "a legacy SignedOut acknowledgement", response: { _tag: "SignedOut" } },
+    { name: "a development daemon that only removed the session", response: { _tag: "SessionRemoved" } },
+    { name: "unconfirmed key cleanup", response: { _tag: "SessionRemoved", sshKeyCacheCleared: false } },
+    { name: "a malformed cleanup acknowledgement", response: { _tag: "SessionRemoved", sshKeyCacheCleared: "true" } },
+    { name: "an unterminated cleanup acknowledgement", unterminated: true, response: { _tag: "SessionRemoved", sshKeyCacheCleared: true } },
+    { name: "another request's cleanup acknowledgement", requestId: "wrong", response: { _tag: "SessionRemoved", sshKeyCacheCleared: true } },
+  ])("user logout fails closed against $name", async (reply) => {
     const home = mkdtempSync(path.join(scratch, "v"));
     const old = jiveHomePaths(home);
     mkdirSync(old.jiveHome);
-    mkdirSync(old.sessionFile); // 0.29.0 ignored a removal failure.
-    writeFileSync(path.join(old.sessionFile, "keep"), "fixture");
+    mkdirSync(old.sshDirectory);
+    writeFileSync(old.accountPublicKeyFile, "fixture key");
+    if (reply.response._tag === "Failed") {
+      mkdirSync(old.sessionFile); // 0.29.0 ignored a removal failure.
+      writeFileSync(path.join(old.sessionFile, "keep"), "fixture");
+    }
     const requests: Array<string> = [];
     const daemon = createServer((socket) => {
       let line = "";
@@ -1492,13 +1503,8 @@ describe("refusals", () => {
         if (!line.includes("\n")) return;
         const { requestId, request, protocolVersion } = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(RequestEnvelope))(line);
         requests.push(`${protocolVersion}:${request._tag}`);
-        // The old daemon understood only SignOut. An undecodable envelope has no request id.
-        const answer = request._tag === "SignOut" || reply === "status"
-          ? { requestId, response: { _tag: "SignedOut" } }
-          : reply === "mismatched"
-            ? { requestId: "wrong", response: { _tag: "SessionRemoved" } }
-            : { requestId: "", response: { _tag: "Failed", message: "the daemon could not read that request" } };
-        socket.end(`${JSON.stringify(answer)}\n`);
+        const answer = { requestId: "requestId" in reply ? reply.requestId : requestId, response: reply.response };
+        socket.end("unterminated" in reply ? JSON.stringify(answer) : `${JSON.stringify(answer)}\n`);
       });
     });
     await new Promise<void>((resolve, reject) => daemon.once("error", reject).listen(old.daemonSocket, resolve));
@@ -1506,11 +1512,14 @@ describe("refusals", () => {
       const logout = await commandIn({ home, args: ["user", "logout"] });
       expect(requests).toEqual(["1:SignOutAndConfirm"]);
       expect(logout.exitCode).toBe(1);
-      expect(logout.stderr).toContain("restart jive-daemon");
+      expect(logout.stderr).toContain("Cached SSH public keys may remain");
+      expect(logout.stderr).toContain("Run `jive upgrade`, restart jive-daemon and retry `jive user logout`");
       expect(logout.stdout).not.toContain("Signed out");
-      expect(existsSync(path.join(old.sessionFile, "keep"))).toBe(true);
+      expect(readFileSync(old.accountPublicKeyFile, "utf8")).toBe("fixture key");
+      if (reply.response._tag === "Failed") expect(existsSync(path.join(old.sessionFile, "keep"))).toBe(true);
     } finally {
       await new Promise<void>((resolve) => daemon.close(() => resolve()));
+      rmSync(home, { recursive: true, force: true });
     }
   }, 15_000);
 
