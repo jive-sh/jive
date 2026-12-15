@@ -73,7 +73,10 @@ export const DaemonRequest = e.Schema.Union([
    * person signs in with their passkey. The daemon names the program from the socket's peer process, never from the
    * request. The session then goes from Jive to the daemon, never through the program.
    */
-  e.Schema.TaggedStruct("StartSignIn", { bindAttempt: e.Schema.optionalKey(e.Schema.Literal(true)) }),
+  e.Schema.TaggedStruct("StartSignIn", {
+    bindAttempt: e.Schema.optionalKey(e.Schema.Literal(true)),
+    requireOrganizationKeys: e.Schema.optionalKey(e.Schema.Literal(true)),
+  }),
   /** Legacy v1 callers wait without an ID. A bound wait can only finish the attempt the caller started or joined. */
   e.Schema.TaggedStruct("AwaitSignIn", { attemptId: e.Schema.optionalKey(AttemptId) }),
   /** Cancels a personal login and forgets the person's session, preserving any published pipeline session. */

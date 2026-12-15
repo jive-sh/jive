@@ -63,8 +63,11 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
-  *startSignIn(): ReturnType<IDaemonClient["startSignIn"]> {
-    const response = yield* this.ask({ _tag: "StartSignIn", bindAttempt: true });
+  *startSignIn(input?: Parameters<IDaemonClient["startSignIn"]>[0]): ReturnType<IDaemonClient["startSignIn"]> {
+    const response = yield* this.ask({
+      _tag: "StartSignIn", bindAttempt: true,
+      ...(input?.requireOrganizationKeys ? { requireOrganizationKeys: true as const } : {}),
+    });
     switch (response._tag) {
       case "SigningIn":
         if (response.attemptId === undefined) return yield* loginUnconfirmed();

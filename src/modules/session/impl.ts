@@ -79,7 +79,7 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *signIn(input?: { readonly requireOrganizationKeys?: boolean }): EffectGen<Session, SignInFailed> {
-    const { generation } = yield* this.dependencies.signInRoute.signIn();
+    const { generation } = yield* this.dependencies.signInRoute.signIn(input);
     const self = this;
     return yield* this.locked(function* (lock) {
       const maybeSession = e.Option.filter(yield* self.read(lock), personal);

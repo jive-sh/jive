@@ -28,6 +28,7 @@ import {
   SigningPasskeyValue,
 } from "./contract";
 import { bytesToBase64, readBase64 } from "@/modules/security-key/bytes";
+import { ManagedOrganizationSsh } from "./organization-ssh";
 import { installedConnectorMounts } from "@/modules/organizations/connector-list";
 import type { RepositoryRead as ConnectorRead } from "@/modules/git/registered-repositories";
 import { RepositoryOwners } from "@/modules/organizations/repository-read";
@@ -65,6 +66,9 @@ const ConvexAnswer = e.Schema.Union([
 ]);
 
 export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpClient.HttpClient) implements IJiveServer {
+  readonly organizationSsh = new ManagedOrganizationSsh(({ kind, fn, args, schema, destination }) =>
+    this.call(kind, fn, args, schema, e.Option.fromUndefinedOr(destination?.bearer), destination?.url));
+
   *provisionOrganizationNpm({ packageName, maybeOrganization, maybeRepositoryOwner, idToken }: Parameters<IJiveServer["provisionOrganizationNpm"]>[0]): EffectGen<ProvisionAnswer, JiveServerError> {
     const refused = (reason: string) => new JiveServerRefused({ call: NPM_PROVISION_PATH, reason });
     const tokenFor = (audience: string) => e.pipe(e.Effect.gen(() => idToken(audience)), e.Effect.mapError(refused));

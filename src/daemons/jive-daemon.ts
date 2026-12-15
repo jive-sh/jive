@@ -8,6 +8,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { defaultNativeMessagingDirs } from "@/modules/extension-daemon/native-messaging/host-registration";
 import { runExtensionDaemon } from "@/modules/extension-daemon/run";
+import { OrganizationKeyDirectoryLayer } from "@/modules/jive-server/organization-ssh";
 import { DaemonLayer } from "@/modules/runtime";
 import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 
@@ -43,7 +44,7 @@ BunRuntime.runMain(e.pipe(
     const manifestDirs = defaultNativeMessagingDirs({ homeDirectory: yield* osPlatform.getHomeDirectory(), os });
     yield* e.Effect.all([
       serveSigningAgent(paths.agentSocket),
-      runExtensionDaemon({ paths, manifestDirs }),
+      e.Effect.provide(runExtensionDaemon({ paths, manifestDirs }), OrganizationKeyDirectoryLayer),
       e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }),
       e.Effect.gen(function* () { return yield* (yield* modules.machineCheckIn).watch(); }),
     ], { concurrency: "unbounded" });

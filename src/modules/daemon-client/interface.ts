@@ -34,7 +34,7 @@ export interface IDaemonClient extends IConnectorClient, IWorkflowClient {
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this
    * program to the one waiting. Answers with the page to approve it on and when it expires (epoch milliseconds).
    */
-  startSignIn(): EffectGen<SignInAttempt, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
+  startSignIn(input?: { readonly requireOrganizationKeys?: boolean }): EffectGen<SignInAttempt, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
   /** Wait for this attempt's publication, with a short margin after its expiry (epoch milliseconds). */
   awaitSignIn(input: { readonly attemptId: string; readonly until: number }): EffectGen<{ readonly generation: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed>;
   /**
