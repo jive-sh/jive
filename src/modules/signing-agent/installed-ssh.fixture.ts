@@ -2,7 +2,7 @@ import { BunServices } from "@effect/platform-bun";
 import * as e from "effect";
 import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { SSH_COMMAND_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
@@ -26,7 +26,10 @@ const port = Number(process.argv[2]);
 if (process.env["CI"] !== "true" || home !== process.cwd() || path.dirname(process.execPath) !== home ||
     !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Expected the private SSH fixture");
 const paths = jiveHomePaths(home);
-const user = userInfo().username;
+// The private runtime starts without USER or LOGNAME. Bun can report "unknown" there,
+// which macOS resolves to a separate account that the unprivileged test server cannot enter.
+const user = process.argv[3];
+if (!user || user === "unknown" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(user)) throw new Error("Expected the CI runner account");
 const member = { organization: "acme", organizationId: "org-1", accountId: "owner-1" };
 const session = { sessionToken: "fixture", generation: 1, expiresAt: Date.now() + 60_000 };
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");

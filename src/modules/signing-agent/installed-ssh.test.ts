@@ -2,6 +2,7 @@ import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { userInfo } from "node:os";
 import * as path from "node:path";
 import { SSH_COMMAND_NAME } from "@/constants";
 import { startTestSshd } from "@/test-sshd";
@@ -61,21 +62,24 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     const result = yield* e.Effect.scoped(e.Effect.gen(function* () {
       yield* e.Effect.mapError(startTestSshd({ sshdDir, port }), () => "Could not start the private SSH server.");
       return yield* os.spawnProcess({
-        command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port)],
+        command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port), userInfo().username],
         cwd: home, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 70_000,
       });
     }));
     const log = yield* fs.readFileString(path.join(sshdDir, "sshd.log"));
     // Only fixed event names and protocol numbers may leave the private fixture.
     const events = log.match(new RegExp([
-      /Connection from|Accepted publickey|Failed publickey|monitor_child_preauth|monitor_child_postauth/,
+      /Connection from|Accepted publickey|Failed publickey|monitor_child_preauth|monitor_child_postauth|privsep_postauth/,
+      /mm_send_keystate|mm_get_keystate|monitor_apply_keystate|ssh_packet_set_state|do_setusercontext|permanently_set_uid/,
       /(?:send|receive) packet: type (?:5[0-3]|8\d|9\d)\b|Entering interactive session|server_input_channel_open/,
       /session_open|session_input_channel_req|Starting session|do_exec_no_pty|Received SIGCHLD|session_exit_message/,
-      /Close session|Received disconnect|Disconnected from|Connection (?:closed|reset)|Broken pipe|fatal|signal \d+/,
+      /Close session|Received disconnect|Disconnected from|Connection (?:closed|reset)|Broken pipe|fatal|signal \d+|exited with status \d+/,
+      /Timeout before authentication|dispatch_run_fatal|fork of unprivileged child failed|ssh_msg_recv|Invalid argument|Bad file descriptor|Resource temporarily unavailable|Too many open files|Cannot allocate memory|timed out|Timeout|Permission denied|killed by signal [0-9]+|exited abnormally|preauth|postauth|send_rexec_state|rexec start|forked child|Could not create new audit session|child exited|Exit status [0-9]+|terminating|No such process|bad packet length|disconnected|Failed to fork/,
       /Permission denied|(?:setaudit_addr failed: )?Operation not permitted|bad ownership or modes|No such file or directory/,
     ].map(pattern => pattern.source).join("|"), "gi")) ?? [];
     const clientLog = path.join(home, "client.events");
-    const client = (yield* fs.exists(clientLog)) ? yield* fs.readFileString(clientLog) : "No wrapper result";
+    const startup = result.stderr.match(/Cannot find module|ModuleNotFound|SyntaxError|Expected the private SSH fixture|cannot listen|could not listen|Failed to run/gi);
+    const client = (yield* fs.exists(clientLog)) ? yield* fs.readFileString(clientLog) : `No wrapper result. ${startup?.join(", ") ?? ""}`;
     const diagnostics = `${client}\nsshd events: ${events.join(", ")}`;
     expect({ exitCode: result.exitCode, stdout: result.stdout.length, stderr: result.stderr.length }, diagnostics)
       .toEqual({ exitCode: 0, stdout: 0, stderr: 0 });
