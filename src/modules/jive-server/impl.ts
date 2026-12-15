@@ -29,6 +29,9 @@ import {
 } from "./contract";
 import { bytesToBase64, readBase64 } from "@/modules/security-key/bytes";
 import { ManagedOrganizationSsh } from "./organization-ssh";
+import type { SshCall } from "./organization-ssh-membership";
+import { DeclaredGitInventory } from "./declared-git-inventory";
+import { ManagedOperators, operatorOrganization } from "./operator";
 import { installedConnectorMounts } from "@/modules/organizations/connector-list";
 import type { RepositoryRead as ConnectorRead } from "@/modules/git/registered-repositories";
 import { RepositoryOwners } from "@/modules/organizations/repository-read";
@@ -66,8 +69,32 @@ const ConvexAnswer = e.Schema.Union([
 ]);
 
 export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpClient.HttpClient) implements IJiveServer {
-  readonly organizationSsh = new ManagedOrganizationSsh(({ kind, fn, args, schema, destination }) =>
-    this.call(kind, fn, args, schema, e.Option.fromUndefinedOr(destination?.bearer), destination?.url));
+  private readonly memberCall: SshCall = ({ kind, fn, args, schema, destination }) =>
+    this.call(kind, fn, args, schema, e.Option.fromUndefinedOr(destination?.bearer), destination?.url);
+  readonly organizationSsh = new ManagedOrganizationSsh(this.memberCall);
+  private readonly declaredGit = new DeclaredGitInventory(this.memberCall);
+  private readonly operators = new ManagedOperators();
+
+  *operate(input: Parameters<IJiveServer["operate"]>[0]): ReturnType<IJiveServer["operate"]> {
+    const { session, operation, isCurrent } = input;
+    const access = yield* e.pipe(
+      e.Effect.gen(() => this.organizationAccess({
+        session, name: operatorOrganization(operation),
+        *check(call) {
+          if (!(yield* isCurrent())) return yield* new JiveServerRefused({ call, reason: "The Jive session changed." });
+        },
+      })),
+      e.Effect.timeout("15 seconds"),
+      e.Effect.mapError((error) => error._tag === "JiveServerRefused" ? "refused" as const : "unavailable" as const),
+    );
+    return yield* this.operators.execute({
+      ...input, access, call: (request) => this.memberCall({ ...request, schema: e.Schema.Unknown }),
+    });
+  }
+
+  readDeclaredGit(input: Parameters<IJiveServer["readDeclaredGit"]>[0]): ReturnType<IJiveServer["readDeclaredGit"]> {
+    return this.declaredGit.read(input);
+  }
 
   *provisionOrganizationNpm({ packageName, maybeOrganization, maybeRepositoryOwner, idToken }: Parameters<IJiveServer["provisionOrganizationNpm"]>[0]): EffectGen<ProvisionAnswer, JiveServerError> {
     const refused = (reason: string) => new JiveServerRefused({ call: NPM_PROVISION_PATH, reason });

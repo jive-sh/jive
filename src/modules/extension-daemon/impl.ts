@@ -8,6 +8,8 @@ import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount, type SignInPage } from "@/modules/session/interface";
+import { declaredGitRefusal, declaredGitResponse } from "@/modules/jive-server/declared-git-daemon";
+import { operatorRefusal, operatorResponse } from "@/modules/jive-server/operator-daemon";
 import { agentRefusal, organizationResponse } from "@/modules/signing-agent/organization-daemon";
 import type { DaemonPeer, IExtensionDaemon } from "./interface";
 import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
@@ -51,6 +53,12 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       return { requestId: "", response: { _tag: "Failed", message: "the daemon could not read that request" } };
     }
     const { requestId, protocolVersion, request } = maybeEnvelope.value;
+    if (request._tag === "OrganizationOperation" && e.Option.isNone(strictRequestLine(line))) {
+      return { requestId, response: operatorRefusal };
+    }
+    if (request._tag === "ReadDeclaredGit" && e.Option.isNone(strictRequestLine(line))) {
+      return { requestId, response: declaredGitRefusal };
+    }
     if ((request._tag === "ReadOrganizationAgentKey" || request._tag === "OpenOrganizationAgent") &&
         e.Option.isNone(strictRequestLine(line))) return { requestId, response: agentRefusal };
     if (protocolVersion !== PROTOCOL_VERSION) {
@@ -74,6 +82,10 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     const { request, caller, isInstalledJive, isInstalledSkillSync, isInstalledNativeHost } = input;
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
+      case "OrganizationOperation":
+        return yield* operatorResponse({ peer: input, operation: request.operation, sessions: session, server: this.dependencies.jiveServer });
+      case "ReadDeclaredGit":
+        return yield* declaredGitResponse({ peer: input, read: request.read, sessions: session, server: this.dependencies.jiveServer });
       case "ReadOrganizationAgentKey":
       case "OpenOrganizationAgent": {
         return yield* e.Effect.provideService(organizationResponse({

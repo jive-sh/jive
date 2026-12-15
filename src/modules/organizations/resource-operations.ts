@@ -2,6 +2,8 @@ import type { GenericValidator, PropertyValidators } from "convex/values";
 import * as e from "effect";
 import type { OperationDefinition, ResourceTypeDefinition } from "jive-abstract-connector";
 import { validResourceFunction } from "./resource-input";
+import type { ResolvedResource } from "./resource-directory";
+import type { ResourceCall } from "./resource-protocol";
 
 type ProviderOperation = Pick<OperationDefinition, "args" | "requires">;
 
@@ -27,6 +29,38 @@ export function resourceOperations(type: ResourceTypeDefinition): ReadonlyMap<st
     }
   }
   return operations;
+}
+
+/** Proposal. The provider must distinguish repeatable provisioning from an ordinary create. */
+export const idempotentProvision = (operation: ProviderOperation) =>
+  Object.hasOwn(operation, "idempotent") && Reflect.get(operation, "idempotent") === true;
+
+export function callableOperation({ selected, operation }: {
+  readonly selected: ResolvedResource;
+  readonly operation: string;
+}) {
+  if (selected.binding.repository) return operation === "get";
+  if (operation === "list" || (selected.type.module === "sites" && (operation === "publish" || operation === "publication"))) {
+    return false;
+  }
+  return true;
+}
+
+/** Match the provider contract before sending a request. The organization repeats these checks on its own definitions. */
+export function boundResourceCall({ selected, operation, input }: {
+  readonly selected: ResolvedResource;
+  readonly operation: string;
+  readonly input: e.Schema.JsonObject;
+}): e.Option.Option<ResourceCall> {
+  const { binding, type } = selected;
+  if (binding.repository || !callableOperation({ selected, operation })) return e.Option.none();
+  const declared = resourceOperations(type).get(operation);
+  if (!declared || !validResourceArguments({ args: declared.args, input })) return e.Option.none();
+  if (operation === "provision") {
+    if (!idempotentProvision(declared)) return e.Option.none();
+    return e.Option.some({ _tag: "Provision", binding, input });
+  }
+  return e.Option.some({ _tag: "Operation", binding, operation, input });
 }
 
 const object = e.Schema.is(e.Schema.JsonObject);

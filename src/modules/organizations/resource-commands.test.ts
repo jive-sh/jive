@@ -10,6 +10,7 @@ import type { ObservedConnection, RepositoryRead } from "./repository-read";
 import { resourceCommands } from "./resource-commands";
 import { ResourceIndex, type IResourceDirectory } from "./resource-directory";
 import type { ResourceTarget } from "./resource-input";
+import { ResourceCall, type ResourceResult } from "./resource-protocol";
 
 const name = "acme";
 const connection = "forge:second";
@@ -96,6 +97,104 @@ async function run(input: {
   ));
   return { result, directory, reads, stdout: stdout.join(""), stderr: stderr.join("") };
 }
+
+type Call = NonNullable<IResourceDirectory["call"]>;
+const bucket = { provider: "object-store", name: "artifacts", type: "bucket", instance: "assets", connection };
+const word = bucket.provider + "." + bucket.name;
+
+class CallingDirectory extends Directory {
+  readonly calls: Array<Parameters<Call>[0]> = [];
+  result: ResourceResult = { status: "ready", resource: { id: bucket.instance } };
+  failure?: "refused" | "unavailable" | "unsupported";
+
+  constructor(idempotent = true) {
+    super();
+    const provision = {
+      idempotent, requires: "administer", args: { region: v.string() },
+      returns: v.object({ status: v.literal("ready"), resource: v.object({ id: v.string() }) }),
+    };
+    this.providers = [{
+      kind: bucket.provider, resourceTypes: { bucket: {
+        ...gitHost.resourceTypes.organization, module: "buckets", operations: {
+          provision, inspect: { requires: "read", args: {}, returns: v.object({ status: v.literal("found") }) },
+        },
+      } },
+    }];
+    this.current = {
+      organization: name, bindings: [bucket], groups: { categories: [{ kind: bucket.provider, connectors: [{
+        mount: mount.mount, resourceTypes: [bucket.type], connections: [{
+          connectionId: connection, enabled: [{ provider: bucket.provider, resourceType: bucket.type }],
+        }],
+      }] }] },
+    };
+  }
+
+  *call(input: Parameters<Call>[0]): ReturnType<Call> {
+    this.calls.push(input);
+    if (this.failure) return yield* e.Effect.fail(this.failure);
+    return this.result;
+  }
+}
+
+const provisionWords = [word, "provision", "--input", '{"region":"west"}'];
+
+test("the CLI sends the exact binding and distinct operation and provision requests", async () => {
+  const directory = new CallingDirectory();
+  expect((await run({ directory, words: [word, ""], complete: true })).stdout)
+    .toBe("create\nget\ninspect\nprovision\nremove\nupdate\n");
+  expect(directory.calls).toEqual([]);
+  const ready = await run({ directory, words: provisionWords });
+  expect(ready.result).toEqual(e.Result.succeed(undefined));
+  expect(JSON.parse(ready.stdout)).toEqual({ status: "ready", resource: { id: bucket.instance } });
+  directory.result = { status: "found" };
+  const inspected = await run({ directory, words: [word, "inspect"] });
+  expect(inspected.result).toEqual(e.Result.succeed(undefined));
+  expect(inspected.stdout).toBe('{"status":"found"}\n');
+  expect(directory.calls).toEqual([
+    { organization: name, request: { _tag: "Provision", binding: bucket, input: { region: "west" } } },
+    { organization: name, request: { _tag: "Operation", binding: bucket, operation: "inspect", input: {} } },
+  ]);
+  const wire = e.Schema.fromJsonString(ResourceCall);
+  for (const { request } of directory.calls) {
+    expect(e.Schema.decodeUnknownSync(wire)(e.Schema.encodeSync(wire)(request))).toEqual(request);
+  }
+  expect(directory.requested).toEqual([]);
+  expect(inspected.reads).toEqual([]);
+});
+
+test("the CLI never substitutes create, a parent-wide listing or another binding", async () => {
+  const directory = new CallingDirectory(false);
+  expect((await run({ directory, words: [word, "pro"], complete: true })).stdout).toBe("");
+  for (const words of [provisionWords, [word, "list"], [word, "inspect", "--input", '{"connection":"forge:first"}']]) {
+    const answer = await run({ directory, words });
+    expect(e.Result.isFailure(answer.result)).toBe(true);
+    expect(answer.stdout).toBe("");
+  }
+  expect(directory.calls).toEqual([]);
+  const changed = new CallingDirectory();
+  changed.result = { status: "ready", resource: { id: "other" } };
+  const wrong = await run({ directory: changed, words: provisionWords });
+  expect(e.Result.isFailure(wrong.result)).toBe(true);
+  expect(wrong.stdout).toBe("");
+  const extra = { status: "ready" as const, resource: { id: bucket.instance }, token: "private-credential" };
+  changed.result = extra;
+  const leaked = await run({ directory: changed, words: provisionWords });
+  expect(e.Result.isFailure(leaked.result)).toBe(true);
+  expect(leaked.stdout).toBe("");
+  expect(JSON.stringify(leaked.result) + leaked.stderr).not.toContain("private-credential");
+});
+
+test.each([{ reason: "refused" }, { reason: "unavailable" }, { reason: "unsupported" }] as const)(
+  "a $reason provisioning request is never retried or sent to a repository fallback", async ({ reason }) => {
+    const directory = new CallingDirectory();
+    directory.failure = reason;
+    const answer = await run({ directory, words: provisionWords });
+    expect(e.Result.isFailure(answer.result)).toBe(true);
+    expect(answer.stdout).toBe("");
+    expect(answer.reads).toEqual([]);
+    expect(directory.calls).toHaveLength(1);
+  },
+);
 
 test("the organization index round-trips without connection credentials", () => {
   const wire = e.Schema.fromJsonString(ResourceIndex);

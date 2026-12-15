@@ -43,6 +43,7 @@ const studio = { name: "studio", id: "stable-2", url: "https://second-org.convex
 const host = keyPair();
 const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const success = (value: unknown) => Response.json({ status: "success", value });
+const challenge = e.Schema.is(e.Schema.String.check(e.Schema.isUUID(4)));
 const decode = e.Schema.decodeUnknownSync(e.Schema.Struct({
   path: e.Schema.String, args: e.Schema.JsonObject, format: e.Schema.Literal("convex_encoded_json"),
 }));
@@ -54,7 +55,7 @@ const decodeSign = e.Schema.decodeUnknownSync(e.Schema.Struct({
   ]),
 }), { onExcessProperty: "error" });
 
-/** Only the HTTP transport and machine key are fixtures. The socket, client, claim, issuer and key cache are real. */
+/** Exercise the real socket, claim, membership client and key cache with isolated HTTP, machine and host keys. */
 class Issuer {
   installed = true;
   live = true;
@@ -67,8 +68,14 @@ class Issuer {
   readonly uses: Array<ReturnType<typeof decodeSign>["use"]> = [];
   readonly violations: string[] = [];
   private readonly nonces = new Set<string>();
+  private readonly issued = new Map<string, object>();
+  private readonly withdrawn = new Set<string>();
   private readonly tokens = new Map<string, string>();
   private readonly expiresAt = Date.now() + 3_600_000;
+
+  replaceMembership() {
+    for (const check of this.issued.keys()) this.withdrawn.add(check);
+  }
 
   readonly fetch: typeof globalThis.fetch = Object.assign(async (
     target: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1],
@@ -113,25 +120,33 @@ class Issuer {
     const kind = name === "organizations:currentMember" ? "mutation" :
       name === "organizations:accessToken" || name === "signInRequests:claim" ? "action" : "query";
     if (authorization || request.url !== convexUrl + "/api/" + kind) this.violations.push("incorrect core dispatch");
-    if (name === "signInRequests:claim") return success({ status: "approved", sessionToken: this.session, expiresAt: this.expiresAt });
+    if (name === "signInRequests:claim") {
+      if (this.fault === "pending") return success({ status: "pending" });
+      return success({ status: "approved", sessionToken: this.session, expiresAt: this.expiresAt });
+    }
     if (name === "organizations:currentMember") {
       const { membershipCheck, nonce, ...member } = args;
-      if (typeof membershipCheck !== "string" || typeof nonce !== "string" || this.nonces.has(nonce) ||
-          Object.keys(member).sort().join(",") !== "account,deployment,expiresAt,organization,organizationId,role") {
+      if (typeof membershipCheck !== "string" || !e.Equal.equals(this.issued.get(membershipCheck), member) ||
+          !challenge(nonce) || this.nonces.has(nonce)) {
         this.violations.push("invalid challenge");
+        return success(null);
       }
-      this.nonces.add(String(nonce));
-      if (!this.live || this.fault === "revoked") return success(null);
+      this.nonces.add(nonce);
+      if (!this.live || this.withdrawn.has(membershipCheck) || this.fault === "revoked") return success(null);
       return success({
         ...member, nonce: this.fault === "replayed" ? crypto.randomUUID() : nonce,
         account: this.fault === "wrong account" ? "other" : member["account"],
+        ...(this.fault === "unexpected field" ? { membershipCheck } : {}),
       });
     }
     if (args["sessionToken"] !== this.session) this.violations.push("wrong session");
     if (name === "accounts:me") return success(this.live ? { username: "no-id-in-handle", sessionExpiresAt: this.expiresAt } : null);
     if (name === "organizations:list") return success(this.members.map(member => ({
       name: member.name, codeRepositories: [],
-      convexServer: { hosting: this.fault === "self-hosted" ? "selfHosted" : "managed", url: member.url },
+      convexServer: {
+        hosting: this.fault === "self-hosted" ? "selfHosted" : "managed",
+        url: this.fault === "shared deployment" ? acme.url : member.url,
+      },
     })));
     if (name === "organizations:accessToken") {
       if (Object.keys(args).sort().join(",") !== "organization,sessionToken") this.violations.push("unexpected token arguments");
@@ -139,11 +154,16 @@ class Issuer {
       const iat = Math.floor(Date.now() / 1000);
       const exp = this.fault === "expired" ? iat - 1 : iat + 600;
       const header = encode({ alg: "ES256", typ: "jive-organization-access+jwt", kid: "fixture" });
+      const membershipCheck = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+      this.issued.set(membershipCheck, {
+        account: this.account, organization: selected.name, organizationId: selected.id,
+        deployment: selected.url, role: this.role, expiresAt: exp * 1000,
+      });
       const payload = encode({
         iss: convexUrl, aud: "jive-organization-access:" + selected.name, sub: this.account, role: this.role, iat, exp,
         organization: selected.name, organizationId: selected.id,
         deployment: this.fault === "retargeted" ? "https://unrelated.convex.cloud" : selected.url,
-        membershipCheck: this.fault === "legacy" ? undefined : Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url"),
+        membershipCheck: this.fault === "legacy" ? undefined : membershipCheck,
         membershipExpiresAt: exp * 1000, ...(this.fault === "worker" ? { device: "machine" } : {}),
       });
       const token = [header, payload, "A".repeat(86)].join(".");
@@ -249,8 +269,14 @@ test("an installed login publishes the complete directory, prunes a revoked key 
     expect(next.file.accountId).toBe(issuer.account);
     expect(next.generation).not.toBe(generation);
     expect(yield* fs.exists(studioFile)).toBe(false);
-    expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() =>
-      authorizeInvocation({ ...agent, use: file, generation }))))).toBe(true);
+    for (const stale of [
+      { use: next.file, generation },
+      { use: file, generation: next.generation },
+      { use: { ...next.file, organizationId: studio.id }, generation: next.generation },
+    ]) {
+      expect(e.Result.isFailure(yield* e.Effect.result(e.Effect.gen(() => authorizeInvocation({ ...agent, ...stale }))))).toBe(true);
+    }
+    expect(issuer.uses).toEqual([]);
     yield* client.signOut();
     expect(yield* fs.exists(acmeFile)).toBe(false);
     expect(e.Option.isNone(yield* sessions.current())).toBe(true);
@@ -277,7 +303,7 @@ test("a failed replacement cannot publish partial keys or retire the previous ge
 
 test.each([
   "self-hosted", "retargeted", "worker", "legacy", "expired", "wrong account", "replayed", "revoked",
-  "wrong name", "wrong id", "partial",
+  "wrong name", "wrong id", "partial", "unexpected field", "shared deployment",
 ].map(fault => ({ fault })))("a $fault response cannot publish a session or key", ({ fault }) =>
   run(function* ({ issuer, sessions, fs, acmeFile, studioFile }) {
     issuer.fault = fault;
@@ -301,6 +327,21 @@ test("an unverified caller cannot request organization keys, and legacy sign-in 
     expect(issuer.calls).toEqual(["signInRequests:claim"]);
     expect(yield* fs.exists(acmeFile)).toBe(false);
   }));
+
+test.each([{ first: "legacy" }, { first: "organization" }])(
+  "a pending $first sign-in refuses a caller requiring the other key policy", ({ first }) =>
+    run(function* ({ issuer, client, sessions, fs, acmeFile }) {
+      issuer.fault = "pending";
+      yield* client.startSignIn({ requireOrganizationKeys: first === "organization" });
+      const joined = yield* e.Effect.result(e.Effect.gen(() =>
+        client.startSignIn({ requireOrganizationKeys: first === "legacy" })));
+      expect(e.Result.isFailure(joined) && joined.failure._tag).toBe("SignInFailed");
+      expect(issuer.calls).not.toContain("signInRequests:addCaller");
+      yield* client.signOut();
+      expect(e.Option.isNone(yield* sessions.current())).toBe(true);
+      expect(yield* fs.exists(acmeFile)).toBe(false);
+    }),
+);
 
 test("only an owner's selected SSHSIG is signed, and a session revoked at core retires the key", () =>
   run(function* (fixture) {
@@ -332,6 +373,17 @@ test.each(["wrong signer", "revoke after sign"].map(fault => ({ fault })))("with
     const reply = yield* e.Effect.result(e.Effect.gen(() => signer.sign({ data: signedFile(file), sessionBinding: e.Option.none() })));
     expect(e.Result.isFailure(reply)).toBe(true);
     expect(fixture.issuer.uses).toHaveLength(1);
+  }));
+
+test("removing and re-adding the same owner cannot revive an open signing grant", () =>
+  run(function* (fixture) {
+    const { generation, file } = yield* selection(fixture);
+    const signer = yield* authorizeInvocation({ ...fixture.agent, generation, use: file });
+    fixture.issuer.replaceMembership();
+    const result = yield* e.Effect.result(e.Effect.gen(() =>
+      signer.sign({ data: signedFile(file), sessionBinding: e.Option.none() })));
+    expect(e.Result.isFailure(result)).toBe(true);
+    expect(fixture.issuer.uses).toEqual([]);
   }));
 
 test("direct SSH requires the independently pinned host and the exact session binding and cannot stand in for Git", () =>

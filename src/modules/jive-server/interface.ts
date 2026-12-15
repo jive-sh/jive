@@ -7,6 +7,10 @@ import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { ConnectorMounts } from "@/modules/organizations/connector-list";
 import type { RepositoryAnswer } from "@/modules/organizations/repository-read";
 import type { MemberRepositoryRead } from "./repository-inventory";
+import type { DeclaredGitRequest } from "./declared-git-inventory";
+import type { DeclaredGitAnswer } from "./declared-git-protocol";
+import type { MemberOperation } from "./operator-membership";
+import type { OperatorFailure, OperatorReply } from "./operator-protocol";
 import type { MemberOrganizations, OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { WorkflowAnswer, WorkflowRead } from "@/modules/organizations/workflow-read";
 import type { OrganizationSsh } from "@/modules/signing-agent/organization-authority";
@@ -220,6 +224,10 @@ export interface IJiveServer {
   memberOrganizations(session: Session): EffectGen<MemberOrganizations, JiveServerError>;
   /** Checks registration and repository metadata only. A readable connection cannot authorize checkout or signing. */
   readRegisteredRepositories(input: MemberRepositoryRead): EffectGen<RepositoryAnswer, JiveServerError>;
+  /** Declaration and Git host reads for the installed CLI, independent of exclusive deployment registration. */
+  readDeclaredGit(input: DeclaredGitRequest): EffectGen<DeclaredGitAnswer, JiveServerError>;
+  /** Resolve the signed-in person and current managed deployment for each installed-peer operation. */
+  operate(input: MemberOperation): EffectGen<OperatorReply, OperatorFailure>;
   listConnectors(input: MemberRead & { readonly name: string }): EffectGen<ConnectorMounts, JiveServerError>;
   listWorkflows(input: MemberRead & { readonly name: string }): EffectGen<ReadonlyArray<string>, JiveServerError>;
   readWorkflow(input: MemberRead & { readonly read: WorkflowRead }): EffectGen<WorkflowAnswer, JiveServerError>;

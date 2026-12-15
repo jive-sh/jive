@@ -44,14 +44,16 @@ export type ConnectorChange = e.Data.TaggedEnum<{
  * The index contains only public names and a non-secret revision, never credentials or enabled defaults.
  */
 export interface IConnectorManagement {
-  index(query: ConnectorQuery): EffectGen<ConnectorIndex, "refused" | "unavailable">;
+  /** Discovery only. Execution must always recheck the exact mounted action and current authorization. */
+  supports?(input: { readonly name: string; readonly command: ConnectorQuery["_tag"] }): EffectGen<boolean>;
+  index(query: ConnectorQuery): EffectGen<ConnectorIndex, "refused" | "unavailable" | "unsupported">;
   /**
    * Check the same person, organization, exact package and offers or mounted instance against the revision.
    * Recheck current authority, existing grants, repository and owner IDs and branch head at each write.
    * Never grant access, replace a connection or infer how to remove bound resources or stored data.
    * Acknowledgement means the organization accepted the request, not that a deployment finished.
    */
-  change(request: ConnectorChange): EffectGen<"accepted", "refused" | "unavailable">;
+  change(request: ConnectorChange): EffectGen<"accepted", "refused" | "unavailable" | "unsupported">;
 }
 
 const decode = e.Schema.decodeUnknownOption(ConnectorIndex, { onExcessProperty: "error" });

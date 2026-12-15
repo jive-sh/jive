@@ -23,6 +23,8 @@ import type { IResourceDirectory } from "@/modules/organizations/resource-direct
 import { workflowCommands } from "@/modules/organizations/workflow-commands";
 import type { IWorkflowTaskWriter } from "@/modules/organizations/workflow-task-write";
 import { accountKeyFailure } from "@/modules/account-key/interface";
+import { DeclaredGit } from "@/modules/jive-server/declared-git-client";
+import { installedOperators } from "@/modules/jive-server/operator-client";
 import { jiveServerFailure, type NamedPipeline } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
@@ -456,6 +458,14 @@ export const commandsForAuthorities = ({
       );
     },
   }),
+});
+
+/** The candidate uses the installed peer for checkout and organization commands. Construction does no network reads. */
+export const organizationJive = e.Effect.gen(function* () {
+  const executable = yield* (yield* OSPlatform).getExecutablePath();
+  return commandsForAuthorities({
+    authority: new DeclaredGit(executable), ...installedOperators(yield* modules.daemonClient),
+  });
 });
 
 // Keep the installed CLI on its existing checkout authority until the organization signer is available.

@@ -66,6 +66,7 @@ function* fixture() {
   const state = {
     signedIn: true, current: true, live: true, active: true, tracked: true, granted: true,
     accountId: member.accountId, organizationId: member.organizationId, provider: "provider1",
+    registeredProvider: "provider1", registeredKey: publicKey, registeredOrganization: member.organizationId,
     observed: candidate, observationId: candidate.observationId, pin: hostKey, expiry: session.expiresAt,
     author: git.gitIdentity, afterSign: () => {}, repositoryReads: 0, grantChecks: 0,
     calls: new Array<Parameters<OrganizationSsh["sign"]>[0]>(),
@@ -88,16 +89,22 @@ function* fixture() {
       },
     },
     server: {
-      *readRegisteredRepositories({ read }) {
-        state.repositoryReads++;
-        if (read._tag === "Recheck") {
-          if (!e.Equal.equals(read.candidate, state.observed)) return yield* refuse();
-          return { _tag: "Recheck" as const, observationId: state.observationId };
-        }
-        return {
-          _tag: "Inventory" as const, connections: [state.observed],
-          owners: [{ name: "acme", codeRepositories: [candidate.repository] }],
+      *readDeclaredGit({ read }) {
+        const binding = "f".repeat(64);
+        if (read._tag === "Open") return {
+          _tag: "Open" as const, accountId: member.accountId, binding, memberNames: [member.organization] as const,
         };
+        if (read.binding !== binding) return yield* refuse();
+        const { organization, connectionId, immutableId, ownerImmutableId, observationId } = state.observed;
+        const connection = { organization, organizationId: member.organizationId, connectionId, immutableId, ownerImmutableId, observationId };
+        const id = "team/site";
+        if (read._tag === "Matches") return {
+          _tag: "Matches" as const, binding, rows: [{ id, complete: true as const, connections: [connection] }],
+        };
+        if (read._tag !== "Recheck" || read.id !== id || read.observationId !== observationId ||
+            !e.Equal.equals(state.observed, candidate)) return yield* refuse();
+        state.repositoryReads++;
+        return { ...read, status: "readOnly" as const, observationId: state.observationId, gitIdentity: state.author };
       },
     },
     ssh: {
@@ -105,7 +112,13 @@ function* fixture() {
       *repository({ target }) {
         state.grantChecks++;
         if (!state.granted) return yield* refuse();
-        return { ...grant(), target: { ...target, gitIdentity: state.author }, providerAccountId: state.provider, hostKey: state.pin };
+        return {
+          ...grant(), target: { ...target, gitIdentity: state.author }, providerAccountId: state.provider, hostKey: state.pin,
+          registration: {
+            status: "registered" as const, organizationId: state.registeredOrganization,
+            accountId: state.registeredProvider, publicKey: state.registeredKey,
+          },
+        };
       },
       *host({ target }) {
         state.grantChecks++;
@@ -316,7 +329,7 @@ test("hard links and a symlink to identical bytes cannot replace a selected key"
   expect(state.calls).toHaveLength(0);
 }));
 
-test("a different registered repository, provider identity or selected connection cannot authorize the operation", () => run(function* () {
+test("a different declared repository, provider identity or selected connection cannot authorize the operation", () => run(function* () {
   const { state, open, commit } = yield* fixture();
   for (const changed of [
     { connectionId: "forge:two" }, { immutableId: "99" }, { ownerImmutableId: "33" },
@@ -326,10 +339,20 @@ test("a different registered repository, provider identity or selected connectio
   expect(state.calls).toHaveLength(0);
 }));
 
+test("a readable declaration cannot replace either registration on the selected provider account", () => run(function* () {
+  for (const change of [{ registeredProvider: "other" }, { registeredKey: "" }, { registeredOrganization: "other" }]) {
+    const { state, open, commit, push } = yield* fixture();
+    Object.assign(state, change);
+    for (const use of [commit, push]) expect(e.Result.isFailure(yield* e.Effect.result(open(use)))).toBe(true);
+    expect(state.calls).toHaveLength(0);
+  }
+}));
+
 test("recheck each sign and suppress an in-flight result after logout or loss of authority", () => run(function* () {
   for (const change of [
     { current: false }, { live: false }, { active: false }, { tracked: false }, { granted: false }, { expiry: 1 },
     { accountId: "another" }, { organizationId: "reused" }, { provider: "new" },
+    { registeredProvider: "another" }, { registeredKey: "" }, { registeredOrganization: "other" },
     { observationId: "b".repeat(64) }, { observed: { ...candidate, immutableId: "999" } },
     { author: { ...git.gitIdentity, name: "Another User" } },
   ]) {

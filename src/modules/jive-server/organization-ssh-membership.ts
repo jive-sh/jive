@@ -32,19 +32,19 @@ const Membership = e.Schema.Struct({
   role: e.Schema.Literals(["owner", "member"]), expiresAt: e.Schema.Int,
 });
 const Confirmation = e.Schema.Struct({ ...Membership.fields, nonce: e.Schema.String.check(e.Schema.isUUID(4)) });
+const confirmed = e.Schema.decodeUnknownOption(Confirmation, { onExcessProperty: "error" });
 const currentMember = makeFunctionReference<"mutation", typeof Confirmation.Type & { membershipCheck: string },
   typeof Confirmation.Type | null>("organizations:currentMember");
 
 const header = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Struct({
   alg: e.Schema.Literal("ES256"), typ: e.Schema.Literal("jive-organization-access+jwt"), kid: e.Schema.NonEmptyString,
-})));
+})), { onExcessProperty: "error" });
 const claims = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Struct({
   iss: e.Schema.Literal(JIVE_API_AUDIENCE), aud: e.Schema.String, sub: Membership.fields.account,
   iat: e.Schema.Int, exp: e.Schema.Int, organization, organizationId, deployment: Deployment,
   role: Membership.fields.role, membershipExpiresAt: e.Schema.Int,
   membershipCheck: e.Schema.String.check(e.Schema.isPattern(/^[A-Za-z0-9_-]{43}$/)),
-  device: e.Schema.optionalKey(e.Schema.Never), purpose: e.Schema.optionalKey(e.Schema.Never),
-})));
+})), { onExcessProperty: "error" });
 
 interface Destination {
   readonly organization: string;
@@ -105,8 +105,25 @@ export class OrganizationSshIssuer {
           convexServer?.hosting !== "managed" || !managed(convexServer.url)) return yield* unavailable();
       destinations.set(name, convexServer.url);
     }
+    if (new Set(destinations.values()).size !== destinations.size) return yield* unavailable();
     yield* this.current(login);
     return { destinations, sessionExpiresAt: account.sessionExpiresAt };
+  }
+
+  /** Only this issuance reference can cross a CLI prompt. A verifier holds neither login nor bearer. */
+  private verifier({ member, membershipCheck }: { readonly member: typeof Membership.Type; readonly membershipCheck: string }) {
+    const self = this;
+    return function* (login: MemberRead) {
+      yield* self.current(login);
+      if (member.expiresAt <= Date.now()) return yield* unavailable();
+      const expected = { ...member, nonce: crypto.randomUUID() };
+      const answer = confirmed(yield* self.call({
+        kind: "mutation", fn: currentMember, args: { ...expected, membershipCheck },
+        schema: e.Schema.Unknown,
+      }));
+      yield* self.current(login);
+      if (!e.Option.contains(answer, expected) || member.expiresAt <= Date.now()) return yield* unavailable();
+    };
   }
 
   *open(input: MemberRead & Destination & { readonly sessionExpiresAt: number }) {
@@ -120,19 +137,11 @@ export class OrganizationSshIssuer {
       issued({ organization, deployment, access, sessionExpiresAt }), unavailable,
     );
     const self = this;
-    const confirm = function* () {
-      yield* self.current(input);
-      const expected = { ...member, nonce: crypto.randomUUID() };
-      const answer = yield* self.call({
-        kind: "mutation", fn: currentMember, args: { ...expected, membershipCheck },
-        schema: e.Schema.NullOr(Confirmation),
-      });
-      yield* self.current(input);
-      if (!e.Equal.equals(expected, answer) || member.expiresAt <= Date.now()) return yield* unavailable();
-    };
+    const verifyIssuance = this.verifier({ member, membershipCheck });
+    const confirm = () => verifyIssuance(input);
     yield* confirm();
     return {
-      member, confirm,
+      member, confirm, verifyIssuance,
       *action<F extends FunctionReference<"action">, A>(request: {
         readonly fn: F; readonly args: FunctionArgs<F>; readonly schema: e.Schema.Codec<A, unknown>;
       }): EffectGen<A, JiveServerError> {

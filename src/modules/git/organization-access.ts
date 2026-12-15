@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
+import type { DeclaredGit } from "@/modules/jive-server/declared-git-client";
 import type { OrganizationCheckout, OrganizationGit } from "./organization-provider";
 export type { OrganizationGit } from "./organization-provider";
 import {
@@ -43,7 +44,7 @@ export interface AccountGit {
   readonly _tag: "Account";
 }
 
-export type GitAuthority = AccountGit | OrganizationGit;
+export type GitAuthority = AccountGit | OrganizationGit | DeclaredGit;
 
 /** An organization checkout never retries a missing or refused binding with the account key. */
 export interface OrganizationAccess {
@@ -65,7 +66,7 @@ export const validRepository = ({ owner, name }: GitHubRepositoryName) =>
 const safePath = (file: string) => path.isAbsolute(file) && !/[\0\r\n]/.test(file);
 
 export const prepareOrganizationCheckout = (input: {
-  readonly authority: OrganizationGit;
+  readonly authority: OrganizationGit | DeclaredGit;
   readonly request: CheckoutRequest;
 }) => e.Effect.gen(function* () {
   const { authority, request } = input;
@@ -102,13 +103,27 @@ export const prepareOrganizationCheckout = (input: {
     return yield* new BadPreconditionsError({ cause: "Invalid GitHub repository name", fix: "Check the GitHub owner and repository name" });
   }
   const client = yield* modules.daemonClient;
-  const directory = yield* e.pipe(
-    e.Effect.gen(() => client.memberOrganizations()),
-    e.Effect.mapError((error) => new BadPreconditionsError(error._tag === "DaemonRefused"
-      ? { cause: "Jive could not confirm your organization memberships", fix: "Check your Jive sign-in" }
-      : daemonProblem(error))),
-  );
-  const checkout = yield* authority.prepare({ repositories, directory, fetches, maxDepth: MAX_SUBMODULE_DEPTH });
+  const maybeSetup = "open" in authority ? yield* authority.open(client) : e.Option.some({
+    provider: authority,
+    directory: yield* e.pipe(
+      e.Effect.gen(() => client.memberOrganizations()),
+      e.Effect.mapError((error) => new BadPreconditionsError(error._tag === "DaemonRefused"
+        ? { cause: "Jive could not confirm your organization memberships", fix: "Check your Jive sign-in" }
+        : daemonProblem(error))),
+    ),
+  });
+  const warn = (id: string) => e.Effect.logWarning(`Skipping Git setup and fetch for ${id}. No eligible Git host connection matched a repository declared by your Jive organizations.`);
+  if (e.Option.isNone(maybeSetup)) {
+    // No membership means no issuer-proven account ID. Skip every target without touching another login's config.
+    for (const repository of repositories) skipped.add(repositoryId(repository));
+    for (const { location, maybeOrigin } of existing) {
+      if (e.Option.exists(maybeOrigin, repo => skipped.has(repositoryId(repo)))) skippedDirectories.add(location.directory);
+    }
+    for (const id of skipped) yield* warn(id);
+    return { ...access, maybeCheckout: e.Option.none<OrganizationCheckout>() };
+  }
+  const { provider, directory } = maybeSetup.value;
+  const checkout = yield* provider.prepare({ repositories, directory, fetches, maxDepth: MAX_SUBMODULE_DEPTH });
   const { repositories: batch, inventory } = checkout;
   if (inventory.owners.some(owner => !directory.some(member => member.name === owner.name))) {
     return yield* gitConflict("The repository inventory does not match your current Jive memberships");
@@ -181,7 +196,7 @@ export const prepareOrganizationCheckout = (input: {
   for (const id of skipped) {
     // A live empty membership list rules out every organization grant. A missing registration cannot.
     if (directory.length === 0) yield* disableRevoked({ id });
-    yield* e.Effect.logWarning(`Skipping Git setup and fetch for ${id}. No eligible Git host connection matched a repository registration in your Jive organizations.`);
+    yield* warn(id);
   }
   return { ...access, maybeCheckout: e.Option.some(checkout) };
 });

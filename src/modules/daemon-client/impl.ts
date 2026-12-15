@@ -29,6 +29,7 @@ const PROVISION_TIMEOUT = e.Duration.minutes(2);
 const WORKFLOW_LIST_TIMEOUT = e.Duration.minutes(2);
 
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
+const strictResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope), { onExcessProperty: "error" });
 
 export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OSPlatform) implements IDaemonClient {
   *getSession({ renew, includeOrganizations }: SessionCheck = {}): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
@@ -147,6 +148,32 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
+  *operate(operation: Parameters<IDaemonClient["operate"]>[0]): ReturnType<IDaemonClient["operate"]> {
+    const result = yield* e.Effect.result(e.Effect.gen(() =>
+      this.ask({ _tag: "OrganizationOperation", operation }, PROVISION_TIMEOUT)));
+    if (e.Result.isSuccess(result) && result.success._tag === "OperatorReply") {
+      const { answer } = result.success;
+      if (answer._tag === "Failure" || answer._tag === operation._tag) return answer;
+    }
+    return { _tag: "Failure", reason: "unavailable" };
+  }
+
+  *readDeclaredGit(read: Parameters<IDaemonClient["readDeclaredGit"]>[0]): ReturnType<IDaemonClient["readDeclaredGit"]> {
+    const response = yield* e.pipe(
+      e.Effect.gen(() => this.ask({ _tag: "ReadDeclaredGit", read }, e.Duration.minutes(2))),
+      e.Effect.mapError(() => "unavailable" as const),
+    );
+    if (response._tag === "Refused") return yield* e.Effect.fail("refused" as const);
+    if (response._tag !== "DeclaredGitAnswer") return yield* e.Effect.fail("unavailable" as const);
+    const { answer } = response;
+    if (read._tag === "Open" && answer._tag === "Empty") return answer;
+    if (read._tag !== answer._tag || ("binding" in read && read.binding !== answer.binding) ||
+        ("observationId" in read && (!("observationId" in answer) || read.id !== answer.id || read.observationId !== answer.observationId))) {
+      return yield* e.Effect.fail("unavailable" as const);
+    }
+    return answer;
+  }
+
   *readRegisteredRepositories(read: Parameters<IDaemonClient["readRegisteredRepositories"]>[0]): ReturnType<IDaemonClient["readRegisteredRepositories"]> {
     const response = yield* this.ask({ _tag: "ReadRegisteredRepositories", read }, e.Duration.minutes(2));
     if (response._tag === "RepositoryAnswer") {
@@ -236,7 +263,9 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   private *ask(request: DaemonRequest, timeout: e.Duration.Duration = ANSWER_TIMEOUT): EffectGen<DaemonResponse, DaemonNotRunning | DaemonDidNotAnswer> {
     const { daemonSocket } = jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
     const login = request._tag === "StartSignIn" || request._tag === "AwaitSignIn";
-    const requestId = login || request._tag === "SignOutAndConfirm" || request._tag === "ReadRegisteredRepositories" ? crypto.randomUUID() : "1";
+    const repositoryRead = request._tag === "ReadRegisteredRepositories" || request._tag === "ReadDeclaredGit";
+    const operator = request._tag === "OrganizationOperation";
+    const requestId = login || request._tag === "SignOutAndConfirm" || repositoryRead || operator ? crypto.randomUUID() : "1";
     const line = yield* e.Effect.timeoutOrElse(
       e.Effect.callback<string, DaemonNotRunning | DaemonDidNotAnswer>((resume) => {
         const socket = createConnection(daemonSocket);
@@ -269,7 +298,10 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
       },
     );
     // A response may carry a deploy key (`ProvisionReady`), so the line is never quoted.
-    const maybeEnvelope = decodeResponseLine(line);
+    const maybeEnvelope = operator || request._tag === "ReadDeclaredGit" ? strictResponseLine(line) : decodeResponseLine(line);
+    if (operator && !e.Option.exists(maybeEnvelope, (reply) => reply.requestId === requestId)) {
+      return yield* new DaemonDidNotAnswer({ detail: "The daemon did not confirm this organization request." });
+    }
     if (login && !e.Option.exists(maybeEnvelope, (answer) => answer.requestId === requestId)) {
       return yield* new DaemonDidNotAnswer({ detail: "the daemon did not confirm this sign-in request. Upgrade Jive and restart jive-daemon." });
     }
@@ -278,7 +310,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
       return yield* logoutUnconfirmed();
     }
     if (e.Option.isNone(maybeEnvelope)) return yield* new DaemonDidNotAnswer({ detail: "its answer was not a response of this jive's protocol" });
-    if (request._tag === "ReadRegisteredRepositories" && maybeEnvelope.value.requestId !== requestId) {
+    if (repositoryRead && maybeEnvelope.value.requestId !== requestId) {
       return yield* new DaemonDidNotAnswer({ detail: "the daemon did not answer this repository request. Upgrade the CLI and restart jive-daemon." });
     }
     return maybeEnvelope.value.response;

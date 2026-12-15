@@ -45,8 +45,12 @@ function verifiedSignature(input: { readonly keyBlob: Uint8Array; readonly data:
 /** One instance per server client. Only the daemon exposes it to a serving session. */
 export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, OrganizationSsh {
   private readonly issuer: OrganizationSshIssuer;
-  // A socket may spend its original selection once. Keep neither the session nor a bearer on the grant.
-  private readonly issued = new WeakMap<Sign["expected"], { readonly generation: number; readonly deployment: string }>();
+  // A socket may spend its selection once. A new membership for the same owner cannot redeem an old selection.
+  private readonly issued = new WeakMap<Sign["expected"], {
+    readonly generation: number;
+    readonly deployment: string;
+    readonly confirm: Access["confirm"];
+  }>();
 
   constructor(call: SshCall) {
     this.issuer = new OrganizationSshIssuer(call);
@@ -107,7 +111,7 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
     const grant = { target, organizationId, accountId, expiresAt, publicKey: key.publicKey };
     const result = target._tag === "Ssh" ? { ...grant, hostKey: yield* pinnedHostKey(target) } : grant;
     if (!(yield* input.isCurrent()) || expiresAt <= Date.now()) return yield* unavailable();
-    this.issued.set(result, { generation: input.session.generation, deployment });
+    this.issued.set(result, { generation: input.session.generation, deployment, confirm: access.confirm });
     return result;
   }
 
@@ -155,9 +159,11 @@ export class ManagedOrganizationSsh implements IOrganizationKeyDirectory, Organi
     const access = yield* this.selected({ session, isCurrent, organization: target.organization, organizationId });
     if (access.member.account !== accountId || access.member.role !== "owner" ||
         access.member.deployment !== binding.deployment || expiresAt <= Date.now()) return yield* unavailable();
+    yield* binding.confirm();
     const result = yield* access.action({
       fn: sign, args: { publicKey: expected.publicKey, data, use }, schema: SignatureValue,
     });
+    yield* binding.confirm();
     if (!verifiedSignature({ keyBlob, data, signature: result.signature }) ||
         !(yield* isCurrent()) || expiresAt <= Date.now()) return yield* unavailable();
     return result;
