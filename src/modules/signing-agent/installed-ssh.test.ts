@@ -11,7 +11,10 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     const fs = yield* e.FileSystem.FileSystem;
     const os = yield* OSPlatform;
     const root = path.resolve(import.meta.dir, "../../..");
-    const scratch = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ directory: root, prefix: ".ssh-ci-" }));
+    // Keep the installed binaries outside the checkout and both Unix socket paths short on macOS.
+    const scratch = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({
+      directory: process.env["RUNNER_TEMP"] ?? path.dirname(root), prefix: "js-",
+    }));
     const home = path.join(scratch, "h");
     const sshdDir = path.join(scratch, "sshd");
     yield* fs.makeDirectory(home, { mode: 0o700 });
@@ -40,7 +43,7 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     const configFile = path.join(sshdDir, "sshd_config");
     const config = [
       `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey "${hostKey}"`,
-      `AuthorizedKeysFile "${path.join(home, "authorized_keys")}"`, "PidFile none",
+      `AuthorizedKeysFile "${path.join(home, "authorized_keys")}"`, "PidFile none", "LogLevel DEBUG3",
       "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
       "PermitUserRC no", "DisableForwarding yes", "AuthenticationMethods publickey", "",
     ].join("\n");
@@ -54,17 +57,27 @@ test.skipIf(process.env["CI"] !== "true")("the built jive-ssh authenticates to a
     if (/^persourcepenalties /im.test(settings.stdout)) {
       yield* fs.writeFileString(configFile, config + "PerSourcePenaltyExemptList 127.0.0.1\n");
     }
-    yield* startTestSshd({ sshdDir, port });
-    const result = yield* os.spawnProcess({
-      command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port)],
-      cwd: home, env, timeoutMs: 70_000,
-    });
+    // The parent owns sshd even if the copied runtime times out. Reap it before reading its log.
+    const result = yield* e.Effect.scoped(e.Effect.gen(function* () {
+      yield* e.Effect.mapError(startTestSshd({ sshdDir, port }), () => "Could not start the private SSH server.");
+      return yield* os.spawnProcess({
+        command: runtime, args: [path.join(import.meta.dir, "installed-ssh.fixture.ts"), String(port)],
+        cwd: home, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 70_000,
+      });
+    }));
     const log = yield* fs.readFileString(path.join(sshdDir, "sshd.log"));
-    // Keep the order of server events on failure without printing keys, usernames or command lines.
-    const events = log.match(
-      /Accepted publickey|Failed publickey|Starting session|Close session|Received disconnect|Connection (?:closed|reset)|Permission denied|(?:setaudit_addr failed: )?Operation not permitted|bad ownership or modes|fatal|signal \d+/gi,
-    ) ?? [];
-    const diagnostics = `sshd events: ${events.join(", ")}`;
-    expect(result, diagnostics).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+    // Only fixed event names and protocol numbers may leave the private fixture.
+    const events = log.match(new RegExp([
+      /Connection from|Accepted publickey|Failed publickey|monitor_child_preauth|monitor_child_postauth/,
+      /(?:send|receive) packet: type (?:5[0-3]|8\d|9\d)\b|Entering interactive session|server_input_channel_open/,
+      /session_open|session_input_channel_req|Starting session|do_exec_no_pty|Received SIGCHLD|session_exit_message/,
+      /Close session|Received disconnect|Disconnected from|Connection (?:closed|reset)|Broken pipe|fatal|signal \d+/,
+      /Permission denied|(?:setaudit_addr failed: )?Operation not permitted|bad ownership or modes|No such file or directory/,
+    ].map(pattern => pattern.source).join("|"), "gi")) ?? [];
+    const clientLog = path.join(home, "client.events");
+    const client = (yield* fs.exists(clientLog)) ? yield* fs.readFileString(clientLog) : "No wrapper result";
+    const diagnostics = `${client}\nsshd events: ${events.join(", ")}`;
+    expect({ exitCode: result.exitCode, stdout: result.stdout.length, stderr: result.stderr.length }, diagnostics)
+      .toEqual({ exitCode: 0, stdout: 0, stderr: 0 });
     expect(events.filter(event => event === "Accepted publickey"), diagnostics).toHaveLength(2);
   }), e.Effect.scoped, e.Effect.provide(OSPlatformImpl.Layer), e.Effect.provide(BunServices.layer))), 90_000);
