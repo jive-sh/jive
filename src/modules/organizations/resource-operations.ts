@@ -24,6 +24,8 @@ export function resourceOperations(type: ResourceTypeDefinition): ReadonlyMap<st
     }
   }
   for (const [name, operation] of Object.entries(type.operations)) {
+    // The same text can identify an instance and a creation parent. A binding names only the instance.
+    if ("authorizeAt" in operation && operation.authorizeAt === "createdIn") continue;
     if (!Object.hasOwn(standard, name) && validResourceFunction(name) && type.permissions.includes(operation.requires)) {
       operations.set(name, operation);
     }

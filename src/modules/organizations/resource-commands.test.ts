@@ -107,8 +107,17 @@ class CallingDirectory extends Directory {
   result: ResourceResult = { status: "ready", resource: { id: bucket.instance } };
   failure?: "refused" | "unavailable" | "unsupported";
 
-  constructor(idempotent = true) {
+  readonly probes: string[] = [];
+
+  *supports({ command }: { readonly command: string }) {
+    this.probes.push(command);
+    return true;
+  }
+
+  constructor({ idempotent = true, provisionAtParent = false } = {}) {
     super();
+    const atParent = { authorizeAt: "createdIn" as const };
+    const inspect = { requires: "read", args: {}, returns: v.object({ status: v.literal("found") }) };
     const provision = {
       idempotent, requires: "administer", args: { region: v.string() },
       returns: v.object({ status: v.literal("ready"), resource: v.object({ id: v.string() }) }),
@@ -116,7 +125,8 @@ class CallingDirectory extends Directory {
     this.providers = [{
       kind: bucket.provider, resourceTypes: { bucket: {
         ...gitHost.resourceTypes.organization, module: "buckets", operations: {
-          provision, inspect: { requires: "read", args: {}, returns: v.object({ status: v.literal("found") }) },
+          provision: provisionAtParent ? { ...provision, ...atParent } : provision,
+          inspect, inspectParent: { ...inspect, ...atParent },
         },
       } },
     }];
@@ -162,8 +172,30 @@ test("the CLI sends the exact binding and distinct operation and provision reque
   expect(inspected.reads).toEqual([]);
 });
 
+test("a named instance neither advertises nor calls operations authorized at its creation parent", async () => {
+  const directory = new CallingDirectory({ provisionAtParent: true });
+  const complete = { words: [word, ""], complete: true };
+  expect((await run({ directory, ...complete })).stdout).toBe("create\nget\ninspect\nremove\nupdate\n");
+  expect(directory.probes).toEqual(["Operation"]);
+
+  const legacy = new Directory();
+  legacy.providers = directory.providers;
+  legacy.current = directory.current;
+  expect((await run({ directory: legacy, ...complete })).stdout).toBe("create\nget\ninspect\nlist\nremove\nupdate\n");
+
+  for (const words of [[word, "inspectParent"], provisionWords]) {
+    expect(e.Result.isFailure((await run({ directory, words })).result)).toBe(true);
+  }
+  expect(directory.calls).toEqual([]);
+  directory.result = { status: "found" };
+  expect((await run({ directory, words: [word, "inspect"] })).result).toEqual(e.Result.succeed(undefined));
+  expect(directory.calls).toEqual([
+    { organization: name, request: { _tag: "Operation", binding: bucket, operation: "inspect", input: {} } },
+  ]);
+});
+
 test("the CLI never substitutes create, a parent-wide listing or another binding", async () => {
-  const directory = new CallingDirectory(false);
+  const directory = new CallingDirectory({ idempotent: false });
   expect((await run({ directory, words: [word, "pro"], complete: true })).stdout).toBe("");
   for (const words of [provisionWords, [word, "list"], [word, "inspect", "--input", '{"connection":"forge:first"}']]) {
     const answer = await run({ directory, words });
