@@ -307,7 +307,8 @@ test.each([
     message: "Could not remove the Jive session staging file or all cached Jive SSH public keys on this machine",
   },
   { name: "session and legacy key", files: ["session.json", "account.pub"], message: sessionRemovalFailure },
-])("a failed $name removal leaves signing invalidated and allows logout to finish on retry", ({ files, message }) => {
+])("a failed $name removal leaves signing invalidated and allows logout to finish on retry", ({ files: entries, message }) => {
+  const files: ReadonlyArray<string> = entries;
   let deny = false;
   return withSession({
     directory: directory([acme]),
