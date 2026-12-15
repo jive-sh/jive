@@ -62,7 +62,15 @@ export interface IBun {
   /**
    * Undoes `linkWorkspace` for the package in `packageDirectory`, before it leaves the workspace: every other package
    * among `repositories` whose `node_modules` links into it gets the link removed and `bun install` run, which puts
-   * the registry copy back. Returns the names of the packages it reinstalled.
+   * the registry copy back. Restore missing links on failure, through the caller's removal scope if supplied.
+   * A moved package must still match the original link target's filesystem identity.
    */
-  unlinkPackage(input: { readonly repositories: ReadonlyArray<string>; readonly packageDirectory: string }): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
+  unlinkPackage(input: {
+    readonly repositories: ReadonlyArray<string>;
+    readonly packageDirectory: string;
+    readonly recovery?: {
+      readonly scope: e.Scope.Scope;
+      readonly movedPackage: () => EffectGen<e.Option.Option<string>, BadPreconditionsError>;
+    };
+  }): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
 }

@@ -40,35 +40,94 @@ interface SubmoduleEntry {
 
 export class GitImpl extends implementing(modules.git).uses(modules.toolState, modules.bun, modules.commandEcho, OSPlatform, e.FileSystem.FileSystem) implements IGit {
   *removeSubmodule(repoId: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
-    const { submoduleName, location: { absolutePath, relativePath } } = yield* this.loadedRepository(repoId, "unload");
-    const workspaceRoot = yield* this.workspaceRoot();
-    const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
+    const selected = yield* this.removalTarget(repoId);
+    const { workspaceRoot, gitDirectory, submoduleName, absolutePath, relativePath } = selected;
     const workspace = this.config({ directory: workspaceRoot });
     const repositories = yield* this.repositoriesUnder(workspaceRoot);
-    const reinstalled = yield* this.dependencies.bun.unlinkPackage({ repositories, packageDirectory: absolutePath });
-    if (reinstalled.length > 0) {
-      yield* e.Effect.log(`${repoId.packageName()} unlinked from ${reinstalled.join(", ")}, which have their registry copy back`);
-    }
-
-    // A dependent's install scripts can change the workspace. Never follow a new mapping after unlinking.
-    const current = yield* this.loadedRepository(repoId, "unload");
-    if (current.submoduleName !== submoduleName || current.location.absolutePath !== absolutePath ||
-        (yield* this.absoluteGitDirectory(workspaceRoot)) !== gitDirectory) {
-      return yield* gitConflict("The selected submodule changed while unlinking the package");
-    }
     const section = `submodule.${submoduleName}`;
-    const keys = yield* workspace.run(["config", "--local", "--no-includes", "--null", "--name-only", "--get-regexp", "^submodule\\."], true);
-    const registered = keys.split("\0").some(key => key.slice(0, key.lastIndexOf(".")) === section);
-    // Let Git lock and check the index before clearing the checkout. Forced deinit would clear it first.
-    yield* this.git(["--literal-pathspecs", "rm", "-f", "--", relativePath], workspaceRoot);
+    const registered = yield* e.Effect.scopedWith(scope => e.Effect.gen({ self: this }, function* () {
+      const reinstalled = yield* this.dependencies.bun.unlinkPackage({
+        repositories, packageDirectory: absolutePath,
+        recovery: { scope, movedPackage: () => this.movedPackage({ workspaceRoot, repo: repoId }) },
+      });
+      // An install script can exchange two checkouts even when their names, paths and origins match.
+      if (!e.Equal.equals(selected, yield* this.removalTarget(repoId))) {
+        return yield* gitConflict("The selected submodule changed while unlinking the package");
+      }
+      const keys = yield* workspace.run(["config", "--local", "--no-includes", "--null", "--name-only", "--get-regexp", "^submodule\\."], true);
+      // Let Git lock and check the index before clearing the checkout. Forced deinit would clear it first.
+      yield* this.git(["--literal-pathspecs", "rm", "-f", "--", relativePath], workspaceRoot);
+      if (reinstalled.length > 0) {
+        yield* e.Effect.log(`${repoId.packageName()} unlinked from ${reinstalled.join(", ")}, which have their registry copy back`);
+      }
+      return keys.split("\0").some(key => key.slice(0, key.lastIndexOf(".")) === section);
+    }));
     if (registered) yield* workspace.run(["config", "--local", "--remove-section", section]);
     yield* this.requireContainedPath({ root: gitDirectory, relativePath: "modules/" + submoduleName });
+    const retained = path.join(gitDirectory, "modules", submoduleName);
+    // Git may have moved an embedded .git directory here during rm.
+    if (!e.Equal.equals(selected.submoduleGitDirectory, yield* this.directoryIdentity(retained))) {
+      return yield* gitConflict("The submodule's Git directory changed during removal");
+    }
     yield* e.pipe(
-      this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, "modules", submoduleName), { recursive: true, force: true }),
+      this.getDependency(e.FileSystem.FileSystem).remove(retained, { recursive: true, force: true }),
       e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.fail(BadPreconditionsError.withoutFix(
         `Failed to remove the git directory of submodule ${relativePath}`, message,
       ))),
     );
+  }
+
+  private *movedPackage({ workspaceRoot, repo }: { readonly workspaceRoot: string; readonly repo: RepoIdentifier }): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
+    const entry = yield* this.registeredSubmodule({ workspaceRoot, repo });
+    if (e.Option.isNone(entry)) return e.Option.none();
+    yield* this.requireContainedPath({ root: workspaceRoot, relativePath: entry.value.path });
+    return e.Option.some(path.join(workspaceRoot, entry.value.path));
+  }
+
+  private *directoryIdentity(directory: string) {
+    const failed = () => gitConflict(`Cannot identify the directory at ${directory}`);
+    const info = yield* e.pipe(this.getDependency(e.FileSystem.FileSystem).lstat(directory), e.Effect.mapError(failed));
+    if (info.type !== "Directory" || e.Option.isNone(info.ino)) return yield* failed();
+    return { dev: info.dev, ino: info.ino.value, birthtime: info.birthtime };
+  }
+
+  private *removalTarget(repo: RepoIdentifier) {
+    const { submoduleName, location: { absolutePath, relativePath } } = yield* this.loadedRepository(repo, "unload");
+    const workspaceRoot = yield* this.workspaceRoot();
+    const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
+    const actual = yield* this.absoluteGitDirectory(absolutePath);
+    return {
+      workspaceRoot, gitDirectory, submoduleName, absolutePath, relativePath, actual,
+      workspaceIdentity: yield* this.directoryIdentity(workspaceRoot),
+      workspaceGitIdentity: yield* this.directoryIdentity(gitDirectory),
+      checkoutIdentity: yield* this.directoryIdentity(absolutePath),
+      submoduleGitDirectory: yield* this.directoryIdentity(actual),
+    };
+  }
+
+  // Deinitialized submodules can retain worktree registrations without a checkout or a .gitmodules entry.
+  // Inspect both deletion roots, including nested embedded Git directories, without following symlinks.
+  private *requireNoNestedWorktrees({ checkout, gitDirectory }: { readonly checkout: string; readonly gitDirectory: string }): EffectGen<void, BadPreconditionsError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const pending = [checkout, gitDirectory];
+    while (pending.length > 0) {
+      const directory = pending.pop()!;
+      const failed = () => gitConflict(`Cannot inspect nested Git directories in ${directory}`);
+      const entries = yield* e.pipe(fs.readDirectoryEntries(directory), e.Effect.mapError(failed));
+      const admin = directory === gitDirectory || (entries.some(entry => entry.name === "HEAD") &&
+        entries.some(entry => entry.name === "objects" || entry.name === "refs"));
+      for (const entry of entries) {
+        const child = path.join(directory, entry.name);
+        if (admin && entry.name === "worktrees") {
+          if (entry.type !== "Directory" || (yield* this.readDirectory(child)).length > 0) {
+            return yield* gitConflict("The submodule's Git directory or a nested repository is shared by other working trees");
+          }
+        }
+        if (child === gitDirectory || (admin && ["objects", "refs", "logs"].includes(entry.name))) continue;
+        const type = entry.type === "Unknown" ? (yield* e.pipe(fs.lstat(child), e.Effect.mapError(failed))).type : entry.type;
+        if (type === "Directory") pending.push(child);
+      }
+    }
   }
 
   *localOrgs(): EffectGen<string[], BadPreconditionsError> {
@@ -139,10 +198,18 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       }
       const checkout = this.config({ directory: absolutePath });
       yield* checkout.requireOrigin(githubName(repo));
+      for (const options of [[], ["--push"]]) {
+        const destination = yield* checkout.run(["remote", "get-url", "--all", ...options, "origin"]);
+        const url = destination.replace(/\r?\n$/, "");
+        if (url !== url.trim() || /[\r\n]/.test(url) || !e.Option.exists(repoOfGitHubRemote(url), named => sameRepository(named, repo))) {
+          return yield* gitConflict("The checkout has a different effective origin");
+        }
+      }
       const worktrees = yield* checkout.run(["worktree", "list", "--porcelain", "-z"]);
       if (worktrees.split("\0").filter(field => field.startsWith("worktree ")).length !== 1) {
         return yield* gitConflict("The submodule's Git directory is shared by other working trees");
       }
+      yield* this.requireNoNestedWorktrees({ checkout: absolutePath, gitDirectory: actual });
       const maybePackage = yield* this.dependencies.bun.packageName(absolutePath);
       if (e.Option.exists(maybePackage, name => !isPackageName(name))) return yield* gitConflict("Unsafe package name for unlinking");
       const config = (yield* workspace.run(["rev-parse", "--path-format=absolute", "--git-path", "config"])).trim();
