@@ -8,6 +8,7 @@ import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
+import { startTestSshd } from "@/test-sshd";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
@@ -99,11 +100,11 @@ const daemonLayer = e.pipe(
 
 const signIn = () => writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session", expiresAt: Date.now() + 3_600_000, username: "tester" })}\n`, { mode: 0o600 });
 
-let closeDaemon: () => Promise<void> = async () => {};
-let sshdPid: number | undefined;
+const scope = e.Scope.makeUnsafe();
 let port = 0;
 
-beforeAll(async () => {
+const setup = e.Effect.gen(function* () {
+  yield* e.Effect.addFinalizer(() => e.Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
   for (const directory of [home, homeWithoutDaemon]) {
     const keyFile = jiveHomePaths(directory).accountPublicKeyFile;
     mkdirSync(path.dirname(keyFile), { recursive: true });
@@ -120,27 +121,23 @@ beforeAll(async () => {
   writeFileSync(path.join(sshdDir, "authorized_keys"), `${publicKeyLine}\n`);
   writeFileSync(path.join(sshdDir, "sshd_config"), [
     `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey ${hostKey}`,
-    `AuthorizedKeysFile ${path.join(sshdDir, "authorized_keys")}`, `PidFile ${path.join(sshdDir, "sshd.pid")}`,
+    `AuthorizedKeysFile ${path.join(sshdDir, "authorized_keys")}`, "PidFile none",
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitUserRC no", "",
   ].join("\n"));
-  expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", path.join(sshdDir, "sshd.log")]).exitCode).toBe(0);
-  for (let attempt = 0; attempt < 50 && !existsSync(path.join(sshdDir, "sshd.pid")); attempt += 1) await Bun.sleep(100);
-  sshdPid = Number.parseInt(readFileSync(path.join(sshdDir, "sshd.pid"), "utf8"), 10);
+  yield* startTestSshd({ sshdDir, port });
 
-  const scope = await e.Effect.runPromise(e.Scope.make());
-  await e.Effect.runPromise(e.pipe(
+  yield* e.pipe(
     e.Effect.all([serveSigningAgent(paths.agentSocket), serveExtensionDaemon(paths.daemonSocket)]),
-    e.Scope.provide(scope),
     e.Effect.provide(daemonLayer),
-  ));
-  closeDaemon = () => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
+  );
 });
 
-afterAll(async () => {
-  await closeDaemon();
-  if (sshdPid !== undefined) process.kill(sshdPid, "SIGTERM");
-  rmSync(scratch, { recursive: true, force: true });
-});
+beforeAll(() => e.Effect.runPromise(e.pipe(
+  setup,
+  e.Scope.provide(scope),
+  e.Effect.onError((cause) => e.Scope.close(scope, e.Exit.failCause(cause))),
+)), 30_000);
+afterAll(() => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void)));
 
 /** Runs `jive-ssh` or `jive-ssh-sign` from source, as git would, with HOME at `homeDirectory`. */
 async function runWrapper({ command, args, homeDirectory = home, stdin }: {
