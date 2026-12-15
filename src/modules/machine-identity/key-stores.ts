@@ -262,7 +262,7 @@ export class FileKeyStore implements MachineKeyStore {
       catch: (cause) => unavailable(`${keyFile} does not hold a P-256 key: ${String(cause)}`),
     });
     const signature = yield* e.Effect.tryPromise({
-      try: () => crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, message),
+      try: () => crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, new Uint8Array(message)),
       catch: (cause) => unavailable(`could not sign with the machine key: ${String(cause)}`),
     });
     return toBase64Url(new Uint8Array(signature));

@@ -8,7 +8,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { MachineIdentityImpl } from "./impl";
-import { SecureEnclaveKeyStore, TpmKeyStore, rawSignatureOf } from "./key-stores";
+import { FileKeyStore, SecureEnclaveKeyStore, TpmKeyStore, rawSignatureOf } from "./key-stores";
 
 /**
  * The machine key in each store this machine has. The TPM cases need a TPM the tools can reach: the kernel's
@@ -55,6 +55,26 @@ describe("the machine key", () => {
       expect(statSync(file).mode & 0o777).toBe(0o600);
     } finally {
       if (saved !== undefined) process.env["TPM2TOOLS_TCTI"] = saved;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("the file key signs only the bytes in a view with a nonzero offset", async () => {
+    const home = mkdtempSync(path.join(scratchRoot, "file-"));
+    try {
+      const message = "jive-sign-in-open\ncheck";
+      const padded = `[${message}]`;
+      const view = new TextEncoder().encode(padded).subarray(1, -1);
+      const { publicKey, signature } = await e.Effect.runPromise(e.pipe(
+        e.Effect.gen(function* () {
+          const store = new FileKeyStore({ osPlatform: yield* OSPlatform, fs: yield* e.FileSystem.FileSystem }, jiveHomePaths(home).machineKeyFile);
+          return { publicKey: yield* store.create(), signature: yield* store.sign(view) };
+        }),
+        e.Effect.provide(identityIn(home)),
+      ));
+      expect(await verifies({ publicKey, signature, message })).toBe(true);
+      expect(await verifies({ publicKey, signature, message: padded })).toBe(false);
+    } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
