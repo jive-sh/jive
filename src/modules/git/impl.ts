@@ -822,7 +822,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   }
 
   private *fetchOrganization({ git, selected, refs }: { readonly git: OrganizationConfig; readonly selected: SelectedTransport; readonly refs: ReadonlyArray<string> }) {
-    const options = Object.entries(transportSettings(selected)).map(([key, value]) => ["-c", `${key}=${value}`]);
+    const options = Object.entries(transportSettings(selected, git.location)).map(([key, value]) => ["-c", `${key}=${value}`]);
     const args = ["--no-lazy-fetch", "fetch", "--no-recurse-submodules", "origin", ...refs];
     const { directory, retained } = git.location;
     yield* this.dependencies.commandEcho.show({

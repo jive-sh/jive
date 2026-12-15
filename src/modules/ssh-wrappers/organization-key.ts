@@ -31,15 +31,17 @@ export function* currentOrganizationKey(input: {
     const names = yield* fs.readDirectory(sshDirectory);
     const basename = path.basename(file);
     if (!names.includes(basename) || names.some(name => name !== basename && name.toLowerCase() === basename.toLowerCase())) return false;
-    const info = yield* fs.lstat(file);
-    if (info.type !== "File" || !e.Option.contains(info.nlink, 1n)) return false;
-    const handle = yield* fs.open(file, { noFollow: true });
-    const opened = yield* handle.stat;
-    if (opened.type !== "File" || !e.Option.contains(opened.nlink, 1n) || opened.dev !== info.dev ||
-        !e.Option.exists(info.ino, ino => e.Option.contains(opened.ino, ino))) return false;
     const expected = Buffer.from(maybeKey.value + "\n");
+    const info = yield* fs.lstat(file);
+    const matches = (current: e.FileSystem.File.Info) =>
+      current.type === "File" && e.Option.contains(current.nlink, 1n) && current.dev === info.dev &&
+      e.ByteSize.toBigInt(current.size) === BigInt(expected.length) &&
+      e.Option.exists(info.ino, ino => e.Option.contains(current.ino, ino));
+    if (!matches(info)) return false;
+    const handle = yield* fs.open(file, { noFollow: true });
+    if (!matches(yield* handle.stat)) return false;
     const contents = yield* handle.readAlloc(expected.length + 1);
-    return e.Option.exists(contents, bytes => expected.equals(bytes));
+    return e.Option.exists(contents, bytes => expected.equals(bytes)) && matches(yield* fs.lstat(file));
   })));
   return e.Option.contains(checked, true) ? maybeFile : e.Option.none();
 }

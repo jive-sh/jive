@@ -6,8 +6,8 @@ import { validRepositoryContext } from "@/modules/git/organization-config";
 import type { IJiveServer, JiveServerError } from "@/modules/jive-server/interface";
 import type { ObservedConnection } from "@/modules/organizations/repository-read";
 import { repositoryId, validGitIdentity } from "@/modules/organizations/resolve-repositories";
-import type { ISession, PublishedSession, SignInFailed } from "@/modules/session/interface";
-import { canonicalOrganizationPublicKey, type OrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
+import type { ISession, PublishedSession } from "@/modules/session/interface";
+import { canonicalOrganizationPublicKey } from "@/modules/session/org-key-cache/interface";
 import { currentOrganizationKey } from "@/modules/ssh-wrappers/organization-key";
 import { OpenOrganizationAgent, type OrganizationUse } from "./organization-protocol";
 import { organizationIdentity } from "./organization-wire";
@@ -73,12 +73,7 @@ export interface OrganizationSsh {
 }
 
 export interface AgentDependencies {
-  readonly sessions: Pick<ISession, "readCurrent" | "checkWithServer" | "isCurrent"> & {
-    /** PUBKEY-INTEGRATION.patch verifies the login's saved ID, device, inode, links and contents under lock. */
-    currentOrganizationKey?(input: {
-      readonly generation: number; readonly organization: string;
-    }): EffectGen<e.Option.Option<OrganizationPublicKey>, SignInFailed>;
-  };
+  readonly sessions: Pick<ISession, "readCurrent" | "checkWithServer" | "isCurrent" | "currentOrganizationKey">;
   readonly server: Pick<IJiveServer, "readRegisteredRepositories">;
   readonly ssh: OrganizationSsh;
   readonly homeDirectory: string;
@@ -127,7 +122,6 @@ function* loginFor(input: AgentDependencies & { readonly organization: string })
   const login = { session, isCurrent };
   const key = function* () {
     if (!(yield* isCurrent())) return yield* denied();
-    if (!sessions.currentOrganizationKey) return yield* denied();
     const saved = yield* sessions.currentOrganizationKey({ generation: session.generation, organization });
     if (e.Option.isNone(saved)) return yield* denied();
     const { organizationId, publicKey } = saved.value;
@@ -187,11 +181,11 @@ export function* authorizeInvocation(input: AgentDependencies & { readonly use: 
   const grant = yield* authorize();
   const identity = organizationIdentity(grant.publicKey);
   const transport = target._tag === "GitTransport" || target._tag === "Ssh";
-  if (e.Option.isNone(identity) || !live(grant) || !grant.accountId.trim() ||
+  if (e.Option.isNone(identity) || !grant.accountId.trim() ||
       grant.organizationId !== cached.organizationId || !e.Equal.equals(grant.target, target) ||
       !e.Option.contains(canonicalOrganizationPublicKey(grant.publicKey), cached.publicKey) ||
       grant.accountId !== target.accountId || (git && !grant.providerAccountId?.trim()) ||
-      (transport && !grant.hostKey?.length) || !(yield* isCurrent())) return yield* denied();
+      (transport && !grant.hostKey?.length) || !(yield* isCurrent()) || !live(grant)) return yield* denied();
 
   const operation = (): Operation => {
     if (target._tag === "Ssh") return { operation: "ssh", user: target.user };
@@ -205,15 +199,17 @@ export function* authorizeInvocation(input: AgentDependencies & { readonly use: 
   const check = function* () {
     yield* checkSession();
     if (e.Option.isSome(observed)) yield* recheck({ ...login, server, candidate: observed.value });
+    if (!e.Equal.equals(yield* key(), cached)) return yield* denied();
     const next = yield* authorize();
-    if (!live(next) || next.accountId !== grant.accountId || next.organizationId !== grant.organizationId ||
+    if (next.accountId !== grant.accountId || next.organizationId !== grant.organizationId ||
         next.publicKey !== grant.publicKey || next.providerAccountId !== grant.providerAccountId ||
         !e.Equal.equals(next.target, target) || !e.Equal.equals(next.hostKey, grant.hostKey) ||
-        !e.Equal.equals(yield* key(), cached) || !live(grant) || !(yield* isCurrent())) return yield* denied();
+        !(yield* isCurrent()) || !live(next) || !live(grant)) return yield* denied();
   };
   return {
     identity: identity.value,
     hostKey: e.Option.fromNullishOr(grant.hostKey),
+    isCurrent,
     current: () => active() && live(grant),
     *sign(message: { readonly data: Uint8Array; readonly sessionBinding: e.Option.Option<Uint8Array> }) {
       yield* check();

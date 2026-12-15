@@ -2,6 +2,8 @@ import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { createConnection } from "node:net";
+import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
 import { sshInvocation, sshKeygenInvocation } from "@/modules/ssh-wrappers/command-line";
@@ -9,8 +11,9 @@ import { signingRoute, transportRoute } from "@/modules/ssh-wrappers/organizatio
 import { OrganizationAgent } from "./organization-agent";
 import { authorizeInvocation, readAgentKey, type AgentDependencies, type OrganizationSsh } from "./organization-authority";
 import type { OrganizationUse } from "./organization-protocol";
+import { openAgentSocket } from "./organization-socket";
 import { authentication, signedFile } from "./organization-wire";
-import { failure, identitiesAnswer, signResponse, sshString } from "./protocol";
+import { failure, frame, identitiesAnswer, signResponse, sshString, takeMessages } from "./protocol";
 
 const text = (value: string) => sshString(Buffer.from(value));
 const blob = (bytes: Uint8Array) => e.Bytes.concat([text("ssh-ed25519"), sshString(bytes)]);
@@ -49,7 +52,7 @@ const refuse = () => new JiveServerRefused({ call: "fixture", reason: "private f
 
 function* fixture() {
   const fs = yield* e.FileSystem.FileSystem;
-  const homeDirectory = yield* fs.makeTempDirectoryScoped({ directory: process.cwd(), prefix: ".organization-agent-" });
+  const homeDirectory = yield* fs.makeTempDirectoryScoped({ directory: process.cwd(), prefix: ".ja-" });
   const { sshDirectory } = jiveHomePaths(homeDirectory);
   yield* fs.makeDirectory(sshDirectory, { recursive: true });
   const publicKeyFile = sshDirectory + "/acme.pub";
@@ -169,6 +172,35 @@ test("a file outside Git uses only its file grant, namespace and exact digest", 
   expect(state.calls[0]?.request.use).toEqual({ operation: "file", namespace: "file" });
   expect(state.repositoryReads).toBe(0);
   expect(e.Result.isFailure(yield* e.Effect.result(open({ ...file, namespace: "git" })))).toBe(true);
+}));
+
+test("the daemon will not list or use the key after a login change", () => run(function* () {
+  const { file, state, open } = yield* fixture();
+  const answer = (yield* open(file)).connection();
+  state.current = false;
+  expect(yield* answer(Uint8Array.of(11))).toEqual(failure());
+  expect(yield* answer(request(signedFile(file)))).toEqual(failure());
+  expect(state.calls).toHaveLength(0);
+}));
+
+test("a SHA-256 file request cannot substitute another hash algorithm or release an invalid response", () => run(function* () {
+  const { file, dependencies } = yield* fixture();
+  const use = { ...file, digest: "12".repeat(32) };
+  let attempts = 0;
+  const ssh: OrganizationSsh = {
+    ...dependencies.ssh,
+    *sign() {
+      attempts++;
+      return { signature: new ArrayBuffer(64) };
+    },
+  };
+  const signer = yield* authorizeInvocation({ ...dependencies, ssh, generation, use });
+  const answer = new OrganizationAgent({ use, signer }).connection();
+  expect(yield* answer(request(signedFile(file)))).toEqual(failure());
+  expect(attempts).toBe(0);
+  expect(yield* answer(request(signedFile(use)))).toEqual(failure());
+  expect(yield* answer(request(signedFile(use)))).toEqual(failure());
+  expect(attempts).toBe(1);
 }));
 
 test("a Git grant never authorizes a direct shell or a file and no direct grant is inferred from membership", () => run(function* () {
@@ -312,4 +344,59 @@ test("recheck each sign and suppress an in-flight result after logout or loss of
     expect(yield* delayed(request(signedFile(during.commit)))).toEqual(failure());
     expect(during.state.calls).toHaveLength(1);
   }
+}));
+
+const exchange = (input: { readonly socketPath: string; readonly message: Uint8Array }) =>
+  e.Effect.callback<e.Option.Option<Uint8Array>>((resume) => {
+    const socket = createConnection(input.socketPath);
+    let received: Uint8Array = new Uint8Array();
+    const none = () => resume(e.Effect.succeed(e.Option.none()));
+    socket.once("connect", () => {
+      const bytes = frame(input.message);
+      socket.write(bytes.subarray(0, 2));
+      socket.write(bytes.subarray(2));
+    });
+    socket.on("data", chunk => {
+      received = e.Bytes.concat([received, chunk]);
+      const message = takeMessages(received).messages[0];
+      if (message) resume(e.Effect.succeed(e.Option.some(message)));
+    });
+    socket.once("error", none);
+    socket.once("close", none);
+    return e.Effect.sync(() => { socket.destroy(); });
+  }).pipe(e.Effect.timeout("3 seconds"));
+
+test("the private socket admits only its verified child, signs once, and disappears with its scope", () => run(function* () {
+  const { file, dependencies, state, fs } = yield* fixture();
+  const socketPath = yield* e.Effect.scoped(e.Effect.gen(function* () {
+    let verified = false;
+    const { socketPath } = yield* openAgentSocket({
+      ...dependencies, owner: { accepts: () => verified }, request: { _tag: "OpenOrganizationAgent", generation, use: file },
+    });
+    expect((yield* fs.lstat(path.dirname(socketPath))).mode & 0o777).toBe(0o700);
+    expect((yield* fs.lstat(socketPath)).mode & 0o777).toBe(0o600);
+    const message = request(signedFile(file));
+    expect(yield* exchange({ socketPath, message })).toEqual(e.Option.none());
+    expect(state.calls).toHaveLength(0);
+    verified = true;
+    expect(yield* exchange({ socketPath, message })).toEqual(e.Option.some(signResponse(signature)));
+    expect(yield* exchange({ socketPath, message })).toEqual(e.Option.some(failure()));
+    expect(state.calls).toHaveLength(1);
+    return socketPath;
+  }));
+  expect(yield* fs.exists(socketPath)).toBe(false);
+  expect(yield* fs.exists(path.dirname(socketPath))).toBe(false);
+}));
+
+test("socket cleanup leaves an unexpected file in the invocation directory alone", () => run(function* () {
+  const { dependencies, file, fs } = yield* fixture();
+  const marker = yield* e.Effect.scoped(e.Effect.gen(function* () {
+    const { socketPath } = yield* openAgentSocket({
+      ...dependencies, owner: { accepts: () => false }, request: { _tag: "OpenOrganizationAgent", generation, use: file },
+    });
+    const marker = path.join(path.dirname(socketPath), "unrelated");
+    yield* fs.writeFileString(marker, "keep");
+    return marker;
+  }));
+  expect(yield* fs.readFileString(marker)).toBe("keep");
 }));

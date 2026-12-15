@@ -1,11 +1,17 @@
 import * as e from "effect";
 import { jiveHomePaths, organizationPublicKeyFile } from "@/jive-home";
-import type { CommandLineOption, sshInvocation, sshKeygenInvocation } from "./command-line";
+import { sshConfigOption, type CommandLineOption, type sshInvocation, type sshKeygenInvocation } from "./command-line";
 import { organizationOfKey } from "./organization-key";
 
 interface Identity {
   readonly organization: string;
   readonly publicKeyFile: string;
+}
+
+interface Signing extends Identity {
+  readonly file: string;
+  readonly hash: "sha256" | "sha512";
+  readonly quiet: boolean;
 }
 
 export type WrapperRoute = e.Data.TaggedEnum<{
@@ -15,8 +21,8 @@ export type WrapperRoute = e.Data.TaggedEnum<{
   Probe: Identity & { readonly args: ReadonlyArray<string> };
   GitTransport: Identity & { readonly args: ReadonlyArray<string>; readonly operation: "fetch" | "push"; readonly url: string };
   Ssh: Identity & { readonly args: ReadonlyArray<string>; readonly user: string; readonly host: string; readonly port: number };
-  GitSign: Identity & { readonly file: string; readonly namespace: "git" };
-  SignFile: Identity & { readonly file: string; readonly namespace: string };
+  GitSign: Signing & { readonly namespace: "git" };
+  SignFile: Signing & { readonly namespace: string };
 }>;
 const Route = e.Data.taggedEnum<WrapperRoute>();
 
@@ -50,10 +56,16 @@ export function signingRoute(input: ReturnType<typeof sshKeygenInvocation> & Sel
   }
   const maybeOrganization = organizationOfKey({ homeDirectory, file: key.value });
   const file = files[0];
+  const hash = options.some(option => option.letter === "O")
+    ? e.Option.getOrElse(valueOf({ options, letter: "O" }), () => "") : "hashalg=sha512";
   if (e.Option.isNone(maybeOrganization) || !e.Option.contains(valueOf({ options, letter: "Y" }), "sign") ||
-      !options.every(option => ["f", "n", "Y", "U", "q"].includes(option.letter)) ||
+      !options.every(option => ["f", "n", "Y", "U", "q", "O"].includes(option.letter)) ||
+      (hash !== "hashalg=sha256" && hash !== "hashalg=sha512") ||
       !namespace.value || /[\0\r\n]/.test(namespace.value) || files.length !== 1 || !file || file === "-") return Route.Refused();
-  const identity = { organization: maybeOrganization.value, publicKeyFile: key.value, file };
+  const identity: Signing = {
+    organization: maybeOrganization.value, publicKeyFile: key.value, file,
+    hash: hash === "hashalg=sha256" ? "sha256" : "sha512", quiet: options.some(option => option.letter === "q"),
+  };
   return namespace.value === "git" ? Route.GitSign({ ...identity, namespace: "git" }) :
     Route.SignFile({ ...identity, namespace: namespace.value });
 }
@@ -67,6 +79,11 @@ export function transportRoute(input: ReturnType<typeof sshInvocation> & Selecti
   const gitHost = e.Option.contains(maybeDestination, "git@github.com");
   const explicit = options.some(option => option.letter === "i");
   if (!explicit && input.inherited["JIVE_SSH_ORG"] === undefined) {
+    // OpenSSH treats IdentityFile as additive. An attempted organization selection must never offer the account first.
+    if (!probe && options.some(({ letter, value }) => letter === "o" && e.Option.exists(value, written => {
+      const { keyword, argument } = sshConfigOption(written);
+      return keyword.toLowerCase() === "identityfile" && /[\\/]\.jive[\\/]ssh[\\/]/i.test(argument);
+    }))) return Route.Refused();
     return !probe && gitHost && pack ? Route.LegacyGit() : Route.Legacy();
   }
   const key = selectedFile(input, "i");

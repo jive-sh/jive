@@ -20,7 +20,7 @@ test.each([
   "account", "ACCOUNT", "Account", "Acme", "acme.pub", "acme.", "acme ", "acme\n", "acme\0",
   ".", "..", "../escape", "/absolute", "nested/path", "nested\\path", "C:\\escape", "acme:stream",
   "%2e%2e", "a\u0301cme", "ａｃｍｅ", "aux", "con", "nul", "lpt1", "com9", "-leading", "trailing-", "x".repeat(65),
-].map(organization => ({ organization })))("refuse an ambiguous or unsafe filename for $organization", ({ organization }) => {
+].map(organization => ({ name: JSON.stringify(organization), organization })))("refuse an ambiguous or unsafe filename for $name", ({ organization }) => {
   expect(e.Option.isNone(organizationPublicKeyFile({ homeDirectory, organization }))).toBe(true);
   expect(e.Option.isNone(validateOrganizationKeys([{ ...acme, organization }]))).toBe(true);
 });

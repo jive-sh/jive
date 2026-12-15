@@ -7,6 +7,7 @@ import { AgentMessageType, failure, identitiesAnswer, sameBytes, signResponse } 
 interface Signer {
   readonly identity: { readonly keyBlob: Uint8Array; readonly comment: string };
   readonly hostKey: e.Option.Option<Uint8Array>;
+  isCurrent(): EffectGen<boolean>;
   current(): boolean;
   sign(input: {
     readonly data: Uint8Array;
@@ -32,7 +33,7 @@ export class OrganizationAgent {
     const answer = (message: Uint8Array) => e.Effect.gen({ self: this }, function* () {
       if (refused || this.spent || !signer.current()) return failure();
       if (message[0] === AgentMessageType.RequestIdentities && message.length === 1) {
-        return identitiesAnswer([identity]);
+        return (yield* signer.isCurrent()) && signer.current() ? identitiesAnswer([identity]) : failure();
       }
       if (message[0] === SessionBind) {
         refused = true;

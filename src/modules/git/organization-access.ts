@@ -121,7 +121,6 @@ export const prepareOrganizationCheckout = (input: {
   const selections = yield* resolveRepositoryOrganizations({ rows: skipLoad ? [] : rows, prompt: yield* modules.prompt });
   const homeDirectory = yield* os.getHomeDirectory();
   const organizations = new Map<string, OrganizationPublicKey>();
-  const accounts = new Set<string>();
   for (const [id, selection] of selections) {
     const { gitIdentity, ...candidate } = selection;
     const organization = candidate.organization;
@@ -149,11 +148,10 @@ export const prepareOrganizationCheckout = (input: {
     const { publicKey, ...binding } = result.success;
     const previous = organizations.get(organization);
     const canonical = canonicalOrganizationPublicKey(publicKey);
-    accounts.add(binding.accountId);
     const remote = repoOfGitHubRemote(binding.transport.url);
     if (!matches(binding) || !validGitIdentity(binding.gitIdentity) || !sameGitIdentity(binding.gitIdentity, gitIdentity) ||
         !e.Option.exists(remote, (repo) => repositoryId({ owner: repo.org, name: repo.repo }) === id) ||
-        !safePath(authority.sshProgram) || accounts.size !== 1 || e.Option.isNone(canonical) ||
+        !safePath(authority.sshProgram) || e.Option.isNone(canonical) ||
         (previous && (previous.organizationId !== binding.organizationId || previous.publicKey !== canonical.value))) {
       return yield* new BadPreconditionsError({
         cause: `The Git settings returned for ${id} do not match its authorization from ${selection.organization}`,
