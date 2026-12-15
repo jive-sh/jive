@@ -82,32 +82,43 @@ await e.Effect.runPromise(e.pipe(
     yield* fs.writeFileString(file, line + "\n", { mode: 0o600 });
     yield* fs.writeFileString(path.join(home, "authorized_keys"), line + "\n", { flag: "wx", mode: 0o600 });
     yield* serveExtensionDaemon(paths.daemonSocket);
-    const login = (input: { readonly organization: string; readonly args: string[] }) => os.spawnProcess({
-      command: path.join(home, SSH_COMMAND_NAME),
-      args: [...input.args, "-p", String(port), user + "@127.0.0.1",
-        "/bin/cat >/dev/null && printf through-organization"],
-      env: { HOME: home, SSH_AUTH_SOCK: paths.agentSocket, JIVE_SSH_ORG: input.organization },
-      stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 20_000,
-    });
+    const clientEvents = new RegExp([
+      /Connection established|Offering public key|Server accepts key|publickey-hostbound-v00@openssh.com|Authenticated to/,
+      /(?:send|receive) packet: type (?:5[0-3]|8\d|9\d)\b|Entering interactive session|Sending command|exec request (?:accepted|failed)/,
+      /send eof|rcvd eof|rcvd close|exit-status|Exit status -?\d+|Received disconnect|Connection (?:closed|reset by peer)/,
+      /Permission denied|Operation not permitted|Broken pipe|Host key verification failed|agent refused operation|Cannot confirm this SSH identity/,
+    ].map(pattern => pattern.source).join("|"), "gi");
+    const login = function* (input: { readonly name: string; readonly organization: string; readonly args: string[] }) {
+      const before: number = signatures;
+      const started = performance.now();
+      const result = yield* os.spawnProcess({
+        command: path.join(home, SSH_COMMAND_NAME),
+        args: [...input.args, "-v", "-v", "-v", "-p", String(port), user + "@127.0.0.1",
+          "true && printf through-organization"],
+        env: { HOME: home, SSH_AUTH_SOCK: paths.agentSocket, JIVE_SSH_ORG: input.organization },
+        stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 20_000,
+      });
+      const signed = signatures - before;
+      const events = result.stderr.match(clientEvents) ?? [];
+      yield* fs.writeFileString(path.join(home, "client.events"),
+        `${input.name} exited ${result.exitCode} in ${Math.round(performance.now() - started)}ms after ${signed} signatures. ` +
+        `Expected output: ${result.stdout === "through-organization"}. Empty output: ${result.stdout === ""}. ` +
+        `ssh events: ${events.join(", ")}\n`, { flag: "a", mode: 0o600 });
+      return { ...result, signed };
+    };
     const direct = { name: "JIVE_SSH_ORG", organization: member.organization, args: [] };
     const explicit = { name: "-i overriding JIVE_SSH_ORG", organization: "other", args: ["-i", file] };
     for (const selection of [direct, explicit]) {
-      const before: number = signatures;
       const result = yield* login(selection);
-      if (result.exitCode !== 0 || result.stdout !== "through-organization" || signatures !== before + 1) {
-        const errors = result.stderr.match(
-          /Permission denied|Operation not permitted|Connection reset by peer|Broken pipe|Host key verification failed|agent refused operation|Cannot confirm this SSH identity/gi,
-        );
-        return yield* e.Effect.fail(`jive-ssh (${selection.name}) exited ${result.exitCode} after ${signatures - before} signatures. ` +
-          `Received expected output: ${result.stdout === "through-organization"}. ${errors?.join(", ") ?? ""}`);
+      if (result.exitCode !== 0 || result.stdout !== "through-organization" || result.signed !== 1) {
+        return yield* e.Effect.fail("Expected one host-bound login with the selected organization.");
       }
     }
     // A previous successful connection must not allow reuse of the old pin.
     const knownHosts = path.join(home, ".ssh", "known_hosts");
     yield* fs.writeFileString(knownHosts, `[127.0.0.1]:${port} ${line}\n`);
-    const before = signatures;
-    const refused = yield* login(direct);
-    if (refused.exitCode !== 255 || refused.stdout || signatures !== before || !refused.stderr.includes("Host key verification failed")) {
+    const refused = yield* login({ ...direct, name: "changed pin" });
+    if (refused.exitCode !== 255 || refused.stdout || refused.signed !== 0 || !refused.stderr.includes("Host key verification failed")) {
       return yield* e.Effect.fail("The wrong server key must prevent signing.");
     }
   }),
