@@ -180,7 +180,7 @@ See [Organization Git access](#organization-git-access) for the behavior under d
 | --- | --- |
 | `jive user login` | Asks `jive-daemon` to sign this machine in (see Signing in), opens `https://jive.sh/login?request=…`, where you sign in with your jive.sh passkey, and waits for the daemon to store the session; then prints the account you signed in as, saves its handle beside the session, and fetches your account's public key (`ssh:publicKey`) into `~/.jive/ssh/account.pub`. Two programs signing in at once get one request, and one prompt on your phone. |
 | `jive user login --cicd` | In a GitHub Actions job with `id-token: write`: exchanges the job's ID token for a session of its pipeline. |
-| `jive user logout` | Cancels a pending sign-in and removes the session shared by the CLI and browser extension on this machine. Other machines stay signed in. Requires the installed CLI and a daemon that can [verify the caller and confirm removal](#the-protocol) on macOS or Linux. |
+| `jive user logout` | Cancels a pending personal sign-in and removes your local login from the CLI and browser extension. A CI job already signed in with `jive login --cicd` can still provision. Other machines stay signed in. Requires the installed CLI and a daemon that can [verify the caller and confirm logout](#the-protocol) on macOS or Linux. |
 | `jive user whoami` | Prints your handle, a blank line and `Organizations`, then each Jive organization you belong to once in alphabetical order, one per line indented by two spaces. Use those names with `jive org <organization>`. A confirmed empty list shows `No organizations`. If memberships cannot be confirmed, you see `Organizations unavailable`. Offline, the saved handle still includes `(not confirmed: can't reach Jive's server)`. A confirmed personal session extends by one day. Exits 0 for a session, 3 when signed out and 1 during sign-in or if the session check fails. `jive whoami` keeps the same exit codes and prints only the account line. |
 | `jive init` | Sets up the workspace: the nearest git repository from the current folder up, at any nesting level (a submodule is a repository of its own), found by the nearest folder holding `.git`; in a folder in no repository, it makes that folder a new repository on branch `main` (`git init -b main`) first. The only files it changes are the `.gitmodules` already there, at every depth, whose GitHub URLs it rewrites to `https://github.com/<owner>/<repo>` in the working tree (a repository with none gets none); nothing is asked except the git identity below. It uses the complete Git identity from Account › Profile and reports that it applied it. If either field is unset or the profile is unavailable, it uses the root's own Git config or asks in a terminal (see Git identity). Then it rewrites those `.gitmodules` URLs, syncs them, checks out every submodule not yet checked out, at every depth, fetching over SSH through `jive-ssh` (one already checked out keeps its HEAD), and configures the root and its workspace repositories: `user.name` and `user.email` (the workspace's git identity), `gpg.format=ssh`, `user.signingKey` (the account key's public half), `commit.gpgSign=true`, `gpg.ssh.program=jive-ssh-sign`, `core.sshCommand=jive-ssh`, `ssh.variant=ssh`, and `url."git@github.com:".insteadOf "https://github.com/"` so https URLs fetch and push over SSH. Then it links the packages among those repositories with each other (see Workspace links). Nothing else, and no GitHub sign-in. Safe to run again: a submodule already checked out keeps its HEAD, and the links are made again. |
 | `jive load <owner> <repo>` | In a git repository, adds the GitHub repo to the workspace, the nearest git repository from where it runs (see Workspace layout), as a submodule by its https URL at `packages/<its package.json name>`, logging `Loading <owner>/<repo> into <root>/packages/<package name>, in the workspace at <root>`: it clones it, or adopts a checkout of it already there (one whose remote names the repo), keeping its uncommitted work. It stages only its own `.gitmodules` entry and gitlink, so uncommitted edits to `.gitmodules` stay unstaged, and commits nothing; the workspace's other GitHub URLs in that `.gitmodules` move to https in the working tree, unstaged. A workspace root with no git identity is refused, with `jive init` as the fix. It runs `bun install` in the repo, links it with the workspace's packages (its workspace dependencies into it, and it into every workspace package that depends on it), and ends by running `jive init` in it with the workspace's git identity, which moves its own `.gitmodules` to https, checks out its submodules and configures it and them. Run again on a loaded repo, it only installs, links and runs `jive init`. In a folder in no repository, it clones the repo into `./<repo>` as `git clone` does (the echoed `git clone` shows where) and sets up the clone, asking for its Git identity if its local config has none. Give the GitHub owner and repository as separate words. An invalid argument count prints usage and exits 2. |
@@ -329,9 +329,19 @@ extension and any program that runs one of them ask the daemon on its socket, `~
    `POST /sign-in-requests`, naming the machine by its key and the name its operating system gives it, and signing the
    request with the machine's key. It names the session it last held, even an expired one, so the server pushes the
    request to that account's phones.
-3. Claims the request every 2 seconds, each claim signed with the machine's key, until the person approves it with
-   their passkey; then stores the session in `~/.jive/session.json`. The program that asked waits for that
-   (`AwaitSignIn`) and reads the session from the file.
+3. Claims the request every 2 seconds, signing each claim with the machine's key. After the person approves it
+   with their passkey, the daemon stores the session in `~/.jive/session.json`. Each new login gets a local
+   number called its generation.
+
+The CLI waits for the attempt it started or joined. If logout cancels the attempt while the browser opens,
+the CLI cannot finish with a different account. It checks that the generation the daemon confirmed still
+matches the saved personal session before using it. If the daemon cannot confirm the attempt, upgrade Jive,
+restart `jive-daemon` and sign in again. [Older protocol v1 clients](#the-protocol) can still use the upgraded
+daemon, but they do not check the attempt or generation.
+
+`jive user logout` removes the personal login on this machine without revoking the credential on the server.
+The CLI and daemon use `~/.jive/session.json.sqlite` to serialize changes and remember which login is current.
+An older client can still read a stale session file because it does not check that record.
 
 The phone's notification and the approval page show the programs, the machine's name, whether the account trusts the
 machine, and the address the request came from. "Trust this machine" on the approval page names the machine and marks
@@ -368,6 +378,12 @@ pipeline, its GitHub OIDC token (`jive login --cicd`), and is kept in `~/.jive/s
 handle of its account as the server last confirmed it. A passkey session ends a day after its last use: each signature
 moves its end a day on, on the server, so a machine that signs at least daily stays signed in; once the server refuses
 the session, signing stops and says to run `jive login`. A pipeline's session lasts an hour.
+
+The CLI checks the login generation under the session lock before replacing `~/.jive/ssh/account.pub`.
+The daemon checks the requested SSH key against that account's public key. For both SSH and npm passkey
+requests it checks the original login again before asking the server to sign and before returning the
+signature. If you log out or switch accounts during a request, retry it under the intended account.
+
 `jive-daemon` serves the SSH agent protocol on `~/.jive/signing-agent.sock`: it lists the public key and sends
 each request's bytes to the server's `ssh:sign`. It never signs you in: with no live session it refuses. That covers
 git commit signatures and GitHub's SSH authentication alike: each repository `jive init` or `jive load` configures signs
@@ -496,10 +512,10 @@ mismatch is refused with which side to upgrade.
 | --- | --- |
 | `GetSession` | `SignedOut`, `SigningIn { loginUrl, expiresAt, approvalDevices }`, `SignedIn { username, expiresAt, confirmedByServer, unreachableServerUrl }`, or `Failed { message }` when the server refused to check the session. `confirmedByServer` is false when the server could not be reached: `username` and `expiresAt` are then the ones saved at the last check, and `unreachableServerUrl` names the server. `jive-ssh` and `jive-ssh-sign` send it on the daemon socket directly. |
 | `WhoAmI` | Like `GetSession`, with a one-day renewal for a confirmed personal session. Only `jive user whoami` requests `includeOrganizations: true`. For the installed CLI, the daemon adds `organizations` to `SignedIn` when it confirms memberships for that session. The array contains only names. An empty array means no memberships. An absent field means the list is unavailable. The native host cannot relay `WhoAmI`. |
-| `StartSignIn` | `SigningIn`, or `SignInFailed { reason }` when Jive can't be reached. Opens this machine's sign-in request, or adds the asking program to the one waiting (see Signing in). `jive login` sends it on the daemon socket directly. |
-| `AwaitSignIn` | `SignInFinished` once the sign-in under way stored its session, or `SignInFailed { reason }`. |
-| `SignOut` | The installed `jive-native-host` still relays this protocol v1 request for the extension. The daemon accepts it from that host or the installed CLI and returns `SignedOut` after cancelling any pending sign-in and removing the local session. |
-| `SignOutAndConfirm` | Only the installed CLI can request confirmation directly. The native host refuses to relay it. `jive user logout` succeeds only when the daemon returns `SessionRemoved` with the matching request ID. If an older daemon cannot confirm removal, upgrade Jive, restart `jive-daemon` and retry logout. |
+| `StartSignIn { bindAttempt? }` | Opens a sign-in or joins the one waiting. With `bindAttempt: true`, the daemon adds an opaque `attemptId` to `SigningIn`. Programs joining the same attempt get the same ID. Legacy clients omit the flag and receive the original `SigningIn` fields. Failure returns `SignInFailed { reason }`. |
+| `AwaitSignIn { attemptId? }` | For a matching attempt, the daemon returns `SignInFinished { attemptId, generation }` once it has saved the session. A cancelled or replaced attempt returns `SignInFailed { reason }`. Legacy callers omit the ID and receive `SignInFinished` without fields for the current attempt. |
+| `SignOut` | The installed `jive-native-host` still relays this protocol v1 request for the extension. The daemon accepts it from that host or the installed CLI and returns `SignedOut` after cancelling any pending personal sign-in and removing the local personal login. A stored pipeline session stays in place. |
+| `SignOutAndConfirm` | Only the installed CLI can request confirmation directly. The native host refuses to relay it. `jive user logout` requires `SessionRemoved` with the matching request ID. This confirms that no personal login remains, even when a pipeline session is present. If an older daemon cannot confirm logout, upgrade Jive, restart `jive-daemon` and retry logout. |
 | `GetNpmConnectionReadiness` | `Ready` or `NotReady { reason }`. The extension asks this before it changes anything on npm. |
 | `PostNpmCredential { credential: { npmUser, token } }` | `Posted` or `Refused { reason }` |
 | `ListConnectable { system: "github" }` | `Connectables { organizations }` lists the organizations the account's GitHub sign-in can serve. |
@@ -510,13 +526,18 @@ mismatch is refused with which side to upgrade.
 | `CreateOrganization { name, convexServer }` | `OrganizationCreated { url }` or `OrganizationRefused { reason }`. The installed jive asks after rendering an organization package. `convexServer` is `{ hosting: "managed" }` or `{ hosting: "selfHosted", url, adminKey }`. The daemon applies the same installed-jive peer check as `Provision`, before reading the session, and calls `organizations:create`. The native host never relays this request. A successful reply contains the server address. If the reply echoes a submitted credential, the daemon returns a generic refusal. |
 | `ChooseOrganizationRepository { name, repository: { owner, name } }` | The installed CLI asks after managed creation succeeds. The daemon reads `organizations:requiredResources`, resolves the organization's server through Jive, and uses an organization access token for `connectors:groups` and `connectors:repositoryChoices` on that server. It sends the matching connection and instance ID to `organizations:chooseRequiredResource` on Jive. `OrganizationRepositorySelection` reports the recorded repository, a choice to finish in the app, or that all requirements are satisfied. `Refused` carries the error. The same installed-jive peer check protects both requests. |
 
+The upgraded CLI uses protocol v1 and requires a matching request ID for each sign-in reply. It requests
+an attempt ID before opening the page and accepts only that ID and a positive integer generation in
+`SignInFinished`. It never falls back to an unbound wait.
+
 For both logout requests, [the daemon](src/modules/extension-daemon/socket-server.ts) checks the connected
 process's executable file (device and inode) and command name against `jive` or `jive-native-host` beside the
 running daemon. If it cannot [verify the process](src/modules/caller-chain/peer-program.ts), it refuses logout
 and leaves the session in place. This includes clients run from source with Bun, a separate copy of the
 executable, and Windows, where the peer check is unavailable.
 
-No response carries the session token or the claim secret, and only `ProvisionReady` carries a credential.
+No response carries the session token or the claim secret. The daemon restricts `ProvisionReady` to the
+installed CLI and `WorkerToken` to the installed skill-sync daemon.
 
 ### How the extension signs in
 
