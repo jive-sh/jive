@@ -71,10 +71,10 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
     );
   }
 
-  *sign({ keyBlob, data }: Parameters<IAccountKey["sign"]>[0]): ReturnType<IAccountKey["sign"]> {
+  *sign({ keyBlob, data, session: original }: Parameters<IAccountKey["sign"]>[0]): ReturnType<IAccountKey["sign"]> {
     const { jiveServer, session: sessions } = this.dependencies;
-    const current = yield* sessions.current();
-    if (e.Option.isNone(current)) return yield* new NoJiveSession();
+    const current = original ? e.Option.some(original) : yield* sessions.current();
+    if (e.Option.isNone(current) || (original && !(yield* sessions.isCurrent(original)))) return yield* new NoJiveSession();
     const session = current.value;
     // A cached key can outlive logout. Check the server's key with the exact credential that will sign.
     const publicKey = yield* this.once({ session, call: () => jiveServer.sshPublicKey(session) });

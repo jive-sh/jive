@@ -61,6 +61,11 @@ export interface ISession {
   current(): EffectGen<e.Option.Option<Session>>;
   /** Status and member reads must distinguish a missing personal login from a failed local check. */
   readCurrent(): EffectGen<e.Option.Option<Session>, SignInFailed>;
+  /** Bind a shared socket to one login. Only a legacy login has no organization key receipt. */
+  signingLogin(): EffectGen<{
+    readonly session: PublishedSession;
+    readonly maybeKeys: e.Option.Option<ReadonlyArray<OrganizationPublicKey>>;
+  }, SignInFailed>;
   /** Recheck the original personal session, including its local generation, before using a delayed response. */
   isCurrent(session: Session): EffectGen<boolean>;
   /** Publish a staged local file under the session lock. Network calls and preparation belong outside the lock. */

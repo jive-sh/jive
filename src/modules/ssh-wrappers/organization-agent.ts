@@ -83,7 +83,13 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
       !e.Option.contains(yield* currentOrganizationKey({ homeDirectory, organization, publicKey: key.publicKey }), publicKeyFile)) {
     return yield* e.Effect.fail("Refused");
   }
-  const env = { ...inherited, SSH_AUTH_SOCK: socketPath };
+  const env = { ...inherited, ...(route._tag === "Ssh" ? { HOME: homeDirectory } : {}), SSH_AUTH_SOCK: socketPath };
+  // OpenSSH normally expands ~ from the password database. Use the same home and host-key
+  // algorithm as the daemon's pin lookup, including when Jive runs with an isolated HOME.
+  const destination = route._tag === "Ssh" ? [
+    "-o", "UserKnownHostsFile=${HOME}/.ssh/known_hosts", "-o", "StrictHostKeyChecking=yes",
+    "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no",
+  ] : [];
   // -U requires the agent. For ssh, consume -i here and allow only the scoped agent's single key:
   // ssh skips a missing -i and can otherwise load a default or a substituted private key from disk.
   const process = route._tag === "GitSign" || route._tag === "SignFile"
@@ -91,7 +97,10 @@ function* invoke({ route, homeDirectory, inherited, maybeAgent }: Invocation) {
       ...(route.quiet ? ["-q"] : []), "-Y", "sign", "-U", "-n", route.namespace,
       "-f", publicKeyFile, "-O", "hashalg=" + route.hash, "--", route.file,
     ] }
-    : { command: "/usr/bin/ssh", args: ["-F", "none", "-o", "IdentityFile=none", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey", ...route.args] };
+    : { command: "/usr/bin/ssh", args: [
+      "-F", "none", "-o", "IdentityFile=none", "-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey",
+      ...destination, ...route.args,
+    ] };
   const result = yield* os.spawnProcess({ ...terminal, ...process, env });
   return e.Option.some(result.exitCode);
 }

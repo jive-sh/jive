@@ -1,7 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { OrganizationUse } from "./organization-protocol";
-import { authentication, signedFile, signData, validSignature, verifiedSession } from "./organization-wire";
+import { signedFile, signData, validAuthentication, validSignature, verifiedSession } from "./organization-wire";
 import { AgentMessageType, failure, identitiesAnswer, sameBytes, signResponse } from "./protocol";
 
 interface Signer {
@@ -28,7 +28,7 @@ export class OrganizationAgent {
     const { use, signer } = this.input;
     const { identity, hostKey } = signer;
     const transport = use._tag === "Ssh" || use._tag === "GitTransport";
-    let bound = e.Option.none<{ readonly id: Uint8Array; readonly message: Uint8Array }>();
+    let bound = e.Option.none<{ readonly sessionId: Uint8Array; readonly hostKey: Uint8Array; readonly message: Uint8Array }>();
     let refused = false;
     const answer = (message: Uint8Array) => e.Effect.gen({ self: this }, function* () {
       if (refused || this.spent || !signer.current()) return failure();
@@ -38,9 +38,10 @@ export class OrganizationAgent {
       if (message[0] === SessionBind) {
         refused = true;
         if (!transport || e.Option.isSome(bound) || e.Option.isNone(hostKey)) return failure();
-        const id = verifiedSession({ message, hostKey: hostKey.value });
-        if (e.Option.isNone(id)) return failure();
-        bound = e.Option.some({ id: id.value, message: Uint8Array.from(message) });
+        const binding = { message: Uint8Array.from(message), hostKey: Uint8Array.from(hostKey.value) };
+        const maybeSessionId = verifiedSession(binding);
+        if (e.Option.isNone(maybeSessionId)) return failure();
+        bound = e.Option.some({ ...binding, sessionId: maybeSessionId.value });
         refused = false;
         return Uint8Array.of(Success);
       }
@@ -49,9 +50,10 @@ export class OrganizationAgent {
       if (use._tag === "GitSign" || use._tag === "SignFile") {
         if ((use._tag === "SignFile" && use.namespace === "git") || !sameBytes(data.value, signedFile(use))) return failure();
       } else {
-        if (e.Option.isNone(bound) || !sameBytes(data.value, authentication({
-          sessionId: bound.value.id, user: use._tag === "Ssh" ? use.user : "git", keyBlob: identity.keyBlob,
-        }))) return failure();
+        if (e.Option.isNone(bound) || !validAuthentication({
+          data: data.value, sessionId: bound.value.sessionId, hostKey: bound.value.hostKey,
+          user: use._tag === "Ssh" ? use.user : "git", keyBlob: identity.keyBlob,
+        })) return failure();
       }
       // Consume before the first asynchronous check. A refusal or cancellation cannot enable a retry.
       this.spent = true;

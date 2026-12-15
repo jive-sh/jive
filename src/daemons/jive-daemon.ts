@@ -10,12 +10,13 @@ import { defaultNativeMessagingDirs } from "@/modules/extension-daemon/native-me
 import { runExtensionDaemon } from "@/modules/extension-daemon/run";
 import { OrganizationKeyDirectoryLayer } from "@/modules/jive-server/organization-ssh";
 import { DaemonLayer } from "@/modules/runtime";
-import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
+import { serveSharedSigningAgent } from "@/modules/signing-agent/direct-agent";
 
 /**
  * The one Jive daemon. It serves the SSH agent socket (`~/.jive/signing-agent.sock`) and its own API socket
  * (`~/.jive/jive-daemon.sock`), which the Jive extension and jive's ssh wrappers ask, in this process, on one
- * session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. It also watches npm for new
+ * session. A legacy login uses the account signer. An organization login uses only its organizations' signers.
+ * The daemon holds no private SSH key. It also watches npm for new
  * versions of the abstracts `jive create` can use and keeps each one's create options in the create cache, which its API
  * socket answers (`modules/abstract-releases`). It tells the server which computer this session is on
  * (`modules/machine-check-in`). Starts at login.
@@ -43,7 +44,7 @@ BunRuntime.runMain(e.pipe(
     const { os } = yield* osPlatform.getCurrentPlatform();
     const manifestDirs = defaultNativeMessagingDirs({ homeDirectory: yield* osPlatform.getHomeDirectory(), os });
     yield* e.Effect.all([
-      serveSigningAgent(paths.agentSocket),
+      e.Effect.provide(serveSharedSigningAgent(paths.agentSocket), OrganizationKeyDirectoryLayer),
       e.Effect.provide(runExtensionDaemon({ paths, manifestDirs }), OrganizationKeyDirectoryLayer),
       e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }),
       e.Effect.gen(function* () { return yield* (yield* modules.machineCheckIn).watch(); }),

@@ -3,12 +3,22 @@ import { chmodSync, rmSync } from "node:fs";
 import { modules, type Module } from "@/modules";
 import { frame, takeMessages } from "./protocol";
 
+type OpenConnection = (peer: { readonly fd: unknown; readonly signal: AbortSignal }) =>
+  (message: Uint8Array) => Promise<Uint8Array>;
+
+interface Connection {
+  readonly answer: ReturnType<OpenConnection>;
+  readonly abort: AbortController;
+  received: Uint8Array;
+  answered: Promise<void>;
+}
+
 /**
  * Serves the signing agent on a unix socket until the scope closes, then removes the socket. Each connection's
  * messages are answered in the order they arrived, as the SSH agent protocol requires. The socket is the owner's
  * only, so only this user's processes can ask it to sign.
  */
-export const serveSigningAgent = (socketPath: string): e.Effect.Effect<void, string, Module.signingAgent | e.Scope.Scope> =>
+export const serveSigningAgent = (socketPath: string, open?: OpenConnection): e.Effect.Effect<void, string, Module.signingAgent | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const agent = yield* modules.signingAgent;
     const context = yield* e.Effect.context<never>();
@@ -23,11 +33,13 @@ export const serveSigningAgent = (socketPath: string): e.Effect.Effect<void, str
       e.Effect.try({
         try: () => {
           rmSync(socketPath, { force: true });
-          const listener = Bun.listen<{ received: Uint8Array; answered: Promise<void> }>({
+          const listener = Bun.listen<Connection>({
             unix: socketPath,
             socket: {
               open(socket) {
-                socket.data = { received: new Uint8Array(0), answered: Promise.resolve() };
+                const abort = new AbortController();
+                const respond = open ? open({ fd: Reflect.get(socket, "fd"), signal: abort.signal }) : answer;
+                socket.data = { answer: respond, abort, received: new Uint8Array(0), answered: Promise.resolve() };
               },
               data(socket, chunk) {
                 const received = new Uint8Array(socket.data.received.length + chunk.length);
@@ -36,15 +48,30 @@ export const serveSigningAgent = (socketPath: string): e.Effect.Effect<void, str
                 const { messages, rest } = takeMessages(received);
                 socket.data.received = rest;
                 for (const message of messages) {
-                  socket.data.answered = socket.data.answered.then(async () => {
-                    socket.write(frame(await answer(message)));
+                  const connection = socket.data;
+                  connection.answered = connection.answered.then(async () => {
+                    if (connection.abort.signal.aborted) return;
+                    const response = frame(await connection.answer(message));
+                    if (!connection.abort.signal.aborted && socket.write(response) !== response.length) socket.terminate();
+                  }).catch(() => {
+                    if (!connection.abort.signal.aborted) socket.terminate();
                   });
                 }
               },
+              close(socket) { socket.data?.abort.abort(); },
+              error(socket) {
+                socket.data?.abort.abort();
+                socket.terminate();
+              },
             },
           });
-          chmodSync(socketPath, 0o600);
-          return listener;
+          try {
+            chmodSync(socketPath, 0o600);
+            return listener;
+          } catch (error) {
+            listener.stop(true);
+            throw error;
+          }
         },
         catch: (cause) => `could not listen on ${socketPath}: ${String(cause)}`,
       }),

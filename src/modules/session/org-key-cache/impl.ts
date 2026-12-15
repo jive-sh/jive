@@ -4,7 +4,7 @@ import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
 import { jiveHomePaths, organizationPublicKeyFile } from "@/jive-home";
 import { SignInFailed } from "../interface";
-import { keysUnavailable, OrganizationPublicKey, validateOrganizationKeys } from "./interface";
+import { keysUnavailable, OrganizationPublicKey, validateOrganizationKeys, type OrganizationKeySnapshot } from "./interface";
 
 const CachedKey = e.Schema.Struct({
   ...OrganizationPublicKey.fields,
@@ -178,6 +178,16 @@ export class OrganizationKeyCache {
     }
   }
 
+  /** An empty organization login is distinct from a legacy login, even after the last key is retired. */
+  *agentKeys(generation: number): EffectGen<e.Option.Option<ReadonlyArray<OrganizationPublicKey>>, CacheError> {
+    const snapshot = yield* this.snapshot();
+    if (e.Option.isNone(snapshot)) return e.Option.none();
+    if (snapshot.value.generation !== generation) return yield* keysUnavailable();
+    yield* this.checkFiles(snapshot.value.keys);
+    return e.Option.some(snapshot.value.keys.map(({ organization, organizationId, publicKey }) =>
+      ({ organization, organizationId, publicKey })));
+  }
+
   *requireCurrent(generation: number): EffectGen<void, CacheError> {
     const snapshot = yield* e.Effect.fromOption(yield* this.snapshot(), keysUnavailable);
     if (snapshot.generation !== generation) return yield* keysUnavailable();
@@ -199,7 +209,7 @@ export class OrganizationKeyCache {
   }
 
   /** A membership loss, rename, reused name or rotation can only retire keys, never add one to this login. */
-  *prune({ generation, keys }: { readonly generation: number; readonly keys: ReadonlyArray<OrganizationPublicKey> }): EffectGen<void, CacheError> {
+  *prune({ generation, keys, unconfirmed }: OrganizationKeySnapshot & { readonly generation: number }): EffectGen<void, CacheError> {
     const maybeSnapshot = yield* this.snapshot();
     if (e.Option.isNone(maybeSnapshot) || maybeSnapshot.value.generation !== generation) return;
     const live = yield* e.Effect.fromOption(validateOrganizationKeys(keys), keysUnavailable);
@@ -208,7 +218,8 @@ export class OrganizationKeyCache {
     const remove: CachedKey[] = [];
     for (const key of maybeSnapshot.value.keys) {
       const current = byId.get(key.organizationId);
-      if (current?.organization === key.organization && current.publicKey === key.publicKey) keep.push(key);
+      if (unconfirmed.has(key.organization) && !current) keep.push(key);
+      else if (current?.organization === key.organization && current.publicKey === key.publicKey) keep.push(key);
       else remove.push(key);
     }
     if (remove.length === 0) return;

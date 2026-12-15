@@ -23,7 +23,7 @@ import { SignInFailed } from "@/modules/session/interface";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { sshString } from "@/modules/signing-agent/protocol";
-import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
+import { serveSharedSigningAgent } from "@/modules/signing-agent/direct-agent";
 
 /**
  * `jive-ssh` and `jive-ssh-sign` as git runs them: processes started from their entrypoints, with stock ssh and
@@ -127,7 +127,7 @@ const setup = e.Effect.gen(function* () {
   yield* startTestSshd({ sshdDir, port });
 
   yield* e.pipe(
-    e.Effect.all([serveSigningAgent(paths.agentSocket), serveExtensionDaemon(paths.daemonSocket)]),
+    e.Effect.all([serveSharedSigningAgent(paths.agentSocket), serveExtensionDaemon(paths.daemonSocket)]),
     e.Effect.provide(daemonLayer),
   );
 });

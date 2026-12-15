@@ -36,11 +36,13 @@ export function signedFile(use: Extract<OrganizationUse, { _tag: "GitSign" }> | 
   ]);
 }
 
+export const sessionBindPrefix = e.Bytes.concat([Uint8Array.of(27), field("session-bind@openssh.com")]);
+
 // OpenSSH PROTOCOL.agent, session-bind@openssh.com. The authority supplies the trusted destination
 // key. A host key supplied by the peer alone, a forwarded connection or a second binding cannot qualify.
 export function verifiedSession(input: { readonly message: Uint8Array; readonly hostKey: Uint8Array }) {
   const { message, hostKey } = input;
-  const prefix = e.Bytes.concat([Uint8Array.of(27), field("session-bind@openssh.com"), sshString(hostKey)]);
+  const prefix = e.Bytes.concat([sessionBindPrefix, sshString(hostKey)]);
   if (hostKey.length !== algorithm.length + 4 + 32 || !sameBytes(hostKey, blob(hostKey.subarray(-32))) ||
       message.length < prefix.length + 4) return e.Option.none();
   const size = new DataView(message.buffer, message.byteOffset, message.byteLength).getUint32(prefix.length);
@@ -61,10 +63,24 @@ export function verifiedSession(input: { readonly message: Uint8Array; readonly 
   }
 }
 
-/** RFC 4252 section 7. The Git operation and repository are independently required by the organization. */
-export function authentication(input: { readonly sessionId: Uint8Array; readonly user: string; readonly keyBlob: Uint8Array }) {
+interface Authentication {
+  readonly sessionId: Uint8Array;
+  readonly user: string;
+  readonly keyBlob: Uint8Array;
+}
+
+/** OpenSSH's host-bound method adds the initial server host key to the RFC 4252 preimage. */
+export function authentication(input: Authentication & { readonly hostKey?: Uint8Array }) {
   return e.Bytes.concat([
     sshString(input.sessionId), Uint8Array.of(50), field(input.user), field("ssh-connection"),
-    field("publickey"), Uint8Array.of(1), algorithm, sshString(input.keyBlob),
+    field(input.hostKey ? "publickey-hostbound-v00@openssh.com" : "publickey"),
+    Uint8Array.of(1), algorithm, sshString(input.keyBlob),
+    ...(input.hostKey ? [sshString(input.hostKey)] : []),
   ]);
+}
+
+/** Both methods require a verified session. Never take the destination key from the signing request. */
+export function validAuthentication(input: Authentication & { readonly data: Uint8Array; readonly hostKey: Uint8Array }) {
+  const { data, hostKey, ...session } = input;
+  return sameBytes(data, authentication(session)) || sameBytes(data, authentication({ ...session, hostKey }));
 }
