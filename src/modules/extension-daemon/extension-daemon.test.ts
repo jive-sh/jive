@@ -23,7 +23,8 @@ import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage } from "@/modules/create-cache/schema";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
-import { peerIsInstalledJive } from "@/modules/caller-chain/peer-program";
+import { connectionCheck } from "./socket-server";
+import { peerIsInstalledJive, peerIsInstalledSkillSync } from "@/modules/caller-chain/peer-program";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
@@ -84,6 +85,7 @@ const server = {
 
 /** Whether the daemon takes whoever connects for the installed jive; undefined to decide as it does for real. */
 const peer: { isJive: boolean | undefined } = { isJive: true };
+let commandChecks = 0;
 
 const CREDENTIAL_ID = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
 let signingKey: CryptoKey | undefined;
@@ -205,7 +207,12 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
 );
 
 /** Starts the daemon in this process; the returned function stops it, as a restart or a stopped daemon would. */
-async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "isInstalledJive"> = { isInstalledJive: (fd) => peer.isJive ?? peerIsInstalledJive(fd) }): Promise<() => Promise<void>> {
+async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "verifyCommand"> = {
+  verifyCommand: (fd, command) => {
+    commandChecks++;
+    return command === "jive" ? peer.isJive ?? peerIsInstalledJive(fd) : peerIsInstalledSkillSync(fd);
+  },
+}): Promise<() => Promise<void>> {
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(
     // This test process stands in for the installed jive, unless a test says otherwise.
@@ -288,7 +295,7 @@ async function waitFor<A>(input: { readonly probe: () => Promise<A | undefined>;
 const SIGN_IN_FIXTURE = path.join(import.meta.dir, "sign-in-through-daemon.fixture.ts");
 
 /** The caller a request answered in this process names: there is no socket peer to read. */
-const TEST_CALLER: SignInCaller = { programs: ["extension-daemon.test"] };
+const TEST_CALLER: SignInCaller = { executableNames: ["extension-daemon.test"] };
 
 const storedSessionToken = () => JSON.parse(readFileSync(paths.sessionFile, "utf8")).sessionToken as string;
 
@@ -341,9 +348,9 @@ describe("signing in", () => {
     const opened = server.opened.at(-1)!;
     expect(response).toEqual({ _tag: "SigningIn", loginUrl: opened.loginUrl, expiresAt: new Date(opened.expiresAt).toISOString(), approvalDevices: 0 });
     const openedFor = server.openedFor.at(-1)!;
-    // The native host relays the extension, so it is the program on the socket's other end.
+    // The native host fixture runs under Bun.
     expect(openedFor.callers).toHaveLength(1);
-    expect(openedFor.callers[0]!.programs.at(-1)).toContain("jive-native-host");
+    expect(openedFor.callers[0]!.executableNames.at(-1)).toBe(path.basename(realpathSync(process.execPath)));
     expect(openedFor.machine.keyStorage).toBe("file");
     const stored = JSON.parse(readFileSync(paths.machineKeyFile, "utf8"));
     expect(stored.publicKey).toBe(openedFor.machine.publicKey);
@@ -441,8 +448,9 @@ describe("two programs signing in at once", () => {
   test("each its own process: one request names both, and both get the session once it is approved", { timeout: 60_000 }, async () => {
     await host.request({ _tag: "SignOut" });
     const openedBefore = server.opened.length;
+    const checksBefore = commandChecks;
     const joinedBefore = server.joined.length;
-    const start = () => Bun.spawn(["bun", SIGN_IN_FIXTURE], { env: { ...process.env, HOME: scratch }, stdout: "pipe", stderr: "pipe" });
+    const start = () => Bun.spawn([process.execPath, SIGN_IN_FIXTURE, "synthetic-credential"], { argv0: "synthetic-launch-name", env: { ...process.env, HOME: scratch }, stdout: "pipe", stderr: "pipe" });
     const programs = [start(), start()];
     const request = await waitFor({
       probe: async () => server.opened.length === openedBefore + 1 && server.joined.length === joinedBefore + 1 ? server.opened.at(-1) : undefined,
@@ -460,11 +468,32 @@ describe("two programs signing in at once", () => {
       stderr: "",
     })));
     expect(server.opened.length).toBe(openedBefore + 1);
-    const fixtureName = path.basename(SIGN_IN_FIXTURE).replace(/\.ts$/, "");
-    expect(server.openedFor.at(-1)!.callers.map(({ programs: names }) => names.at(-1))).toEqual([fixtureName]);
-    expect(server.joined.at(-1)).toEqual({ requestId: request.requestId, caller: expect.objectContaining({ programs: expect.arrayContaining([fixtureName]) }) });
+    expect(commandChecks).toBe(checksBefore);
+    expect(server.joined.at(-1)!.requestId).toBe(request.requestId);
+    const executable = path.basename(realpathSync(process.execPath));
+    for (const caller of [server.openedFor.at(-1)!.callers[0]!, server.joined.at(-1)!.caller]) {
+      expect(caller.executableNames.slice(-2)).toEqual([executable, executable]);
+      expect(JSON.stringify(caller)).not.toContain("synthetic-credential");
+      expect(JSON.stringify(caller)).not.toContain("synthetic-launch-name");
+      expect(JSON.stringify(caller)).not.toContain(path.basename(SIGN_IN_FIXTURE, ".ts"));
+    }
     expect(storedSessionToken()).toBe(`jive_session_${request.requestId}`);
   });
+});
+
+test("a missing or changed socket peer cannot gain privileges, even during a command check", () => {
+  let identity = "connected";
+  const check = connectionCheck(() => identity, () => true);
+  expect(check("jive")).toBe(true);
+  identity = "replaced";
+  expect(check("jive")).toBe(false);
+  const changesDuringCheck = connectionCheck(() => identity, () => {
+    identity = "replaced again";
+    return true;
+  });
+  expect(changesDuringCheck("skill-sync")).toBe(false);
+  const unavailable = connectionCheck(() => { throw new Error("exited"); }, () => true);
+  expect(unavailable("jive")).toBe(false);
 });
 
 describe("provisioning as the person", () => {
@@ -522,7 +551,7 @@ describe("provisioning as the person", () => {
     for (const programs of [["zsh", "jive"], ["Google Chrome", "jive-native-host"], ["an unidentified program"], []]) {
       const answer = await e.Effect.runPromise(e.pipe(
         e.Effect.gen(function* () {
-          return yield* (yield* modules.extensionDaemon).answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request }), caller: { programs }, isInstalledJive: false });
+          return yield* (yield* modules.extensionDaemon).answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request }), caller: { executableNames: programs }, isInstalled: () => false });
         }),
         e.Effect.provide(daemonLayer(recordingPoster)),
       ));
@@ -644,8 +673,8 @@ test("only the installed skill-sync daemon receives a worker grant, even when th
     e.Effect.gen(function* () {
       return yield* (yield* modules.extensionDaemon).answerLine({
         line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "worker", request: { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" } }),
-        caller: { programs: ["skill-sync-daemon"] },
-        isInstalledJive: true, isInstalledSkillSync,
+        caller: { executableNames: ["skill-sync-daemon"] },
+        isInstalled: (command) => command === "jive" || isInstalledSkillSync,
       });
     }),
     e.Effect.provide(daemonLayer(recordingPoster)),
@@ -671,7 +700,7 @@ describe("the npm credential", () => {
     const answer = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { _tag: "GetNpmConnectionReadiness" } }), caller: TEST_CALLER, isInstalledJive: false });
+        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { _tag: "GetNpmConnectionReadiness" } }), caller: TEST_CALLER, isInstalled: () => false });
       }),
       e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
     ));
@@ -714,7 +743,7 @@ describe("connecting a system", () => {
     const answer = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { ...request, oneTimeCode } }), caller: TEST_CALLER, isInstalledJive: false });
+        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { ...request, oneTimeCode } }), caller: TEST_CALLER, isInstalled: () => false });
       }),
       e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
     ));
@@ -849,7 +878,7 @@ describe("the signing passkey", () => {
     const prepare = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalledJive: false, line: JSON.stringify({
+        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalled: () => false, line: JSON.stringify({
           protocolVersion: PROTOCOL_VERSION,
           requestId: "prepare-stored",
           request: { _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "stored-example" },
@@ -865,7 +894,7 @@ describe("the signing passkey", () => {
     const answer = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalledJive: false, line: JSON.stringify({
+        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalled: () => false, line: JSON.stringify({
           protocolVersion: PROTOCOL_VERSION,
           requestId: "answer-stored",
           request: {

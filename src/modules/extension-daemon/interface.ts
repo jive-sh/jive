@@ -2,6 +2,8 @@ import type { EffectGen } from "effective-modules";
 import type { SignInCaller } from "@/modules/jive-server/interface";
 import type { ResponseEnvelope } from "./protocol";
 
+export type CheckInstalledPeer = (command: "jive" | "skill-sync") => boolean;
+
 /**
  * What `jive-daemon` answers the Jive browser extension (`./protocol`): this machine's Jive session, which
  * is the one `jive login` writes, signing in and out, and posting the npm credential the extension collects; and
@@ -12,8 +14,7 @@ import type { ResponseEnvelope } from "./protocol";
 export interface IExtensionDaemon {
   /**
    * Answers one line from the socket. `caller` is the program on the other end, read from the socket's peer process
-   * (`modules/caller-chain`); a sign-in it starts names it. `isInstalledJive` is whether that program is the `jive`
-   * installed beside this daemon, decided from its executable file, and only it is handed a credential. A line that isn't a request of this protocol version is refused.
+   * (`modules/caller-chain`). Only a privileged request checks the installed command, after decoding the protocol.
    */
-  answerLine(input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalledJive: boolean; readonly isInstalledSkillSync?: boolean }): EffectGen<ResponseEnvelope>;
+  answerLine(input: { readonly line: string; readonly caller: SignInCaller; readonly isInstalled: CheckInstalledPeer }): EffectGen<ResponseEnvelope>;
 }

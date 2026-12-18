@@ -116,19 +116,45 @@ const KERN_PROCARGS2 = 49;
 const MAX_PATH_BYTES = 4 * 1024;
 const MAX_ARGUMENT_BYTES = 1024 * 1024;
 
-type SysctlFn = (name: number, count: number, value: number, size: number, newValue: null, newSize: number) => number;
-type ProcPidPathFn = (pid: number, buffer: number, size: number) => number;
-let macOS: { readonly sysctl: SysctlFn; readonly proc_pidpath: ProcPidPathFn } | undefined;
+const loadMacOS = () => dlopen("libSystem.B.dylib", {
+  sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.int },
+  proc_pidpath: { args: [FFIType.int, FFIType.ptr, FFIType.u32], returns: FFIType.int },
+  proc_pidinfo: { args: [FFIType.int, FFIType.int, FFIType.u64, FFIType.ptr, FFIType.int], returns: FFIType.int },
+}).symbols;
+let macOS: ReturnType<typeof loadMacOS> | undefined;
 
 function macOSLibrary() {
-  macOS ??= dlopen("libSystem.B.dylib", {
-    sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.int },
-    proc_pidpath: { args: [FFIType.int, FFIType.ptr, FFIType.u32], returns: FFIType.int },
-  }).symbols as unknown as { readonly sysctl: SysctlFn; readonly proc_pidpath: ProcPidPathFn };
-  return macOS;
+  return macOS ??= loadMacOS();
 }
 
-function executablePathMacOS(pid: number): string {
+/** Bind a deferred command check to the process and executable observed when the socket opened. */
+export function peerIdentity(fd: number): string {
+  const pid = getPeerPidFromFd(fd);
+  if (process.platform === "linux") {
+    const { device, inode } = fileIdentity(`/proc/${pid}/exe`);
+    // Fields 22 and 28 follow the parenthesized comm (which itself may contain ')').
+    // Start time distinguishes reused PIDs. The initial stack address also changes across exec with ASLR.
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const start = fields[22 - 3];
+    const stack = fields[28 - 3];
+    if (!start || !stack || stack === "0") throw new Error("unavailable peer identity");
+    return `${pid}:${device}:${inode}:${start}:${stack}`;
+  }
+  if (process.platform === "darwin") {
+    const { device, inode } = fileIdentity(executablePathMacOS(pid));
+    // XNU proc_uniqidentifierinfo contains p_uniqueid at byte 16 and p_idversion at byte 32.
+    const PROC_PIDUNIQIDENTIFIERINFO = 17;
+    const buffer = new Uint8Array(56);
+    const size = macOSLibrary().proc_pidinfo(pid, PROC_PIDUNIQIDENTIFIERINFO, 0n, ptr(buffer), buffer.byteLength);
+    if (size !== buffer.byteLength) throw new Error("unavailable peer identity");
+    const view = new DataView(buffer.buffer);
+    return `${pid}:${device}:${inode}:${view.getBigUint64(16, true)}:${view.getInt32(32, true)}`;
+  }
+  throw new Error("unsupported peer identity");
+}
+
+export function executablePathMacOS(pid: number): string {
   const buffer = new Uint8Array(MAX_PATH_BYTES);
   const length = macOSLibrary().proc_pidpath(pid, ptr(buffer), buffer.byteLength);
   if (length <= 0) throw new Error("proc_pidpath gave no path");
@@ -139,6 +165,6 @@ function processArgumentsMacOS(pid: number): Uint8Array {
   const name = new Int32Array([CTL_KERN, KERN_PROCARGS2, pid]);
   const buffer = new Uint8Array(MAX_ARGUMENT_BYTES);
   const size = new BigUint64Array([BigInt(buffer.byteLength)]);
-  if (macOSLibrary().sysctl(ptr(name), name.length, ptr(buffer), ptr(size), null, 0) !== 0) throw new Error("sysctl kern.procargs2 failed");
+  if (macOSLibrary().sysctl(ptr(name), name.length, ptr(buffer), ptr(size), null, 0n) !== 0) throw new Error("sysctl kern.procargs2 failed");
   return buffer.subarray(0, Number(size[0]));
 }

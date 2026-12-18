@@ -36,11 +36,11 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
       const maybeWaiting = yield* self.underWay();
       if (e.Option.isSome(maybeWaiting)) {
         const { request } = maybeWaiting.value;
-        yield* e.Effect.log(`${caller.programs.join(" › ")} joined the sign-in waiting at ${request.loginUrl}`);
+        yield* e.Effect.log(`${caller.executableNames.join(" › ")} joined the sign-in waiting at ${request.loginUrl}`);
         // The request stays usable if the server can't add the name: the person just sees fewer programs.
         yield* e.pipe(
           e.Effect.gen(() => self.dependencies.jiveServer.addSignInCaller({ request, caller })),
-          e.Effect.catch((error) => e.Effect.logWarning(`Jive did not add ${caller.programs.join(" › ")} to the sign-in: ${jiveServerFailure(error)}`)),
+          e.Effect.catch((error) => e.Effect.logWarning(`Jive did not add ${caller.executableNames.join(" › ")} to the sign-in: ${jiveServerFailure(error)}`)),
         );
         return request;
       }
@@ -90,7 +90,7 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
       e.Effect.mapError((error) => new SignInFailed({ reason: `could not open a sign-in request: ${jiveServerFailure(error)}` })),
     );
     const claimSignature = yield* e.pipe(e.Effect.gen(() => machineIdentity.sign(claimMessage(request.requestId))), e.Effect.mapError(keyFailure));
-    yield* e.Effect.log(`${caller.programs.join(" › ")} asked to sign in to Jive: ${request.loginUrl}`);
+    yield* e.Effect.log(`${caller.executableNames.join(" › ")} asked to sign in to Jive: ${request.loginUrl}`);
     const ended = yield* e.Deferred.make<Session, SignInFailed>();
     const claiming = yield* e.Effect.forkDetach(e.pipe(
       e.Effect.gen(() => this.claimWhenApproved({ request, signature: claimSignature })),

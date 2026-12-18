@@ -1,0 +1,19 @@
+name: Sign-in callers
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+
+# The package's main audit runs on macOS. Linux gets caller identities from /proc instead.
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check executable names and installed commands
+        run: bun test src/modules/caller-chain
+      - name: Check sign-in and privileged requests on the daemon socket
+        run: bun test src/modules/extension-daemon/extension-daemon.test.ts src/modules/jive-server/jive-server.test.ts

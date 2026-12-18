@@ -57,6 +57,9 @@ const ConvexAnswer = e.Schema.Union([
   e.Schema.Struct({ code: e.Schema.String, message: e.Schema.String }),
 ]);
 
+// The server still requires the legacy programs field. Only executableNames carries display data.
+const signInCaller = (caller: SignInCaller) => ({ programs: [], executableNames: [...caller.executableNames] });
+
 export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpClient.HttpClient) implements IJiveServer {
   *provisionOrganizationNpm({ packageName, maybeOrganization, maybeRepositoryOwner, idToken }: Parameters<IJiveServer["provisionOrganizationNpm"]>[0]): EffectGen<ProvisionAnswer, JiveServerError> {
     const refused = (reason: string) => new JiveServerRefused({ call: NPM_PROVISION_PATH, reason });
@@ -148,7 +151,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       machine: input.machine,
       signedAt: input.signedAt,
       signature: input.signature,
-      callers: input.callers,
+      callers: input.callers.map(signInCaller),
       jiveVersion: version,
     };
     const answer = yield* e.pipe(
@@ -191,7 +194,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const added = yield* this.call("action", api.signInRequests.addCaller, {
       requestId: request.requestId,
       claimSecret: request.claimSecret,
-      caller: { programs: [...caller.programs] },
+      caller: signInCaller(caller),
     }, AddCallerValue);
     return added === "added";
   }

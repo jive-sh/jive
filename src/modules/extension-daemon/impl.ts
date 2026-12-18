@@ -8,7 +8,7 @@ import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection
 import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
-import type { IExtensionDaemon } from "./interface";
+import type { CheckInstalledPeer, IExtensionDaemon } from "./interface";
 import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
@@ -41,7 +41,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
    */
   private readonly preparedRepository = e.Ref.makeUnsafe(e.Option.none<PreparedRepository>());
 
-  *answerLine({ line, caller, isInstalledJive, isInstalledSkillSync }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
+  *answerLine({ line, caller, isInstalled }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
     const maybeEnvelope = decodeRequestLine(line);
     if (e.Option.isNone(maybeEnvelope)) {
@@ -55,7 +55,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     return {
       requestId,
       response: yield* e.pipe(
-        e.Effect.gen(() => this.answer({ request, caller, isInstalledJive, isInstalledSkillSync: isInstalledSkillSync === true })),
+        e.Effect.gen(() => this.answer({ request, caller, isInstalled })),
         // A defect answers this request only; the connection keeps answering the ones after it.
         e.Effect.catchCause((cause) => e.pipe(
           e.Effect.logError(`Could not answer the extension's ${request._tag}: ${e.Cause.pretty(cause)}`),
@@ -65,11 +65,11 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     };
   }
 
-  private *answer({ request, caller, isInstalledJive, isInstalledSkillSync }: { readonly request: DaemonRequest; readonly caller: SignInCaller; readonly isInstalledJive: boolean; readonly isInstalledSkillSync: boolean }): EffectGen<DaemonResponse> {
+  private *answer({ request, caller, isInstalled }: { readonly request: DaemonRequest; readonly caller: SignInCaller; readonly isInstalled: CheckInstalledPeer }): EffectGen<DaemonResponse> {
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
       case "GetWorkerToken": {
-        if (!isInstalledSkillSync) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
+        if (!isInstalled("skill-sync")) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
         const current = yield* session.current();
         const server = this.dependencies.jiveServer;
         const ask = server.workerToken?.bind(server);
@@ -167,10 +167,10 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       case "AnswerSecurityKey":
         return yield* this.answerSecurityKey(request);
       case "Provision":
-        return yield* this.provision({ request, isInstalledJive });
+        return yield* this.provision({ request, isInstalledJive: isInstalled("jive") });
       case "CreateOrganization":
       case "ChooseOrganizationRepository":
-        return yield* this.organizationRequest({ request, isInstalledJive });
+        return yield* this.organizationRequest({ request, isInstalledJive: isInstalled("jive") });
       case "ListCreatablePackages":
         return yield* e.pipe(
           e.Effect.gen(() => this.dependencies.createCache.listPackages()),

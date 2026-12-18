@@ -273,10 +273,10 @@ Only `jive-daemon` signs a machine in to Jive. `jive login`, a `jive` command th
 extension and any program that runs one of them ask the daemon on its socket, `~/.jive/jive-daemon.sock`
 (`StartSignIn`), and the daemon:
 
-1. Reads which program asked from the socket itself: the kernel gives the connecting process (`SO_PEERCRED` on Linux,
-   `LOCAL_PEERPID` on macOS), and the daemon walks up its parents and keeps each one's program name, plus its first
-   argument when that is a plain word (`agenticloud-connect › jive login`). Nothing else of a command line leaves
-   the machine ([`src/modules/caller-chain`](src/modules/caller-chain)).
+1. Gets the connecting process from the socket (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS). For the approval
+   page and phone notification, the daemon reads up to eight executable names from the operating system, oldest parent
+   first (`zsh › bun › jive`). It skips command-line arguments and script names. See
+   [how the daemon identifies programs](src/modules/caller-chain/program-names.ts).
 2. When a request is already waiting, adds that program to it on the server and answers with the same page, so the
    person gets one prompt naming every program. Otherwise it opens a request at `@jive-sh/server`'s
    `POST /sign-in-requests`, naming the machine by its key and the name its operating system gives it, and signing the

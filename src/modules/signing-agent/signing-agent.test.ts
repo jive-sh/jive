@@ -328,7 +328,7 @@ test("a sign-in after the server ended the stored session names that session, so
   const session = await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
       const machineSignIn = yield* modules.machineSignIn;
-      yield* machineSignIn.startOrJoin({ programs: ["jive login"] });
+      yield* machineSignIn.startOrJoin({ executableNames: ["jive"] });
       return yield* machineSignIn.awaitEnd();
     }),
     e.Effect.provide(agentLayer),
