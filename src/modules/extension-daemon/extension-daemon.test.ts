@@ -685,6 +685,54 @@ test("only the installed skill-sync daemon receives a worker grant, even when th
   expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
 });
 
+describe("signing as this machine for skill-sync", () => {
+  const ask = (request: DaemonRequest, isInstalledSkillSync: boolean) => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      return yield* (yield* modules.extensionDaemon).answerLine({
+        line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "machine", request }),
+        caller: { executableNames: ["skill-sync-daemon"] },
+        isInstalled: (command) => command === "jive" || (command === "skill-sync" && isInstalledSkillSync),
+      });
+    }),
+    e.Effect.provide(daemonLayer(recordingPoster)),
+  ));
+  const verifies = async (input: { readonly publicKey: string; readonly signature: string; readonly message: string }) => crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    await crypto.subtle.importKey("raw", Buffer.from(input.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]),
+    Buffer.from(input.signature, "base64url"),
+    new TextEncoder().encode(input.message),
+  );
+
+  const publicKeyOf = async (isInstalledSkillSync: boolean): Promise<string> => {
+    const { response } = await ask({ _tag: "DescribeMachine" }, isInstalledSkillSync);
+    if (response._tag !== "MachineDescribed") throw new Error(`DescribeMachine answered ${JSON.stringify(response)}`);
+    return response.publicKey;
+  };
+
+  test("any program gets the machine's public key, the one Jive's own sign-in names", async () => {
+    const publicKey = await publicKeyOf(false);
+    expect(Buffer.from(publicKey, "base64url")).toHaveLength(65);
+    const own = await e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () { return yield* (yield* modules.machineIdentity).describe(); }),
+      e.Effect.provide(daemonLayer(recordingPoster)),
+    ));
+    expect(publicKey).toBe(own.publicKey);
+  });
+
+  test("the installed skill-sync daemon gets the key's signature of its message under skill-sync's prefix, never of the message alone", async () => {
+    const publicKey = await publicKeyOf(true);
+    const { response } = await ask({ _tag: "SignAsMachine", program: "skill-sync", message: "skill-sync-session\nchallenge" }, true);
+    if (response._tag !== "MachineSigned") throw new Error(`SignAsMachine answered ${JSON.stringify(response)}`);
+    expect(await verifies({ publicKey, signature: response.signature, message: "jive-program-signature\nskill-sync\nskill-sync-session\nchallenge" })).toBe(true);
+    expect(await verifies({ publicKey, signature: response.signature, message: "skill-sync-session\nchallenge" })).toBe(false);
+  });
+
+  test("any other program is refused a signature, the installed jive included", async () => {
+    const { response } = await ask({ _tag: "SignAsMachine", program: "skill-sync", message: "jive-sign-in-claim\nrequest" }, false);
+    expect(response._tag).toBe("Refused");
+  });
+});
+
 describe("the npm credential", () => {
   test("is ready to post once signed in", async () => {
     expect(await host.request({ _tag: "GetNpmConnectionReadiness" })).toEqual({ _tag: "Ready" });

@@ -8,7 +8,9 @@ import { OrganizationRepositoryRequest, RepositorySelection } from "../organizat
  * native host (`jive-native-host`) relays each message to the daemon's socket. A program that opens npm's
  * security-key page sends `PrepareSigningPasskey` on that socket directly, not through the native host, because the
  * page does not name a repository. The native host relays only `RELAYED_REQUESTS`. `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too
- * (`./client`), and `jive create` asks for the create cache (`modules/create-cache`). Both sides import this module,
+ * (`./client`), and `jive create` asks for the create cache (`modules/create-cache`). The skill-sync daemon asks for
+ * this machine's key (`DescribeMachine`) and its signatures (`SignAsMachine`), which name the machine to skill-sync's
+ * service. Both sides import this module,
  * so a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create
  * cache's schema, which imports only `effect`, so the extension can import it from jive's source.
  *
@@ -123,6 +125,17 @@ export const DaemonRequest = e.Schema.Union([
   }),
   /** A separate installed-jive request after the CLI has received confirmation of creation. */
   e.Schema.TaggedStruct("ChooseOrganizationRepository", OrganizationRepositoryRequest.fields),
+  /** This machine's key's public half and where it is kept, and the machine's name (`modules/machine-identity`). */
+  e.Schema.TaggedStruct("DescribeMachine", {}),
+  /**
+   * Signs `message` with this machine's key, for a program that names this machine to its own service by that key.
+   * The daemon signs `programSignedMessage({ program, message })`, never `message` alone, so no program can obtain a
+   * signature of one of Jive's own machine messages. Only the installed program named may ask.
+   */
+  e.Schema.TaggedStruct("SignAsMachine", {
+    program: e.Schema.Literal("skill-sync"),
+    message: e.Schema.NonEmptyString.check(e.Schema.isMaxLength(4096)),
+  }),
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
@@ -247,6 +260,14 @@ export const DaemonResponse = e.Schema.Union([
   e.Schema.TaggedStruct("CreatablePackage", { package: CreatablePackage }),
   /** That name is no package `jive create` can use, and why. */
   e.Schema.TaggedStruct("NotCreatable", { reason: e.Schema.String }),
+  /** `DescribeMachine`'s answer: `publicKey` is base64url of the raw uncompressed P-256 point (65 bytes). */
+  e.Schema.TaggedStruct("MachineDescribed", {
+    publicKey: e.Schema.NonEmptyString,
+    keyStorage: e.Schema.Literals(["secure-enclave", "tpm", "file"]),
+    osName: e.Schema.String,
+  }),
+  /** `SignAsMachine`'s answer: the key's ECDSA P-256 SHA-256 signature of `programSignedMessage`, raw `r‖s`, base64url. */
+  e.Schema.TaggedStruct("MachineSigned", { signature: e.Schema.NonEmptyString }),
 ]);
 export type DaemonResponse = typeof DaemonResponse.Type;
 
@@ -255,6 +276,15 @@ export const ResponseEnvelope = e.Schema.Struct({
   response: DaemonResponse,
 });
 export type ResponseEnvelope = typeof ResponseEnvelope.Type;
+
+/**
+ * What `SignAsMachine` signs. Its first line is none of Jive's own machine messages' (`jive-sign-in-open`,
+ * `jive-sign-in-claim`, `jive-device-check-in`, `jive-organization-worker`), and the program's name follows, so a
+ * signature made for one program counts neither for Jive nor for another program. The program's service checks the
+ * signature over this same text.
+ */
+export const programSignedMessage = (input: { readonly program: string; readonly message: string }): string =>
+  `jive-program-signature\n${input.program}\n${input.message}`;
 
 /** One request, as the daemon's socket reads it: one JSON object, no trailing newline. */
 export const encodeRequestLine = (envelope: RequestEnvelope): string =>

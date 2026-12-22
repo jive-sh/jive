@@ -9,7 +9,7 @@ import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { CheckInstalledPeer, IExtensionDaemon } from "./interface";
-import { PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
+import { programSignedMessage, PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
@@ -171,6 +171,20 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       case "CreateOrganization":
       case "ChooseOrganizationRepository":
         return yield* this.organizationRequest({ request, isInstalledJive: isInstalled("jive") });
+      case "DescribeMachine":
+        return yield* e.pipe(
+          e.Effect.gen(() => this.dependencies.machineIdentity.describe()),
+          e.Effect.map((machine): DaemonResponse => ({ _tag: "MachineDescribed", ...machine })),
+          e.Effect.catchTag("MachineKeyUnavailable", ({ detail }) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: `this machine's key: ${detail}` })),
+        );
+      case "SignAsMachine": {
+        if (!isInstalled(request.program)) return { _tag: "Refused", reason: `jive-daemon signs as this machine for ${request.program} only when the installed ${request.program} daemon asks` };
+        return yield* e.pipe(
+          e.Effect.gen(() => this.dependencies.machineIdentity.sign(programSignedMessage(request))),
+          e.Effect.map((signature): DaemonResponse => ({ _tag: "MachineSigned", signature })),
+          e.Effect.catchTag("MachineKeyUnavailable", ({ detail }) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: `this machine's key: ${detail}` })),
+        );
+      }
       case "ListCreatablePackages":
         return yield* e.pipe(
           e.Effect.gen(() => this.dependencies.createCache.listPackages()),
