@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { bytesToBase64Url } from "./bytes";
 
 /**
- * The WebAuthn bytes an assertion or attestation is made of. `@jive-sh/server`'s `signingPasskey:sign` returns raw
- * ECDSA `r‖s` and does not build these: the caller passes `authenticatorData || sha256(clientDataJSON)`, because the
- * server hashes those bytes once (`ECDSA` with `SHA-256`).
+ * The WebAuthn bytes an assertion or attestation is made of. For `get`, the organization server's
+ * `keys:signPasskeyAssertion` signs `authenticatorData || sha256(clientDataJSON)` and returns raw ECDSA `r‖s`
+ * (hashing those bytes once with `SHA-256`). For `create`, WebAuthn `fmt: "none"` attestation requires no signature.
  */
 
 export const sha256 = (bytes: Uint8Array): Uint8Array => new Uint8Array(createHash("sha256").update(bytes).digest());
@@ -20,8 +20,27 @@ export type Ceremony =
     readonly _tag: "create";
     readonly clientDataJSON: Uint8Array;
     readonly authenticatorData: Uint8Array;
-    readonly signedBytes: Uint8Array;
     readonly attestationObject: Uint8Array;
+  };
+
+export type CeremonyInput =
+  | {
+    readonly kind: "get";
+    readonly challenge: Uint8Array;
+    readonly rpId: string;
+    readonly origin: string;
+    readonly crossOrigin: boolean;
+    readonly credentialId: Uint8Array;
+    readonly publicKeySpki?: Uint8Array;
+  }
+  | {
+    readonly kind: "create";
+    readonly challenge: Uint8Array;
+    readonly rpId: string;
+    readonly origin: string;
+    readonly crossOrigin: boolean;
+    readonly credentialId: Uint8Array;
+    readonly publicKeySpki: Uint8Array;
   };
 
 export type CeremonyOutcome = { readonly _tag: "Built"; readonly ceremony: Ceremony } | { readonly _tag: "Rejected"; readonly reason: string };
@@ -100,15 +119,7 @@ const attestationObject = (authData: Uint8Array): Uint8Array => concat([
   text("authData"), bstr(authData),
 ]);
 
-export const buildCeremony = (input: {
-  readonly kind: "create" | "get";
-  readonly challenge: Uint8Array;
-  readonly rpId: string;
-  readonly origin: string;
-  readonly crossOrigin: boolean;
-  readonly credentialId: Uint8Array;
-  readonly publicKeySpki: Uint8Array;
-}): CeremonyOutcome => {
+export const buildCeremony = (input: CeremonyInput): CeremonyOutcome => {
   const clientDataJSON = clientData(input);
   const rpIdHash = sha256(new TextEncoder().encode(input.rpId));
   if (input.kind === "get") {
@@ -133,7 +144,6 @@ export const buildCeremony = (input: {
       _tag: "create",
       clientDataJSON,
       authenticatorData: data,
-      signedBytes: concat([data, sha256(clientDataJSON)]),
       attestationObject: attestationObject(data),
     },
   };

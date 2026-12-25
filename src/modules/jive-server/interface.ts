@@ -5,6 +5,7 @@ import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { OrganizationPasskey } from "./organization-keys";
 
 /**
  * The calls jive makes to `@jive-sh/server`, Jive's Convex backend. Every call that acts for a person takes a session
@@ -179,25 +180,54 @@ export interface IJiveServer {
    */
   signWithSshKey(session: Session, data: Uint8Array): EffectGen<Uint8Array, JiveServerError>;
   /**
-   * The organization's signing passkey (`signingPasskey:ensure`), creating it on the first call. The private key
-   * stays in the accountKeys component. `credentialId` is base64url and `publicKeySpki` is standard base64.
+   * Registers or returns `organization`'s WebAuthn passkey for `rpId` on the organization's own Convex server
+   * (`keys:createPasskey`), authenticated via `organizations:accessToken`. WebAuthn `fmt: "none"` needs no signing.
    */
-  ensureSigningPasskey(input: {
+  createOrganizationPasskey(input: {
     readonly session: Session;
-    readonly repositoryOwner: string;
-    readonly repositoryName: string;
-  }): EffectGen<{ readonly credentialId: string; readonly publicKeySpki: string }, JiveServerError>;
+    readonly organization: string;
+    readonly rpId: string;
+    readonly origin?: string;
+    readonly challenge?: string;
+  }): EffectGen<OrganizationPasskey, JiveServerError>;
+  /** Looks up `organization`'s registered passkey for `rpId` (`keys:lookupPasskey`), or none if unregistered. */
+  lookupOrganizationPasskey(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly rpId: string;
+  }): EffectGen<e.Option.Option<OrganizationPasskey>, JiveServerError>;
+  /** Lists every passkey registered for `organization` (`keys:listPasskeys`). */
+  listOrganizationPasskeys(input: {
+    readonly session: Session;
+    readonly organization: string;
+  }): EffectGen<ReadonlyArray<OrganizationPasskey>, JiveServerError>;
   /**
-   * Signs `challenge` with that passkey (`signingPasskey:sign`). `challenge` is the bytes the passkey signs. The
-   * server returns the raw ECDSA signature, `r‖s`, and does not interpret the bytes. Callers pass
-   * `authenticatorData` concatenated with `sha256(clientDataJSON)`, because the server hashes the bytes once.
+   * Signs WebAuthn assertion bytes (`authenticatorData || sha256(clientDataJSON)`) with `organization`'s passkey on
+   * its Convex server (`keys:signPasskeyAssertion`). Returns the raw 64-byte ECDSA `r‖s` signature.
    */
-  signWithSigningPasskey(input: {
+  signOrganizationPasskeyAssertion(input: {
     readonly session: Session;
-    readonly repositoryOwner: string;
-    readonly repositoryName: string;
-    readonly challenge: Uint8Array;
+    readonly organization: string;
+    readonly rpId: string;
+    readonly credentialId: string;
+    readonly signedBytes: Uint8Array;
   }): EffectGen<Uint8Array, JiveServerError>;
+  /** `organization`'s OpenSSH public key (`keys:sshPublicKey`), or none before key initialization. */
+  organizationSshPublicKey(input: {
+    readonly session: Session;
+    readonly organization: string;
+  }): EffectGen<e.Option.Option<string>, JiveServerError>;
+  /**
+   * Signs `data` with `organization`'s SSH key on its Convex server (`keys:signWithSshKey`). Returns the RFC 8709
+   * wire signature (`string "ssh-ed25519" || string <signature>`).
+   */
+  signWithOrganizationSshKey(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly data: Uint8Array;
+  }): EffectGen<Uint8Array, JiveServerError>;
+  /** Clears cached `organizations:accessToken` entries, e.g. when the machine signs out. */
+  clearOrganizationAccessCache?(): void;
   /**
    * Asks the server to make sure one instance of a resource kind exists (`provision`). The caller names the kind,
    * e.g. `connector-package-registry`, never the implementation: the organization has one configured. A person's session

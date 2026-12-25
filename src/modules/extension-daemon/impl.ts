@@ -1,11 +1,9 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
-import * as path from "node:path";
-import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
+import { accountKeyFailure } from "@/modules/account-key/interface";
 import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
-import { readBase64, readBase64Url, bytesToBase64 } from "@/modules/security-key/bytes";
+import { bytesToBase64, bytesToBase64Url, readBase64, readBase64Url } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { CheckInstalledPeer, IExtensionDaemon } from "./interface";
@@ -14,32 +12,15 @@ import { programSignedMessage, PROTOCOL_VERSION, RequestEnvelope, type ConnectOu
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
 
-const StoredRepository = e.Schema.Struct({
-  repositoryOwner: e.Schema.NonEmptyString,
-  repositoryName: e.Schema.NonEmptyString,
-});
-const decodeStoredRepository = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(StoredRepository));
-
-interface PreparedRepository {
-  readonly repositoryOwner: string;
-  readonly repositoryName: string;
-}
-
 export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).uses(
   modules.session,
+  modules.accountKey,
   modules.machineSignIn,
   modules.machineIdentity,
   modules.npmCredentialPoster,
   modules.jiveServer,
   modules.createCache,
-  OSPlatform,
-  e.FileSystem.FileSystem,
 ) implements IExtensionDaemon {
-  /**
-   * The repository whose signing passkey answers npm, also stored in the jive home so a restart keeps it. The page
-   * does not name one. Empty means refuse, and the page keeps the browser's own prompt.
-   */
-  private readonly preparedRepository = e.Ref.makeUnsafe(e.Option.none<PreparedRepository>());
 
   *answerLine({ line, caller, isInstalled }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
@@ -126,6 +107,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       case "SignOut":
         yield* machineSignIn.cancel();
         yield* session.forget();
+        this.dependencies.jiveServer.clearOrganizationAccessCache?.();
         return { _tag: "SignedOut" };
       case "GetNpmConnectionReadiness": {
         if (e.Option.isNone(yield* session.current())) return { _tag: "NotReady", reason: "this machine is not signed in to Jive" };
@@ -157,15 +139,10 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       }
       case "ConnectSystem":
         return yield* this.connectSystem(request);
-      case "PrepareSigningPasskey": {
-        const repository = { repositoryOwner: request.repositoryOwner, repositoryName: request.repositoryName };
-        const saved = yield* e.Effect.result(e.Effect.gen(() => this.storePrepared(repository)));
-        if (e.Result.isFailure(saved)) return { _tag: "Failed", message: "jive-daemon could not remember which repository's signing passkey answers npm" };
-        yield* e.Ref.set(this.preparedRepository, e.Option.some(repository));
-        return { _tag: "SigningPasskeyPrepared" };
-      }
       case "AnswerSecurityKey":
         return yield* this.answerSecurityKey(request);
+      case "GetOrganizationSshPublicKey":
+        return yield* this.organizationSshPublicKey(request);
       case "Provision":
         return yield* this.provision({ request, isInstalledJive: isInstalled("jive") });
       case "CreateOrganization":
@@ -204,15 +181,13 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
   }
 
   /**
-   * Builds the WebAuthn bytes from the page's own challenge, rpId and origin, and asks the server to sign
-   * `authenticatorData || sha256(clientDataJSON)`. `ensureSigningPasskey` stores the private key in the
-   * organization's keychain. The server returns raw `r‖s` and does not read those bytes. A refusal names no challenge.
+   * Answers one WebAuthn create or get using `request.organization`'s passkey on that organization's Convex server
+   * (authenticated via `organizations:accessToken`). On `create`, calls `keys:createPasskey` only (`fmt: "none"`
+   * needs no signing). On `get`, calls `keys:lookupPasskey` first, refuses when unregistered or excluded by
+   * `allowCredentials` (so personal passkeys fall through), and signs `authenticatorData || sha256(clientDataJSON)`
+   * through `keys:signPasskeyAssertion`. A refusal never leaks the challenge.
    */
   private *answerSecurityKey(request: Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>): EffectGen<DaemonResponse> {
-    const prepared = yield* this.prepared();
-    if (e.Option.isNone(prepared)) {
-      return { _tag: "SecurityKeyRefused", reason: "this machine has not been told which repository's signing passkey answers npm" };
-    }
     const { session, jiveServer } = this.dependencies;
     const maybeSession = yield* session.current();
     if (e.Option.isNone(maybeSession)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
@@ -223,40 +198,94 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     const signingSession = live.value.session;
     const challenge = readBase64Url(request.challenge);
     if (challenge._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the challenge is not base64url" };
-    const ensured = yield* e.Effect.result(e.Effect.gen(() => jiveServer.ensureSigningPasskey({
+
+    if (request.kind === "create") {
+      const created = yield* e.Effect.result(e.Effect.gen(() => jiveServer.createOrganizationPasskey({
+        session: signingSession,
+        organization: request.organization,
+        rpId: request.rpId,
+        origin: request.origin,
+        challenge: request.challenge,
+      })));
+      if (e.Result.isFailure(created)) return refused(created.failure, request.challenge);
+      const credentialId = readBase64Url(created.success.credentialId);
+      if (credentialId._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the passkey's credential id is not base64url" };
+      const publicKeySpki = readBase64(created.success.publicKeySpki);
+      if (publicKeySpki._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the passkey's public key is not base64" };
+      const built = buildCeremony({
+        kind: "create",
+        challenge: challenge.bytes,
+        rpId: request.rpId,
+        origin: request.origin,
+        crossOrigin: request.crossOrigin,
+        credentialId: credentialId.bytes,
+        publicKeySpki: publicKeySpki.bytes,
+      });
+      if (built._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: built.reason };
+      if (built.ceremony._tag !== "create") return { _tag: "SecurityKeyRefused", reason: "unexpected WebAuthn ceremony type" };
+      return {
+        _tag: "SecurityKeyAnswer",
+        credentialId: bytesToBase64(credentialId.bytes),
+        clientDataJSON: bytesToBase64(built.ceremony.clientDataJSON),
+        authenticatorData: bytesToBase64(built.ceremony.authenticatorData),
+        attestationObject: bytesToBase64(built.ceremony.attestationObject),
+      };
+    }
+
+    const lookedUp = yield* e.Effect.result(e.Effect.gen(() => jiveServer.lookupOrganizationPasskey({
       session: signingSession,
-      repositoryOwner: prepared.value.repositoryOwner,
-      repositoryName: prepared.value.repositoryName,
+      organization: request.organization,
+      rpId: request.rpId,
     })));
-    if (e.Result.isFailure(ensured)) return refused(ensured.failure);
-    const credentialId = readBase64Url(ensured.success.credentialId);
-    if (credentialId._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the signing passkey's credential id is not base64url" };
-    const publicKeySpki = readBase64(ensured.success.publicKeySpki);
-    if (publicKeySpki._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the signing passkey's public key is not base64" };
+    if (e.Result.isFailure(lookedUp)) return refused(lookedUp.failure, request.challenge);
+    if (e.Option.isNone(lookedUp.success)) {
+      return { _tag: "SecurityKeyRefused", reason: `organization ${request.organization} has no passkey registered for ${request.rpId}` };
+    }
+    const passkey = lookedUp.success.value;
+    const credentialId = readBase64Url(passkey.credentialId);
+    if (credentialId._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the passkey's credential id is not base64url" };
+    if (request.allowCredentials !== undefined && request.allowCredentials.length > 0 && !matchesAllowedCredential(request.allowCredentials, credentialId.bytes)) {
+      return { _tag: "SecurityKeyRefused", reason: `allowCredentials does not include organization ${request.organization}'s passkey` };
+    }
     const built = buildCeremony({
-      kind: request.kind,
+      kind: "get",
       challenge: challenge.bytes,
       rpId: request.rpId,
       origin: request.origin,
       crossOrigin: request.crossOrigin,
       credentialId: credentialId.bytes,
-      publicKeySpki: publicKeySpki.bytes,
     });
     if (built._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: built.reason };
-    const signed = yield* e.Effect.result(e.Effect.gen(() => jiveServer.signWithSigningPasskey({
-      session: signingSession,
-      repositoryOwner: prepared.value.repositoryOwner,
-      repositoryName: prepared.value.repositoryName,
-      challenge: built.ceremony.signedBytes,
-    })));
-    if (e.Result.isFailure(signed)) return refused(signed.failure);
     const ceremony = built.ceremony;
-    const credential = bytesToBase64(credentialId.bytes);
-    const clientDataJSON = bytesToBase64(ceremony.clientDataJSON);
-    const authenticatorData = bytesToBase64(ceremony.authenticatorData);
-    const signature = bytesToBase64(signed.success);
-    if (ceremony._tag === "get") return { _tag: "SecurityKeyAnswer", credentialId: credential, clientDataJSON, authenticatorData, signature };
-    return { _tag: "SecurityKeyAnswer", credentialId: credential, clientDataJSON, authenticatorData, signature, attestationObject: bytesToBase64(ceremony.attestationObject) };
+    if (ceremony._tag !== "get") return { _tag: "SecurityKeyRefused", reason: "unexpected WebAuthn ceremony type" };
+    const signed = yield* e.Effect.result(e.Effect.gen(() => jiveServer.signOrganizationPasskeyAssertion({
+      session: signingSession,
+      organization: request.organization,
+      rpId: request.rpId,
+      credentialId: passkey.credentialId,
+      signedBytes: ceremony.signedBytes,
+    })));
+    if (e.Result.isFailure(signed)) return refused(signed.failure, request.challenge);
+    return {
+      _tag: "SecurityKeyAnswer",
+      credentialId: bytesToBase64(credentialId.bytes),
+      clientDataJSON: bytesToBase64(ceremony.clientDataJSON),
+      authenticatorData: bytesToBase64(ceremony.authenticatorData),
+      signature: bytesToBase64(signed.success),
+    };
+  }
+
+  private *organizationSshPublicKey({ organization }: Extract<DaemonRequest, { readonly _tag: "GetOrganizationSshPublicKey" }>): EffectGen<DaemonResponse> {
+    const maybeSession = yield* this.dependencies.session.current();
+    if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "this machine is not signed in to Jive; run `jive login` first" };
+    const fetched = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.accountKey.ensureOrganization(organization)));
+    if (e.Result.isFailure(fetched)) return { _tag: "Refused", reason: accountKeyFailure(fetched.failure) };
+    return {
+      _tag: "OrganizationSshPublicKey",
+      organization: fetched.success.organization,
+      publicKey: fetched.success.publicKey,
+      publicKeyFile: fetched.success.publicKeyFile,
+    };
   }
 
   /**
@@ -340,37 +369,19 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       e.Effect.catchTag(["JiveServerUnreachable", "JiveServerRefused"], (error) => e.Effect.succeed(refuse(jiveServerFailure(error)))),
     );
   }
-
-  /** This process's repository, or the one stored for the next start of the daemon. */
-  private *prepared(): EffectGen<e.Option.Option<PreparedRepository>> {
-    const current = yield* e.Ref.get(this.preparedRepository);
-    if (e.Option.isSome(current)) return current;
-    const fs = this.getDependency(e.FileSystem.FileSystem);
-    const { signingPasskeyRepositoryFile } = yield* this.paths();
-    const stored = e.Option.flatMap(yield* e.Effect.option(fs.readFileString(signingPasskeyRepositoryFile)), decodeStoredRepository);
-    if (e.Option.isSome(stored)) yield* e.Ref.set(this.preparedRepository, stored);
-    return stored;
-  }
-
-  /** Written beside the target and renamed over it, so a restart never reads a half-written repository. */
-  private *storePrepared(repository: PreparedRepository): EffectGen<void, e.PlatformError.PlatformError> {
-    const fs = this.getDependency(e.FileSystem.FileSystem);
-    const { signingPasskeyRepositoryFile } = yield* this.paths();
-    const staging = `${signingPasskeyRepositoryFile}.${process.pid}.tmp`;
-    yield* fs.makeDirectory(path.dirname(signingPasskeyRepositoryFile), { recursive: true, mode: 0o700 });
-    yield* fs.writeFileString(staging, `${JSON.stringify(repository)}\n`, { mode: 0o600 });
-    yield* fs.chmod(staging, 0o600);
-    yield* fs.rename(staging, signingPasskeyRepositoryFile);
-  }
-
-  private *paths() {
-    return jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
-  }
 }
 
-const refused = (error: JiveServerError): DaemonResponse => {
+function matchesAllowedCredential(allowCredentials: ReadonlyArray<string>, credentialIdBytes: Uint8Array): boolean {
+  const canonical = bytesToBase64Url(credentialIdBytes);
+  return allowCredentials.some((entry) => {
+    const decoded = readBase64Url(entry);
+    return decoded._tag === "Read" && bytesToBase64Url(decoded.bytes) === canonical;
+  });
+}
+
+const refused = (error: JiveServerError, challenge: string): DaemonResponse => {
   const failure = jiveServerFailure(error);
-  const reason = failure.includes("challenge") ? "Jive could not sign" : failure;
+  const reason = failure.includes(challenge) || failure.toLowerCase().includes("challenge") ? "Jive could not sign" : failure;
   return { _tag: "SecurityKeyRefused", reason };
 };
 

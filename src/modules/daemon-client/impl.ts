@@ -5,6 +5,7 @@ import { createConnection } from "node:net";
 import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
+import type { OrganizationSshKey } from "@/modules/account-key/interface";
 import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
@@ -125,15 +126,32 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     return yield* new DaemonDidNotAnswer({ detail: response._tag === "Failed" ? response.message : `it answered ListCreatablePackages with ${response._tag}` });
   }
 
-  *prepareSigningPasskey({ repositoryOwner, repositoryName }: { readonly repositoryOwner: string; readonly repositoryName: string }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: "PrepareSigningPasskey", repositoryOwner, repositoryName });
+  *answerSecurityKey(
+    input: Omit<Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>, "_tag">,
+  ): EffectGen<Extract<DaemonResponse, { readonly _tag: "SecurityKeyAnswer" | "SecurityKeyRefused" }>, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask({ _tag: "AnswerSecurityKey", ...input });
     switch (response._tag) {
-      case "SigningPasskeyPrepared":
-        return;
+      case "SecurityKeyAnswer":
+      case "SecurityKeyRefused":
+        return response;
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
       default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered PrepareSigningPasskey with ${response._tag}` });
+        return yield* new DaemonDidNotAnswer({ detail: `it answered AnswerSecurityKey with ${response._tag}` });
+    }
+  }
+
+  *getOrganizationSshPublicKey({ organization }: { readonly organization: string }): EffectGen<OrganizationSshKey, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask({ _tag: "GetOrganizationSshPublicKey", organization });
+    switch (response._tag) {
+      case "OrganizationSshPublicKey":
+        return { organization: response.organization, publicKey: response.publicKey, publicKeyFile: response.publicKeyFile };
+      case "Refused":
+        return yield* new DaemonRefused({ message: response.reason });
+      case "Failed":
+        return yield* new DaemonRefused({ message: response.message });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered GetOrganizationSshPublicKey with ${response._tag}` });
     }
   }
 

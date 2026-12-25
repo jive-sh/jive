@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
+import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type NamedPipeline, type NewOrganization, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
@@ -76,8 +77,16 @@ const server = {
   honoured: new Set<string>(),
   /** When the server says every live session now ends: each use has moved it past what the session file holds. */
   sessionEndsAt: Date.now() + 24 * 3_600_000,
-  /** Bytes `signWithSigningPasskey` was asked to sign, in order. */
-  signed: [] as Array<Uint8Array>,
+  /** Organizations & rpIds that have a registered passkey on the org server. */
+  registeredPasskeys: new Map<string, { readonly credentialId: string; readonly publicKeySpki: string; readonly rpId: string }>(),
+  /** Calls to `createOrganizationPasskey`, in order. */
+  createdPasskeys: [] as Array<{ readonly organization: string; readonly rpId: string; readonly origin?: string }>,
+  /** Bytes `signOrganizationPasskeyAssertion` was asked to sign, in order. */
+  signed: [] as Array<{ readonly organization: string; readonly rpId: string; readonly credentialId: string; readonly signedBytes: Uint8Array }>,
+  /** Count of `clearOrganizationAccessCache` calls (on sign-out). */
+  cacheClears: 0,
+  /** Organization SSH public keys returned by `organizationSshPublicKey`. */
+  orgSshPublicKeys: new Map<string, string>(),
   /** Whether the server answers at all, or the network fails as it does offline. */
   reachable: true,
   explicitRenewals: [] as string[],
@@ -153,19 +162,31 @@ const fakeServer = JiveServerImpl.mockLayer({
     server.repositoriesAsked.push({ ...request, sessionToken: session.sessionToken });
     return { status: "recorded" as const, repository: request.repository };
   },
-  *ensureSigningPasskey() {
-    return { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki };
+  *createOrganizationPasskey(input: { readonly organization: string; readonly rpId: string; readonly origin?: string }) {
+    const passkey = { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki, rpId: input.rpId };
+    server.createdPasskeys.push({ organization: input.organization, rpId: input.rpId, ...(input.origin === undefined ? {} : { origin: input.origin }) });
+    server.registeredPasskeys.set(`${input.organization}:${input.rpId}`, passkey);
+    return passkey;
   },
-  *signWithSigningPasskey(input: { readonly challenge: Uint8Array }) {
+  *lookupOrganizationPasskey(input: { readonly organization: string; readonly rpId: string }) {
+    return e.Option.fromUndefinedOr(server.registeredPasskeys.get(`${input.organization}:${input.rpId}`));
+  },
+  *signOrganizationPasskeyAssertion(input: { readonly organization: string; readonly rpId: string; readonly credentialId: string; readonly signedBytes: Uint8Array }) {
     const key = signingKey;
-    if (key === undefined) return yield* new JiveServerRefused({ call: "signingPasskey:sign", reason: "the test key was not generated" });
-    const challenge = Uint8Array.from(input.challenge);
-    server.signed.push(challenge);
+    if (key === undefined) return yield* new JiveServerRefused({ call: "keys:signPasskeyAssertion", reason: "the test key was not generated" });
+    const signedBytes = Uint8Array.from(input.signedBytes);
+    server.signed.push({ organization: input.organization, rpId: input.rpId, credentialId: input.credentialId, signedBytes });
     const signature = yield* e.Effect.tryPromise({
-      try: () => crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, challenge),
-      catch: () => new JiveServerRefused({ call: "signingPasskey:sign", reason: "the test key could not sign" }),
+      try: () => crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, signedBytes),
+      catch: () => new JiveServerRefused({ call: "keys:signPasskeyAssertion", reason: "the test key could not sign" }),
     });
     return new Uint8Array(signature);
+  },
+  *organizationSshPublicKey(input: { readonly organization: string }) {
+    return e.Option.fromUndefinedOr(server.orgSshPublicKeys.get(input.organization));
+  },
+  clearOrganizationAccessCache() {
+    server.cacheClears += 1;
   },
 });
 
@@ -193,6 +214,7 @@ const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
 
 const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) => e.pipe(
   ExtensionDaemonImpl.Layer,
+  e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(heldCreateCache),
   e.Layer.provideMerge(poster),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
@@ -830,38 +852,25 @@ describe("the create cache", () => {
   });
 });
 
-describe("the signing passkey", () => {
+describe("the organization passkey and SSH key", () => {
+  const organization = "jive-sh";
   const challenge = Uint8Array.from([9, 8, 7, 6]);
   const rpId = "www.npmjs.com";
   const origin = "https://www.npmjs.com";
+  const orgCredentialIdUrl = bytesToBase64Url(CREDENTIAL_ID);
+  const personalCredentialIdUrl = bytesToBase64Url(Uint8Array.from([99, 98, 97, 96, 95, 94, 93, 92]));
 
   const remember = () => {
     server.honoured.add("jive_session_passkey");
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_passkey", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
   };
 
-  test("refuses when no repository was prepared, and the reason does not contain the challenge", async () => {
-    remember();
-    const response = await host.request({
-      _tag: "AnswerSecurityKey",
-      kind: "get",
-      challenge: bytesToBase64Url(challenge),
-      rpId,
-      origin,
-      crossOrigin: false,
-    });
-    expect(response._tag).toBe("SecurityKeyRefused");
-    expect(response.reason).toBe("this machine has not been told which repository's signing passkey answers npm");
-    expect(String(response.reason).includes(bytesToBase64Url(challenge))).toBe(false);
-    expect(server.signed).toEqual([]);
-  });
-
   test("refuses when this machine is signed out", async () => {
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_passkey_dead", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
-    expect(await onSocket({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
     const response = await host.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
+      organization,
       challenge: bytesToBase64Url(challenge),
       rpId,
       origin,
@@ -870,94 +879,142 @@ describe("the signing passkey", () => {
     expect(response).toEqual({ _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" });
   });
 
-  test("a get is signed over authenticatorData concatenated with sha256(clientDataJSON)", async () => {
+  test("a get refuses when no passkey is registered for the relying party so personal passkeys fall through", async () => {
     remember();
-    expect(await onSocket({ _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "example" })).toEqual({ _tag: "SigningPasskeyPrepared" });
+    server.registeredPasskeys.clear();
+    const signedBefore = server.signed.length;
     const response = await host.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
+      organization,
       challenge: bytesToBase64Url(challenge),
       rpId,
       origin,
       crossOrigin: false,
     });
-    const spki = readBase64(signingSpki);
-    if (spki._tag !== "Read") throw new Error("the test key is not base64");
-    const built = buildCeremony({ kind: "get", challenge, rpId, origin, crossOrigin: false, credentialId: CREDENTIAL_ID, publicKeySpki: spki.bytes });
-    expect(built._tag).toBe("Built");
-    if (built._tag !== "Built") return;
-    expect(server.signed.at(-1)).toEqual(built.ceremony.signedBytes);
-    expect(response._tag).toBe("SecurityKeyAnswer");
-    expect(response.attestationObject).toBeUndefined();
-    const signature = readBase64(response.signature);
-    const key = verifyingKey;
-    expect(signature._tag).toBe("Read");
-    if (signature._tag !== "Read" || key === undefined) return;
-    expect(readBase64(response.authenticatorData)).toEqual({ _tag: "Read", bytes: built.ceremony.authenticatorData });
-    expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature.bytes, built.ceremony.signedBytes)).toBe(true);
+    expect(response._tag).toBe("SecurityKeyRefused");
+    expect(String(response.reason).includes(bytesToBase64Url(challenge))).toBe(false);
+    expect(server.signed).toHaveLength(signedBefore);
   });
 
-  test("a create answer's attestation wraps that authenticator data and the signature verifies", async () => {
+  test("a create calls keys:createPasskey only, never signs, and returns fmt none attestation without a signature", async () => {
+    remember();
+    server.registeredPasskeys.clear();
+    const signedBefore = server.signed.length;
     const response = await host.request({
       _tag: "AnswerSecurityKey",
       kind: "create",
+      organization,
       challenge: bytesToBase64Url(challenge),
       rpId,
       origin,
       crossOrigin: false,
     });
+    expect(response._tag).toBe("SecurityKeyAnswer");
+    expect(response.signature).toBeUndefined();
+    expect(server.signed).toHaveLength(signedBefore);
+    expect(server.createdPasskeys.at(-1)).toEqual({ organization, rpId, origin });
     const spki = readBase64(signingSpki);
     expect(spki._tag).toBe("Read");
     if (spki._tag !== "Read") return;
     const built = buildCeremony({ kind: "create", challenge, rpId, origin, crossOrigin: false, credentialId: CREDENTIAL_ID, publicKeySpki: spki.bytes });
     expect(built._tag).toBe("Built");
     if (built._tag !== "Built" || built.ceremony._tag !== "create") return;
-    expect(server.signed.at(-1)).toEqual(built.ceremony.signedBytes);
-    const attestation = readBase64(response.attestationObject);
-    expect(attestation).toEqual({ _tag: "Read", bytes: built.ceremony.attestationObject });
-    const signature = readBase64(response.signature);
-    const key = verifyingKey;
-    if (signature._tag !== "Read" || key === undefined) throw new Error("missing signature");
-    expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature.bytes, built.ceremony.signedBytes)).toBe(true);
+    expect(readBase64(response.attestationObject)).toEqual({ _tag: "Read", bytes: built.ceremony.attestationObject });
+    expect(readBase64(response.authenticatorData)).toEqual({ _tag: "Read", bytes: built.ceremony.authenticatorData });
   });
 
-  test("a new daemon answers with the repository the last prepare stored", async () => {
+  test("a get refuses when allowCredentials excludes the organization's passkey so personal passkeys fall through", async () => {
     remember();
-    const prepare = await e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () {
-        const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalled: () => false, line: JSON.stringify({
-          protocolVersion: PROTOCOL_VERSION,
-          requestId: "prepare-stored",
-          request: { _tag: "PrepareSigningPasskey", repositoryOwner: "jive-sh", repositoryName: "stored-example" },
-        }) });
-      }),
-      e.Effect.provide(daemonLayer(recordingPoster)),
-    ));
-    expect(prepare.response).toEqual({ _tag: "SigningPasskeyPrepared" });
-    expect(JSON.parse(readFileSync(paths.signingPasskeyRepositoryFile, "utf8"))).toEqual({
-      repositoryOwner: "jive-sh",
-      repositoryName: "stored-example",
+    const signedBefore = server.signed.length;
+    const response = await host.request({
+      _tag: "AnswerSecurityKey",
+      kind: "get",
+      organization,
+      challenge: bytesToBase64Url(challenge),
+      rpId,
+      origin,
+      crossOrigin: false,
+      allowCredentials: [personalCredentialIdUrl],
     });
-    const answer = await e.Effect.runPromise(e.pipe(
+    expect(response._tag).toBe("SecurityKeyRefused");
+    expect(response.reason).toContain("allowCredentials");
+    expect(server.signed).toHaveLength(signedBefore);
+  });
+
+  test("a get signs when allowCredentials includes the organization's passkey (and when allowCredentials is omitted)", async () => {
+    remember();
+    const built = buildCeremony({ kind: "get", challenge, rpId, origin, crossOrigin: false, credentialId: CREDENTIAL_ID });
+    expect(built._tag).toBe("Built");
+    if (built._tag !== "Built" || built.ceremony._tag !== "get") return;
+
+    for (const allowCredentials of [[personalCredentialIdUrl, orgCredentialIdUrl], undefined, []] as const) {
+      const response = await host.request({
+        _tag: "AnswerSecurityKey",
+        kind: "get",
+        organization,
+        challenge: bytesToBase64Url(challenge),
+        rpId,
+        origin,
+        crossOrigin: false,
+        ...(allowCredentials === undefined ? {} : { allowCredentials: [...allowCredentials] }),
+      });
+      expect(response._tag).toBe("SecurityKeyAnswer");
+      expect(response.attestationObject).toBeUndefined();
+      expect(server.signed.at(-1)).toEqual({
+        organization,
+        rpId,
+        credentialId: orgCredentialIdUrl,
+        signedBytes: built.ceremony.signedBytes,
+      });
+      const signature = readBase64(response.signature);
+      const key = verifyingKey;
+      expect(signature._tag).toBe("Read");
+      if (signature._tag !== "Read" || key === undefined) return;
+      expect(readBase64(response.authenticatorData)).toEqual({ _tag: "Read", bytes: built.ceremony.authenticatorData });
+      expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature.bytes, built.ceremony.signedBytes)).toBe(true);
+    }
+  });
+
+  test("automated browser processes can call AnswerSecurityKey directly over the daemon socket via DaemonClient", async () => {
+    remember();
+    const response = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
-        const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ caller: TEST_CALLER, isInstalled: () => false, line: JSON.stringify({
-          protocolVersion: PROTOCOL_VERSION,
-          requestId: "answer-stored",
-          request: {
-            _tag: "AnswerSecurityKey",
-            kind: "get",
-            challenge: bytesToBase64Url(challenge),
-            rpId,
-            origin,
-            crossOrigin: false,
-          },
-        }) });
+        return yield* (yield* modules.daemonClient).answerSecurityKey({
+          kind: "get",
+          organization,
+          challenge: bytesToBase64Url(challenge),
+          rpId,
+          origin,
+          crossOrigin: false,
+          allowCredentials: [orgCredentialIdUrl],
+        });
       }),
-      e.Effect.provide(daemonLayer(recordingPoster)),
+      e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
     ));
-    expect(answer.response._tag).toBe("SecurityKeyAnswer");
+    expect(response._tag).toBe("SecurityKeyAnswer");
+  });
+
+  test("GetOrganizationSshPublicKey caches the org SSH key on the local socket and is never relayed by the native host", async () => {
+    remember();
+    const orgPub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOrgSshPublicKey123456789012345678901234 jive.sh";
+    server.orgSshPublicKeys.set("acme", orgPub);
+    expect(await host.request({ _tag: "GetOrganizationSshPublicKey", organization: "acme" })).toEqual({
+      _tag: "Failed",
+      message: "jive-native-host relays only what the Jive extension asks",
+    });
+    const fetched = await e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.daemonClient).getOrganizationSshPublicKey({ organization: "acme" });
+      }),
+      e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
+    ));
+    expect(fetched).toEqual({
+      organization: "acme",
+      publicKey: orgPub,
+      publicKeyFile: path.join(paths.organizationPublicKeyDirectory, "acme.pub"),
+    });
+    expect(readFileSync(fetched.publicKeyFile, "utf8").trim()).toBe(orgPub);
   });
 });
 
@@ -966,8 +1023,10 @@ describe("refusals", () => {
     expect(await host.request({ _tag: "GetSession" }, 2)).toMatchObject({ _tag: "Failed", message: expect.stringContaining("upgrade jive") });
   });
 
-  test("signing out forgets jive's session, and then nothing can be posted", async () => {
+  test("signing out forgets jive's session, clears cached organization tokens, and then nothing can be posted", async () => {
+    const clearsBefore = server.cacheClears;
     expect(await host.request({ _tag: "SignOut" })).toEqual({ _tag: "SignedOut" });
+    expect(server.cacheClears).toBeGreaterThan(clearsBefore);
     expect(existsSync(paths.sessionFile)).toBe(false);
     expect(await host.request({ _tag: "GetNpmConnectionReadiness" })).toMatchObject({ _tag: "NotReady" });
     expect(await host.request({ _tag: "PostNpmCredential", credential: { npmUser: "u", token: "t" } }))

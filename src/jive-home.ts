@@ -16,11 +16,6 @@ export const jiveHomePaths = (homeDirectory: string) => {
     jiveHome,
     /** The session token and its expiry, readable by the owner only. */
     sessionFile: path.join(jiveHome, "session.json"),
-    /**
-     * The repository whose signing passkey answers npm, written by `PrepareSigningPasskey` and read again after a
-     * restart. The page does not name a repository, so this is the only copy.
-     */
-    signingPasskeyRepositoryFile: path.join(jiveHome, "signing-passkey-repository.json"),
     /** This machine's P-256 key, which proves a sign-in request comes from this machine (`modules/machine-identity`). Owner-only. */
     machineKeyFile: path.join(jiveHome, "machine-key.json"),
     /** A Mac's machine key: a handle only its Secure Enclave can use (`native/secure-enclave`). Owner-only. */
@@ -31,6 +26,8 @@ export const jiveHomePaths = (homeDirectory: string) => {
     tpmKeyDirectory: path.join(jiveHome, "machine-key-tpm"),
     /** The account's OpenSSH public key, as the server returned it; the private key never leaves the server. */
     accountPublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
+    /** Cached organization OpenSSH public keys (`<organization>.pub`); private keys stay on each organization's server. */
+    organizationPublicKeyDirectory: path.join(jiveHome, "ssh", "orgs"),
     agentSocket: path.join(jiveHome, "signing-agent.sock"),
     agentPidFile: path.join(jiveHome, "signing-agent.pid"),
     /** This process. The older pidfiles are only read, so a live old daemon is not replaced. */

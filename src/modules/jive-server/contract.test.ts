@@ -19,9 +19,8 @@ import {
   ProvisionValue,
   PublicKeyValue,
   SignatureValue,
-  SigningPasskeySignatureValue,
-  SigningPasskeyValue,
 } from "./contract";
+import { ListPasskeysValue, LookupPasskeyValue, OrganizationPasskey, OrganizationSshPublicKeyValue } from "./organization-keys";
 
 /**
  * jive's decoders against `@jive-sh/server-client`, the server's own published types. The type checks fail `tsc` (and
@@ -49,8 +48,6 @@ const contract: {
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
   readonly publicKey: Decodes<typeof PublicKeyValue, typeof api.ssh.publicKey>;
   readonly sign: Decodes<typeof SignatureValue, typeof api.ssh.sign>;
-  readonly signingPasskey: Decodes<typeof SigningPasskeyValue, typeof api.signingPasskey.ensure>;
-  readonly signingPasskeySign: Decodes<typeof SigningPasskeySignatureValue, typeof api.signingPasskey.sign>;
 } = {
   open: true,
   addCaller: true,
@@ -68,8 +65,6 @@ const contract: {
   account: true,
   publicKey: true,
   sign: true,
-  signingPasskey: true,
-  signingPasskeySign: true,
 };
 
 const roundTrip = (value: Value) => jsonToConvex(JSON.parse(JSON.stringify(convexToJson(value))));
@@ -95,4 +90,14 @@ test("a sign-in request decodes with and without the phone count", () => {
   const opened = { requestId: "r", claimSecret: "s", loginUrl: "https://jive.sh/login?request=r", expiresAt: 1 };
   expect(e.Schema.decodeUnknownSync(OpenedSignInRequestValue)(roundTrip({ ...opened, approvalDevices: 2 })).approvalDevices).toBe(2);
   expect(e.Schema.decodeUnknownSync(OpenedSignInRequestValue)(roundTrip(opened)).approvalDevices).toBeUndefined();
+});
+
+test("organization key decoders round-trip through convex_encoded_json", () => {
+  const passkey = { credentialId: "AQIDBA", publicKeySpki: "MFkwEw==", rpId: "www.npmjs.com" };
+  expect(e.Schema.decodeUnknownSync(OrganizationPasskey)(roundTrip(passkey))).toEqual(passkey);
+  expect(e.Schema.decodeUnknownSync(LookupPasskeyValue)(roundTrip(null))).toBeNull();
+  expect(e.Schema.decodeUnknownSync(LookupPasskeyValue)(roundTrip(passkey))).toEqual(passkey);
+  expect(e.Schema.decodeUnknownSync(ListPasskeysValue)(roundTrip([passkey]))).toEqual([passkey]);
+  expect(e.Schema.decodeUnknownSync(OrganizationSshPublicKeyValue)(roundTrip(null))).toBeNull();
+  expect(e.Schema.decodeUnknownSync(OrganizationSshPublicKeyValue)(roundTrip({ publicKey: "ssh-ed25519 AAAA jive.sh" }))).toEqual({ publicKey: "ssh-ed25519 AAAA jive.sh" });
 });

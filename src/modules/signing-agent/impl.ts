@@ -11,24 +11,48 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
     const request = parseRequest(message);
     if (request._tag === "Unsupported") return failure();
 
-    const maybeKey = yield* accountKey.cached();
-    if (e.Option.isNone(maybeKey)) {
-      yield* e.Effect.logWarning("No account public key on this machine yet; run `jive login` to fetch it");
-      return request._tag === "RequestIdentities" ? identitiesAnswer([]) : failure();
-    }
-    const identity = parsePublicKeyLine(maybeKey.value.publicKey);
-    if (request._tag === "RequestIdentities") return identitiesAnswer([identity]);
+    const maybePersonal = yield* accountKey.cached();
+    const orgKeys = yield* accountKey.cachedOrganizations();
+    const personalIdentity = e.Option.map(maybePersonal, (key) => parsePublicKeyLine(key.publicKey));
+    const orgIdentities = orgKeys.map((key) => ({ organization: key.organization, identity: parsePublicKeyLine(key.publicKey) }));
 
-    if (!sameBytes(request.keyBlob, identity.keyBlob)) {
-      yield* e.Effect.logWarning("Refused a sign request for a key this agent does not hold");
+    if (request._tag === "RequestIdentities") {
+      const identities = [
+        ...(e.Option.isSome(personalIdentity) ? [personalIdentity.value] : []),
+        ...orgIdentities.map(({ identity }) => identity),
+      ];
+      if (identities.length === 0) {
+        yield* e.Effect.logWarning("No account public key on this machine yet; run `jive login` to fetch it");
+      }
+      return identitiesAnswer(identities);
+    }
+
+    if (e.Option.isSome(personalIdentity) && sameBytes(request.keyBlob, personalIdentity.value.keyBlob)) {
+      const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(request.data)));
+      if (e.Result.isFailure(signed)) {
+        yield* e.Effect.logError(`Could not sign: ${accountKeyFailure(signed.failure)}`);
+        return failure();
+      }
+      yield* e.Effect.log(`Signed ${request.data.length} bytes`);
+      return signResponse(signed.success);
+    }
+
+    const matchingOrg = orgIdentities.find(({ identity }) => sameBytes(request.keyBlob, identity.keyBlob));
+    if (matchingOrg !== undefined) {
+      const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.signForOrganization(matchingOrg.organization, request.data)));
+      if (e.Result.isFailure(signed)) {
+        yield* e.Effect.logError(`Could not sign for organization ${matchingOrg.organization}: ${accountKeyFailure(signed.failure)}`);
+        return failure();
+      }
+      yield* e.Effect.log(`Signed ${request.data.length} bytes for organization ${matchingOrg.organization}`);
+      return signResponse(signed.success);
+    }
+
+    if (e.Option.isNone(personalIdentity) && orgIdentities.length === 0) {
+      yield* e.Effect.logWarning("No account public key on this machine yet; run `jive login` to fetch it");
       return failure();
     }
-    const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(request.data)));
-    if (e.Result.isFailure(signed)) {
-      yield* e.Effect.logError(`Could not sign: ${accountKeyFailure(signed.failure)}`);
-      return failure();
-    }
-    yield* e.Effect.log(`Signed ${request.data.length} bytes`);
-    return signResponse(signed.success);
+    yield* e.Effect.logWarning("Refused a sign request for a key this agent does not hold");
+    return failure();
   }
 }
