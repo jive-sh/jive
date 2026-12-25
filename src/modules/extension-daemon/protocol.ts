@@ -4,15 +4,15 @@ import { OrganizationRepositoryRequest, RepositorySelection } from "../organizat
 
 /**
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
- * for the session and for posting an npm credential: it reaches the daemon through Chrome native messaging, and the
- * native host (`jive-native-host`) relays each message to the daemon's socket. A program that opens npm's
- * security-key page sends `PrepareSigningPasskey` on that socket directly, not through the native host, because the
- * page does not name a repository. The native host relays only `RELAYED_REQUESTS`. `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too
- * (`./client`), and `jive create` asks for the create cache (`modules/create-cache`). The skill-sync daemon asks for
- * this machine's key (`DescribeMachine`) and its signatures (`SignAsMachine`), which name the machine to skill-sync's
- * service. Both sides import this module,
- * so a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create
- * cache's schema, which imports only `effect`, so the extension can import it from jive's source.
+ * for the session, connecting systems, and answering organization security-key prompts: it reaches the daemon through
+ * Chrome native messaging, and the native host (`jive-native-host`) relays each message in `RELAYED_REQUESTS` to the
+ * daemon's socket. Automated browser processes can also send `AnswerSecurityKey` on the daemon socket directly.
+ * `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too (`./client`), and `jive-ssh` asks for
+ * `GetOrganizationSshPublicKey` when `JIVE_SSH_ORGANIZATION` selects an organization SSH key. `jive create` asks for
+ * the create cache (`modules/create-cache`). The skill-sync daemon asks for this machine's key (`DescribeMachine`) and
+ * its signatures (`SignAsMachine`), which name the machine to skill-sync's service. Both sides import this module, so
+ * a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create cache's
+ * schema, which imports only `effect`, so the extension can import it from jive's source.
  *
  * Every request carries `protocolVersion`. A daemon refuses another version with a message saying which side to
  * upgrade; there is no compatibility layer.
@@ -82,24 +82,28 @@ export const DaemonRequest = e.Schema.Union([
    */
   e.Schema.TaggedStruct("ConnectSystem", { system: e.Schema.Literal("github"), oneTimeCode: OneTimeCode }),
   /**
-   * Which repository's signing passkey answers the next security-key prompt. The npm page does not name a Jive
-   * organization, and a person's session must not sign an arbitrary organization's key, so the program that knows
-   * the repository sends this before the page asks.
-   */
-  e.Schema.TaggedStruct("PrepareSigningPasskey", {
-    repositoryOwner: e.Schema.NonEmptyString,
-    repositoryName: e.Schema.NonEmptyString,
-  }),
-  /**
-   * Asks the daemon to answer one WebAuthn create or get. `challenge`, `rpId` and `origin` are the page's own
-   * options. `challenge` is base64url. Nothing here logs it.
+   * Asks the daemon to answer one WebAuthn create or get using `organization`'s passkey on that organization's Convex
+   * server (`keys:createPasskey`, `keys:lookupPasskey`, `keys:signPasskeyAssertion`). `challenge`, `rpId` and `origin`
+   * are the page's own options (`challenge` is base64url). On `get`, `allowCredentials` (base64url credential IDs from
+   * `publicKey.allowCredentials`) lets the daemon refuse non-matching requests so personal passkeys fall through.
+   * Nothing here logs the challenge.
    */
   e.Schema.TaggedStruct("AnswerSecurityKey", {
     kind: e.Schema.Literals(["create", "get"]),
+    organization: e.Schema.NonEmptyString,
     challenge: e.Schema.NonEmptyString,
     rpId: e.Schema.NonEmptyString,
     origin: e.Schema.NonEmptyString,
     crossOrigin: e.Schema.Boolean,
+    allowCredentials: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
+  }),
+  /**
+   * Fetches and caches `organization`'s OpenSSH public key (`keys:sshPublicKey` on the organization's Convex server)
+   * at `~/.jive/ssh/orgs/<organization>.pub` so `jive-ssh` / `jive-ssh-sign` and the signing agent can authenticate
+   * with it. Not relayed by `jive-native-host`.
+   */
+  e.Schema.TaggedStruct("GetOrganizationSshPublicKey", {
+    organization: e.Schema.NonEmptyString,
   }),
   /**
    * Provisions with this machine's session for the pipeline named, as `jive provision` asks. The answer may carry a
@@ -146,7 +150,7 @@ export type DaemonRequest = typeof DaemonRequest.Type;
 /**
  * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
  * the session token or a deploy key. Provisioning, organization creation and repository selection require the installed
- * CLI on the socket. `PrepareSigningPasskey` and the create cache's requests also come from programs on the socket.
+ * CLI on the socket. `GetOrganizationSshPublicKey` and the create cache's requests come from local programs on the socket.
  */
 export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey", "ListConnectable", "ConnectSystem"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
 
@@ -241,19 +245,25 @@ export const DaemonResponse = e.Schema.Union([
   e.Schema.TaggedStruct("OrganizationRepositorySelection", { selection: RepositorySelection }),
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),
-  e.Schema.TaggedStruct("SigningPasskeyPrepared", {}),
   /**
-   * The assembled WebAuthn fields. Every byte string is standard base64. `attestationObject` is present for
-   * `create` and omitted for `get`. `signature` is the raw ECDSA `r‖s` the server returned.
+   * The assembled WebAuthn fields. Every byte string is standard base64. `attestationObject` is present for `create`
+   * and omitted for `get`. `signature` is present for `get` (raw ECDSA `r‖s` from `keys:signPasskeyAssertion`) and
+   * omitted for `create` (`fmt: "none"` needs no signature).
    */
   e.Schema.TaggedStruct("SecurityKeyAnswer", {
     credentialId: e.Schema.NonEmptyString,
     clientDataJSON: e.Schema.NonEmptyString,
     authenticatorData: e.Schema.NonEmptyString,
-    signature: e.Schema.NonEmptyString,
+    signature: e.Schema.optionalKey(e.Schema.NonEmptyString),
     attestationObject: e.Schema.optionalKey(e.Schema.NonEmptyString),
   }),
   e.Schema.TaggedStruct("SecurityKeyRefused", { reason: e.Schema.String }),
+  /** `GetOrganizationSshPublicKey`'s answer: the organization's OpenSSH public key and its cached file path. */
+  e.Schema.TaggedStruct("OrganizationSshPublicKey", {
+    organization: e.Schema.NonEmptyString,
+    publicKey: e.Schema.NonEmptyString,
+    publicKeyFile: e.Schema.NonEmptyString,
+  }),
   /** The packages the create cache holds that `jive create` can use, at the versions it holds. */
   e.Schema.TaggedStruct("CreatablePackages", { packages: e.Schema.Array(CreatablePackageVersion) }),
   /** One package `jive create` can use, with the inputs it asks for and each choice's options. */

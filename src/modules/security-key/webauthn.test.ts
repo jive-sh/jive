@@ -62,14 +62,14 @@ test("a get ceremony signs authenticatorData concatenated with sha256(clientData
   expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pair.publicKey, signature, flipped)).toBe(false);
 });
 
-test("a create ceremony's attestation is fmt none and wraps the same authenticator data", () => {
+test("a create ceremony's attestation is fmt none and wraps the authenticator data without signing", () => {
   const built = buildCeremony({ kind: "create", challenge, rpId, origin, crossOrigin: true, credentialId, publicKeySpki: spki });
   expect(built._tag).toBe("Built");
   if (built._tag !== "Built" || built.ceremony._tag !== "create") return;
-  const { authenticatorData, attestationObject, clientDataJSON, signedBytes } = built.ceremony;
+  expect("signedBytes" in built.ceremony).toBe(false);
+  const { authenticatorData, attestationObject, clientDataJSON } = built.ceremony;
   expect(authenticatorData[32]).toBe(0x45);
   expect(JSON.parse(new TextDecoder().decode(clientDataJSON)).crossOrigin).toBe(true);
-  expect(signedBytes).toEqual(signedOver(authenticatorData, clientDataJSON));
   expect(attestationObject[0]).toBe(0xa3);
   let offset = 1;
   const fmtKey = readText(attestationObject, offset);

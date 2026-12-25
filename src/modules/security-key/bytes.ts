@@ -1,6 +1,6 @@
 /**
- * Standard base64, which `@jive-sh/server`'s `signingPasskey:sign` uses (`atob` / `btoa`), and base64url, which
- * WebAuthn puts in `clientDataJSON` and which the signing passkey's credential id is stored as.
+ * Standard base64 (used in `SecurityKeyAnswer` wire fields and SPKI keys) and base64url (used by WebAuthn
+ * `clientDataJSON` and organization passkey credential IDs).
  */
 
 export const bytesToBase64 = (bytes: Uint8Array): string => {

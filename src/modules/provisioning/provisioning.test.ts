@@ -98,7 +98,6 @@ test("a passkey approval fails naming the organization's passkey, without asking
   const unregistered = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", passkeyId: undefined })]).outcome;
   const approved = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", passkeyId: "org-passkey" })]).outcome;
   expect(e.Result.isFailure(unregistered) && unregistered.failure.reason).toContain("register the organization's passkey for www.npmjs.com");
-  expect(e.Result.isFailure(unregistered) && unregistered.failure.reason).toContain("jive npm-passkey --repository <owner>/<name>");
   expect(e.Result.isFailure(approved) && approved.failure.reason).toContain("approve with the organization's passkey org-passkey");
 });
 

@@ -1,8 +1,9 @@
 import * as e from "effect";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { EffectGen } from "effective-modules";
+import type { OrganizationSshKey } from "@/modules/account-key/interface";
 import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/jive-server/interface";
-import type { SessionStatus } from "@/modules/extension-daemon/protocol";
+import type { DaemonRequest, DaemonResponse, SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { SignInFailed, SignInPage } from "@/modules/session/interface";
 import type { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
@@ -48,8 +49,15 @@ export interface IDaemonClient {
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */
   getCreatablePackage(input: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable>;
   /**
-   * Stores which repository's passkey answers the next npm security-key prompt (`PrepareSigningPasskey`). The npm
-   * page does not name a repository. The private key stays on the organization's server; this only names the repository.
+   * Answers one WebAuthn create or get using an organization's passkey (`AnswerSecurityKey`), for local automated
+   * browser processes as well as the browser extension.
    */
-  prepareSigningPasskey(input: { readonly repositoryOwner: string; readonly repositoryName: string }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  answerSecurityKey(
+    input: Omit<Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>, "_tag">,
+  ): EffectGen<Extract<DaemonResponse, { readonly _tag: "SecurityKeyAnswer" | "SecurityKeyRefused" }>, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /**
+   * Fetches and caches `organization`'s OpenSSH public key (`GetOrganizationSshPublicKey`) via `jive-daemon`'s saved
+   * session so `jive-ssh`, `jive-ssh-sign`, and the signing agent can sign with it.
+   */
+  getOrganizationSshPublicKey(input: { readonly organization: string }): EffectGen<OrganizationSshKey, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
 }

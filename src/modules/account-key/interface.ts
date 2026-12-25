@@ -17,6 +17,11 @@ export interface AccountKey {
   readonly publicKeyFile: string;
 }
 
+/** One organization's OpenSSH public key, cached locally beside the personal account key. */
+export interface OrganizationSshKey extends AccountKey {
+  readonly organization: string;
+}
+
 /** This machine has no Jive session, or the server has ended the one it had; `jive login` makes a new one. */
 export class NoJiveSession extends e.Data.TaggedError("NoJiveSession")<{}> {}
 
@@ -53,4 +58,16 @@ export interface IAccountKey {
    * with nobody watching, so a missing or ended session fails with `NoJiveSession` for the person to run `jive login`.
    */
   sign(data: Uint8Array): EffectGen<Uint8Array, NoJiveSession | JiveServerError>;
+  /**
+   * Fetches `organization`'s OpenSSH public key from the organization's Convex server (`keys:sshPublicKey`) and caches
+   * it at `~/.jive/ssh/orgs/<organization>.pub`.
+   */
+  ensureOrganization(organization: string): EffectGen<OrganizationSshKey, SignInFailed | JiveServerError | AccountKeyNotSaved>;
+  /** Every organization SSH public key cached on this machine, without reaching any server. */
+  cachedOrganizations(): EffectGen<ReadonlyArray<OrganizationSshKey>>;
+  /**
+   * Signs `data` with `organization`'s SSH key on the organization's Convex server (`keys:signWithSshKey`), using this
+   * machine's session and never signing in.
+   */
+  signForOrganization(organization: string, data: Uint8Array): EffectGen<Uint8Array, NoJiveSession | JiveServerError>;
 }

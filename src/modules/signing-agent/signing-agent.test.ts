@@ -35,10 +35,16 @@ const encoder = new TextEncoder();
 const keyBlob = new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(rawPublicKey)]);
 const publicKeyLine = `ssh-ed25519 ${Buffer.from(keyBlob).toString("base64")} tester@jive.sh`;
 
+const orgPair = generateKeyPairSync("ed25519");
+const orgRawPublicKey = Buffer.from(orgPair.publicKey.export({ format: "jwk" }).x!, "base64url");
+const orgKeyBlob = new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(orgRawPublicKey)]);
+const orgPublicKeyLine = `ssh-ed25519 ${Buffer.from(orgKeyBlob).toString("base64")} jive.sh`;
+
 /** What the fake server saw, so tests can say which session signed and how sign-in went. */
 const server = {
   liveTokens: new Set<string>(),
   signedWith: [] as Array<string>,
+  signedForOrganization: [] as Array<{ readonly organization: string; readonly sessionToken: string }>,
   promptsShown: 0,
   pipelineIdTokens: [] as Array<string>,
   previousSessionTokens: [] as Array<string | undefined>,
@@ -87,6 +93,21 @@ const fakeServer = JiveServerImpl.mockLayer({
     }
     server.signedWith.push(session.sessionToken);
     const signature = sign(null, data, privateKey);
+    return new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(signature)]);
+  },
+  *organizationSshPublicKey({ organization }: { readonly organization: string }) {
+    return organization === "acme" ? e.Option.some(orgPublicKeyLine) : e.Option.none();
+  },
+  *signWithOrganizationSshKey({ session, organization, data }: { readonly session: Session; readonly organization: string; readonly data: Uint8Array }) {
+    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "keys:signWithSshKey", url: "https://acme.convex.example", transportFailure: "TransportError" });
+    if (!server.liveTokens.has(session.sessionToken)) {
+      return yield* new JiveServerRefused({ call: "keys:signWithSshKey", reason: "The session token opens no live session." });
+    }
+    if (organization !== "acme") {
+      return yield* new JiveServerRefused({ call: "keys:signWithSshKey", reason: `Unknown organization ${organization}` });
+    }
+    server.signedForOrganization.push({ organization, sessionToken: session.sessionToken });
+    const signature = sign(null, data, orgPair.privateKey);
     return new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(signature)]);
   },
 });
@@ -337,4 +358,39 @@ test("a sign-in after the server ended the stored session names that session, so
   expect(JSON.parse(readFileSync(paths.sessionFile, "utf8")).sessionToken).toBe(session.sessionToken);
   await signAndVerify();
   expect(server.signedWith.at(-1)).toBe(session.sessionToken);
+});
+
+test("organization SSH keys coexist with the personal account key and route signatures to the org server", async () => {
+  const cached = await e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () {
+      return yield* (yield* modules.accountKey).ensureOrganization("acme");
+    }),
+    e.Effect.provide(agentLayer),
+  ));
+  expect(cached.publicKey).toBe(orgPublicKeyLine);
+  expect(cached.publicKeyFile).toBe(path.join(paths.organizationPublicKeyDirectory, "acme.pub"));
+
+  // Both personal and org keys are listed, personal first.
+  const listed = await run(["ssh-add", "-L"]);
+  expect(listed.stdout.trim().split("\n")).toEqual([publicKeyLine, orgPublicKeyLine]);
+
+  // Signing with the org public key routes to keys:signWithSshKey on the org server and verifies.
+  const message = path.join(scratch, "org-commit.txt");
+  writeFileSync(message, "org signed payload\n");
+  rmSync(`${message}.sig`, { force: true });
+  const orgSigned = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", cached.publicKeyFile, message]);
+  expect(orgSigned.exitCode).toBe(0);
+  const allowedSigners = path.join(scratch, "org_allowed_signers");
+  writeFileSync(allowedSigners, `acme@jive.sh ${orgPublicKeyLine}\n`);
+  const verified = await run(
+    ["ssh-keygen", "-Y", "verify", "-f", allowedSigners, "-I", "acme@jive.sh", "-n", "git", "-s", `${message}.sig`],
+    readFileSync(message, "utf8"),
+  );
+  expect(verified.stdout).toContain('Good "git" signature for acme@jive.sh');
+  expect(server.signedForOrganization.at(-1)?.organization).toBe("acme");
+
+  // Personal account key signing still works unchanged alongside the cached org key.
+  const personalCountBefore = server.signedWith.length;
+  await signAndVerify();
+  expect(server.signedWith.length).toBe(personalCountBefore + 1);
 });
