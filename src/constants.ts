@@ -9,8 +9,6 @@ export const SSH_COMMAND_NAME = "jive-ssh";
 export const SIGNING_COMMAND_NAME = "jive-ssh-sign";
 /** The one daemon (`src/daemons/jive-daemon.ts`): the SSH agent socket and its API socket. */
 export const DAEMON_NAME = "jive-daemon";
-/** What Chrome starts when the extension connects: it relays the extension's messages to the extension daemon. */
-export const NATIVE_HOST_COMMAND_NAME = "jive-native-host";
 
 /**
  * Where an installed jive command lives, given the running one (`OSPlatform.getExecutablePath`). jive-abstract-library

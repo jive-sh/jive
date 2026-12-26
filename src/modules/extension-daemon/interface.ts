@@ -5,11 +5,10 @@ import type { ResponseEnvelope } from "./protocol";
 export type CheckInstalledPeer = (command: "jive" | "skill-sync") => boolean;
 
 /**
- * What `jive-daemon` answers the Jive browser extension (`./protocol`): this machine's Jive session, which
- * is the one `jive login` writes, signing in and out, and posting the npm credential the extension collects; and
- * `jive create`, the packages it can use and their create options, from the create cache (`modules/create-cache`). The
- * session token is handed only to the npm credential poster; no response carries it, and nothing logs a request's
- * contents.
+ * What `jive-daemon` answers on its local UNIX socket (`./protocol`): this machine's Jive session (shared with
+ * `jive login`, `jive whoami`, `jive-ssh`, and `jive-ssh-sign`), signing in and out, organization passkey/SSH
+ * requests, provisioning, organization creation, `skill-sync` machine signatures, and the `jive create` cache
+ * (`modules/create-cache`). No response carries the session token, and nothing logs a request's contents.
  */
 export interface IExtensionDaemon {
   /**

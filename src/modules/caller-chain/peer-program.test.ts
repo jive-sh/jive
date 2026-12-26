@@ -21,7 +21,7 @@ test("the worker credential caller must match both the installed binary and daem
  */
 
 const scratch = mkdtempSync(path.join(tmpdir(), "jive peer\n"));
-const bin = path.join(scratch, "a b", "jive-native-host c", "bin");
+const bin = path.join(scratch, "a b", "jive-ssh c", "bin");
 const binary = path.join(bin, "jive");
 const own = fileIdentity(process.execPath);
 const running: Array<ReturnType<typeof Bun.spawn>> = [];
@@ -31,7 +31,7 @@ beforeAll(() => {
   copyFileSync(process.execPath, binary);
   chmodSync(binary, 0o755);
   // As jive installs its commands: every one a link to one file.
-  linkSync(binary, path.join(bin, "jive-native-host"));
+  linkSync(binary, path.join(bin, "jive-ssh"));
   linkSync(binary, path.join(bin, "jive-daemon"));
 });
 afterAll(async () => {
@@ -85,10 +85,10 @@ test("the installed jive is recognised through a path with spaces, a line break 
   expect(isJive(onPath)).toBe(true);
 });
 
-test("the native host and the daemon, the same file under other names, are not jive", () => {
-  expect(isJive(path.join(bin, "jive-native-host"))).toBe(false);
+test("other jive commands and the daemon, the same file under other names, are not jive", () => {
+  expect(isJive(path.join(bin, "jive-ssh"))).toBe(false);
   expect(isJive(path.join(bin, "jive-daemon"))).toBe(false);
-  for (const argument0 of ["jive-native-host", "/x y/jive-native-host", "/x/jive native-host", "jive\n-native-host", "jive ", "/jive/other"]) {
+  for (const argument0 of ["jive-ssh", "/x y/jive-ssh", "/x/jive ssh", "jive\n-ssh", "jive ", "/jive/other"]) {
     expect({ argument0, isJive: isJive(binary, argument0) }).toEqual({ argument0, isJive: false });
   }
 });
@@ -123,7 +123,7 @@ test("a process, a socket or an installed jive that can't be read is not jive", 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 test("the first argument is read alone, whatever is in it or after it, and an empty or cut answer has none", () => {
-  expect(firstOfNulSeparated(bytes("/a b/jive-native-host\0chrome-extension://x/\0"))).toEqual(e.Option.some("/a b/jive-native-host"));
+  expect(firstOfNulSeparated(bytes("/a b/jive-ssh\0--flag\0"))).toEqual(e.Option.some("/a b/jive-ssh"));
   expect(firstOfNulSeparated(bytes("jive\nx\0jive\0"))).toEqual(e.Option.some("jive\nx"));
   for (const cut of ["", "\0", "jive", "\0jive\0"]) expect(firstOfNulSeparated(bytes(cut))).toEqual(e.Option.none());
 
@@ -134,7 +134,7 @@ test("the first argument is read alone, whatever is in it or after it, and an em
     all.set(body, 4);
     return all;
   };
-  expect(argument0OfProcessArguments(answer(2, "/bin/jive\0\0\0\0/a b/jive-native-host\0x\0PATH=/x\0"))).toEqual(e.Option.some("/a b/jive-native-host"));
+  expect(argument0OfProcessArguments(answer(2, "/bin/jive\0\0\0\0/a b/jive-ssh\0x\0PATH=/x\0"))).toEqual(e.Option.some("/a b/jive-ssh"));
   expect(argument0OfProcessArguments(answer(1, "/bin/jive\0jive\0"))).toEqual(e.Option.some("jive"));
   for (const cut of [answer(0, "/bin/jive\0\0jive\0"), answer(1, "/bin/jive"), answer(1, "/bin/jive\0\0\0"), answer(1, "/bin/jive\0jive"), new Uint8Array(3)]) {
     expect(argument0OfProcessArguments(cut)).toEqual(e.Option.none());

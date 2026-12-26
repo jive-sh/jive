@@ -50,7 +50,7 @@ export interface IDaemonClient {
   getCreatablePackage(input: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable>;
   /**
    * Answers one WebAuthn create or get using an organization's passkey (`AnswerSecurityKey`), for local automated
-   * browser processes as well as the browser extension.
+   * browser processes.
    */
   answerSecurityKey(
     input: Omit<Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>, "_tag">,

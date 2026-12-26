@@ -30,23 +30,20 @@ import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
 import { ExtensionDaemonImpl } from "./impl";
-import { extensionIdOf } from "./native-messaging/extension-id";
-import { encodeFrame, FrameReader } from "./native-messaging/framing";
-import { EXTENSION_PUBLIC_KEY, NATIVE_HOST_NAME, PROTOCOL_VERSION, type DaemonRequest, type NpmCredential } from "./protocol";
-import { runExtensionDaemon } from "./run";
+import { PROTOCOL_VERSION, type DaemonRequest, type NpmCredential } from "./protocol";
+import { cleanupLegacyNativeHostFiles, LEGACY_NATIVE_HOST_MANIFEST_FILENAME, legacyNativeMessagingDirs, runExtensionDaemon } from "./run";
 
 /**
- * The extension daemon and the native host the way Chrome uses them: the daemon runs here, with a fake server in place
- * of `@jive-sh/server` and a recording npm credential poster, and registers the native host in a test manifest
- * directory; each test starts the native host from that manifest as its own process and speaks Chrome's framing to it.
- * HOME is a scratch directory (short, since a unix socket path must stay under 104 bytes), so the session file and
- * the socket are the test's own, and nothing touches a real browser profile or the server.
+ * The daemon API socket (`~/.jive/jive-daemon.sock`): the daemon runs here, with a fake server in place
+ * of `@jive-sh/server` and a recording npm credential poster; each test talks newline-delimited JSON directly over
+ * the daemon's owner-only UNIX socket. HOME is a scratch directory (short, since a unix socket path must stay under
+ * 104 bytes), so the session file and the socket are the test's own, and nothing touches a real browser profile or
+ * the server.
  */
 
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jxd-")));
 const paths = jiveHomePaths(scratch);
 const manifestDir = path.join(scratch, "chrome", "NativeMessagingHosts");
-const ORIGIN = `chrome-extension://${extensionIdOf(EXTENSION_PUBLIC_KEY)}/`;
 
 /** What the fake server and poster saw, and what the test lets them do. */
 const server = {
@@ -229,7 +226,7 @@ const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPoster
 );
 
 /** Starts the daemon in this process; the returned function stops it, as a restart or a stopped daemon would. */
-async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "verifyCommand"> = {
+async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0], "verifyCommand" | "legacyManifestDirs"> = {
   verifyCommand: (fd, command) => {
     commandChecks++;
     return command === "jive" ? peer.isJive ?? peerIsInstalledJive(fd) : peerIsInstalledSkillSync(fd);
@@ -238,53 +235,52 @@ async function startDaemon(options: Pick<Parameters<typeof runExtensionDaemon>[0
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(
     // This test process stands in for the installed jive, unless a test says otherwise.
-    runExtensionDaemon({ paths, manifestDirs: [manifestDir], ...options }),
+    runExtensionDaemon({ paths, legacyManifestDirs: [manifestDir], ...options }),
     e.Scope.provide(scope),
     e.Effect.provide(daemonLayer(recordingPoster)),
   ));
   return () => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
 }
 
-interface NativeHost {
+interface SocketClient {
   request(request: DaemonRequest, protocolVersion?: number): Promise<any>;
-  /** Messages that arrived without a matching request, such as `DaemonUnreachable`. */
-  readonly unsolicited: ReadonlyArray<any>;
-  readonly exited: Promise<number>;
   close(): void;
 }
 
-/** Starts the native host exactly as Chrome does: its manifest's executable, the extension's origin as the argument, framed JSON on stdio. */
-function startNativeHost(): NativeHost {
-  const manifest = JSON.parse(readFileSync(path.join(manifestDir, `${NATIVE_HOST_NAME}.json`), "utf8"));
-  const child = Bun.spawn([manifest.path, ORIGIN], { env: { ...process.env, HOME: scratch }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  const waiting = new Map<string, (response: any) => void>();
-  const unsolicited: Array<any> = [];
-  const frames = new FrameReader();
-  void (async () => {
-    for await (const chunk of child.stdout as ReadableStream<Uint8Array>) {
-      for (const json of frames.push(chunk)) {
-        const message = JSON.parse(json);
-        const resolve = message.requestId === undefined ? undefined : waiting.get(message.requestId);
-        if (resolve === undefined) unsolicited.push(message);
-        else {
-          waiting.delete(message.requestId);
-          resolve(message.response);
-        }
+/** Connects directly to the daemon's UNIX socket, sending newline-delimited JSON requests. */
+function connectSocket(): SocketClient {
+  const socket = createConnection(paths.daemonSocket);
+  const waiting = new Map<string, { readonly resolve: (response: any) => void; readonly reject: (error: Error) => void }>();
+  let buffered = "";
+  let next = 0;
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk: string) => {
+    buffered += chunk;
+    let newline: number;
+    while ((newline = buffered.indexOf("\n")) >= 0) {
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      if (line.trim() === "") continue;
+      const message = JSON.parse(line);
+      const pending = waiting.get(message.requestId);
+      if (pending !== undefined) {
+        waiting.delete(message.requestId);
+        pending.resolve(message.response);
       }
     }
-  })();
-  let next = 0;
+  });
+  socket.on("error", (cause: Error) => {
+    for (const pending of waiting.values()) pending.reject(cause);
+    waiting.clear();
+  });
   return {
-    request: (request, protocolVersion = PROTOCOL_VERSION) => new Promise((resolve) => {
+    request: (request, protocolVersion = PROTOCOL_VERSION) => new Promise((resolve, reject) => {
       next += 1;
       const requestId = `r${next}`;
-      waiting.set(requestId, resolve);
-      child.stdin.write(encodeFrame(JSON.stringify({ protocolVersion, requestId, request })));
-      child.stdin.flush();
+      waiting.set(requestId, { resolve, reject });
+      socket.write(`${JSON.stringify({ protocolVersion, requestId, request })}\n`);
     }),
-    unsolicited,
-    exited: child.exited,
-    close: () => { child.stdin.end(); },
+    close: () => { socket.destroy(); },
   };
 }
 
@@ -322,7 +318,7 @@ const TEST_CALLER: SignInCaller = { executableNames: ["extension-daemon.test"] }
 const storedSessionToken = () => JSON.parse(readFileSync(paths.sessionFile, "utf8")).sessionToken as string;
 
 let stopDaemon: () => Promise<void>;
-let host: NativeHost;
+let client: SocketClient;
 
 beforeAll(async () => {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
@@ -331,20 +327,94 @@ beforeAll(async () => {
   signingSpki = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey)));
   mkdirSync(path.dirname(manifestDir), { recursive: true });
   stopDaemon = await startDaemon();
-  host = startNativeHost();
+  client = connectSocket();
 });
 
 afterAll(async () => {
-  host.close();
+  client.close();
   await stopDaemon();
   rmSync(scratch, { recursive: true, force: true });
 });
 
-describe("registration with Chrome", () => {
-  test("writes a host manifest that lets only the Jive extension start the native host", () => {
-    const manifest = JSON.parse(readFileSync(path.join(manifestDir, `${NATIVE_HOST_NAME}.json`), "utf8"));
-    expect(manifest).toMatchObject({ name: NATIVE_HOST_NAME, type: "stdio", allowed_origins: [ORIGIN] });
-    expect(statSync(manifest.path).mode & 0o111).not.toBe(0);
+describe("legacy native-messaging manifest cleanup and socket permissions", () => {
+  test("computes the Chrome and Chromium native-messaging directories per OS", () => {
+    expect(legacyNativeMessagingDirs({ homeDirectory: "/Users/ada", os: "darwin" })).toEqual([
+      "/Users/ada/Library/Application Support/Google/Chrome/NativeMessagingHosts",
+      "/Users/ada/Library/Application Support/Chromium/NativeMessagingHosts",
+    ]);
+    expect(legacyNativeMessagingDirs({ homeDirectory: "/home/ada", os: "linux" })).toEqual([
+      "/home/ada/.config/google-chrome/NativeMessagingHosts",
+      "/home/ada/.config/chromium/NativeMessagingHosts",
+    ]);
+    expect(legacyNativeMessagingDirs({ homeDirectory: "C:\\Users\\ada", os: "win32" })).toEqual([]);
+  });
+
+  test("does not write a Chrome native-messaging manifest on startup", () => {
+    expect(existsSync(manifestDir)).toBe(false);
+    expect(existsSync(path.join(manifestDir, LEGACY_NATIVE_HOST_MANIFEST_FILENAME))).toBe(false);
+    expect(existsSync(path.join(paths.jiveHome, "jive-native-host-from-source"))).toBe(false);
+  });
+
+  test("removes stale Chrome and Chromium manifests and source launcher while leaving other manifests untouched", async () => {
+    const cleanupRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "jxc-")));
+    try {
+      const cleanupPaths = jiveHomePaths(cleanupRoot);
+      const chromeDir = path.join(cleanupRoot, "chrome", "NativeMessagingHosts");
+      const chromiumDir = path.join(cleanupRoot, "chromium", "NativeMessagingHosts");
+      const absentDir = path.join(cleanupRoot, "missing", "NativeMessagingHosts");
+      mkdirSync(chromeDir, { recursive: true });
+      mkdirSync(chromiumDir, { recursive: true });
+      mkdirSync(cleanupPaths.jiveHome, { recursive: true });
+      const staleChrome = path.join(chromeDir, LEGACY_NATIVE_HOST_MANIFEST_FILENAME);
+      const staleChromium = path.join(chromiumDir, LEGACY_NATIVE_HOST_MANIFEST_FILENAME);
+      const unrelated = path.join(chromeDir, "com.example.other.json");
+      const staleLauncher = path.join(cleanupPaths.jiveHome, "jive-native-host-from-source");
+      writeFileSync(staleChrome, "{\"name\":\"sh.jive.daemon\"}\n");
+      writeFileSync(staleChromium, "{\"name\":\"sh.jive.daemon\"}\n");
+      writeFileSync(unrelated, "{\"name\":\"com.example.other\"}\n");
+      writeFileSync(staleLauncher, "#!/bin/sh\n");
+
+      const removed = await e.Effect.runPromise(e.pipe(
+        cleanupLegacyNativeHostFiles({ paths: cleanupPaths, manifestDirs: [chromeDir, chromiumDir, absentDir] }),
+        e.Effect.provide(BunServices.layer),
+      ));
+      expect(removed).toEqual([staleChrome, staleChromium, staleLauncher]);
+      expect(existsSync(staleChrome)).toBe(false);
+      expect(existsSync(staleChromium)).toBe(false);
+      expect(existsSync(staleLauncher)).toBe(false);
+      expect(existsSync(unrelated)).toBe(true);
+      expect(existsSync(absentDir)).toBe(false);
+
+      // Re-running when absent is a safe no-op.
+      const secondRun = await e.Effect.runPromise(e.pipe(
+        cleanupLegacyNativeHostFiles({ paths: cleanupPaths, manifestDirs: [chromeDir, chromiumDir, absentDir] }),
+        e.Effect.provide(BunServices.layer),
+      ));
+      expect(secondRun).toEqual([]);
+      expect(existsSync(absentDir)).toBe(false);
+    } finally {
+      rmSync(cleanupRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("a stale manifest cleanup failure is non-fatal and daemon startup still serves the socket", async () => {
+    const faultyRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "jxf-")));
+    const faultyPaths = jiveHomePaths(faultyRoot);
+    const faultyManifestDir = path.join(faultyRoot, "chrome", "NativeMessagingHosts");
+    // A directory at the manifest file path makes non-recursive `fs.remove` fail with a non-NotFound error.
+    mkdirSync(path.join(faultyManifestDir, LEGACY_NATIVE_HOST_MANIFEST_FILENAME), { recursive: true });
+    const scope = await e.Effect.runPromise(e.Scope.make());
+    try {
+      await e.Effect.runPromise(e.pipe(
+        runExtensionDaemon({ paths: faultyPaths, legacyManifestDirs: [faultyManifestDir] }),
+        e.Scope.provide(scope),
+        e.Effect.provide(daemonLayer(recordingPoster)),
+      ));
+      expect(statSync(faultyPaths.daemonSocket).mode & 0o777).toBe(0o600);
+    } finally {
+      await e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
+      rmSync(faultyRoot, { recursive: true, force: true });
+    }
   });
 
   test("keeps the socket owner-only", () => {
@@ -354,23 +424,23 @@ describe("registration with Chrome", () => {
 
 describe("signing in", () => {
   test("starts signed out", async () => {
-    expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+    expect(await client.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
   });
 
   test("a sign-in request the server won't open is answered with why", async () => {
     server.refuseToOpen = true;
-    const response = await host.request({ _tag: "StartSignIn" });
+    const response = await client.request({ _tag: "StartSignIn" });
     server.refuseToOpen = false;
     expect(response).toMatchObject({ _tag: "SignInFailed", reason: expect.stringContaining("the test's server refused") });
-    expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+    expect(await client.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
   });
 
   test("opens a sign-in request signed with this machine's key, naming the program that asked, and answers with its page, never its secret", async () => {
-    const response = await host.request({ _tag: "StartSignIn" });
+    const response = await client.request({ _tag: "StartSignIn" });
     const opened = server.opened.at(-1)!;
     expect(response).toEqual({ _tag: "SigningIn", loginUrl: opened.loginUrl, expiresAt: new Date(opened.expiresAt).toISOString(), approvalDevices: 0 });
     const openedFor = server.openedFor.at(-1)!;
-    // The native host fixture runs under Bun.
+    // This test process runs under Bun.
     expect(openedFor.callers).toHaveLength(1);
     expect(openedFor.callers[0]!.executableNames.at(-1)).toBe(path.basename(realpathSync(process.execPath)));
     expect(openedFor.machine.keyStorage).toBe("file");
@@ -383,18 +453,18 @@ describe("signing in", () => {
     const claim = await waitFor({ probe: async () => server.claimSignatures.find(({ requestId }) => requestId === opened.requestId), what: "the daemon's first claim" });
     expect(await verifies(claim.signature, `jive-sign-in-claim\n${opened.requestId}`)).toBe(true);
     expect(JSON.stringify(response).includes(opened.claimSecret)).toBe(false);
-    expect(await host.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SigningIn", loginUrl: opened.loginUrl });
+    expect(await client.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SigningIn", loginUrl: opened.loginUrl });
   });
 
   test("a sign-in started while one waits joins it: the same page, no second request, and the program is added to it", async () => {
-    const other = startNativeHost();
+    const other = connectSocket();
     const openedBefore = server.opened.length;
-    const [first, second] = await Promise.all([host.request({ _tag: "StartSignIn" }), other.request({ _tag: "StartSignIn" })]);
+    const [first, second] = await Promise.all([client.request({ _tag: "StartSignIn" }), other.request({ _tag: "StartSignIn" })]);
     expect(first).toEqual(second);
     expect(first).toMatchObject({ _tag: "SigningIn", loginUrl: server.opened.at(-1)!.loginUrl });
     expect(server.opened.length).toBe(openedBefore);
     expect(server.joined.filter(({ requestId }) => requestId === server.opened.at(-1)!.requestId)).toHaveLength(2);
-    expect(await other.request({ _tag: "GetSession" })).toEqual(await host.request({ _tag: "GetSession" }));
+    expect(await other.request({ _tag: "GetSession" })).toEqual(await client.request({ _tag: "GetSession" }));
     other.close();
   });
 
@@ -402,7 +472,7 @@ describe("signing in", () => {
     server.approved.add(server.opened.at(-1)!.requestId);
     const signedIn = await waitFor({
       probe: async () => {
-        const response = await host.request({ _tag: "GetSession" });
+        const response = await client.request({ _tag: "GetSession" });
         return response._tag === "SignedIn" ? response : undefined;
       },
       what: "the daemon to claim the session",
@@ -414,35 +484,34 @@ describe("signing in", () => {
   });
 
   test("is still signed in after the daemon restarts", { timeout: 30_000 }, async () => {
-    host.close();
+    client.close();
     await stopDaemon();
     stopDaemon = await startDaemon();
-    host = startNativeHost();
-    expect(await host.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SignedIn" });
+    client = connectSocket();
+    expect(await client.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SignedIn" });
   });
 
   test("a session the server has ended reads as signed out, before its saved end", async () => {
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_ended", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
-    expect(await host.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+    expect(await client.request({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
     expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ sessionToken: "jive_session_ended", endedByServer: true });
   });
 
-  test("a session `jive login` stored is the one the extension sees, past its saved end, with the end the server gives", async () => {
+  test("a session `jive login` stored is visible on the daemon socket, past its saved end, with the end the server gives", async () => {
     server.honoured.add("jive_session_from_jive_login");
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_from_jive_login", expiresAt: Date.now() - 1000 })}\n`, { mode: 0o600 });
-    expect(await host.request({ _tag: "GetSession" })).toEqual({
+    expect(await client.request({ _tag: "GetSession" })).toEqual({
       _tag: "SignedIn", username: "tester", expiresAt: new Date(server.sessionEndsAt).toISOString(), confirmedByServer: true,
     });
     expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ expiresAt: server.sessionEndsAt, username: "tester" });
   });
 
-  test("a direct whoami renews its account session and extension status checks do not", async () => {
+  test("a direct whoami renews its account session and GetSession checks do not", async () => {
     const sessionToken = "jive_session_whoami";
     server.honoured.add(sessionToken);
     writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: Date.now() + 1000 }), { mode: 0o600 });
     const renewals = server.explicitRenewals.length;
-    expect(await host.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SignedIn" });
-    expect(await host.request({ _tag: "WhoAmI" })).toMatchObject({ _tag: "Failed" });
+    expect(await client.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SignedIn" });
     expect(server.explicitRenewals).toHaveLength(renewals);
     expect(await onSocket({ _tag: "WhoAmI" })).toMatchObject({ _tag: "SignedIn" });
     expect(server.explicitRenewals.slice(renewals)).toEqual([sessionToken]);
@@ -452,7 +521,7 @@ describe("signing in", () => {
     const stored = JSON.parse(readFileSync(paths.sessionFile, "utf8"));
     server.reachable = false;
     try {
-      expect(await host.request({ _tag: "GetSession" })).toEqual({
+      expect(await client.request({ _tag: "GetSession" })).toEqual({
         _tag: "SignedIn",
         username: "tester",
         expiresAt: new Date(stored.expiresAt).toISOString(),
@@ -468,7 +537,7 @@ describe("signing in", () => {
 
 describe("two programs signing in at once", () => {
   test("each its own process: one request names both, and both get the session once it is approved", { timeout: 60_000 }, async () => {
-    await host.request({ _tag: "SignOut" });
+    await client.request({ _tag: "SignOut" });
     const openedBefore = server.opened.length;
     const checksBefore = commandChecks;
     const joinedBefore = server.joined.length;
@@ -539,7 +608,7 @@ describe("provisioning as the person", () => {
 
   test("with nothing passed to it, as jive-daemon starts it, the daemon refuses a program that isn't the installed jive", { timeout: 30_000 }, async () => {
     const asked = server.provisioned.length;
-    host.close();
+    client.close();
     await stopDaemon();
     stopDaemon = await startDaemon({});
     try {
@@ -548,7 +617,7 @@ describe("provisioning as the person", () => {
     } finally {
       await stopDaemon();
       stopDaemon = await startDaemon();
-      host = startNativeHost();
+      client = connectSocket();
     }
   });
 
@@ -562,15 +631,9 @@ describe("provisioning as the person", () => {
     server.reachable = true;
   });
 
-  test("the native host itself relays no Provision: the daemon never sees it, even where it would take the host for jive", async () => {
-    const asked = server.provisioned.length;
-    expect(await host.request(request)).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
-    expect(server.provisioned.length).toBe(asked);
-  });
-
   test("any program but the installed jive is refused before the server is asked, whatever its programs are called", async () => {
     const asked = server.provisioned.length;
-    for (const programs of [["zsh", "jive"], ["Google Chrome", "jive-native-host"], ["an unidentified program"], []]) {
+    for (const programs of [["zsh", "jive"], ["zsh", "jive-ssh"], ["an unidentified program"], []]) {
       const answer = await e.Effect.runPromise(e.pipe(
         e.Effect.gen(function* () {
           return yield* (yield* modules.extensionDaemon).answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request }), caller: { executableNames: programs }, isInstalled: () => false });
@@ -631,7 +694,6 @@ describe("creating an organization as the person", () => {
     } finally {
       peer.isJive = true;
     }
-    expect(await host.request({ _tag: "ChooseOrganizationRepository", ...input })).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
     expect(server.repositoriesAsked.length).toBe(before);
     expect(await choose()).toEqual(e.Result.succeed({ status: "recorded", repository: input.repository }));
     expect(server.repositoriesAsked.slice(before)).toEqual([{ ...input, sessionToken: storedSessionToken() }]);
@@ -668,12 +730,6 @@ describe("creating an organization as the person", () => {
     } finally {
       peer.isJive = true;
     }
-    expect(server.organizationsAsked.length).toBe(asked);
-  });
-
-  test("the native host relays no CreateOrganization: the daemon never sees it, even where it would take the host for jive", async () => {
-    const asked = server.organizationsAsked.length;
-    expect(await host.request({ _tag: "CreateOrganization", ...managed })).toEqual({ _tag: "Failed", message: "jive-native-host relays only what the Jive extension asks" });
     expect(server.organizationsAsked.length).toBe(asked);
   });
 
@@ -757,12 +813,12 @@ describe("signing as this machine for skill-sync", () => {
 
 describe("the npm credential", () => {
   test("is ready to post once signed in", async () => {
-    expect(await host.request({ _tag: "GetNpmConnectionReadiness" })).toEqual({ _tag: "Ready" });
+    expect(await client.request({ _tag: "GetNpmConnectionReadiness" })).toEqual({ _tag: "Ready" });
   });
 
   test("is posted with this machine's session, and nothing about it comes back", async () => {
     const credential = { npmUser: "chaine.dance", token: "npm_test-token" };
-    expect(await host.request({ _tag: "PostNpmCredential", credential })).toEqual({ _tag: "Posted" });
+    expect(await client.request({ _tag: "PostNpmCredential", credential })).toEqual({ _tag: "Posted" });
     expect(server.posted.at(-1)).toEqual({ sessionToken: storedSessionToken(), credential });
   });
 
@@ -789,16 +845,16 @@ describe("connecting a system", () => {
   });
 
   test("lists the organizations the account owns", async () => {
-    expect(await host.request({ _tag: "ListConnectable", system: "github" })).toEqual({ _tag: "Connectables", organizations: ["acme", "acme-labs"] });
+    expect(await client.request({ _tag: "ListConnectable", system: "github" })).toEqual({ _tag: "Connectables", organizations: ["acme", "acme-labs"] });
   });
 
   test("sends the one-time code with this machine's session, and answers the account only", async () => {
-    expect(await host.request(request)).toEqual({ _tag: "SystemConnected", account: "octocat" });
+    expect(await client.request(request)).toEqual({ _tag: "SystemConnected", account: "octocat" });
     expect(server.connected.at(-1)).toEqual({ sessionToken: storedSessionToken(), oneTimeCode });
   });
 
   test("extra credentials and a caller-selected organization go no further", async () => {
-    await host.request({ ...request, organization: "other", token: "gho_token", oneTimeCode: { ...oneTimeCode, accessToken: "gho_token" } } as never);
+    await client.request({ ...request, organization: "other", token: "gho_token", oneTimeCode: { ...oneTimeCode, accessToken: "gho_token" } } as never);
     expect(server.connected.at(-1)).toEqual({ sessionToken: storedSessionToken(), oneTimeCode });
   });
 
@@ -824,9 +880,9 @@ describe("connecting a system", () => {
 
   test("says why the server refused, and what of the sign-in before it still works", async () => {
     server.connection = SystemConnection.Refused({ reason: "This account doesn't own this organization." });
-    expect(await host.request(request)).toEqual({ _tag: "SystemNotConnected", reason: "This account doesn't own this organization." });
+    expect(await client.request(request)).toEqual({ _tag: "SystemNotConnected", reason: "This account doesn't own this organization." });
     server.connection = SystemConnection.Connected({ account: "octocat", maybePreviousNotEnded: e.Option.some("GitHub didn't answer") });
-    expect(await host.request(request)).toEqual({ _tag: "SystemConnected", account: "octocat", previousNotEnded: "GitHub didn't answer" });
+    expect(await client.request(request)).toEqual({ _tag: "SystemConnected", account: "octocat", previousNotEnded: "GitHub didn't answer" });
   });
 });
 
@@ -867,7 +923,7 @@ describe("the organization passkey and SSH key", () => {
 
   test("refuses when this machine is signed out", async () => {
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_passkey_dead", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
-    const response = await host.request({
+    const response = await client.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
       organization,
@@ -883,7 +939,7 @@ describe("the organization passkey and SSH key", () => {
     remember();
     server.registeredPasskeys.clear();
     const signedBefore = server.signed.length;
-    const response = await host.request({
+    const response = await client.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
       organization,
@@ -901,7 +957,7 @@ describe("the organization passkey and SSH key", () => {
     remember();
     server.registeredPasskeys.clear();
     const signedBefore = server.signed.length;
-    const response = await host.request({
+    const response = await client.request({
       _tag: "AnswerSecurityKey",
       kind: "create",
       organization,
@@ -927,7 +983,7 @@ describe("the organization passkey and SSH key", () => {
   test("a get refuses when allowCredentials excludes the organization's passkey so personal passkeys fall through", async () => {
     remember();
     const signedBefore = server.signed.length;
-    const response = await host.request({
+    const response = await client.request({
       _tag: "AnswerSecurityKey",
       kind: "get",
       organization,
@@ -949,7 +1005,7 @@ describe("the organization passkey and SSH key", () => {
     if (built._tag !== "Built" || built.ceremony._tag !== "get") return;
 
     for (const allowCredentials of [[personalCredentialIdUrl, orgCredentialIdUrl], undefined, []] as const) {
-      const response = await host.request({
+      const response = await client.request({
         _tag: "AnswerSecurityKey",
         kind: "get",
         organization,
@@ -995,14 +1051,10 @@ describe("the organization passkey and SSH key", () => {
     expect(response._tag).toBe("SecurityKeyAnswer");
   });
 
-  test("GetOrganizationSshPublicKey caches the org SSH key on the local socket and is never relayed by the native host", async () => {
+  test("GetOrganizationSshPublicKey caches the org SSH key on the local socket", async () => {
     remember();
     const orgPub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOrgSshPublicKey123456789012345678901234 jive.sh";
     server.orgSshPublicKeys.set("acme", orgPub);
-    expect(await host.request({ _tag: "GetOrganizationSshPublicKey", organization: "acme" })).toEqual({
-      _tag: "Failed",
-      message: "jive-native-host relays only what the Jive extension asks",
-    });
     const fetched = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         return yield* (yield* modules.daemonClient).getOrganizationSshPublicKey({ organization: "acme" });
@@ -1020,16 +1072,16 @@ describe("the organization passkey and SSH key", () => {
 
 describe("refusals", () => {
   test("a request of another protocol version is refused with which side to upgrade", async () => {
-    expect(await host.request({ _tag: "GetSession" }, 2)).toMatchObject({ _tag: "Failed", message: expect.stringContaining("upgrade jive") });
+    expect(await client.request({ _tag: "GetSession" }, 2)).toMatchObject({ _tag: "Failed", message: expect.stringContaining("upgrade jive") });
   });
 
   test("signing out forgets jive's session, clears cached organization tokens, and then nothing can be posted", async () => {
     const clearsBefore = server.cacheClears;
-    expect(await host.request({ _tag: "SignOut" })).toEqual({ _tag: "SignedOut" });
+    expect(await client.request({ _tag: "SignOut" })).toEqual({ _tag: "SignedOut" });
     expect(server.cacheClears).toBeGreaterThan(clearsBefore);
     expect(existsSync(paths.sessionFile)).toBe(false);
-    expect(await host.request({ _tag: "GetNpmConnectionReadiness" })).toMatchObject({ _tag: "NotReady" });
-    expect(await host.request({ _tag: "PostNpmCredential", credential: { npmUser: "u", token: "t" } }))
+    expect(await client.request({ _tag: "GetNpmConnectionReadiness" })).toMatchObject({ _tag: "NotReady" });
+    expect(await client.request({ _tag: "PostNpmCredential", credential: { npmUser: "u", token: "t" } }))
       .toMatchObject({ _tag: "Refused" });
   });
 
@@ -1047,7 +1099,7 @@ describe("refusals", () => {
     rmSync(paths.daemonPidFile);
   });
 
-  test("one process serves the agent socket and the extension socket", async () => {
+  test("one process serves the agent socket and the daemon API socket", async () => {
     const home = realpathSync(mkdtempSync(path.join(tmpdir(), "jxd-")));
     const child = Bun.spawn(["bun", path.join(import.meta.dir, "..", "..", "daemons", "jive-daemon.ts")], {
       env: { ...process.env, HOME: home },
@@ -1066,15 +1118,5 @@ describe("refusals", () => {
       await child.exited;
       rmSync(home, { recursive: true, force: true });
     }
-  });
-
-  test("the native host tells the extension when the daemon is not running", { timeout: 30_000 }, async () => {
-    host.close();
-    await stopDaemon();
-    stopDaemon = async () => {};
-    const orphan = startNativeHost();
-    host = orphan;
-    expect(await orphan.exited).toBe(0);
-    expect(orphan.unsolicited).toEqual([{ _tag: "DaemonUnreachable", message: "jive-daemon is not running" }]);
   });
 });

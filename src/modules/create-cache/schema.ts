@@ -2,8 +2,7 @@ import * as e from "effect";
 
 /**
  * What the create cache holds about each package `jive create` can make packages from, in the form `jive-daemon`
- * answers it on its socket and keeps it on disk. It imports nothing but `effect`, so the daemon's protocol, which the
- * Jive extension imports from jive's source, can use it.
+ * answers it on its socket and keeps it on disk. It imports nothing but `effect`.
  */
 
 /** One input `jive create` asks for: free text, or one of the options its create code computed when the version loaded. */

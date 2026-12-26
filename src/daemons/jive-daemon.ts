@@ -6,18 +6,17 @@ import { DAEMON_NAME } from "@/constants";
 import { holdPidFile, standDownIfAnotherServes, standDownIfStillServedAfter } from "@/daemon-pid-file";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { defaultNativeMessagingDirs } from "@/modules/extension-daemon/native-messaging/host-registration";
-import { runExtensionDaemon } from "@/modules/extension-daemon/run";
+import { legacyNativeMessagingDirs, runExtensionDaemon } from "@/modules/extension-daemon/run";
 import { DaemonLayer } from "@/modules/runtime";
 import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 
 /**
  * The one Jive daemon. It serves the SSH agent socket (`~/.jive/signing-agent.sock`) and its own API socket
- * (`~/.jive/jive-daemon.sock`), which the Jive extension and jive's ssh wrappers ask, in this process, on one
- * session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. It also watches npm for new
- * versions of the abstracts `jive create` can use and keeps each one's create options in the create cache, which its API
- * socket answers (`modules/abstract-releases`). It tells the server which computer this session is on
- * (`modules/machine-check-in`). Starts at login.
+ * (`~/.jive/jive-daemon.sock`), which `jive`, `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools ask, in
+ * this process, on one session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. It
+ * also watches npm for new versions of the abstracts `jive create` can use and keeps each one's create options in the
+ * create cache, which its API socket answers (`modules/abstract-releases`). It tells the server which computer this
+ * session is on (`modules/machine-check-in`). Starts at login.
  *
  * A source run stands down when this pidfile, or an older `jive-signing-agent` or `jive-extension-daemon` pidfile,
  * names a live process, so it does not remove that process's socket.
@@ -29,7 +28,7 @@ const LEGACY_DAEMON_EXIT_WAIT_MS = 10_000;
 
 standDownIfAnotherServes({ daemonName: DAEMON_NAME, pidFile: paths.daemonPidFile, served: paths.agentSocket });
 standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: paths.agentPidFile, served: paths.agentSocket, waitMs: LEGACY_DAEMON_EXIT_WAIT_MS });
-standDownIfStillServedAfter({ daemonName: "jive-extension-daemon", pidFile: paths.extensionDaemonPidFile, served: "the Jive extension", waitMs: LEGACY_DAEMON_EXIT_WAIT_MS });
+standDownIfStillServedAfter({ daemonName: "jive-extension-daemon", pidFile: paths.extensionDaemonPidFile, served: paths.daemonSocket, waitMs: LEGACY_DAEMON_EXIT_WAIT_MS });
 
 // Takes this daemon's registration away with it if this copy of jive is ever uninstalled.
 exitWhenUninstalled();
@@ -40,10 +39,10 @@ BunRuntime.runMain(e.pipe(
   e.Effect.gen(function* () {
     const osPlatform = yield* OSPlatform;
     const { os } = yield* osPlatform.getCurrentPlatform();
-    const manifestDirs = defaultNativeMessagingDirs({ homeDirectory: yield* osPlatform.getHomeDirectory(), os });
+    const legacyManifestDirs = legacyNativeMessagingDirs({ homeDirectory: yield* osPlatform.getHomeDirectory(), os });
     yield* e.Effect.all([
       serveSigningAgent(paths.agentSocket),
-      runExtensionDaemon({ paths, manifestDirs }),
+      runExtensionDaemon({ paths, legacyManifestDirs }),
       e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }),
       e.Effect.gen(function* () { return yield* (yield* modules.machineCheckIn).watch(); }),
     ], { concurrency: "unbounded" });

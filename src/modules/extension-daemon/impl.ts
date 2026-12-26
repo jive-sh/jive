@@ -30,8 +30,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     }
     const { requestId, protocolVersion, request } = maybeEnvelope.value;
     if (protocolVersion !== PROTOCOL_VERSION) {
-      const older = protocolVersion < PROTOCOL_VERSION ? "the extension" : "jive";
-      return { requestId, response: { _tag: "Failed", message: `the extension speaks protocol ${protocolVersion} and jive-daemon ${PROTOCOL_VERSION}; upgrade ${older}` } };
+      const older = protocolVersion < PROTOCOL_VERSION ? "the client" : "jive";
+      return { requestId, response: { _tag: "Failed", message: `the client speaks protocol ${protocolVersion} and jive-daemon ${PROTOCOL_VERSION}; upgrade ${older}` } };
     }
     return {
       requestId,
@@ -39,7 +39,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         e.Effect.gen(() => this.answer({ request, caller, isInstalled })),
         // A defect answers this request only; the connection keeps answering the ones after it.
         e.Effect.catchCause((cause) => e.pipe(
-          e.Effect.logError(`Could not answer the extension's ${request._tag}: ${e.Cause.pretty(cause)}`),
+          e.Effect.logError(`Could not answer ${request._tag}: ${e.Cause.pretty(cause)}`),
           e.Effect.as<DaemonResponse>({ _tag: "Failed", message: `jive-daemon could not answer ${request._tag}` }),
         )),
       ),
@@ -290,8 +290,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
 
   /**
    * Provisions with this machine's session, a person's: the server decides what that account may provision. The answer
-   * may carry a credential, so any program but the installed `jive` is refused before the session is read. That refuses
-   * the native host, which relays the browser extension, and a program whose executable can't be read.
+   * may carry a credential, so any program but the installed `jive` is refused before the session is read, including
+   * a program whose executable can't be read.
    */
   private *provision({ request, isInstalledJive }: { readonly request: Extract<DaemonRequest, { readonly _tag: "Provision" }>; readonly isInstalledJive: boolean }): EffectGen<ProvisionOutcome> {
     if (!isInstalledJive) {

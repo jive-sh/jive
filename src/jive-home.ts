@@ -3,8 +3,8 @@ import * as path from "node:path";
 /**
  * What jive keeps in the person's home directory, shared by every process that reads it: the CLI writes the session
  * and the account's public key, and `jive-daemon` reads both. Git and ssh are pointed at the public key and the
- * agent socket per repository by `jive init` and `jive load` (never through `~/.ssh`). The same daemon serves the
- * Jive browser extension and jive's ssh wrappers on its API socket.
+ * agent socket per repository by `jive init` and `jive load` (never through `~/.ssh`). The same daemon serves
+ * `jive`, `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools on its API socket.
  *
  * One daemon serves a person however many copies of jive are installed: a second copy finds the pidfile names a
  * live process and stands down. The older pidfiles stay so a source run stands down while an old process still
@@ -33,8 +33,8 @@ export const jiveHomePaths = (homeDirectory: string) => {
     /** This process. The older pidfiles are only read, so a live old daemon is not replaced. */
     daemonPidFile: path.join(jiveHome, "jive-daemon.pid"),
     /**
-     * Where `jive-daemon` answers requests (`modules/extension-daemon/protocol.ts`): the native host relays the Jive
-     * extension's, and `jive-ssh`, `jive-ssh-sign` and `jive whoami` ask who is signed in. Owner-only.
+     * Where `jive-daemon` answers local socket requests (`modules/extension-daemon/protocol.ts`): `jive`,
+     * `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools. Owner-only.
      */
     daemonSocket: path.join(jiveHome, "jive-daemon.sock"),
     extensionDaemonPidFile: path.join(jiveHome, "extension-daemon.pid"),
@@ -48,8 +48,6 @@ export const jiveHomePaths = (homeDirectory: string) => {
      * (`modules/abstract-releases`), so a restarted daemon answers before it has asked npm again. Only the daemon writes it.
      */
     createCacheFile: path.join(jiveHome, "create-cache.json"),
-    /** The launcher Chrome starts as the native host when the extension daemon runs from source, not as a binary. */
-    nativeHostLauncherFromSource: path.join(jiveHome, "jive-native-host-from-source"),
   };
 };
 export type JiveHomePaths = ReturnType<typeof jiveHomePaths>;

@@ -280,8 +280,8 @@ you run), and its links are undone by the same `bun install`.
 
 ## Signing in
 
-Only `jive-daemon` signs a machine in to Jive. `jive login`, a `jive` command that needs a session, the Jive browser
-extension and any program that runs one of them ask the daemon on its socket, `~/.jive/jive-daemon.sock`
+Only `jive-daemon` signs a machine in to Jive. `jive login`, a `jive` command that needs a session, and any program
+that runs one of them ask the daemon on its socket, `~/.jive/jive-daemon.sock`
 (`StartSignIn`), and the daemon:
 
 1. Gets the connecting process from the socket (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS). For the approval
@@ -428,32 +428,16 @@ signs with a key the test makes and can be made unreachable:
 
 Not tested: a remote server, the `~/.ssh/config` block (it sets the same options as `jive-ssh`), and Linux.
 
-## The Jive browser extension
+## The daemon API socket
 
-The Jive browser extension (`@jive-sh/extension`, a proof of concept) signs this machine in to Jive and collects
-credentials from the person's own signed-in browser, such as an npm token. It never holds the session: it asks
-`jive-daemon`, which uses the same session `jive login` keeps in `~/.jive/session.json`. The session goes
-from Jive to the daemon and never passes through the browser or the extension.
-
-- **Native host.** Chrome starts a program when the extension calls `chrome.runtime.connectNative("sh.jive.daemon")`.
-  Chrome can only start a host, never attach to a running process, so `jive-native-host` relays the extension's messages
-  to the daemon's socket, `~/.jive/jive-daemon.sock` (owner-only). It relays only the requests the extension sends
-  (`RELAYED_REQUESTS`), as the parsed message written again, and reads no more of one than its request's tag: what it
-  wouldn't relay, such as `Provision`, it refuses itself.
-- **Page script.** On `https://www.npmjs.com/*` and `https://npmjs.com/*`, `page.js` runs in the page's own world at
-  the start of the document and wraps `navigator.credentials.create` and `get` only when the call carries `publicKey`.
-  An isolated script relays that ask to the service worker, which is the only extension page that calls `connectNative`.
-- **Registration with Chrome.** At each start the daemon writes the host manifest,
-  `~/Library/Application Support/{Google/Chrome,Chromium}/NativeMessagingHosts/sh.jive.daemon.json` on macOS and
-  `~/.config/{google-chrome,chromium}/NativeMessagingHosts/` on Linux, only where that browser is installed. It allows
-  only the Jive extension's id, which Chrome derives from the extension's public key. Windows (the registry) is not
-  done yet.
+`jive-daemon` serves its local API on `~/.jive/jive-daemon.sock` (owner-only, `0o600`), using the same session
+`jive login` keeps in `~/.jive/session.json`. On startup it also removes any stale Chrome or Chromium native-messaging
+host manifest (`sh.jive.daemon.json`) left behind by earlier versions of `jive-daemon`.
 
 ### The protocol
 
-[`src/modules/extension-daemon/protocol.ts`](src/modules/extension-daemon/protocol.ts) is the one definition, and the
-extension imports it from jive's source (jive exports no library yet). Every request carries `protocolVersion`, and a
-mismatch is refused with which side to upgrade.
+[`src/modules/extension-daemon/protocol.ts`](src/modules/extension-daemon/protocol.ts) is the one definition. Every
+request carries `protocolVersion`, and a mismatch is refused with which side to upgrade.
 
 | Request | Response |
 | --- | --- |
@@ -462,34 +446,25 @@ mismatch is refused with which side to upgrade.
 | `StartSignIn` | `SigningIn`, or `SignInFailed { reason }` when Jive can't be reached. Opens this machine's sign-in request, or adds the asking program to the one waiting (see Signing in). `jive login` sends it on the daemon socket directly. |
 | `AwaitSignIn` | `SignInFinished` once the sign-in under way stored its session, or `SignInFailed { reason }`. |
 | `SignOut` | `SignedOut`. Forgets this machine's session, so `jive` signs in again too. |
-| `GetNpmConnectionReadiness` | `Ready` or `NotReady { reason }`. The extension asks this before it changes anything on npm. |
+| `GetNpmConnectionReadiness` | `Ready` or `NotReady { reason }`. |
 | `PostNpmCredential { credential: { npmUser, token } }` | `Posted` or `Refused { reason }` |
 | `ListConnectable { system: "github" }` | `Connectables { organizations }` lists the organizations the account's GitHub sign-in can serve. |
 | `ConnectSystem { system: "github", oneTimeCode }` | `SystemConnected { account, previousNotEnded? }` or `SystemNotConnected { reason }`. Jive derives the eligible organizations from the session. |
-| `AnswerSecurityKey { kind, organization, challenge, rpId, origin, crossOrigin, allowCredentials? }` | `SecurityKeyAnswer` or `SecurityKeyRefused { reason }`. `kind` is `create` or `get`, targeting `organization`'s Convex server via `organizations:accessToken`. `challenge` is the page's challenge, base64url. The answer's byte strings are standard base64: `credentialId`, `clientDataJSON`, `authenticatorData`, plus `attestationObject` on `create` only (`keys:createPasskey`, `fmt: "none"` with no signing) and `signature` on `get` only (raw ECDSA `r‖s` from `keys:signPasskeyAssertion` over `authenticatorData ‖ sha256(clientDataJSON)`). On `get`, the daemon first checks `keys:lookupPasskey` and refuses when unregistered or when a non-empty `allowCredentials` does not include the organization's `credentialId`, so personal passkeys fall through untouched. Works both via `jive-native-host` (browser extension) and directly on `~/.jive/jive-daemon.sock` (automated browsers). |
-| `GetOrganizationSshPublicKey { organization }` | `OrganizationSshPublicKey { organization, publicKey, publicKeyFile }` or `Refused { reason }`. Queries `keys:sshPublicKey` on `organization`'s Convex server via `organizations:accessToken` and caches the OpenSSH public key at `~/.jive/ssh/orgs/<organization>.pub`. Not relayed by `jive-native-host`. |
-| `Provision { kind, instance, repositoryOwner, repositoryName, environment? }` | `ProvisionReady { instanceId, outputs }`, `ProvisionInProgress { retryAfterSeconds }`, `ProvisionPersonNeeded { reason, url }`, `ProvisionPasskeyApproval { reason, url, rpId, passkeyId? }` or `ProvisionRefused { reason }`. `jive provision` sends it on the daemon socket directly, and the daemon asks the server with this machine's session. `outputs` may hold a credential, so the daemon answers only the `jive` installed beside it, decided from the connected process itself: its executable is that file (device and inode) and its first argument, as the kernel holds it, names `jive` ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). Any other program, the native host and one that can't be read included, is refused before the session is read. A daemon run from source looks for `jive` beside its `bun`, and refuses every program when there is none. Windows refuses every program. |
-| `CreateOrganization { name, convexServer }` | `OrganizationCreated { url }` or `OrganizationRefused { reason }`. The installed jive asks after rendering an organization package. `convexServer` is `{ hosting: "managed" }` or `{ hosting: "selfHosted", url, adminKey }`. The daemon applies the same installed-jive peer check as `Provision`, before reading the session, and calls `organizations:create`. The native host never relays this request. A successful reply contains the server address. If the reply echoes a submitted credential, the daemon returns a generic refusal. |
-| `DescribeMachine` | `MachineDescribed { publicKey, keyStorage, osName }`: this machine's key, the one Jive's own machine sign-in names. `publicKey` is base64url of the raw uncompressed P-256 point (65 bytes); `keyStorage` is `secure-enclave`, `tpm` or `file`. Any program may ask: the public half is no secret. The native host never relays it. |
-| `SignAsMachine { program: "skill-sync", message }` | `MachineSigned { signature }` or `Refused { reason }`. The key's ECDSA P-256 SHA-256 signature, raw `r‖s` in base64url, of `jive-program-signature\n<program>\n<message>` ([programSignedMessage](src/modules/extension-daemon/protocol.ts), exported from `@jive-sh/jive` so a program's tests can check their copy of this text), never of `message` alone, so no program can get a signature of Jive's own machine messages and one program's signature counts for no other. Only the installed skill-sync daemon is answered, decided from the connected process: its executable is `skill-sync-daemon` in the `@jive-sh/skill-sync` installed beside this jive ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). skill-sync's service names each machine by this key and checks these signatures at sign-in and at each session. The native host never relays it. |
+| `AnswerSecurityKey { kind, organization, challenge, rpId, origin, crossOrigin, allowCredentials? }` | `SecurityKeyAnswer` or `SecurityKeyRefused { reason }`. `kind` is `create` or `get`, targeting `organization`'s Convex server via `organizations:accessToken`. `challenge` is the page's challenge, base64url. The answer's byte strings are standard base64: `credentialId`, `clientDataJSON`, `authenticatorData`, plus `attestationObject` on `create` only (`keys:createPasskey`, `fmt: "none"` with no signing) and `signature` on `get` only (raw ECDSA `r‖s` from `keys:signPasskeyAssertion` over `authenticatorData ‖ sha256(clientDataJSON)`). On `get`, the daemon first checks `keys:lookupPasskey` and refuses when unregistered or when a non-empty `allowCredentials` does not include the organization's `credentialId`, so personal passkeys fall through untouched. Called directly on `~/.jive/jive-daemon.sock` (for example by automated browsers). |
+| `GetOrganizationSshPublicKey { organization }` | `OrganizationSshPublicKey { organization, publicKey, publicKeyFile }` or `Refused { reason }`. Queries `keys:sshPublicKey` on `organization`'s Convex server via `organizations:accessToken` and caches the OpenSSH public key at `~/.jive/ssh/orgs/<organization>.pub`. |
+| `Provision { kind, instance, repositoryOwner, repositoryName, environment? }` | `ProvisionReady { instanceId, outputs }`, `ProvisionInProgress { retryAfterSeconds }`, `ProvisionPersonNeeded { reason, url }`, `ProvisionPasskeyApproval { reason, url, rpId, passkeyId? }` or `ProvisionRefused { reason }`. `jive provision` sends it on the daemon socket directly, and the daemon asks the server with this machine's session. `outputs` may hold a credential, so the daemon answers only the `jive` installed beside it, decided from the connected process itself: its executable is that file (device and inode) and its first argument, as the kernel holds it, names `jive` ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). Any other program, including one that can't be read, is refused before the session is read. A daemon run from source looks for `jive` beside its `bun`, and refuses every program when there is none. Windows refuses every program. |
+| `CreateOrganization { name, convexServer }` | `OrganizationCreated { url }` or `OrganizationRefused { reason }`. The installed jive asks after rendering an organization package. `convexServer` is `{ hosting: "managed" }` or `{ hosting: "selfHosted", url, adminKey }`. The daemon applies the same installed-jive peer check as `Provision`, before reading the session, and calls `organizations:create`. A successful reply contains the server address. If the reply echoes a submitted credential, the daemon returns a generic refusal. |
+| `DescribeMachine` | `MachineDescribed { publicKey, keyStorage, osName }`: this machine's key, the one Jive's own machine sign-in names. `publicKey` is base64url of the raw uncompressed P-256 point (65 bytes); `keyStorage` is `secure-enclave`, `tpm` or `file`. Any program may ask: the public half is no secret. |
+| `SignAsMachine { program: "skill-sync", message }` | `MachineSigned { signature }` or `Refused { reason }`. The key's ECDSA P-256 SHA-256 signature, raw `r‖s` in base64url, of `jive-program-signature\n<program>\n<message>` ([programSignedMessage](src/modules/extension-daemon/protocol.ts), exported from `@jive-sh/jive` so a program's tests can check their copy of this text), never of `message` alone, so no program can get a signature of Jive's own machine messages and one program's signature counts for no other. Only the installed skill-sync daemon is answered, decided from the connected process: its executable is `skill-sync-daemon` in the `@jive-sh/skill-sync` installed beside this jive ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). skill-sync's service names each machine by this key and checks these signatures at sign-in and at each session. |
 | `ChooseOrganizationRepository { name, repository: { owner, name } }` | The installed CLI asks after managed creation succeeds. The daemon reads `organizations:requiredResources`, resolves the organization's server through Jive, and uses an organization access token for `connectors:groups` and `connectors:repositoryChoices` on that server. It sends the matching connection and instance ID to `organizations:chooseRequiredResource` on Jive. `OrganizationRepositorySelection` reports the recorded repository, a choice to finish in the app, or that all requirements are satisfied. `Refused` carries the error. The same installed-jive peer check protects both requests. |
 
 No response carries the session token or the claim secret, and only `ProvisionReady` carries a credential.
-
-### How the extension signs in
-
-1. The extension's Sign in button sends `StartSignIn`, through the native host, so the request names
-   `jive-native-host` and the browser that started it.
-2. The daemon signs in as for any program (see Signing in) and answers with the page, `https://jive.sh/login?request=…`.
-3. The extension opens the page, and the person signs in there with their jive.sh passkey.
-4. Once the daemon has stored the session, the extension sees `SignedIn` on its next `GetSession`.
 
 A stored session survives restarts until it expires.
 
 **Not decided yet: who accepts the npm credential.** Either jive.sh or `@jive-sh/server`, which holds npm connections,
 could. Posting is behind `INpmCredentialPoster` ([`src/modules/npm-credential-poster/interface.ts`](src/modules/npm-credential-poster/interface.ts)).
-Until the decision, the daemon ships `NpmCredentialPosterNotDecidedImpl`, which answers `NotReady` with that reason,
-so the extension stops before it touches npm.
+Until the decision, the daemon ships `NpmCredentialPosterNotDecidedImpl`, which answers `NotReady` with that reason.
 
 ## Developing
 
@@ -501,9 +476,10 @@ bun run install:local     # build with the jive-abstract-library checkout beside
 
 Tests never reach jive.sh, the server or GitHub. The signing agent's tests run the real `ssh-keygen` and `ssh-add`
 against a fake server; `src/workspace-cutover.test.ts` runs `jive init` on a scratch workspace with nested submodules,
-signs a commit through the agent and pushes it over SSH to a local sshd. The extension daemon's tests
+signs a commit through the agent and pushes it over SSH to a local sshd. The daemon API tests
 ([`src/modules/extension-daemon/extension-daemon.test.ts`](src/modules/extension-daemon/extension-daemon.test.ts)) run the
-daemon against a fake server and speak Chrome's framing to the native host started from the manifest the daemon
-wrote: sign-in end to end into `~/.jive/session.json` (the request signed with the machine's key and naming the program, two sign-ins sharing one request, and two separate `jive login`-style processes getting one request), a session `jive login` stored, a restart, posting, sign-out,
-protocol refusal, a second daemon standing down, and the native host reporting a stopped daemon. Not covered by tests:
-registration with the OS service manager, the compiled binary under a real Chrome, Linux, and Windows.
+daemon against a fake server and talk directly over `~/.jive/jive-daemon.sock`: stale legacy native-messaging manifest
+cleanup, owner-only socket permissions, sign-in end to end into `~/.jive/session.json` (the request signed with the
+machine's key and naming the program, two sign-ins sharing one request, and two separate `jive login`-style processes
+getting one request), a session `jive login` stored, a restart, posting, sign-out, protocol refusal, and a second daemon
+standing down. Not covered by tests: registration with the OS service manager, Linux, and Windows.

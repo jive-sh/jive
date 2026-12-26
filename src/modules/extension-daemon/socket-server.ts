@@ -35,7 +35,7 @@ function peerOf(socket: object, verify: VerifyCommand): Peer {
 }
 
 /**
- * Serves the extension daemon on a unix socket until the scope closes, then removes the socket: newline-delimited
+ * Serves `jive-daemon`'s API on a unix socket until the scope closes, then removes the socket: newline-delimited
  * JSON, one response line per request line, answered in the order each connection sent them. The socket is owner-only.
  * Any process of that user can connect. Only the verified command can receive a credential.
  */

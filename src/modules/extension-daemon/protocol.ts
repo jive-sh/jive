@@ -3,16 +3,14 @@ import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schem
 import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
 
 /**
- * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). The Jive browser extension is the client
- * for the session, connecting systems, and answering organization security-key prompts: it reaches the daemon through
- * Chrome native messaging, and the native host (`jive-native-host`) relays each message in `RELAYED_REQUESTS` to the
- * daemon's socket. Automated browser processes can also send `AnswerSecurityKey` on the daemon socket directly.
- * `jive-ssh`, `jive-ssh-sign` and `jive whoami` send `GetSession` directly too (`./client`), and `jive-ssh` asks for
- * `GetOrganizationSshPublicKey` when `JIVE_SSH_ORGANIZATION` selects an organization SSH key. `jive create` asks for
- * the create cache (`modules/create-cache`). The skill-sync daemon asks for this machine's key (`DescribeMachine`) and
- * its signatures (`SignAsMachine`), which name the machine to skill-sync's service. Both sides import this module, so
- * a message one side sends is exactly what the other decodes. It imports nothing but `effect` and the create cache's
- * schema, which imports only `effect`, so the extension can import it from jive's source.
+ * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). `jive`, `jive-ssh`, `jive-ssh-sign`,
+ * `jive whoami`, `jive create`, `jive org`, `skill-sync`, and local automated browser processes talk to the daemon
+ * directly over this owner-only UNIX socket. `jive-ssh`, `jive-ssh-sign`, and `jive whoami` send `GetSession` /
+ * `WhoAmI` (`modules/daemon-client`), and `jive-ssh` asks for `GetOrganizationSshPublicKey` when
+ * `JIVE_SSH_ORGANIZATION` selects an organization SSH key. `jive create` asks for the create cache
+ * (`modules/create-cache`). Automated browsers can send `AnswerSecurityKey` on the daemon socket directly. The
+ * skill-sync daemon asks for this machine's key (`DescribeMachine`) and its signatures (`SignAsMachine`), which name
+ * the machine to skill-sync's service.
  *
  * Every request carries `protocolVersion`. A daemon refuses another version with a message saying which side to
  * upgrade; there is no compatibility layer.
@@ -20,18 +18,7 @@ import { OrganizationRepositoryRequest, RepositorySelection } from "../organizat
 
 export const PROTOCOL_VERSION = 1;
 
-/** The name Chrome knows the native host by: the extension calls `chrome.runtime.connectNative(NATIVE_HOST_NAME)`. */
-export const NATIVE_HOST_NAME = "sh.jive.daemon";
-
-/**
- * The extension's public key, as `manifest.json`'s `key`. Chrome derives an unpacked extension's id from it, so the
- * id is the same on every machine and the daemon can allow only that extension to start its native host. No private
- * key exists for it: one is needed only to pack a `.crx`, and a packed release will get its own.
- */
-export const EXTENSION_PUBLIC_KEY =
-  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqB2KyVVMWLKswJtyc+XHKhaan891abV1ie8Df7jb+aBglID17h1MPiytRRpsfNdx0955CwFWfb8XnVWAv5RHfy/0XyjG/0uGOyUvhYJ9tUVKQAeOKYT5W6Qk5Qw7+zqWPCxFVIj84c6aTpxZ9yA8846jTEKip8bvUDdMuO3FbMXAXpEBbLRIwkf4XAt0JnAcQHQpc0SvGDu4DUhxSNVOMXeytxOwDt67GysUbwXu03WJmsl2IGu0NJWe68BACxVd/eQ6RNHpTBdbZ20B5F9b1K311gdbDrusMPN6+QsSx3gUL+B2ciw4ukxkNZRQ02SmpMJWx7fgvRT8siQV9CVc8wIDAQAB";
-
-/** The npm account the extension collected: what Jive needs to act on npm as that account. */
+/** An npm account credential: what Jive needs to act on npm as that account. */
 export const NpmCredential = e.Schema.Struct({
   npmUser: e.Schema.NonEmptyString,
   token: e.Schema.NonEmptyString,
@@ -39,8 +26,8 @@ export const NpmCredential = e.Schema.Struct({
 export type NpmCredential = typeof NpmCredential.Type;
 
 /**
- * What a system's own sign-in page sends the browser back with, and the PKCE verifier it is exchanged with: good once,
- * for minutes. Jive exchanges it, so no token of the person's account passes through the extension or the daemon. The
+ * What a system's own sign-in page sends back with, and the PKCE verifier it is exchanged with: good once,
+ * for minutes. Jive exchanges it, so no token of the person's account passes through the daemon. The
  * lengths bound what the daemon will carry.
  */
 export const OneTimeCode = e.Schema.Struct({
@@ -57,7 +44,7 @@ export const DaemonRequest = e.Schema.Union([
    * returns the token.
    */
   e.Schema.TaggedStruct("GetSession", {}),
-  /** A direct whoami command counts as foreground use. The native host relays only GetSession. */
+  /** A direct whoami command counts as foreground use and renews a confirmed session by one day. */
   e.Schema.TaggedStruct("WhoAmI", {}),
   /**
    * Starts signing this machine in for the program asking: the daemon opens a sign-in request signed with the
@@ -68,7 +55,7 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("StartSignIn", {}),
   /** Answers when the sign-in under way ends: `SignInFinished` once the session is stored, or `SignInFailed`. */
   e.Schema.TaggedStruct("AwaitSignIn", {}),
-  /** Signs this machine out of Jive: the session `jive login` and the extension share is forgotten. */
+  /** Signs this machine out of Jive: the session `jive login` stores is forgotten. */
   e.Schema.TaggedStruct("SignOut", {}),
   /** Whether a collected npm credential could be posted now; asked before anything on npm changes. */
   e.Schema.TaggedStruct("GetNpmConnectionReadiness", {}),
@@ -100,14 +87,14 @@ export const DaemonRequest = e.Schema.Union([
   /**
    * Fetches and caches `organization`'s OpenSSH public key (`keys:sshPublicKey` on the organization's Convex server)
    * at `~/.jive/ssh/orgs/<organization>.pub` so `jive-ssh` / `jive-ssh-sign` and the signing agent can authenticate
-   * with it. Not relayed by `jive-native-host`.
+   * with it.
    */
   e.Schema.TaggedStruct("GetOrganizationSshPublicKey", {
     organization: e.Schema.NonEmptyString,
   }),
   /**
    * Provisions with this machine's session for the pipeline named, as `jive provision` asks. The answer may carry a
-   * credential, so the daemon answers it only to the `jive` installed beside it, and the native host never relays it.
+   * credential, so the daemon answers it only to the `jive` installed beside it.
    */
   e.Schema.TaggedStruct("Provision", {
     kind: e.Schema.NonEmptyString,
@@ -118,7 +105,7 @@ export const DaemonRequest = e.Schema.Union([
   }),
   /**
    * Creates an organization with this machine's session, as `jive create organization` asks. It may carry a self-hosted
-   * server's admin key, so the daemon answers it only to the `jive` installed beside it, and the native host never relays it.
+   * server's admin key, so the daemon answers it only to the `jive` installed beside it.
    */
   e.Schema.TaggedStruct("CreateOrganization", {
     name: e.Schema.NonEmptyString,
@@ -146,13 +133,6 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("GetCreatablePackage", { name: e.Schema.NonEmptyString }),
 ]);
 export type DaemonRequest = typeof DaemonRequest.Type;
-
-/**
- * The requests the browser extension sends, and the only ones the native host relays for it: none is answered with
- * the session token or a deploy key. Provisioning, organization creation and repository selection require the installed
- * CLI on the socket. `GetOrganizationSshPublicKey` and the create cache's requests come from local programs on the socket.
- */
-export const RELAYED_REQUESTS = ["GetSession", "StartSignIn", "AwaitSignIn", "SignOut", "GetNpmConnectionReadiness", "PostNpmCredential", "AnswerSecurityKey", "ListConnectable", "ConnectSystem"] as const satisfies ReadonlyArray<DaemonRequest["_tag"]>;
 
 export const RequestEnvelope = e.Schema.Struct({
   protocolVersion: e.Schema.Number,
@@ -299,11 +279,3 @@ export const programSignedMessage = (input: { readonly program: string; readonly
 /** One request, as the daemon's socket reads it: one JSON object, no trailing newline. */
 export const encodeRequestLine = (envelope: RequestEnvelope): string =>
   e.Schema.encodeSync(e.Schema.fromJsonString(RequestEnvelope))(envelope);
-
-/** Sent by the native host, in place of any response, when it cannot reach the daemon; the host then exits. */
-export const DaemonUnreachable = e.Schema.TaggedStruct("DaemonUnreachable", { message: e.Schema.String });
-export type DaemonUnreachable = typeof DaemonUnreachable.Type;
-
-/** Everything the extension can receive on its native messaging port. */
-export const NativePortMessage = e.Schema.Union([ResponseEnvelope, DaemonUnreachable]);
-export type NativePortMessage = typeof NativePortMessage.Type;
