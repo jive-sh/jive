@@ -1,3 +1,6 @@
+import * as e from "effect";
+import { startsWith } from "@/modules/security-key/bytes";
+
 /**
  * The parts of the SSH agent protocol (draft-miller-ssh-agent) the signing agent speaks. Every message is a
  * `uint32` length, then a type byte and its payload; a `string` is a `uint32` length and that many bytes.
@@ -15,7 +18,7 @@ export type AgentRequest =
   | { readonly _tag: "RequestIdentities" }
   | { readonly _tag: "SignRequest"; readonly keyBlob: Uint8Array; readonly data: Uint8Array; readonly flags: number }
   /** A message the agent does not support (extensions, adding or removing keys, locking), answered with a failure. */
-  | { readonly _tag: "Unsupported"; readonly type: number };
+  | { readonly _tag: "Unsupported" };
 
 const readUint32 = (bytes: Uint8Array, offset: number): number =>
   new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset);
@@ -53,24 +56,27 @@ export const takeMessages = (received: Uint8Array): { readonly messages: Readonl
 
 export const frame = (message: Uint8Array): Uint8Array => concat([uint32(message.length), message]);
 
+/** The `string` `bytes` start with, and what follows it; none when they end before it does. */
+const takeString = (bytes: Uint8Array): e.Option.Option<{ readonly value: Uint8Array; readonly rest: Uint8Array }> => {
+  if (bytes.length < 4) return e.Option.none();
+  const end = 4 + readUint32(bytes, 0);
+  return end > bytes.length ? e.Option.none() : e.Option.some({ value: bytes.slice(4, end), rest: bytes.subarray(end) });
+};
+
 /** Reads one message; a malformed one is unsupported, so it gets a failure rather than closing the connection. */
 export const parseRequest = (message: Uint8Array): AgentRequest => {
-  const type = message[0];
-  if (type === AgentMessageType.RequestIdentities) return { _tag: "RequestIdentities" };
-  if (type !== AgentMessageType.SignRequest) return { _tag: "Unsupported", type: type ?? -1 };
-  let offset = 1;
-  const readString = (): Uint8Array | undefined => {
-    if (message.length - offset < 4) return undefined;
-    const length = readUint32(message, offset);
-    if (message.length - offset - 4 < length) return undefined;
-    const value = message.slice(offset + 4, offset + 4 + length);
-    offset += 4 + length;
-    return value;
-  };
-  const keyBlob = readString();
-  const data = readString();
-  if (keyBlob === undefined || data === undefined || message.length - offset < 4) return { _tag: "Unsupported", type };
-  return { _tag: "SignRequest", keyBlob, data, flags: readUint32(message, offset) };
+  if (startsWith(message, AgentMessageType.RequestIdentities)) return { _tag: "RequestIdentities" };
+  if (!startsWith(message, AgentMessageType.SignRequest)) return { _tag: "Unsupported" };
+  return e.pipe(
+    e.Option.Do,
+    e.Option.bind("key", () => takeString(message.subarray(1))),
+    e.Option.bind("signed", ({ key }) => takeString(key.rest)),
+    e.Option.filter(({ signed }) => signed.rest.length >= 4),
+    e.Option.match({
+      onNone: (): AgentRequest => ({ _tag: "Unsupported" }),
+      onSome: ({ key, signed }): AgentRequest => ({ _tag: "SignRequest", keyBlob: key.value, data: signed.value, flags: readUint32(signed.rest, 0) }),
+    }),
+  );
 };
 
 export const failure = (): Uint8Array => Uint8Array.of(AgentMessageType.Failure);
@@ -92,5 +98,4 @@ export const parsePublicKeyLine = (line: string): { readonly keyBlob: Uint8Array
   return { keyBlob: new Uint8Array(Buffer.from(base64, "base64")), comment: comment.join(" ") };
 };
 
-export const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.length === right.length && left.every((byte, index) => byte === right[index]);
+export const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => Buffer.compare(left, right) === 0;

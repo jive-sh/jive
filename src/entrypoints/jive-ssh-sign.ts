@@ -5,7 +5,8 @@ import { SIGNING_COMMAND_NAME } from "@/constants";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { sshKeygenOptions } from "@/modules/ssh-wrappers/command-line";
-import { daemonProblem, problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
+import { namedOrganization, organizationKeyProblem } from "@/modules/ssh-wrappers/organization";
+import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { sshKeygenEnvironmentThroughAgent } from "@/modules/ssh-wrappers/through-agent";
 
@@ -21,31 +22,29 @@ import { sshKeygenEnvironmentThroughAgent } from "@/modules/ssh-wrappers/through
 
 /** ssh-keygen's own exit code for its failures, which this program's refusals share. */
 const REFUSED = 255;
-const ORGANIZATION_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
 const program = e.Effect.gen(function* () {
   const args = process.argv.slice(2);
   const osPlatform = yield* OSPlatform;
   // ssh-keygen keeps the last -Y it is given.
-  const mode = sshKeygenOptions(args).findLast((option) => option.letter === "Y");
-  if (mode !== undefined && e.Option.contains(mode.value, "sign")) {
+  const maybeMode = e.Array.findLast(sshKeygenOptions(args), (option) => option.letter === "Y");
+  if (e.Option.exists(maybeMode, ({ maybeValue }) => e.Option.contains(maybeValue, "sign"))) {
     const daemonClient = yield* modules.daemonClient;
     const session = signingSessionOf(yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession())));
     if (session._tag === "Blocked") {
       yield* e.Effect.logError(problemLine(session.problem));
       return REFUSED;
     }
-    const rawOrganization = process.env["JIVE_SSH_ORGANIZATION"]?.trim();
-    const organization = rawOrganization !== undefined && rawOrganization.length > 0 ? rawOrganization : undefined;
-    if (organization !== undefined) {
-      if (!ORGANIZATION_SLUG.test(organization)) {
-        yield* e.Effect.logError(`JIVE_SSH_ORGANIZATION (${organization}) is not a valid organization name`);
-        return REFUSED;
-      }
-      const orgKey = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization })));
+    const named = namedOrganization();
+    if (e.Result.isFailure(named)) {
+      yield* e.Effect.logError(named.failure);
+      return REFUSED;
+    }
+    const maybeOrganization = named.success;
+    if (e.Option.isSome(maybeOrganization)) {
+      const orgKey = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization: maybeOrganization.value })));
       if (e.Result.isFailure(orgKey)) {
-        const failure = orgKey.failure;
-        yield* e.Effect.logError(failure._tag === "DaemonRefused" ? failure.message : problemLine(daemonProblem(failure)));
+        yield* e.Effect.logError(organizationKeyProblem(orgKey.failure));
         return REFUSED;
       }
     }

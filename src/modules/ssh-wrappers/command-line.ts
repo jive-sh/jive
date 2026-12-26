@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 /** One option as getopt reads it: its letter and, for an option that takes one, its value. */
 export interface CommandLineOption {
   readonly letter: string;
-  readonly value: e.Option.Option<string>;
+  readonly maybeValue: e.Option.Option<string>;
 }
 
 interface OptionScan {
@@ -32,7 +32,7 @@ function scanOptions({ args, lettersWithValue }: { readonly args: ReadonlyArray<
   for (const token of tokens) {
     if (token.kind === "positional") return { options, operandsStart: token.index, terminatedByDoubleDash: false };
     if (token.kind === "option-terminator") return { options, operandsStart: token.index + 1, terminatedByDoubleDash: true };
-    options.push({ letter: token.rawName.replace(/^-+/, ""), value: e.Option.fromUndefinedOr(token.value) });
+    options.push({ letter: token.rawName.replace(/^-+/, ""), maybeValue: e.Option.fromUndefinedOr(token.value) });
   }
   return { options, operandsStart: args.length, terminatedByDoubleDash: false };
 }
@@ -62,6 +62,8 @@ export function sshKeygenOptions(args: ReadonlyArray<string>): ReadonlyArray<Com
 
 /** An `-o` value, `Keyword=argument` or `Keyword argument` as ssh_config reads it; keywords match in any case. */
 export function sshConfigOption(value: string): { readonly keyword: string; readonly argument: string } {
-  const match = /^\s*([A-Za-z]+)\s*(?:=\s*|\s+)(.*?)\s*$/.exec(value);
-  return match === null ? { keyword: value.trim(), argument: "" } : { keyword: match[1]!, argument: match[2]! };
+  return e.Option.match(e.Option.fromNullOr(/^\s*([A-Za-z]+)\s*(?:=\s*|\s+)(.*?)\s*$/.exec(value)), {
+    onNone: () => ({ keyword: value.trim(), argument: "" }),
+    onSome: ([, keyword = "", argument = ""]) => ({ keyword, argument }),
+  });
 }

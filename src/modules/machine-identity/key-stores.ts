@@ -2,6 +2,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { SPAWN_PROCESS_DEFAULTS, type IOSPlatform } from "jive-abstract-library";
 import * as path from "node:path";
+import { startsWith } from "@/modules/security-key/bytes";
 import { MachineKeyUnavailable, type KeyStorage } from "./interface";
 
 /**
@@ -186,8 +187,6 @@ export class TpmKeyStore implements MachineKeyStore {
     return output;
   }
 }
-
-const startsWith = (bytes: Uint8Array, byte: number): boolean => bytes.indexOf(byte) === 0;
 
 /** The DER INTEGER `der` starts with, as 32 bytes, and what follows it; none when it starts with none, or with one longer than P-256's. */
 function derInteger(der: Uint8Array): e.Option.Option<{ readonly padded: Uint8Array; readonly rest: Uint8Array }> {

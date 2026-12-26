@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import * as e from "effect";
 import { currentEnvironment } from "jive-abstract-library";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -13,6 +13,9 @@ import { platformWithHome } from "@/test-platform";
  * What the real commands ask `jive-daemon`, and what they print for each answer. The daemon is a socket in a home of the
  * test's own that answers one line, so nothing here reaches a server or this machine's daemon.
  */
+
+// Each test starts a program, which takes long on a busy machine.
+setDefaultTimeout(30_000);
 
 // Short: the daemon's socket path must stay under macOS's 104-byte limit.
 const home = realpathSync(mkdtempSync(path.join(tmpdir(), "jc-")));

@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import * as e from "effect";
+import { readlinkSync } from "node:fs";
 import { basename } from "node:path";
+import { parentPidLinux } from "./peer-process";
 import { executablePathMacOS } from "./peer-program";
 
 /** Executable basenames from the kernel, oldest ancestor first and the direct caller last. */
@@ -13,8 +15,8 @@ export function executableNamesOf(initialPid: number): string[] {
     try {
       if (process.platform === "linux") {
         names.push(basename(readlinkSync(`/proc/${pid}/exe`)));
-        const status = readFileSync(`/proc/${pid}/status`, "utf8");
-        pid = Number(status.match(/^PPid:\s+(\d+)$/m)?.[1]);
+        // No parent ends the chain, as pid 0 does.
+        pid = e.Option.getOrElse(parentPidLinux(pid), () => 0);
       } else if (process.platform === "darwin") {
         names.push(basename(executablePathMacOS(pid)));
         pid = Number(execFileSync("/bin/ps", ["-p", String(pid), "-o", "ppid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim());

@@ -13,12 +13,12 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
 
     const maybePersonal = yield* accountKey.cached();
     const orgKeys = yield* accountKey.cachedOrganizations();
-    const personalIdentity = e.Option.map(maybePersonal, (key) => parsePublicKeyLine(key.publicKey));
+    const maybePersonalIdentity = e.Option.map(maybePersonal, (key) => parsePublicKeyLine(key.publicKey));
     const orgIdentities = orgKeys.map((key) => ({ organization: key.organization, identity: parsePublicKeyLine(key.publicKey) }));
 
     if (request._tag === "RequestIdentities") {
       const identities = [
-        ...(e.Option.isSome(personalIdentity) ? [personalIdentity.value] : []),
+        ...e.Option.toArray(maybePersonalIdentity),
         ...orgIdentities.map(({ identity }) => identity),
       ];
       if (identities.length === 0) {
@@ -27,7 +27,7 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
       return identitiesAnswer(identities);
     }
 
-    if (e.Option.isSome(personalIdentity) && sameBytes(request.keyBlob, personalIdentity.value.keyBlob)) {
+    if (e.Option.exists(maybePersonalIdentity, ({ keyBlob }) => sameBytes(request.keyBlob, keyBlob))) {
       const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.sign(request.data)));
       if (e.Result.isFailure(signed)) {
         yield* e.Effect.logError(`Could not sign: ${accountKeyFailure(signed.failure)}`);
@@ -37,18 +37,19 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
       return signResponse(signed.success);
     }
 
-    const matchingOrg = orgIdentities.find(({ identity }) => sameBytes(request.keyBlob, identity.keyBlob));
-    if (matchingOrg !== undefined) {
-      const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.signForOrganization(matchingOrg.organization, request.data)));
+    const maybeMatchingOrg = e.Array.findFirst(orgIdentities, ({ identity }) => sameBytes(request.keyBlob, identity.keyBlob));
+    if (e.Option.isSome(maybeMatchingOrg)) {
+      const { organization } = maybeMatchingOrg.value;
+      const signed = yield* e.Effect.result(e.Effect.gen(() => accountKey.signForOrganization(organization, request.data)));
       if (e.Result.isFailure(signed)) {
-        yield* e.Effect.logError(`Could not sign for organization ${matchingOrg.organization}: ${accountKeyFailure(signed.failure)}`);
+        yield* e.Effect.logError(`Could not sign for organization ${organization}: ${accountKeyFailure(signed.failure)}`);
         return failure();
       }
-      yield* e.Effect.log(`Signed ${request.data.length} bytes for organization ${matchingOrg.organization}`);
+      yield* e.Effect.log(`Signed ${request.data.length} bytes for organization ${organization}`);
       return signResponse(signed.success);
     }
 
-    if (e.Option.isNone(personalIdentity) && orgIdentities.length === 0) {
+    if (e.Option.isNone(maybePersonalIdentity) && orgIdentities.length === 0) {
       yield* e.Effect.logWarning("No account public key on this machine yet; run `jive login` to fetch it");
       return failure();
     }

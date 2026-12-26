@@ -1,5 +1,6 @@
+import * as e from "effect";
 import { createHash } from "node:crypto";
-import { bytesToBase64Url } from "./bytes";
+import { bytesToBase64Url, startsWith } from "./bytes";
 
 /**
  * The WebAuthn bytes an assertion or attestation is made of. For `get`, the organization server's
@@ -31,7 +32,6 @@ export type CeremonyInput =
     readonly origin: string;
     readonly crossOrigin: boolean;
     readonly credentialId: Uint8Array;
-    readonly publicKeySpki?: Uint8Array;
   }
   | {
     readonly kind: "create";
@@ -73,23 +73,21 @@ const negative = (value: number): Uint8Array => header(1, -1 - value);
 
 /**
  * COSE_Key EC2 for a P-256 SPKI key. WebCrypto's P-256 SPKI is 91 bytes and ends with the uncompressed point
- * `04 || x || y`.
+ * `04 || x || y`. None for anything else.
  */
-const coseP256 = (spki: Uint8Array): Uint8Array | undefined => {
-  if (spki.length !== 91) return undefined;
-  const point = spki.subarray(spki.length - 65);
-  const prefix = point[0];
-  if (prefix !== 0x04) return undefined;
+const coseP256 = (spki: Uint8Array): e.Option.Option<Uint8Array> => {
+  const point = spki.subarray(-65);
+  if (spki.length !== 91 || !startsWith(point, 0x04)) return e.Option.none();
   const x = point.subarray(1, 33);
   const y = point.subarray(33, 65);
-  return concat([
+  return e.Option.some(concat([
     new Uint8Array([0xa5]),
     header(0, 1), header(0, 2),
     header(0, 3), negative(-7),
     negative(-1), header(0, 1),
     negative(-2), bstr(x),
     negative(-3), bstr(y),
-  ]);
+  ]));
 };
 
 const clientData = (input: {
@@ -127,15 +125,15 @@ export const buildCeremony = (input: CeremonyInput): CeremonyOutcome => {
     const data = authenticatorHead(rpIdHash, 0x05);
     return { _tag: "Built", ceremony: { _tag: "get", clientDataJSON, authenticatorData: data, signedBytes: concat([data, sha256(clientDataJSON)]) } };
   }
-  const cose = coseP256(input.publicKeySpki);
-  if (cose === undefined) return { _tag: "Rejected", reason: "the signing passkey's public key is not a P-256 key" };
+  const maybeCose = coseP256(input.publicKeySpki);
+  if (e.Option.isNone(maybeCose)) return { _tag: "Rejected", reason: "the signing passkey's public key is not a P-256 key" };
   if (input.credentialId.length > 1023) return { _tag: "Rejected", reason: "the signing passkey's credential id is too long" };
   // UP, UV and AT. The AAGUID is sixteen zero bytes: this is not a packed attestation.
   const attested = concat([
     new Uint8Array(16),
     new Uint8Array([(input.credentialId.length >> 8) & 0xff, input.credentialId.length & 0xff]),
     input.credentialId,
-    cose,
+    maybeCose.value,
   ]);
   const data = concat([authenticatorHead(rpIdHash, 0x45), attested]);
   return {

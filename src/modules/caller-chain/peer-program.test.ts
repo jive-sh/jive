@@ -3,16 +3,30 @@ import * as e from "effect";
 import { chmodSync, copyFileSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { argument0OfProcessArguments, fileIdentity, firstOfNulSeparated, isInstalledJive, isInstalledSkillSync, peerIsInstalledJive, peerProgramOfPid } from "./peer-program";
+import { argument0OfProcessArguments, fileIdentity, firstOfNulSeparated, isInstalledJive, isInstalledSkillSync, peerIsInstalledJive, peerProgramOfPid, startInStat } from "./peer-program";
 
 test("the worker credential caller must match both the installed binary and daemon command", () => {
   const executable = { device: 1n, inode: 2n };
-  expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync-daemon" } })).toBe(true);
-  expect(isInstalledSkillSync({ executable, peer: { executable, argument0: "/scope/bin/skill-sync" } })).toBe(false);
+  expect(isInstalledSkillSync({ executable, command: "skill-sync-daemon", peer: { executable, argument0: "/scope/bin/skill-sync-daemon" } })).toBe(true);
+  expect(isInstalledSkillSync({ executable, command: "skill-sync-daemon", peer: { executable, argument0: "/scope/bin/skill-sync" } })).toBe(false);
   expect(isInstalledSkillSync({ executable, command: "skill-sync-managed-worker", peer: { executable, argument0: "/scope/bin/skill-sync-managed-worker" } })).toBe(true);
   expect(isInstalledSkillSync({ executable, command: "skill-sync-managed-worker", peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-managed-worker" } })).toBe(false);
-  expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
-  expect(isInstalledSkillSync({ executable, peer: { executable: { ...executable, device: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
+  expect(isInstalledSkillSync({ executable, command: "skill-sync-daemon", peer: { executable: { ...executable, inode: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
+  expect(isInstalledSkillSync({ executable, command: "skill-sync-daemon", peer: { executable: { ...executable, device: 3n }, argument0: "skill-sync-daemon" } })).toBe(false);
+});
+
+test("only the file itself is the installed jive, not one with its number on another disk", () => {
+  const jive = { device: 1n, inode: 2n };
+  const isJiveAt = (executable: typeof jive) => isInstalledJive({ jive, peer: { executable, argument0: "/scope/bin/jive" } });
+  expect(isJiveAt(jive)).toBe(true);
+  expect(isJiveAt({ ...jive, device: 3n })).toBe(false);
+  expect(isJiveAt({ ...jive, inode: 3n })).toBe(false);
+});
+
+test("a process is known by when it started and where its stack begins, whatever it is called, or not at all", () => {
+  const stat = (name: string, start: string, stack: string) => `42 (${name}) S ${Array.from({ length: 18 }, () => "1").join(" ")} ${start} 1 1 1 1 1 ${stack} 1\n`;
+  for (const name of ["jive", "a b", ") S 1 1"]) expect(startInStat(stat(name, "77", "140"))).toEqual(e.Option.some({ start: "77", stack: "140" }));
+  for (const unknown of [stat("jive", "77", "0"), stat("jive", "", "140"), "42 (jive) S 1", ""]) expect(startInStat(unknown)).toEqual(e.Option.none());
 });
 
 /**
@@ -58,23 +72,23 @@ const programOf = (pid: number) => {
   }
 };
 
-/** Starts `file`, as `argument0` when given, and answers whether it is the jive at `binary`. */
-const programStartedAs = (file: string, argument0?: string) => {
-  const child = Bun.spawn([file, ...(file === "/bin/sleep" ? ["60"] : ["-e", "await Bun.sleep(60_000)"])], { ...(argument0 === undefined ? {} : { argv0: argument0 }), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+/** Starts `file` as `argument0`, its own path unless given, and answers which program that is. */
+const programStartedAs = (file: string, argument0 = file) => {
+  const child = Bun.spawn([file, ...(file === "/bin/sleep" ? ["60"] : ["-e", "await Bun.sleep(60_000)"])], { argv0: argument0, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   running.push(child);
   return programOf(child.pid);
 };
 
-const isJive = (file: string, argument0?: string) =>
+const isJive = (file: string, argument0 = file) =>
   isInstalledJive({ peer: programStartedAs(file, argument0), jive: fileIdentity(binary) });
 
 test("the kernel identifies the installed Skill-sync daemon and refuses an executable impersonating it", () => {
   const installed = path.join(scratch, "skill-sync-daemon");
   linkSync(binary, installed);
   const executable = fileIdentity(installed);
-  expect(isInstalledSkillSync({ peer: programStartedAs(installed), executable })).toBe(true);
-  expect(isInstalledSkillSync({ peer: programStartedAs(binary), executable })).toBe(false);
-  expect(isInstalledSkillSync({ peer: programStartedAs("/bin/sleep", "skill-sync-daemon"), executable })).toBe(false);
+  expect(isInstalledSkillSync({ peer: programStartedAs(installed), executable, command: "skill-sync-daemon" })).toBe(true);
+  expect(isInstalledSkillSync({ peer: programStartedAs(binary), executable, command: "skill-sync-daemon" })).toBe(false);
+  expect(isInstalledSkillSync({ peer: programStartedAs("/bin/sleep", "skill-sync-daemon"), executable, command: "skill-sync-daemon" })).toBe(false);
 });
 
 test("the installed jive is recognised through a path with spaces, a line break and another command's name in it, and through a symlink", () => {
@@ -114,7 +128,7 @@ test("a script called jive is its interpreter, so it is not jive", () => {
 
 test("a process, a socket or an installed jive that can't be read is not jive", () => {
   expect(() => peerProgramOfPid(2 ** 30)).toThrow();
-  expect(peerIsInstalledJive(undefined)).toBe(false);
+  expect(peerIsInstalledJive({})).toBe(false);
   expect(peerIsInstalledJive("3")).toBe(false);
   expect(peerIsInstalledJive(-1)).toBe(false);
   expect(peerIsInstalledJive(9999)).toBe(false);

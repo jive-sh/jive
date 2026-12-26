@@ -12,6 +12,8 @@ export const bytesToBase64 = (bytes: Uint8Array): string => {
 export const bytesToBase64Url = (bytes: Uint8Array): string =>
   bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 
+export const startsWith = (bytes: Uint8Array, byte: number): boolean => bytes.indexOf(byte) === 0;
+
 const read = (value: string): Uint8Array => {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);

@@ -7,7 +7,8 @@ import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { sshConfigOption, sshOptions } from "@/modules/ssh-wrappers/command-line";
-import { daemonProblem, problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
+import { namedOrganization, organizationKeyProblem } from "@/modules/ssh-wrappers/organization";
+import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { shownPath, sshArgumentsThroughAgent } from "@/modules/ssh-wrappers/through-agent";
 
@@ -22,7 +23,6 @@ import { shownPath, sshArgumentsThroughAgent } from "@/modules/ssh-wrappers/thro
 
 /** ssh's own exit code for its failures; jive-ssh stands in for ssh, so its refusals use it too. */
 const REFUSED = 255;
-const ORGANIZATION_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
 const program = e.Effect.gen(function* () {
   const args = process.argv.slice(2);
@@ -30,25 +30,29 @@ const program = e.Effect.gen(function* () {
   const daemonClient = yield* modules.daemonClient;
   const homeDirectory = yield* osPlatform.getHomeDirectory();
   const { accountPublicKeyFile, organizationPublicKeyDirectory, agentSocket } = jiveHomePaths(homeDirectory);
-  const rawOrganization = process.env["JIVE_SSH_ORGANIZATION"]?.trim();
-  const organization = rawOrganization !== undefined && rawOrganization.length > 0 ? rawOrganization : undefined;
-  if (organization !== undefined && !ORGANIZATION_SLUG.test(organization)) {
-    yield* e.Effect.logError(`JIVE_SSH_ORGANIZATION (${organization}) is not a valid organization name`);
+  const named = namedOrganization();
+  if (e.Result.isFailure(named)) {
+    yield* e.Effect.logError(named.failure);
     return REFUSED;
   }
-  let publicKeyFile = organization === undefined
-    ? accountPublicKeyFile
-    : path.join(organizationPublicKeyDirectory, `${organization}.pub`);
-  const keyDescription = organization === undefined ? "your Jive account key" : `organization ${organization}'s Jive SSH key`;
+  const maybeOrganization = named.success;
+  let publicKeyFile = e.Option.match(maybeOrganization, {
+    onNone: () => accountPublicKeyFile,
+    onSome: (organization) => path.join(organizationPublicKeyDirectory, `${organization}.pub`),
+  });
+  const keyDescription = e.Option.match(maybeOrganization, {
+    onNone: () => "your Jive account key",
+    onSome: (organization) => `organization ${organization}'s Jive SSH key`,
+  });
   const shown = (file: string) => shownPath({ homeDirectory, file });
   const options = sshOptions(args);
   const askDaemon = () => e.Effect.map(e.Effect.result(e.Effect.gen(() => daemonClient.getSession())), signingSessionOf);
 
-  const identityFile = options.find((option) => option.letter === "i");
-  if (identityFile !== undefined) {
+  const maybeIdentityFile = e.Array.findFirst(options, (option) => option.letter === "i");
+  if (e.Option.isSome(maybeIdentityFile)) {
     const { maybeUsername } = yield* askDaemon();
     const signedInAs = e.Option.match(maybeUsername, { onNone: () => "", onSome: (username) => `, signed in as ${username}` });
-    const key = e.Option.getOrElse(identityFile.value, () => "<key>");
+    const key = e.Option.getOrElse(maybeIdentityFile.value.maybeValue, () => "<key>");
     yield* e.Effect.logError(
       `-i is not accepted. ${SSH_COMMAND_NAME} always logs in with ${keyDescription}, ${shown(publicKeyFile)}${signedInAs}. `
       + `To log in with another key, use plain ssh -i ${key}. If you need -i with ${SSH_COMMAND_NAME}, tell us what for.`,
@@ -65,12 +69,10 @@ const program = e.Effect.gen(function* () {
       return REFUSED;
     }
     account = e.Option.getOrElse(session.maybeUsername, () => account);
-    if (organization !== undefined) {
-      const orgKey = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization })));
+    if (e.Option.isSome(maybeOrganization)) {
+      const orgKey = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization: maybeOrganization.value })));
       if (e.Result.isFailure(orgKey)) {
-        const failure = orgKey.failure;
-        const message = failure._tag === "DaemonRefused" ? failure.message : problemLine(daemonProblem(failure));
-        yield* e.Effect.logError(message);
+        yield* e.Effect.logError(organizationKeyProblem(orgKey.failure));
         return REFUSED;
       }
       publicKeyFile = orgKey.success.publicKeyFile;
@@ -81,8 +83,8 @@ const program = e.Effect.gen(function* () {
     if (option.letter === "A") {
       yield* e.Effect.logWarning(`-A forwards jive's agent: while you are connected, the remote host can sign as ${account} with your Jive key`);
     }
-    if (option.letter !== "o" || e.Option.isNone(option.value)) continue;
-    const written = option.value.value;
+    if (option.letter !== "o" || e.Option.isNone(option.maybeValue)) continue;
+    const written = option.maybeValue.value;
     const { keyword, argument } = sshConfigOption(written);
     switch (keyword.toLowerCase()) {
       case "identityagent":

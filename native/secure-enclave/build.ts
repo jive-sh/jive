@@ -9,6 +9,7 @@
  * read back and used to sign, verified with WebCrypto. GitHub's macOS runners are virtual machines, which report no
  * Secure Enclave, so there the check ends at `available` answering 3.
  */
+import * as e from "effect";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import * as path from "node:path";
 
@@ -28,7 +29,7 @@ const mustRun = (command: ReadonlyArray<string>) => {
 };
 
 if (process.platform !== "darwin") {
-  if (process.env["CI"] === "true") throw new Error("jive-secure-enclave builds only on macOS; jive's pipeline must run on macos (jive.cicd.runsOn)");
+  if (e.Option.contains(e.Option.fromUndefinedOr(process.env["CI"]), "true")) throw new Error("jive-secure-enclave builds only on macOS; jive's pipeline must run on macos (jive.cicd.runsOn)");
   console.error(`Not on macOS: leaving out ${helper}, so jive built here keeps a Mac's machine key in a file`);
   process.exit(0);
 }

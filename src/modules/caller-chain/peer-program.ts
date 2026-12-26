@@ -3,6 +3,7 @@ import * as e from "effect";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { installedCommandPath, TOOL_NAME } from "@/constants";
+import { once } from "./once";
 import { getPeerPidFromFd } from "./peer-process";
 
 /**
@@ -39,9 +40,9 @@ export const isInstalledJive = (input: { readonly peer: PeerProgram; readonly ji
 const SKILL_SYNC_DAEMON = "skill-sync-daemon";
 const SKILL_SYNC_MANAGED_WORKER = "skill-sync-managed-worker";
 
-export const isInstalledSkillSync = ({ peer, executable, command = SKILL_SYNC_DAEMON }: {
+export const isInstalledSkillSync = ({ peer, executable, command }: {
   readonly peer: PeerProgram; readonly executable: FileIdentity;
-  readonly command?: typeof SKILL_SYNC_DAEMON | typeof SKILL_SYNC_MANAGED_WORKER;
+  readonly command: typeof SKILL_SYNC_DAEMON | typeof SKILL_SYNC_MANAGED_WORKER;
 }): boolean =>
   peer.executable.device === executable.device
   && peer.executable.inode === executable.inode
@@ -106,9 +107,9 @@ export function argument0OfProcessArguments(bytes: Uint8Array): e.Option.Option<
   const count = new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, true);
   const pathEnd = bytes.indexOf(0, 4);
   if (count < 1 || pathEnd < 0) return e.Option.none();
-  let start = pathEnd;
-  while (start < bytes.byteLength && bytes[start] === 0) start += 1;
-  return firstOfNulSeparated(bytes.subarray(start));
+  const afterPath = bytes.subarray(pathEnd);
+  const start = afterPath.findIndex((byte) => byte !== 0);
+  return start < 0 ? e.Option.none() : firstOfNulSeparated(afterPath.subarray(start));
 }
 
 const CTL_KERN = 1;
@@ -116,15 +117,22 @@ const KERN_PROCARGS2 = 49;
 const MAX_PATH_BYTES = 4 * 1024;
 const MAX_ARGUMENT_BYTES = 1024 * 1024;
 
-const loadMacOS = () => dlopen("libSystem.B.dylib", {
-  sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.int },
+const macOSLibrary = once(() => dlopen("libSystem.B.dylib", {
+  // The fifth is a pointer to a new value; nothing is set here, so it is always the null pointer, 0.
+  sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u64], returns: FFIType.int },
   proc_pidpath: { args: [FFIType.int, FFIType.ptr, FFIType.u32], returns: FFIType.int },
   proc_pidinfo: { args: [FFIType.int, FFIType.int, FFIType.u64, FFIType.ptr, FFIType.int], returns: FFIType.int },
-}).symbols;
-let macOS: ReturnType<typeof loadMacOS> | undefined;
+}).symbols);
 
-function macOSLibrary() {
-  return macOS ??= loadMacOS();
+/**
+ * When a process started and where its stack begins, from `/proc/<pid>/stat`; none when it doesn't say, as for another
+ * person's process. Start time distinguishes reused PIDs. The initial stack address also changes across exec with ASLR.
+ */
+export function startInStat(stat: string): e.Option.Option<{ readonly start: string; readonly stack: string }> {
+  // Fields 22 and 28 follow the parenthesized comm (which itself may contain ')').
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const field = (number: number) => e.Option.filter(e.Array.get(fields, number - 3), (text) => text !== "");
+  return e.Option.all({ start: field(22), stack: e.Option.filter(field(28), (address) => address !== "0") });
 }
 
 /** Bind a deferred command check to the process and executable observed when the socket opened. */
@@ -132,13 +140,9 @@ export function peerIdentity(fd: number): string {
   const pid = getPeerPidFromFd(fd);
   if (process.platform === "linux") {
     const { device, inode } = fileIdentity(`/proc/${pid}/exe`);
-    // Fields 22 and 28 follow the parenthesized comm (which itself may contain ')').
-    // Start time distinguishes reused PIDs. The initial stack address also changes across exec with ASLR.
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    const start = fields[22 - 3];
-    const stack = fields[28 - 3];
-    if (!start || !stack || stack === "0") throw new Error("unavailable peer identity");
+    const maybeStarted = startInStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    if (e.Option.isNone(maybeStarted)) throw new Error("unavailable peer identity");
+    const { start, stack } = maybeStarted.value;
     return `${pid}:${device}:${inode}:${start}:${stack}`;
   }
   if (process.platform === "darwin") {
@@ -165,6 +169,6 @@ function processArgumentsMacOS(pid: number): Uint8Array {
   const name = new Int32Array([CTL_KERN, KERN_PROCARGS2, pid]);
   const buffer = new Uint8Array(MAX_ARGUMENT_BYTES);
   const size = new BigUint64Array([BigInt(buffer.byteLength)]);
-  if (macOSLibrary().sysctl(ptr(name), name.length, ptr(buffer), ptr(size), null, 0n) !== 0) throw new Error("sysctl kern.procargs2 failed");
-  return buffer.subarray(0, Number(size[0]));
+  if (macOSLibrary().sysctl(ptr(name), name.length, ptr(buffer), ptr(size), 0n, 0n) !== 0) throw new Error("sysctl kern.procargs2 failed");
+  return buffer.subarray(0, Number(new DataView(size.buffer).getBigUint64(0, true)));
 }

@@ -12,8 +12,8 @@ const helpOnStderr = (command: ReadonlyArray<string>) => e.Effect.gen(function* 
     Cli.run(jive, { version }),
     e.Effect.provideService(e.Stdio.Stdio, e.Stdio.make({
       args: e.Effect.succeed([...command, "--help"]),
-      stdout: (options) => stdio.stderr(options),
-      stderr: (options) => stdio.stderr(options),
+      stdout: stdio.stderr,
+      stderr: stdio.stderr,
       stdin: stdio.stdin,
     })),
   );

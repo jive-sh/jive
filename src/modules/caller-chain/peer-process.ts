@@ -2,6 +2,7 @@ import { dlopen, FFIType } from "bun:ffi";
 import { execSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
 import * as e from "effect";
+import { once } from "./once";
 
 /**
  * The process on the other end of a local socket and its ancestors, read from the kernel: the peer's pid comes from the
@@ -26,25 +27,15 @@ const LOCAL_PEERPID = 2;       // macOS: LOCAL_PEERPID (sys/un.h)
 const SOL_SOCKET_LINUX = 1;    // Linux: SOL_SOCKET
 const SO_PEERCRED_LINUX = 17;  // Linux: SO_PEERCRED
 
-type GetsockoptFn = (fd: number, level: number, optname: number, optval: Uint8Array, optlen: Uint32Array) => number;
-let _getsockopt: GetsockoptFn | undefined;
-
-function getsockoptSymbol(): GetsockoptFn {
-  if (!_getsockopt) {
-    const libName = isMacOS ? 'libSystem.B.dylib' : 'libc.so.6';
-    const lib = dlopen(libName, {
-      getsockopt: {
-        args: [FFIType.int, FFIType.int, FFIType.int, FFIType.ptr, FFIType.ptr],
-        returns: FFIType.int,
-      },
-    });
-    _getsockopt = lib.symbols['getsockopt'] as unknown as GetsockoptFn;
-  }
-  return _getsockopt;
-}
+const systemLibrary = once(() => dlopen(isMacOS ? 'libSystem.B.dylib' : 'libc.so.6', {
+  getsockopt: {
+    args: [FFIType.int, FFIType.int, FFIType.int, FFIType.ptr, FFIType.ptr],
+    returns: FFIType.int,
+  },
+}).symbols);
 
 export function getPeerPidFromFd(fd: number): number {
-  const getsockopt = getsockoptSymbol();
+  const { getsockopt } = systemLibrary();
   if (isMacOS) {
     const pidBuf = new Uint8Array(4);
     const lenBuf = new Uint32Array([4]);
@@ -66,7 +57,7 @@ export function getPeerPidFromFd(fd: number): number {
 interface ProcessInfo {
   ppid: number;
   command: string;
-  cwd: e.Option.Option<string>;
+  maybeCwd: e.Option.Option<string>;
 }
 
 function getProcessInfoMacOS(pid: number): ProcessInfo {
@@ -85,10 +76,15 @@ function getProcessInfoMacOS(pid: number): ProcessInfo {
   // successfully located the cwd entry, so we check output regardless of exit code.
   const lsofResult = Bun.spawnSync(['lsof', '-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
   const lsofOut = lsofResult.stdout.toString().trim();
-  const cwdLine = lsofOut.split('\n').find(l => l.startsWith('n'));
-  const cwd = cwdLine ? e.Option.some(cwdLine.slice(1)) : e.Option.none();
+  const maybeCwdLine = e.Array.findFirst(lsofOut.split('\n'), l => l.startsWith('n'));
 
-  return { ppid, command, cwd };
+  return { ppid, command, maybeCwd: e.Option.map(maybeCwdLine, l => l.slice(1)) };
+}
+
+/** The pid of the process's parent, from `/proc/<pid>/status`; none when it names none. */
+export function parentPidLinux(pid: number): e.Option.Option<number> {
+  const status = readFileSync(`/proc/${pid}/status`, 'utf-8');
+  return e.Option.map(e.Option.fromNullOr(/(?<=^PPid:\s+)\d+/m.exec(status)), ([ppid]) => parseInt(ppid, 10));
 }
 
 function getProcessInfoLinux(pid: number): ProcessInfo {
@@ -96,26 +92,18 @@ function getProcessInfoLinux(pid: number): ProcessInfo {
   const command = rawCmdline.toString().replace(/\0+$/, '').split('\0').join(' ');
   if (!command) throw new Error(`Empty cmdline for PID ${pid}`);
 
-  let cwd: e.Option.Option<string>;
-  try {
-    cwd = e.Option.some(readlinkSync(`/proc/${pid}/cwd`));
-  } catch {
-    cwd = e.Option.none();
-  }
+  const maybeCwd = e.Option.liftThrowable(() => readlinkSync(`/proc/${pid}/cwd`))();
+  const maybePpid = parentPidLinux(pid);
+  if (e.Option.isNone(maybePpid)) throw new Error(`No PPid in /proc/${pid}/status`);
 
-  const status = readFileSync(`/proc/${pid}/status`, 'utf-8');
-  const ppidText = status.match(/^PPid:\s+(\d+)/m)?.[1];
-  if (ppidText === undefined) throw new Error(`No PPid in /proc/${pid}/status`);
-  const ppid = parseInt(ppidText, 10);
-
-  return { ppid, command, cwd };
+  return { ppid: maybePpid.value, command, maybeCwd };
 }
 
 function getProcessInfoWindows(pid: number): ProcessInfo {
   const infoOut = execSync(
     `powershell -NoProfile -Command "` +
     `$p = Get-WmiObject Win32_Process -Filter 'ProcessId=${pid}'; ` +
-    `if ($p) { Write-Output \\\"$($p.ParentProcessId)|$($p.CommandLine)\\\" }"`,
+    `if ($p) { Write-Output \\"$($p.ParentProcessId)|$($p.CommandLine)\\" }"`,
     { encoding: 'utf-8' }
   ).trim();
   if (!infoOut) throw new Error(`WMI returned no result for PID ${pid}`);
@@ -124,7 +112,7 @@ function getProcessInfoWindows(pid: number): ProcessInfo {
   const ppid = parseInt(infoOut.slice(0, pipeIdx), 10);
   const command = infoOut.slice(pipeIdx + 1);
 
-  return { ppid, command, cwd: e.Option.none() };
+  return { ppid, command, maybeCwd: e.Option.none() };
 }
 
 // ---- Chain walking ----
@@ -143,7 +131,7 @@ function walkChain(initialPid: number, getInfo: (pid: number) => ProcessInfo): C
       if (isFirst) throw e;
       break;
     }
-    chain.push({ pid, command: info.command, directory: info.cwd });
+    chain.push({ pid, command: info.command, directory: info.maybeCwd });
     pid = info.ppid;
     isFirst = false;
   }

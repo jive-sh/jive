@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { currentEnvironment } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
+import { makeSshKey } from "@/test-ssh-key";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session } from "@/modules/jive-server/interface";
@@ -19,7 +20,6 @@ import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { SigningAgentImpl } from "./impl";
 import { serveSigningAgent } from "./socket-server";
-import { sshString } from "./protocol";
 
 /**
  * The signing agent end to end, with the real ssh-keygen and ssh-add as its clients: a fake server stands in for
@@ -30,26 +30,20 @@ import { sshString } from "./protocol";
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jive-agent-")));
 const paths = jiveHomePaths(scratch);
 
-const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-const rawPublicKey = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url");
-const encoder = new TextEncoder();
-const keyBlob = new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(rawPublicKey)]);
-const publicKeyLine = `ssh-ed25519 ${Buffer.from(keyBlob).toString("base64")} tester@jive.sh`;
-
-const orgPair = generateKeyPairSync("ed25519");
-const orgRawPublicKey = Buffer.from(orgPair.publicKey.export({ format: "jwk" }).x!, "base64url");
-const orgKeyBlob = new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(orgRawPublicKey)]);
-const orgPublicKeyLine = `ssh-ed25519 ${Buffer.from(orgKeyBlob).toString("base64")} jive.sh`;
+const accountKey = await makeSshKey("tester@jive.sh");
+const { publicKeyLine } = accountKey;
+const organizationKey = await makeSshKey("jive.sh");
+const orgPublicKeyLine = organizationKey.publicKeyLine;
 
 /** What the fake server saw, so tests can say which session signed and how sign-in went. */
 const server = {
   liveTokens: new Set<string>(),
-  signedWith: [] as Array<string>,
-  signedForOrganization: [] as Array<{ readonly organization: string; readonly sessionToken: string }>,
+  signedWith: e.Array.empty<string>(),
+  signedForOrganization: e.Array.empty<{ readonly organization: string; readonly sessionToken: string }>(),
   promptsShown: 0,
-  pipelineIdTokens: [] as Array<string>,
-  previousSessionTokens: [] as Array<string | undefined>,
-  idTokenAudiences: [] as Array<string>,
+  pipelineIdTokens: e.Array.empty<string>(),
+  maybePreviousSessionTokens: e.Array.empty<e.Option.Option<string>>(),
+  idTokenAudiences: e.Array.empty<string>(),
   /** Whether the server answers at all, or the network fails as it does offline. */
   reachable: true,
   /** How many times `accounts:me` was asked whether a session still holds. */
@@ -68,7 +62,7 @@ let claims = 0;
 const fakeServer = JiveServerImpl.mockLayer({
   *openMachineSignInRequest({ maybePreviousSession }) {
     server.promptsShown += 1;
-    server.previousSessionTokens.push(e.Option.getOrUndefined(e.Option.map(maybePreviousSession, (session) => session.sessionToken)));
+    server.maybePreviousSessionTokens.push(e.Option.map(maybePreviousSession, (session) => session.sessionToken));
     return request;
   },
   *claimSignInRequest() {
@@ -93,8 +87,7 @@ const fakeServer = JiveServerImpl.mockLayer({
       return yield* new JiveServerRefused({ call: "ssh:sign", reason: "The session token opens no live session." });
     }
     server.signedWith.push(session.sessionToken);
-    const signature = sign(null, data, privateKey);
-    return new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(signature)]);
+    return yield* accountKey.sign(data);
   },
   *organizationSshPublicKey({ organization }: { readonly organization: string }) {
     return organization === "acme" ? e.Option.some(orgPublicKeyLine) : e.Option.none();
@@ -108,8 +101,7 @@ const fakeServer = JiveServerImpl.mockLayer({
       return yield* new JiveServerRefused({ call: "keys:signWithSshKey", reason: `Unknown organization ${organization}` });
     }
     server.signedForOrganization.push({ organization, sessionToken: session.sessionToken });
-    const signature = sign(null, data, orgPair.privateKey);
-    return new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(signature)]);
+    return yield* organizationKey.sign(data);
   },
 });
 
@@ -150,12 +142,12 @@ afterAll(async () => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-async function run(command: ReadonlyArray<string>, stdin?: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+async function run(command: ReadonlyArray<string>, stdin = ""): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   // Async: the agent answering ssh-keygen runs on this process's event loop.
   const child = Bun.spawn([...command], {
     cwd: scratch,
-    env: { ...process.env, SSH_AUTH_SOCK: paths.agentSocket },
-    stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+    env: { ...currentEnvironment(), SSH_AUTH_SOCK: paths.agentSocket },
+    stdin: new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -200,6 +192,9 @@ async function signRefused(): Promise<string> {
   return signed.stderr;
 }
 
+const storedSession = () => decodeStored(readFileSync(paths.sessionFile, "utf8"));
+const decodeStored = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.Unknown)));
+
 const storeSession = (sessionToken: string) =>
   writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken, expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
 
@@ -223,7 +218,7 @@ test("a session the server has ended (unused for a day, or revoked) is dropped, 
   server.liveTokens.clear();
   expect(await signRefused()).toContain("agent refused operation");
   expect(server.promptsShown).toBe(0);
-  expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ sessionToken: "jive_session_1", endedByServer: true });
+  expect(storedSession()).toMatchObject({ sessionToken: "jive_session_1", endedByServer: true });
 });
 
 test("an unreachable server refuses the sign request at once, without asking it again whether the session holds", async () => {
@@ -237,7 +232,7 @@ test("an unreachable server refuses the sign request at once, without asking it 
     server.reachable = true;
   }
   expect(server.accountChecks).toBe(checks);
-  expect(JSON.parse(readFileSync(paths.sessionFile, "utf8")).endedByServer).toBeUndefined();
+  expect(storedSession()).not.toHaveProperty("endedByServer");
 });
 
 // The Jive key beyond git and GitHub, as the README's "Using your Jive key for other SSH" shows it: jive writes nothing
@@ -286,17 +281,16 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
     expect(loggedIn.stderr).not.toContain("Permission denied");
     expect(loggedIn.stdout.trim()).toBe("signed-in-through-jive");
     expect(readFileSync(sshdLog, "utf8")).toContain("Accepted publickey");
-    expect(server.signedWith.at(-1)).toBe("jive_session_2");
+    expect(server.signedWith.slice(-1)).toEqual(["jive_session_2"]);
   } finally {
     stopProcess(sshdPid);
   }
 }, 30_000);
 
 test("refuses to sign for a key it does not hold", async () => {
-  const other = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
-  const otherBlob = new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(Buffer.from(other, "base64url"))]);
+  const other = await makeSshKey("other");
   const otherPublicKeyFile = path.join(scratch, "other.pub");
-  writeFileSync(otherPublicKeyFile, `ssh-ed25519 ${Buffer.from(otherBlob).toString("base64")} other\n`);
+  writeFileSync(otherPublicKeyFile, `${other.publicKeyLine}\n`);
   const message = path.join(scratch, "other.txt");
   writeFileSync(message, "other\n");
   const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", otherPublicKeyFile, message]);
@@ -311,7 +305,7 @@ test("a CI/CD job signs in by exchanging its ID token for Jive's audience, and t
   expect(server.idTokenAudiences).toEqual(["https://api.jive.sh"]);
   expect(server.pipelineIdTokens).toEqual(["github-id-token"]);
   expect(session.sessionToken).toBe("jive_pipeline_session");
-  expect(JSON.parse(readFileSync(paths.sessionFile, "utf8")).sessionToken).toBe("jive_pipeline_session");
+  expect(storedSession()).toMatchObject({ sessionToken: "jive_pipeline_session", pipeline: true });
   expect(server.promptsShown).toBe(0);
 });
 
@@ -336,13 +330,13 @@ test("a stored session past its saved end still signs, without asking the person
   const prompts = server.promptsShown;
   await signAndVerify();
   expect(server.promptsShown).toBe(prompts);
-  expect(server.signedWith.at(-1)).toBe("jive_session_used_daily");
+  expect(server.signedWith.slice(-1)).toEqual(["jive_session_used_daily"]);
 });
 
 test("a sign-in after the server ended the stored session names that session, so the server can ask the account's phones", async () => {
   writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_ended_session", expiresAt: Date.now() - 1000 })}\n`);
   expect(await signRefused()).toContain("agent refused operation");
-  server.previousSessionTokens.length = 0;
+  server.maybePreviousSessionTokens.length = 0;
   const session = await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
       const machineSignIn = yield* modules.machineSignIn;
@@ -351,10 +345,10 @@ test("a sign-in after the server ended the stored session names that session, so
     }),
     e.Effect.provide(agentLayer),
   ));
-  expect(server.previousSessionTokens).toEqual(["jive_ended_session"]);
-  expect(JSON.parse(readFileSync(paths.sessionFile, "utf8")).sessionToken).toBe(session.sessionToken);
+  expect(server.maybePreviousSessionTokens).toEqual([e.Option.some("jive_ended_session")]);
+  expect(storedSession()).toMatchObject({ sessionToken: session.sessionToken });
   await signAndVerify();
-  expect(server.signedWith.at(-1)).toBe(session.sessionToken);
+  expect(server.signedWith.slice(-1)).toEqual([session.sessionToken]);
 });
 
 test("organization SSH keys coexist with the personal account key and route signatures to the org server", async () => {
@@ -384,7 +378,7 @@ test("organization SSH keys coexist with the personal account key and route sign
     readFileSync(message, "utf8"),
   );
   expect(verified.stdout).toContain('Good "git" signature for acme@jive.sh');
-  expect(server.signedForOrganization.at(-1)?.organization).toBe("acme");
+  expect(server.signedForOrganization.slice(-1)).toMatchObject([{ organization: "acme" }]);
 
   // Personal account key signing still works unchanged alongside the cached org key.
   const personalCountBefore = server.signedWith.length;

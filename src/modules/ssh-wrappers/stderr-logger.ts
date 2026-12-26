@@ -8,7 +8,7 @@ import { inspect } from "node:util";
  */
 export const wrapperLogger = (programName: string) => e.Logger.layer([e.Logger.make(({ logLevel, message }) => {
   const text = (Array.isArray(message) ? message : [message])
-    .map((part) => typeof part === "string" ? part : inspect(part, { depth: null, colors: false }))
+    .map((part) => typeof part === "string" ? part : inspect(part, { depth: Infinity, colors: false }))
     .join(" ");
   process.stderr.write(`${programName}: ${logLevel === "Warn" ? "warning: " : ""}${text}\n`);
 })]);

@@ -9,7 +9,7 @@ test("the kernel identifies the executable even when the caller supplies a diffe
   });
   try {
     const names = executableNamesOf(child.pid);
-    expect(names.at(-1)).toBe(basename(realpathSync(process.execPath)));
+    expect(names.slice(-1)).toEqual([basename(realpathSync(process.execPath))]);
     expect(names).not.toContain("synthetic-launch-name");
     expect(names).not.toContain("synthetic-credential");
   } finally {
