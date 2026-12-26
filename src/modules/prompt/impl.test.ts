@@ -8,15 +8,15 @@ import { TerminalPromptImpl } from "./impl";
  * once they run out. The prompt asks only when stdin is a terminal, which a test's stdin is not, so these tests say it is.
  */
 
-const originalIsTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+const maybeOriginalIsTTY = e.Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(process.stdin, "isTTY"));
 let stdinIsTerminal = true;
 beforeEach(() => {
   stdinIsTerminal = true;
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, get: () => stdinIsTerminal });
 });
 afterEach(() => {
-  if (originalIsTTY === undefined) Reflect.deleteProperty(process.stdin, "isTTY");
-  else Object.defineProperty(process.stdin, "isTTY", originalIsTTY);
+  if (e.Option.isSome(maybeOriginalIsTTY)) Object.defineProperty(process.stdin, "isTTY", maybeOriginalIsTTY.value);
+  else Reflect.deleteProperty(process.stdin, "isTTY");
 });
 
 function choose(input: { readonly answers: ReadonlyArray<string>; readonly options: ReadonlyArray<string> }) {
@@ -27,10 +27,7 @@ function choose(input: { readonly answers: ReadonlyArray<string>; readonly optio
     rows: e.Effect.succeed(24),
     size: e.Effect.die("the prompt never watches the terminal's size"),
     readInput: e.Effect.die("the prompt reads lines only"),
-    readLine: e.Effect.suspend(() => {
-      const answer = answers.shift();
-      return answer === undefined ? e.Effect.fail(new e.Terminal.QuitError()) : e.Effect.succeed(answer);
-    }),
+    readLine: e.Effect.suspend(() => e.Effect.mapError(e.Effect.fromOption(e.Option.fromUndefinedOr(answers.shift())), () => new e.Terminal.QuitError())),
     display: (text) => e.Effect.sync(() => { shown.push(text); }),
   });
   return e.Effect.runPromise(e.pipe(

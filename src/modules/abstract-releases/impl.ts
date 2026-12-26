@@ -30,7 +30,7 @@ const fromDocument = ({ release, publisher }: { readonly release: AbstractReleas
   const inputs = e.Option.isSome(maybeReplacements) ? createInputs({ replacements: maybeReplacements.value, declared: {} }) : e.Result.fail("its package.json lacks jive.abstract.replacements: it was not built with jive-abstract-abstraction");
   return e.Result.isFailure(inputs)
     ? { _tag: "NotCreatable", name, version, reason: inputs.failure }
-    : { _tag: "Creatable", package: { name, version, inputs: inputs.success.map((asked) => ({ name: asked.name, input: { _tag: "FreeText" } })), hasCreateCode: true, otherPublisher: publisher } };
+    : { _tag: "Creatable", package: { name, version, inputs: inputs.success.map((asked) => ({ name: asked.name, input: { _tag: "FreeText" } })), hasCreateCode: true, otherPublisher: e.Option.some(publisher) } };
 };
 
 export class AbstractReleasesImpl extends implementing(modules.abstractReleases).uses(
@@ -50,8 +50,8 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
     const maybePackages = yield* e.Ref.get(this.packages);
     if (e.Option.isSome(maybePackages)) return maybePackages.value;
     return yield* this.reading.withPermits(1)(e.Effect.gen({ self: this }, function* () {
-      const loaded = yield* e.Ref.get(this.packages);
-      if (e.Option.isSome(loaded)) return loaded.value;
+      const maybeLoaded = yield* e.Ref.get(this.packages);
+      if (e.Option.isSome(maybeLoaded)) return maybeLoaded.value;
       const fromFile = yield* this.readCacheFile();
       yield* e.Ref.set(this.packages, e.Option.some(fromFile));
       return fromFile;
@@ -88,14 +88,14 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
 
   private *refreshNow(name: string): EffectGen<CachedPackage, ReleaseCheckFailed | NotAnAbstract> {
     const failed = (reason: string) => new ReleaseCheckFailed({ name, reason });
-    const maybeHeld = (yield* this.cached()).find((cached) => nameOf(cached) === name);
+    const maybeHeld = e.Array.findFirst(yield* this.cached(), (cached) => nameOf(cached) === name);
     // npm having no such package is an answer, passed on as it is; npm not answering is a failed check.
     const unavailable = ({ reason }: { readonly reason: string }) => e.Effect.fail(failed(reason));
     const { abstracts } = this.dependencies;
     const release = yield* e.pipe(e.Effect.gen(() => abstracts.release({ name, maybeVersion: e.Option.none() })), e.Effect.catchTag("AbstractUnavailable", unavailable));
     const { version } = release;
-    if (maybeHeld !== undefined && versionOf(maybeHeld) === version) return maybeHeld;
-    if (maybeHeld === undefined && (yield* this.cached()).length >= MOST_ABSTRACTS) return yield* failed(`the create cache is full: it holds ${MOST_ABSTRACTS} packages`);
+    if (e.Option.isSome(maybeHeld) && versionOf(maybeHeld.value) === version) return maybeHeld.value;
+    if (e.Option.isNone(maybeHeld) && (yield* this.cached()).length >= MOST_ABSTRACTS) return yield* failed(`the create cache is full: it holds ${MOST_ABSTRACTS} packages`);
 
     // Who published it is asked before anything of it is downloaded.
     const maybeOther = otherPublisher({ release, jives: yield* e.pipe(e.Effect.gen(() => abstracts.jivesPublisher()), e.Effect.catchTag("AbstractUnavailable", unavailable)) });
@@ -113,7 +113,7 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
   }
 
   /** The inputs `jive create` asks for from `abstract`, each choice's options computed now by its create code. */
-  private *createOptionsOf(abstract: Abstract): EffectGen<{ readonly name: string; readonly version: string; readonly inputs: ReadonlyArray<CachedCreateInput>; readonly hasCreateCode: boolean }, string, e.Scope.Scope> {
+  private *createOptionsOf(abstract: Abstract): EffectGen<{ readonly name: string; readonly version: string; readonly inputs: ReadonlyArray<CachedCreateInput>; readonly hasCreateCode: boolean; readonly otherPublisher: e.Option.Option<string> }, string, e.Scope.Scope> {
     const maybeCreateCode = yield* e.pipe(e.Effect.gen(() => this.dependencies.abstractCreateCode.load(abstract)), e.Effect.mapError(({ reason }) => reason));
     const asked = yield* e.pipe(
       createInputs({ replacements: abstract.replacements, declared: e.Option.isSome(maybeCreateCode) ? maybeCreateCode.value.inputs : {} }),
@@ -134,7 +134,7 @@ export class AbstractReleasesImpl extends implementing(modules.abstractReleases)
         })),
       });
     }
-    return { name: abstract.name, version: abstract.version, inputs, hasCreateCode: e.Option.isSome(maybeCreateCode) };
+    return { name: abstract.name, version: abstract.version, inputs, hasCreateCode: e.Option.isSome(maybeCreateCode), otherPublisher: e.Option.none() };
   }
 
   /** Removes `name` from the cache, and writes the cache file. */

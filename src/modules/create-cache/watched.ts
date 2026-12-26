@@ -18,8 +18,8 @@ export class WatchedCreateCacheImpl extends implementing(modules.createCache).us
 
   *getPackage({ name }: { readonly name: string }): EffectGen<CreatablePackage, CreateCacheUnavailable | PackageNotCreatable> {
     const { abstractReleases } = this.dependencies;
-    const held = (yield* abstractReleases.cached()).find((cached) => (cached._tag === "Creatable" ? cached.package.name : cached.name) === name);
-    const cached = held !== undefined ? held : yield* e.pipe(
+    const maybeHeld = e.Array.findFirst(yield* abstractReleases.cached(), (cached) => (cached._tag === "Creatable" ? cached.package.name : cached.name) === name);
+    const cached = e.Option.isSome(maybeHeld) ? maybeHeld.value : yield* e.pipe(
       e.Effect.gen(() => abstractReleases.refresh({ name })),
       e.Effect.catchTags({
         NotAnAbstract: ({ reason }) => e.Effect.fail(new PackageNotCreatable({ name, reason })),

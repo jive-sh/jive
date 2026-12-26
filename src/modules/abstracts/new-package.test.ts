@@ -13,7 +13,7 @@ describe("abstractNameForKind", () => {
   });
 
   const refused = [
-    { name: "no words", kindWords: [] as Array<string>, message: "name the kind" },
+    { name: "no words", kindWords: [], message: "name the kind" },
     { name: "a hyphenated word", kindWords: ["agentic-workflow"], message: '"agentic-workflow": each word of a kind' },
     { name: "an uppercase word", kindWords: ["Library"], message: '"Library"' },
   ];
@@ -32,6 +32,13 @@ describe("parseCreateArguments", () => {
     }));
   });
 
+  test("takes whatever follows an --input as its value: another flag, nothing after its =, or several lines", () => {
+    expect(parseCreateArguments(["library", "--a", "--b", "--c=", "--d=one\ntwo=three"])).toEqual(e.Result.succeed({
+      kindWords: ["library"],
+      flags: { a: "--b", c: "", d: "one\ntwo=three" },
+    }));
+  });
+
   test("takes no flags as asking for every input", () => {
     expect(parseCreateArguments(["library"])).toEqual(e.Result.succeed({ kindWords: ["library"], flags: {} }));
   });
@@ -39,7 +46,10 @@ describe("parseCreateArguments", () => {
   const refused = [
     { name: "a flag without a value", args: ["library", "--packageName"], message: "--packageName needs a value" },
     { name: "a flag given twice", args: ["library", "--packageName", "a", "--packageName=b"], message: "--packageName is given twice" },
-    { name: "a word after the flags", args: ["library", "--packageName", "a", "extra"], message: 'got "extra"' },
+    { name: "a word after the flags", args: ["library", "--packageName", "a", "extra"], message: 'expected a --<input> flag, got "extra"' },
+    { name: "a flag with no name", args: ["library", "--"], message: 'expected a --<input> flag, got "--"' },
+    { name: "a value with no name", args: ["library", "--=a"], message: 'expected a --<input> flag, got "--=a"' },
+    { name: "a flag given again without a value", args: ["library", "--packageName", "a", "--packageName"], message: "--packageName needs a value" },
   ];
   test.each(refused)("refuses $name", ({ args, message }) => {
     const result = parseCreateArguments(args);
@@ -60,6 +70,10 @@ describe("newPackageName", () => {
     const result = newPackageName([{ path: "package.json", contents }]);
     expect(e.Result.isFailure(result) && result.failure).toContain(message);
   });
+
+  test("refuses a template with no package.json at its root", () => {
+    expect(newPackageName([{ path: "src/package.json", contents: '{ "name": "my-lib" }' }])).toEqual(e.Result.fail("the template has no package.json"));
+  });
 });
 
 test("pinAbstractDependency pins the abstract wherever package.json depends on it, and leaves other files alone", () => {
@@ -71,8 +85,44 @@ test("pinAbstractDependency pins the abstract wherever package.json depends on i
       { path: "src/package.json", contents: '{ "devDependencies": { "jive-abstract-library": "0.1.0" } }' },
     ],
   });
-  expect(JSON.parse(files[0]!.contents)).toEqual({ name: "my-lib", devDependencies: { "jive-abstract-library": "0.15.0", typescript: "^5.9.3" } });
-  expect(files[1]).toEqual({ path: "src/package.json", contents: '{ "devDependencies": { "jive-abstract-library": "0.1.0" } }' });
+  expect(files.map(({ path, contents }) => ({ path, contents: JSON.parse(contents) }))).toEqual([
+    { path: "package.json", contents: { name: "my-lib", devDependencies: { "jive-abstract-library": "0.15.0", typescript: "^5.9.3" } } },
+    { path: "src/package.json", contents: { devDependencies: { "jive-abstract-library": "0.1.0" } } },
+  ]);
+});
+
+test("pinAbstractDependency writes package.json with two spaces, keeping its keys, their order and what it doesn't know", () => {
+  const written = pinAbstractDependency({
+    abstractName: "jive-abstract-library",
+    version: "0.15.0",
+    files: [{ path: "package.json", contents: '{"private":true,"dependencies":["jive-abstract-library"],"jive":{"provisionWithJive":null,"daemons":[]},"devDependencies":{"b":"1","jive-abstract-library":"0.14.1","a":"2"},"name":"my-lib"}' }],
+  }).map(({ contents }) => contents);
+  expect(written.join()).toBe(`{
+  "private": true,
+  "dependencies": [
+    "jive-abstract-library"
+  ],
+  "jive": {
+    "provisionWithJive": null,
+    "daemons": []
+  },
+  "devDependencies": {
+    "b": "1",
+    "jive-abstract-library": "0.15.0",
+    "a": "2"
+  },
+  "name": "my-lib"
+}
+`);
+});
+
+test.each([
+  { name: "one that doesn't depend on the abstract", contents: '{ "dependencies": null, "name": "my-lib" }' },
+  { name: "one that is no JSON object", contents: "[]" },
+  { name: "one that is no JSON", contents: "{" },
+])("pinAbstractDependency leaves a package.json as it is: $name", ({ contents }) => {
+  const files = [{ path: "package.json", contents }];
+  expect(pinAbstractDependency({ abstractName: "jive-abstract-library", version: "0.15.0", files })).toEqual(files);
 });
 
 describe("checkChoiceOptions", () => {
@@ -81,7 +131,7 @@ describe("checkChoiceOptions", () => {
   });
 
   test.each([
-    { name: "no options", options: [] as Array<string>, message: "offers no options for license" },
+    { name: "no options", options: [], message: "offers no options for license" },
     { name: "an empty option", options: ["MIT", ""], message: "offers an empty option for license" },
     { name: "an option given twice", options: ["MIT", "ISC", "MIT", "ISC", "MIT"], message: 'offers "MIT", "ISC" more than once for license' },
   ])("refuses $name", ({ options, message }) => {

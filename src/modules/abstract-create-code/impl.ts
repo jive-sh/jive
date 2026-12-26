@@ -10,6 +10,8 @@ import { AbstractCreateCodeUnavailable, type IAbstractCreateCode } from "./inter
 
 /** npm puts a package's files under `package/` in its tarball. */
 const TARBALL_ROOT = "package";
+/** What a module exports, by name. */
+const decodeExports = e.Schema.decodeUnknownEffect(e.Schema.Record(e.Schema.String, e.Schema.Unknown));
 
 export class AbstractCreateCodeImpl extends implementing(modules.abstractCreateCode).uses(modules.bun, OSPlatform, e.FileSystem.FileSystem) implements IAbstractCreateCode {
   *load(abstract: Abstract): EffectGen<e.Option.Option<AbstractCreate>, AbstractCreateCodeUnavailable, e.Scope.Scope> {
@@ -17,10 +19,11 @@ export class AbstractCreateCodeImpl extends implementing(modules.abstractCreateC
     const directory = abstract.source._tag === "Workspace"
       ? abstract.source.directory
       : yield* this.unpackWithDependencies({ name: abstract.name, version: abstract.version, tarball: abstract.source.tarball });
-    const entrypoint: { readonly [exportName: string]: unknown } = yield* e.Effect.tryPromise({
-      try: () => import(directory),
-      catch: (error) => new AbstractCreateCodeUnavailable({ reason: `cannot import ${directory}: ${error instanceof Error ? error.message : String(error)}` }),
-    });
+    const cannotImport = (message: string) => new AbstractCreateCodeUnavailable({ reason: `cannot import ${directory}: ${message}` });
+    const entrypoint = yield* e.pipe(
+      e.Effect.tryPromise({ try: () => import(directory), catch: (error) => cannotImport(error instanceof Error ? error.message : String(error)) }),
+      e.Effect.flatMap((module) => e.Effect.mapError(decodeExports(module), ({ message }) => cannotImport(message))),
+    );
     return yield* e.pipe(readAbstractCreate(entrypoint), e.Result.mapError((reason) => new AbstractCreateCodeUnavailable({ reason })), e.Effect.fromResult);
   }
 

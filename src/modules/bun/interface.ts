@@ -22,7 +22,7 @@ export type LinkResult = e.Data.TaggedEnum<{
   /** The dependency publishes only what its build makes (no entry point in its source package.json), and it has no build. */
   NotBuilt: {};
   /** The dependency's build is of another version than its checkout. */
-  StaleBuild: { readonly builtVersion: string };
+  StaleBuild: { readonly maybeBuiltVersion: e.Option.Option<string> };
   /** Two repositories in the workspace are packages of this name, so neither is linked. */
   SameName: { readonly directories: ReadonlyArray<string> };
 }>;
@@ -33,8 +33,8 @@ export interface WorkspaceLink {
   readonly dependency: string;
   /** What the dependent's package.json asks for, e.g. `0.3.6` or `^0.2.0`. */
   readonly specifier: string;
-  /** The version in the dependency's checkout. */
-  readonly checkoutVersion: string;
+  /** The version in the dependency's checkout; none when its package.json states none. */
+  readonly maybeCheckoutVersion: e.Option.Option<string>;
   /** Whether that version satisfies the specifier: false means the checkout wins over a pin it doesn't meet. */
   readonly specifierSatisfied: boolean;
   readonly result: LinkResult;

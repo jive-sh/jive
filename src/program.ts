@@ -136,12 +136,10 @@ export const jive = Cli.make(TOOL_NAME, {
           return yield* new BadArgumentError({ argument: unknownFlags.map((name) => `--${name}`).join(", "), reason: `${abstract.name} asks for ${inputNames.map((name) => `--${name}`).join(", ")}, and jive for --${REPOSITORY_INPUT}` });
         }
         // A --repository in the wrong shape is refused before anything is asked.
-        const maybeGivenRepository = Object.hasOwn(flags, REPOSITORY_INPUT)
-          ? e.Option.some(yield* repositoryArgument(flags[REPOSITORY_INPUT]!))
-          : e.Option.none<GitHubRepositoryName>();
+        const maybeGivenRepository = yield* e.Effect.transposeOption(e.Option.map(e.Record.get(flags, REPOSITORY_INPUT), repositoryArgument));
         const inputs: Record<string, string> = {};
         for (const { name, input } of askedInputs) {
-          const maybeFlag = Object.hasOwn(flags, name) ? e.Option.some(flags[name]!) : e.Option.none<string>();
+          const maybeFlag = e.Record.get(flags, name);
           inputs[name] = yield* e.pipe(input, CreateInput.$match({
             FreeText: () => e.Option.isSome(maybeFlag) ? e.Effect.succeed(maybeFlag.value) : askFor(name),
             Choice: ({ options }) => chooseInput({ abstractName: abstract.name, inputName: name, options, maybeFlag }),
@@ -151,14 +149,14 @@ export const jive = Cli.make(TOOL_NAME, {
 
         const rendered = yield* e.pipe(
           renderTemplate({ files: abstract.templateFiles, inputs }),
-          e.Effect.mapError((reason) => BadPreconditionsError.withoutFix(`Cannot render ${abstract.name}'s template`, reason)),
+          e.Effect.mapError((reason) => BadPreconditionsError.fromInternalError(`Cannot render ${abstract.name}'s template`, reason)),
         );
         const files = pinAbstractDependency({ files: rendered, abstractName: abstract.name, version: abstract.version });
         const packageName = yield* fromResult(newPackageName(files), "inputs");
         const relativeDestination = packageRelativePath(packageName);
         const destination = path.join(workspaceRoot, relativeDestination);
         const fs = yield* e.FileSystem.FileSystem;
-        const fsFailure = ({ message }: { readonly message: string }) => BadPreconditionsError.withoutFix(`Cannot write ${relativeDestination}`, message);
+        const fsFailure = ({ message }: { readonly message: string }) => BadPreconditionsError.fromInternalError(`Cannot write ${relativeDestination}`, message);
         if (yield* e.pipe(fs.exists(destination), e.Effect.mapError(fsFailure))) {
           return yield* new BadPreconditionsError({ cause: `${relativeDestination} already exists`, fix: `Remove it, or create the package under another name` });
         }
@@ -244,10 +242,10 @@ export const jive = Cli.make(TOOL_NAME, {
       // Asking whose session it is also saves the username, so jive-daemon can say who is signed in while offline.
       const maybeAccount = yield* e.pipe(
         e.Effect.gen(() => sessions.checkWithServer(session)),
-        e.Effect.mapError((error) => BadPreconditionsError.withoutFix("Signed in, but could not ask Jive whose session it is", jiveServerFailure(error))),
+        e.Effect.mapError((error) => BadPreconditionsError.fromInternalError("Signed in, but could not ask Jive whose session it is", jiveServerFailure(error))),
       );
       if (e.Option.isNone(maybeAccount)) {
-        return yield* BadPreconditionsError.fromNotLoggedInError(new NotLoggedInError({ reason: "Jive ended the new session at once" }));
+        return yield* BadPreconditionsError.fromNotLoggedInError(new NotLoggedInError({ maybeReason: e.Option.some("Jive ended the new session at once") }));
       }
       // A person's session moves its end a day on with each use, on the server.
       yield* e.Effect.log(`Signed in to Jive as ${maybeAccount.value.username}; the session ends ${ends} unless this machine uses it before then`);
@@ -255,7 +253,7 @@ export const jive = Cli.make(TOOL_NAME, {
       const accountKeys = yield* modules.accountKey;
       const { publicKeyFile } = yield* e.pipe(
         e.Effect.gen(() => accountKeys.ensure()),
-        e.Effect.mapError((error) => BadPreconditionsError.withoutFix("Could not fetch your account's SSH key", accountKeyFailure(error))),
+        e.Effect.mapError((error) => BadPreconditionsError.fromInternalError("Could not fetch your account's SSH key", accountKeyFailure(error))),
       );
       yield* e.Effect.log(`Your account's public key is at ${publicKeyFile}`);
     },
@@ -269,7 +267,7 @@ export const jive = Cli.make(TOOL_NAME, {
       const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession({ renew: true })));
       if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
       const status = answer.success;
-      if (status._tag === "SignedOut") return yield* new NotLoggedInError({});
+      if (status._tag === "SignedOut") return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
       if (status._tag === "SigningIn") return yield* new BadPreconditionsError({
         cause: "Jive sign-in is in progress",
         fix: "Finish the sign-in, then run the command again",
@@ -345,7 +343,7 @@ export const jive = Cli.make(TOOL_NAME, {
     *run() {
       yield* e.pipe(
         upgrade({ packageName: PACKAGE_NAME, maybeCommandPath: e.Option.none() }),
-        e.Effect.mapError((reason) => BadPreconditionsError.withoutFix(`Could not upgrade ${PACKAGE_NAME}`, reason)),
+        e.Effect.mapError((reason) => BadPreconditionsError.fromInternalError(`Could not upgrade ${PACKAGE_NAME}`, reason)),
       );
     },
   }),
@@ -503,7 +501,7 @@ export const jive = Cli.make(TOOL_NAME, {
             return yield* e.pipe(
               e.Stream.decodeText(stdio.stdin),
               e.Stream.mkString,
-              e.Effect.mapError((error) => BadPreconditionsError.withoutFix("Could not read standard input", error.message)),
+              e.Effect.mapError((error) => BadPreconditionsError.fromInternalError("Could not read standard input", error.message)),
             );
           });
           const readFileText = (filePath: string, argument: string) => e.Effect.gen(function* () {
@@ -626,7 +624,7 @@ function discoverForCompletion(organization: string) {
     return yield* e.pipe(
       e.Effect.gen(() => orgConnectors.discover(organization)),
       e.Effect.catchTags({
-        NotLoggedInError: ({ reason }) => e.Effect.fail(new Error(reason ?? "not logged in")),
+        NotLoggedInError: ({ maybeReason }) => e.Effect.fail(new Error(e.Option.getOrElse(maybeReason, () => "not logged in"))),
         OrgConnectorFailed: ({ reason }) => e.Effect.fail(new Error(reason)),
       }),
     );
@@ -685,7 +683,7 @@ const repositoryArgument = (text: string): e.Effect.Effect<GitHubRepositoryName,
 const askFor = (inputName: string): e.Effect.Effect<string, BadArgumentError | BadPreconditionsError, e.Terminal.Terminal> =>
   e.Effect.gen(function* () {
     const terminal = yield* e.Terminal.Terminal;
-    yield* e.pipe(terminal.display(`${inputName}: `), e.Effect.mapError(({ message }) => BadPreconditionsError.withoutFix("Cannot write to the terminal", message)));
+    yield* e.pipe(terminal.display(`${inputName}: `), e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError("Cannot write to the terminal", message)));
     const answer = (yield* e.pipe(terminal.readLine, e.Effect.mapError(() => new BadArgumentError({ argument: `--${inputName}`, reason: "not given, and the terminal gave no answer" })))).trim();
     if (answer === "") return yield* new BadArgumentError({ argument: `--${inputName}`, reason: "is empty" });
     return answer;
@@ -699,15 +697,16 @@ const chooseKind = () =>
     const packages = yield* e.pipe(e.Effect.gen(() => cache.listPackages()), e.Effect.mapError(cannotList));
     if (packages.length === 0) return yield* cannotList({ reason: "jive-daemon's create cache holds no abstract yet; it fills it from npm within a few minutes of starting" });
     for (const { name } of packages) yield* e.Effect.log(listingLine(yield* e.pipe(e.Effect.gen(() => cache.getPackage({ name })), e.Effect.mapError(cannotList))));
-    const kinds = packages.map(({ name }) => kindWordsOf(name).join(" "));
+    const kindOf = ({ name }: { readonly name: string }) => kindWordsOf(name).join(" ");
     const notChosen = (why: string) => new BadArgumentError({ argument: "kind", reason: `not given, and ${why}; give one of the kinds above` });
     const prompt = yield* modules.prompt;
     const maybeChosen = yield* e.pipe(
-      e.Effect.gen(() => prompt.choose({ question: "kind:", options: kinds })),
+      e.Effect.gen(() => prompt.choose({ question: "kind:", options: packages.map(kindOf) })),
       e.Effect.mapError(() => notChosen("there is no terminal to ask")),
     );
-    if (e.Option.isNone(maybeChosen)) return yield* notChosen("none was chosen");
-    return packages[kinds.indexOf(maybeChosen.value)]!.name;
+    const maybePackage = e.Option.flatMap(maybeChosen, (kind) => e.Array.findFirst(packages, (cached) => kindOf(cached) === kind));
+    if (e.Option.isNone(maybePackage)) return yield* notChosen("none was chosen");
+    return maybePackage.value.name;
   });
 
 /** Says, before any of it is downloaded or run, that a package is not one Jive publishes: its code and its template both run here. */
@@ -758,8 +757,8 @@ const createSource = ({ abstractName, workspaceRoot }: { readonly abstractName: 
       return yield* loadedHere(yield* published(e.Option.some(release.version)));
     }
     const cached = fromCache.success;
-    if (cached.otherPublisher !== undefined) {
-      yield* otherPublisherNotice({ name: cached.name, version: cached.version, publisher: cached.otherPublisher });
+    if (e.Option.isSome(cached.otherPublisher)) {
+      yield* otherPublisherNotice({ name: cached.name, version: cached.version, publisher: cached.otherPublisher.value });
       return yield* loadedHere(yield* published(e.Option.some(cached.version)));
     }
     const abstract = yield* published(e.Option.some(cached.version));
@@ -927,7 +926,7 @@ function runInThisTerminal({ command, args, cwd }: {
         stdout: "inherit",
         stderr: "inherit",
       })),
-      e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run ${command}`, message)),
+      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run ${command}`, message)),
     );
     if (exitCode !== 0) {
       return yield* new Cli.CliError({ message: `${command} exited with code ${exitCode}`, exitCode });
@@ -946,18 +945,22 @@ function workspaceRepositories() {
   });
 }
 
+/** A package.json's version as a line shows it: nothing when it states none. */
+const shownVersion = (maybeVersion: e.Option.Option<string>): string => e.Option.getOrElse(maybeVersion, () => "");
+
 /** One line per link made or not made, then a count, so a person sees which packages run their checkout. */
 function logLinks({ workspaceRoot, links }: { readonly workspaceRoot: string; readonly links: ReadonlyArray<WorkspaceLink> }) {
   return e.Effect.gen(function* () {
     const rebuild = `run \`bun run jive:cicd:build\` in it, then \`${TOOL_NAME} init\``;
     for (const link of links) {
+      const checkoutVersion = shownVersion(link.maybeCheckoutVersion);
       const into = `${link.dependency} into ${link.dependent}`;
       yield* e.Effect.log(e.pipe(link.result, LinkResult.$match({
-        Linked: ({ target }) => `Linked ${into}: ${path.relative(workspaceRoot, target)} (${link.checkoutVersion}${link.specifierSatisfied ? "" : `, which ${link.dependent}'s pin ${link.specifier} doesn't allow; its CI installs the pin`})`,
+        Linked: ({ target }) => `Linked ${into}: ${path.relative(workspaceRoot, target)} (${checkoutVersion}${link.specifierSatisfied ? "" : `, which ${link.dependent}'s pin ${link.specifier} doesn't allow; its CI installs the pin`})`,
         LocalSpecifier: () => `Left ${into}: it asks for ${link.specifier} itself`,
         NotInstalled: () => `Left ${into}: bun install hasn't installed it there`,
         NotBuilt: () => `Left ${into}: ${link.dependency} has no build; ${rebuild}`,
-        StaleBuild: ({ builtVersion }) => `Left ${into}: ${link.dependency}'s build is ${builtVersion} and its checkout ${link.checkoutVersion}; ${rebuild}`,
+        StaleBuild: ({ maybeBuiltVersion }) => `Left ${into}: ${link.dependency}'s build is ${shownVersion(maybeBuiltVersion)} and its checkout ${checkoutVersion}; ${rebuild}`,
         SameName: ({ directories }) => `Left ${into}: ${directories.map(directory => path.relative(workspaceRoot, directory)).join(" and ")} are both ${link.dependency}`,
       })));
     }

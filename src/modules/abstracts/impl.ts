@@ -30,7 +30,7 @@ const TARBALL_ROOT = "package/";
 /** The parts of npm's abbreviated package document a download needs. */
 const Packument = e.Schema.Struct({
   "dist-tags": e.Schema.Struct({ latest: e.Schema.String }),
-  versions: e.Schema.Record(e.Schema.String, e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }), deprecated: e.Schema.optionalKey(e.Schema.String) })),
+  versions: e.Schema.Record(e.Schema.String, e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }), deprecated: e.Schema.OptionFromOptionalKey(e.Schema.String) })),
 });
 
 const ListingPage = e.Schema.Struct({ rows: e.Schema.Array(e.Schema.Struct({ id: e.Schema.String })) });
@@ -42,9 +42,9 @@ const ListingPage = e.Schema.Struct({ rows: e.Schema.Array(e.Schema.Struct({ id:
  */
 const VersionDocument = e.Schema.Struct({
   version: e.Schema.NonEmptyString,
-  deprecated: e.Schema.optionalKey(e.Schema.String),
-  jive: e.Schema.optionalKey(e.Schema.Unknown),
-  _npmUser: e.Schema.optionalKey(e.Schema.Struct({ name: e.Schema.String, trustedPublisher: e.Schema.optionalKey(e.Schema.Unknown) })),
+  deprecated: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  jive: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+  _npmUser: e.Schema.OptionFromOptionalKey(e.Schema.Struct({ name: e.Schema.String, trustedPublisher: e.Schema.OptionFromOptionalKey(e.Schema.Unknown) })),
 });
 const NPM_ACCOUNT = /^[a-z0-9][a-z0-9._-]*$/i;
 
@@ -78,10 +78,11 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
   *getPublished({ name, maybeVersion }: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
     const { documentUrl, document } = yield* this.packument(name);
     const version = e.Option.isSome(maybeVersion) ? maybeVersion.value : document["dist-tags"].latest;
-    const published = document.versions[version];
-    if (published === undefined) return yield* new NotAnAbstract({ reason: `${documentUrl} does not list version ${version}` });
-    if (published.deprecated !== undefined) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version, message: published.deprecated }) });
-    return yield* this.fromTarball({ name, version, tarballUrl: published.dist.tarball });
+    const maybePublished = e.Record.get(document.versions, version);
+    if (e.Option.isNone(maybePublished)) return yield* new NotAnAbstract({ reason: `${documentUrl} does not list version ${version}` });
+    const { deprecated: maybeDeprecation, dist } = maybePublished.value;
+    if (e.Option.isSome(maybeDeprecation)) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version, message: maybeDeprecation.value }) });
+    return yield* this.fromTarball({ name, version, tarballUrl: dist.tarball });
   }
 
   *publishedNames(): EffectGen<ReadonlyArray<string>, AbstractUnavailable> {
@@ -107,15 +108,19 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(VersionDocument))(body),
       e.Effect.mapError(() => unreadable("answered in an unexpected shape")),
     );
-    if (document.deprecated !== undefined) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version: document.version, message: document.deprecated }) });
-    const { _npmUser: publisher } = document;
-    const isAccount = publisher !== undefined && publisher.trustedPublisher === undefined && NPM_ACCOUNT.test(publisher.name);
+    const { version, deprecated: maybeDeprecation, jive: maybeJive, _npmUser: maybePublisher } = document;
+    if (e.Option.isSome(maybeDeprecation)) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version, message: maybeDeprecation.value }) });
     return {
       name,
-      version: document.version,
-      maybePublisher: isAccount ? e.Option.some(publisher.name) : e.Option.none(),
+      version,
+      maybePublisher: e.pipe(
+        maybePublisher,
+        e.Option.filter((publisher) => e.Option.isNone(publisher.trustedPublisher) && NPM_ACCOUNT.test(publisher.name)),
+        e.Option.map((publisher) => publisher.name),
+      ),
       maybeReplacements: e.pipe(
-        e.Schema.decodeUnknownOption(PublishedAbstractManifest)({ name, version: document.version, jive: document.jive }),
+        maybeJive,
+        e.Option.flatMap((jive) => e.Schema.decodeUnknownOption(PublishedAbstractManifest)({ name, version, jive })),
         e.Option.map((manifest) => manifest.jive.abstract.replacements),
       ),
     };
@@ -180,7 +185,7 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Effect.mapError(() => new AbstractUnavailable({ reason: `${documentUrl} answered ${response.status} in an unexpected shape` })),
     );
     const latest = document["dist-tags"].latest;
-    if (document.versions[latest] === undefined) return yield* new AbstractUnavailable({ reason: `${documentUrl} names ${latest} its latest version but does not list it` });
+    if (!Object.hasOwn(document.versions, latest)) return yield* new AbstractUnavailable({ reason: `${documentUrl} names ${latest} its latest version but does not list it` });
     return { documentUrl, document };
   }
 
@@ -201,16 +206,17 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       catch: (error) => new NotAnAbstract({ reason: `${tarballUrl} is not a package tarball: ${error instanceof Error ? error.message : String(error)}` }),
     });
 
-    const manifestFile = files.find((file) => file.path === `${TARBALL_ROOT}package.json`);
-    if (manifestFile === undefined) return yield* new NotAnAbstract({ reason: `${tarballUrl} holds no package.json` });
-    const manifest = yield* decode({ schema: PublishedManifest, text: manifestFile.contents, problem: `${name}@${version}'s package.json ${NOT_AN_ABSTRACT}` });
+    const maybeManifestFile = e.Array.findFirst(files, (file) => file.path === `${TARBALL_ROOT}package.json`);
+    if (e.Option.isNone(maybeManifestFile)) return yield* new NotAnAbstract({ reason: `${tarballUrl} holds no package.json` });
+    const manifestText = maybeManifestFile.value.contents;
+    const manifest = yield* decode({ schema: PublishedManifest, text: manifestText, problem: `${name}@${version}'s package.json ${NOT_AN_ABSTRACT}` });
     const templatePrefix = `${TARBALL_ROOT}${TEMPLATE_DIRECTORY}/`;
     const templateFiles = files
       .filter((file) => file.path.startsWith(templatePrefix))
       .map((file) => ({ path: file.path.slice(templatePrefix.length), contents: file.contents }))
       .sort((a, b) => a.path.localeCompare(b.path));
     if (templateFiles.length === 0) return yield* new NotAnAbstract({ reason: `${name}@${version} has no ${TEMPLATE_DIRECTORY}/: it was not built with jive-abstract-abstraction` });
-    return { name, version, replacements: manifest.jive.abstract.replacements, templateFiles, hasEntrypoint: hasEntrypoint(manifestFile.contents), source: AbstractSource.Registry({ tarballUrl, tarball }) };
+    return { name, version, replacements: manifest.jive.abstract.replacements, templateFiles, hasEntrypoint: hasEntrypoint(manifestText), source: AbstractSource.Registry({ tarballUrl, tarball }) };
   }
 
   private *exists(file: string): EffectGen<boolean> {

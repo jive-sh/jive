@@ -5,10 +5,11 @@ import type { NotInWorkspaceError } from "@/modules/tool-state/interface";
 
 /** No Jive session on this machine, or the server no longer honours it. */
 export class NotLoggedInError extends e.Data.TaggedError("NotLoggedInError")<{
-  readonly reason?: string;
+  /** Why, when it isn't simply that nobody has signed in. */
+  readonly maybeReason: e.Option.Option<string>;
 }> {
   public report(): e.Effect.Effect<never, Cli.CliError> {
-    return BadPreconditionsError.fromNotLoggedInError(this).report({ exitCode: 3 });
+    return BadPreconditionsError.fromNotLoggedInError(this).report(3);
   }
 }
 
@@ -47,11 +48,14 @@ export class BadPreconditionsError extends e.Data.TaggedError("BadPreconditionsE
   readonly cause: string;
   readonly fix: string;
 }> {
-  public static withoutFix(cause: string, message?: string) {
-    return new BadPreconditionsError({
-      cause,
-      fix: `Report bug to ${TOOL_NAME} maintainers${message ? `; internal error: ${message}` : ""}`
-    });
+  /** Nothing the person can do about it. */
+  public static withoutFix(cause: string) {
+    return new BadPreconditionsError({ cause, fix: `Report bug to ${TOOL_NAME} maintainers` });
+  }
+  /** As `withoutFix`, when what jive called said why. */
+  public static fromInternalError(cause: string, message: string) {
+    const { fix } = BadPreconditionsError.withoutFix(cause);
+    return new BadPreconditionsError({ cause, fix: message === "" ? fix : `${fix}; internal error: ${message}` });
   }
   public static fromNotInWorkspaceError(err: NotInWorkspaceError) {
     return new BadPreconditionsError({
@@ -61,7 +65,7 @@ export class BadPreconditionsError extends e.Data.TaggedError("BadPreconditionsE
   }
   public static fromNotLoggedInError(err: NotLoggedInError) {
     return new BadPreconditionsError({
-      cause: `You are not logged in${err.reason ? ` (${err.reason})` : ""}`,
+      cause: `You are not logged in${e.Option.match(err.maybeReason, { onNone: () => "", onSome: (reason) => ` (${reason})` })}`,
       fix: `Run \`${TOOL_NAME} login\``
     });
   }
@@ -71,8 +75,8 @@ export class BadPreconditionsError extends e.Data.TaggedError("BadPreconditionsE
       fix: `Install \`${command}\` and ensure it is on PATH.`,
     });
   }
-  /** Prints the cause and fix, then stops the CLI with exit code 1 by default. */
-  public report({ exitCode = 1 }: { readonly exitCode?: number } = {}): e.Effect.Effect<never, Cli.CliError> {
+  /** Prints the cause and fix, then stops the CLI. */
+  public report(exitCode = 1): e.Effect.Effect<never, Cli.CliError> {
     const message = this.fix ? `${this.cause}\nFix: ${this.fix}` : this.cause;
     return e.Effect.andThen(e.Effect.logError(message), e.Effect.fail(new Cli.CliError({ message, exitCode })));
   }

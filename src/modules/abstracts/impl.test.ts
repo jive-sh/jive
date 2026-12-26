@@ -25,8 +25,8 @@ function fakeRegistry(routes: { readonly [url: string]: { readonly status: numbe
   const requests: Array<string> = [];
   const client = HttpClient.make((request) => {
     requests.push(request.url);
-    const route = routes[request.url];
-    return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response(route === undefined ? "not found" : route.body, { status: route === undefined ? 404 : route.status })));
+    const { body, status } = e.Option.getOrElse(e.Record.get(routes, request.url), () => ({ body: "not found", status: 404 }));
+    return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body, { status })));
   });
   return { requests, layer: e.Layer.succeed(HttpClient.HttpClient, client) };
 }
@@ -73,6 +73,65 @@ describe("from npm", () => {
     const tarball = await new Bun.Archive({ "package/package.json": JSON.stringify({ name: "jive-abstract-widget", version: "1.2.0" }) }, { compress: "gzip" }).bytes();
     const result = await get("jive-abstract-widget", fakeRegistry({ [documentUrl]: { status: 200, body: document }, [tarballUrl]: { status: 200, body: tarball } }));
     expect(e.Result.isFailure(result) && result.failure.reason).toContain("was not built with jive-abstract-abstraction");
+  });
+});
+
+describe("what npm's document says of a release", () => {
+  const url = `${NPM_REGISTRY_URL}/jive-abstract-widget/latest`;
+  const releaseOf = (document: Readonly<Record<string, unknown>>) => e.Effect.runPromise(e.pipe(
+    e.Effect.gen(function* () { return yield* (yield* modules.abstracts).release({ name: "jive-abstract-widget", maybeVersion: e.Option.none() }); }),
+    e.Effect.result,
+    e.Effect.provide(e.pipe(AbstractsImpl.Layer, e.Layer.provideMerge(fakeRegistry({ [url]: { status: 200, body: JSON.stringify(document) } }).layer), e.Layer.provideMerge(BunFileSystem.layer))),
+  ));
+
+  test.each([
+    { name: "an account", npmUser: '{ "name": "mallory" }', maybePublisher: e.Option.some("mallory") },
+    { name: "a trusted publisher under an account's name", npmUser: '{ "name": "mallory", "trustedPublisher": { "id": "github" } }', maybePublisher: e.Option.none() },
+    { name: "a trusted publisher written as null", npmUser: '{ "name": "mallory", "trustedPublisher": null }', maybePublisher: e.Option.none() },
+    { name: "a name no account can have", npmUser: '{ "name": "GitHub Actions" }', maybePublisher: e.Option.none() },
+  ])("$name publishes it", async ({ npmUser, maybePublisher }) => {
+    const { version, jive } = published;
+    expect(await releaseOf({ version, jive, _npmUser: JSON.parse(npmUser) })).toEqual(e.Result.succeed({
+      name: "jive-abstract-widget",
+      version,
+      maybePublisher,
+      maybeReplacements: e.Option.some({ "example-widget": "packageName" }),
+    }));
+  });
+
+  test("names no publisher and no inputs when the document names none", async () => {
+    expect(await releaseOf({ version: "1.2.0" })).toEqual(e.Result.succeed({ name: "jive-abstract-widget", version: "1.2.0", maybePublisher: e.Option.none(), maybeReplacements: e.Option.none() }));
+  });
+
+  test("refuses one npm marks deprecated, even with no message", async () => {
+    const refusals = await Promise.all(["use another", ""].map(async (deprecated) => e.Result.mapError(await releaseOf({ version: "1.2.0", deprecated }), ({ _tag, reason }) => `${_tag}: ${reason}`)));
+    expect(refusals).toEqual([
+      e.Result.fail("NotAnAbstract: npm marks jive-abstract-widget 1.2.0 deprecated: use another"),
+      e.Result.fail("NotAnAbstract: npm marks jive-abstract-widget 1.2.0 deprecated: "),
+    ]);
+  });
+});
+
+describe("a version npm's list of them can't give", () => {
+  const documentUrl = `${NPM_REGISTRY_URL}/jive-abstract-widget`;
+  const dist = { tarball: `${documentUrl}/-/jive-abstract-widget-1.2.0.tgz` };
+  const refusalOf = async (input: { readonly maybeVersion: e.Option.Option<string>; readonly document: Readonly<Record<string, unknown>> }) => {
+    const registry = fakeRegistry({ [documentUrl]: { status: 200, body: JSON.stringify(input.document) } });
+    const result = await e.Effect.runPromise(e.pipe(
+      e.Effect.gen(function* () { return yield* (yield* modules.abstracts).getPublished({ name: "jive-abstract-widget", maybeVersion: input.maybeVersion }); }),
+      e.Effect.result,
+      e.Effect.provide(e.pipe(AbstractsImpl.Layer, e.Layer.provideMerge(registry.layer), e.Layer.provideMerge(BunFileSystem.layer))),
+    ));
+    expect(registry.requests).toEqual([documentUrl]);
+    return e.Result.mapError(result, ({ _tag, reason }) => `${_tag}: ${reason}`);
+  };
+
+  test("a version it doesn't list, a latest it doesn't list, and a deprecated one are each refused before a download", async () => {
+    const listed = { "dist-tags": { latest: "1.2.0" }, versions: { "1.2.0": { dist } } };
+    expect(await refusalOf({ maybeVersion: e.Option.some("9.9.9"), document: listed })).toEqual(e.Result.fail(`NotAnAbstract: ${documentUrl} does not list version 9.9.9`));
+    expect(await refusalOf({ maybeVersion: e.Option.some("toString"), document: listed })).toEqual(e.Result.fail(`NotAnAbstract: ${documentUrl} does not list version toString`));
+    expect(await refusalOf({ maybeVersion: e.Option.none(), document: { ...listed, "dist-tags": { latest: "2.0.0" } } })).toEqual(e.Result.fail(`AbstractUnavailable: ${documentUrl} names 2.0.0 its latest version but does not list it`));
+    expect(await refusalOf({ maybeVersion: e.Option.none(), document: { ...listed, versions: { "1.2.0": { dist, deprecated: "use another" } } } })).toEqual(e.Result.fail("NotAnAbstract: npm marks jive-abstract-widget 1.2.0 deprecated: use another"));
   });
 });
 

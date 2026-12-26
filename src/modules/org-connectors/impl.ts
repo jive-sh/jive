@@ -184,7 +184,7 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
 
   private *requireCallerMode(): EffectGen<CallerMode, NotLoggedInError> {
     const maybeMode = yield* this.maybeCallerMode();
-    if (e.Option.isNone(maybeMode)) return yield* new NotLoggedInError({});
+    if (e.Option.isNone(maybeMode)) return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
     return maybeMode.value;
   }
 
@@ -214,7 +214,7 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     if (failure._tag === "JiveServerRefused") {
       const checked = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.session.checkWithServer(session)));
       if (e.Result.isSuccess(checked) && e.Option.isNone(checked.success)) {
-        return yield* new NotLoggedInError({ reason: "your Jive session has expired or was ended" });
+        return yield* new NotLoggedInError({ maybeReason: e.Option.some("your Jive session has expired or was ended") });
       }
     }
     return yield* new OrgConnectorFailed({ reason: jiveServerFailure(failure) });

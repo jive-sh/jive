@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import * as e from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { Headers, HttpClient, HttpClientResponse } from "effect/http";
 import { modules } from "@/modules";
 import { GitHubImpl } from "./impl";
 import { GitHubUnanswered } from "./interface";
 
 /** The real module against a fake GitHub answering each account name with `statusFor(name)`, recording each request. */
 async function accountExists({ name, statusFor }: { readonly name: string; readonly statusFor: (name: string) => number }) {
-  const requests: Array<{ readonly url: string; readonly userAgent: string | undefined }> = [];
+  const requests: Array<{ readonly url: string; readonly maybeUserAgent: e.Option.Option<string> }> = [];
   const fakeGitHub = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url) => {
-    requests.push({ url: url.toString(), userAgent: request.headers["user-agent"] });
+    requests.push({ url: url.toString(), maybeUserAgent: Headers.get(request.headers, "user-agent") });
     const status = statusFor(url.pathname.replace("/users/", ""));
     return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}", { status })));
   }));
@@ -30,7 +30,7 @@ test.each([
 ])("$name exists on GitHub: $exists, asked by GET /users/<name> with a User-Agent", async ({ name, exists }) => {
   const { result, requests } = await accountExists({ name, statusFor: known });
   expect(result).toEqual(e.Result.succeed(exists));
-  expect(requests).toEqual([{ url: `https://api.github.com/users/${name}`, userAgent: "jive" }]);
+  expect(requests).toEqual([{ url: `https://api.github.com/users/${name}`, maybeUserAgent: e.Option.some("jive") }]);
 });
 
 test.each([

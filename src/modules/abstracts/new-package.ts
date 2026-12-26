@@ -1,5 +1,6 @@
 import * as e from "effect";
 import type { TemplateFile } from "jive-abstract-abstraction";
+import { WordReader, readFlagWord } from "@/command-words";
 import { isPackageName } from "@/modules/tool-state/workspace-layout";
 
 /**
@@ -24,8 +25,6 @@ const ABSTRACT_NAME = new RegExp(`^${ABSTRACT_NAME_PREFIX}[a-z0-9]+(-[a-z0-9]+)*
 /** Whether `name` has the syntax of an abstract: `jive-abstract-` and kind words joined by single hyphens. */
 export const isAbstractName = (name: string): boolean => ABSTRACT_NAME.test(name);
 
-const FLAG = /^--([^=]+)(?:=(.*))?$/s;
-
 export interface CreateArguments {
   readonly kindWords: ReadonlyArray<string>;
   /** Each `--<input> <value>` or `--<input>=<value>` given, by input name. */
@@ -37,14 +36,14 @@ export function parseCreateArguments(args: ReadonlyArray<string>): e.Result.Resu
   const firstFlag = args.findIndex((arg) => arg.startsWith("--"));
   const kindWords = firstFlag === -1 ? args : args.slice(0, firstFlag);
   const flags: Record<string, string> = {};
-  for (let index = firstFlag === -1 ? args.length : firstFlag; index < args.length; index++) {
-    const match = FLAG.exec(args[index]!);
-    if (match === null) return e.Result.fail(`expected a --<input> flag, got ${JSON.stringify(args[index])}`);
-    const [, inputName, inlineValue] = match;
-    const value = inlineValue !== undefined ? inlineValue : args[++index];
-    if (value === undefined) return e.Result.fail(`--${inputName} needs a value`);
-    if (Object.hasOwn(flags, inputName!)) return e.Result.fail(`--${inputName} is given twice`);
-    flags[inputName!] = value;
+  const words = new WordReader(args.slice(kindWords.length));
+  for (const word of words.remaining()) {
+    const { name, maybeInlineValue } = readFlagWord(word);
+    if (!word.startsWith("--") || name === "") return e.Result.fail(`expected a --<input> flag, got ${JSON.stringify(word)}`);
+    const maybeValue = e.Option.orElse(maybeInlineValue, () => words.take());
+    if (e.Option.isNone(maybeValue)) return e.Result.fail(`--${name} needs a value`);
+    if (Object.hasOwn(flags, name)) return e.Result.fail(`--${name} is given twice`);
+    flags[name] = maybeValue.value;
   }
   return e.Result.succeed({ kindWords, flags });
 }
@@ -81,19 +80,20 @@ export function checkChoiceValue(input: { readonly options: ReadonlyArray<string
     : e.Result.fail(`${JSON.stringify(input.value)} is not one of its options: ${input.options.join(", ")}`);
 }
 
-const RenderedManifest =e.Schema.fromJsonString(e.Schema.Struct({ name: e.Schema.String }));
+const RenderedManifest = e.Schema.fromJsonString(e.Schema.Struct({ name: e.Schema.String }));
 
 /** The new package's name, from its rendered package.json; it decides where the package goes. */
 export function newPackageName(files: ReadonlyArray<TemplateFile>): e.Result.Result<string, string> {
-  const manifest = files.find((file) => file.path === "package.json");
-  if (manifest === undefined) return e.Result.fail("the template has no package.json");
-  const decoded = e.Schema.decodeUnknownResult(RenderedManifest)(manifest.contents);
+  const maybeManifest = e.Array.findFirst(files, (file) => file.path === "package.json");
+  if (e.Option.isNone(maybeManifest)) return e.Result.fail("the template has no package.json");
+  const decoded = e.Schema.decodeUnknownResult(RenderedManifest)(maybeManifest.value.contents);
   if (e.Result.isFailure(decoded)) return e.Result.fail("the template's package.json renders without a name");
   const { name } = decoded.success;
   return isPackageName(name) ? e.Result.succeed(name) : e.Result.fail(`${JSON.stringify(name)} is not an npm package name`);
 }
 
-const JsonObject = e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.Unknown));
+const Properties = e.Schema.Record(e.Schema.String, e.Schema.Unknown);
+const JsonObject = e.Schema.fromJsonString(Properties);
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies"] as const;
 
 /**
@@ -113,12 +113,12 @@ export function pinAbstractDependency(input: {
     const manifest: Record<string, unknown> = { ...decoded.success };
     let pinned = false;
     for (const field of DEPENDENCY_FIELDS) {
-      const dependencies = manifest[field];
-      if (typeof dependencies === "object" && dependencies !== null && Object.hasOwn(dependencies, input.abstractName)) {
-        manifest[field] = { ...dependencies, [input.abstractName]: input.version };
+      const maybeDependencies = e.Schema.decodeUnknownOption(Properties)(manifest[field]);
+      if (e.Option.isSome(maybeDependencies) && Object.hasOwn(maybeDependencies.value, input.abstractName)) {
+        manifest[field] = { ...maybeDependencies.value, [input.abstractName]: input.version };
         pinned = true;
       }
     }
-    return pinned ? { path: file.path, contents: `${JSON.stringify(manifest, null, 2)}\n` } : file;
+    return pinned ? { path: file.path, contents: `${e.Formatter.formatJson(manifest, { space: 2 })}\n` } : file;
   });
 }

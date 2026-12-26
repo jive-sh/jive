@@ -8,9 +8,9 @@ export interface GitHubRepositoryName {
 
 /** `<owner>/<name>`, the way a person names a GitHub repository on jive's command line. */
 export function parseRepositoryName(text: string): e.Result.Result<GitHubRepositoryName, string> {
-  const [owner, name, ...rest] = text.split("/");
-  if (owner === undefined || owner === "" || name === undefined || name === "" || rest.length > 0) {
-    return e.Result.fail("is <owner>/<name>, e.g. acme/widget");
-  }
-  return e.Result.succeed({ owner, name });
+  const parts = text.split("/");
+  const maybeRepository = parts.length === 2 && !parts.includes("")
+    ? e.Option.all({ owner: e.Array.get(parts, 0), name: e.Array.get(parts, 1) })
+    : e.Option.none();
+  return e.Result.fromOption(maybeRepository, () => "is <owner>/<name>, e.g. acme/widget");
 }

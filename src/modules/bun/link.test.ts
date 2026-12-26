@@ -8,7 +8,7 @@ import type { EffectGen } from "effective-modules";
 import { modules } from "@/modules";
 import { CommandEchoImpl } from "@/modules/command-echo/impl";
 import { BunImpl } from "./impl";
-import { LinkScope, type IBun, type LinkResult, type WorkspaceLink } from "./interface";
+import { LinkScope, type IBun, type WorkspaceLink } from "./interface";
 
 /**
  * Linking on a scratch workspace inside this package's node_modules: each package is a directory with a package.json,
@@ -24,11 +24,12 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 let workspace = "";
 const directory = (name: string) => path.join(workspace, name);
 const installedIn = (dependent: string, dependency: string) => path.join(directory(dependent), "node_modules", ...dependency.split("/"));
-const spawned: Array<{ command: string; args: ReadonlyArray<string>; cwd: string | undefined }> = [];
+const spawned: Array<{ command: string; args: ReadonlyArray<string>; maybeCwd: e.Option.Option<string> }> = [];
 
-function writePackage(name: string, manifest: Record<string, unknown>, { installed = [] as ReadonlyArray<string>, folder = name } = {}) {
+const NOTHING_INSTALLED: ReadonlyArray<string> = [];
+function writePackage(name: string, manifest: Record<string, unknown>, { installed = NOTHING_INSTALLED, folder = name } = {}) {
   mkdirSync(directory(folder), { recursive: true });
-  writeFileSync(path.join(directory(folder), "package.json"), JSON.stringify({ name, ...manifest }, null, 2));
+  writeFileSync(path.join(directory(folder), "package.json"), e.Formatter.formatJson({ name, ...manifest }, { space: 2 }));
   for (const dependency of installed) {
     mkdirSync(installedIn(folder, dependency), { recursive: true });
     writeFileSync(path.join(installedIn(folder, dependency), "package.json"), JSON.stringify({ name: dependency, version: "0.0.1" }));
@@ -69,7 +70,7 @@ const recordingHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
   const real = yield* OSPlatform;
   return Object.assign(Object.create(real), {
     *spawnProcess(input: SpawnProcessInput) {
-      spawned.push({ command: input.command, args: input.args, cwd: e.Option.getOrUndefined(input.maybeCwd) });
+      spawned.push({ command: input.command, args: input.args, maybeCwd: input.maybeCwd });
       return { exitCode: 0, stdout: "", stderr: "" };
     },
   });
@@ -86,8 +87,10 @@ function run<A>(use: (bun: IBun) => EffectGen<A, unknown>): Promise<A> {
 }
 
 const linkAll = (scope: LinkScope = LinkScope.Workspace()) => run(bun => bun.linkWorkspace({ repositories: repositories(), scope }));
-const resultOf = (links: ReadonlyArray<WorkspaceLink>, dependent: string, dependency: string): LinkResult["_tag"] | undefined =>
-  links.find(link => link.dependent === dependent && link.dependency === dependency)?.result._tag;
+const linkOf = (links: ReadonlyArray<WorkspaceLink>, dependent: string, dependency: string) =>
+  links.filter(link => link.dependent === dependent && link.dependency === dependency);
+const resultOf = (links: ReadonlyArray<WorkspaceLink>, dependent: string, dependency: string): string =>
+  linkOf(links, dependent, dependency).map(({ result }) => result._tag).join();
 const pointsAt = (dependent: string, dependency: string) =>
   lstatSync(installedIn(dependent, dependency)).isSymbolicLink() ? realpathSync(installedIn(dependent, dependency)) : "registry copy";
 
@@ -104,10 +107,9 @@ describe("linking the workspace's packages", () => {
   });
 
   test("the checkout wins over a pin it doesn't meet, and the link says so", async () => {
-    const link = (await linkAll()).find(candidate => candidate.dependent === "app" && candidate.dependency === "@acme/source")!;
-    expect(link).toMatchObject({ specifier: "1.0.0", checkoutVersion: "2.0.0", specifierSatisfied: false });
-    const built = (await linkAll()).find(candidate => candidate.dependent === "app" && candidate.dependency === "built")!;
-    expect(built.specifierSatisfied).toBe(true);
+    const links = await linkAll();
+    expect(linkOf(links, "app", "@acme/source")).toMatchObject([{ specifier: "1.0.0", maybeCheckoutVersion: e.Option.some("2.0.0"), specifierSatisfied: false }]);
+    expect(linkOf(links, "app", "built")).toMatchObject([{ specifierSatisfied: true }]);
   });
 
   test("what isn't linked is left as installed, with the reason", async () => {
@@ -117,7 +119,7 @@ describe("linking the workspace's packages", () => {
     expect(resultOf(links, "app", "peer")).toBe("NotInstalled");
     expect(resultOf(links, "app", "twin")).toBe("SameName");
     expect(resultOf(links, "pinned-locally", "@acme/source")).toBe("LocalSpecifier");
-    expect(resultOf(links, "app", "not-in-workspace")).toBeUndefined();
+    expect(linkOf(links, "app", "not-in-workspace")).toEqual([]);
     for (const dependency of ["stale", "unbuilt", "twin", "not-in-workspace"]) expect(pointsAt("app", dependency)).toBe("registry copy");
     expect(pointsAt("pinned-locally", "@acme/source")).toBe("registry copy");
     expect(existsSync(installedIn("app", "peer"))).toBe(false);
@@ -133,6 +135,31 @@ describe("linking the workspace's packages", () => {
     expect(spawned).toEqual([]);
   });
 
+  test("a package that states no version links to a build that states none, and to no build that states one", async () => {
+    writePackage("unversioned", {});
+    writeBuild("unversioned", { name: "unversioned" });
+    writePackage("unversioned-stale", {});
+    writeBuild("unversioned-stale", { name: "unversioned-stale", version: "1.0.0" });
+    writePackage("build-unversioned", { version: "1.0.0" });
+    writeBuild("build-unversioned", { name: "build-unversioned" });
+    const names = ["unversioned", "unversioned-stale", "build-unversioned"];
+    writePackage("app", { dependencies: Object.fromEntries(names.map((name) => [name, "*"])) }, { installed: names });
+    const links = await run(bun => bun.linkWorkspace({ repositories: [...names, "app"].map(directory), scope: LinkScope.Workspace() }));
+    expect(links.map(({ dependency, specifierSatisfied, result }) => `${dependency}: ${result._tag}, ${specifierSatisfied}`)).toEqual([
+      "unversioned: Linked, false",
+      "unversioned-stale: StaleBuild, false",
+      "build-unversioned: StaleBuild, true",
+    ]);
+  });
+
+  test("a build that names another package is no build of this one", async () => {
+    writePackage("renamed", { version: "1.0.0" });
+    writeBuild("renamed", { name: "its-old-name", version: "1.0.0" });
+    writePackage("app", { dependencies: { renamed: "1.0.0" } }, { installed: ["renamed"] });
+    const links = await run(bun => bun.linkWorkspace({ repositories: ["renamed", "app"].map(directory), scope: LinkScope.Workspace() }));
+    expect(links.map(({ result }) => result._tag)).toEqual(["NotBuilt"]);
+  });
+
   test("a scope links into and out of one package", async () => {
     const touching = await linkAll(LinkScope.Touching({ directory: directory("built") }));
     expect(touching.map(link => `${link.dependency} into ${link.dependent}`).sort()).toEqual(["built into app", "built into pinned-locally"]);
@@ -144,9 +171,7 @@ describe("linking the workspace's packages", () => {
     expect([...reinstalled].sort()).toEqual(["app", "pinned-locally"]);
     expect(existsSync(installedIn("app", "built"))).toBe(false);
     expect(pointsAt("app", "@acme/source")).toBe(directory("@acme/source"));
-    expect(spawned.map(({ command, args, cwd }) => ({ command, args, cwd })).sort((a, b) => (a.cwd ?? "").localeCompare(b.cwd ?? ""))).toEqual([
-      { command: "bun", args: ["install"], cwd: directory("app") },
-      { command: "bun", args: ["install"], cwd: directory("pinned-locally") },
-    ]);
+    const install = (name: string) => ({ command: "bun", args: ["install"], maybeCwd: e.Option.some(directory(name)) });
+    expect(e.Array.sortWith(spawned, ({ maybeCwd }) => e.Option.getOrElse(maybeCwd, () => ""), e.Order.String)).toEqual([install("app"), install("pinned-locally")]);
   });
 });

@@ -40,16 +40,16 @@ test("the quoted text is what a shell hands the program, word for word", () => {
   expect(run.stdout.toString()).toBe("core.sshCommand='/Users/a b/jive-ssh'||it's|$HOME|a\\b|");
 });
 
-const originalNoColor = process.env["NO_COLOR"];
-afterEach(() => {
-  if (originalNoColor === undefined) delete process.env["NO_COLOR"];
-  else process.env["NO_COLOR"] = originalNoColor;
-});
+const setNoColor = (maybeNoColor: e.Option.Option<string>) => {
+  if (e.Option.isSome(maybeNoColor)) process.env["NO_COLOR"] = maybeNoColor.value;
+  else delete process.env["NO_COLOR"];
+};
+const maybeOriginalNoColor = e.Option.fromUndefinedOr(process.env["NO_COLOR"]);
+afterEach(() => setNoColor(maybeOriginalNoColor));
 
-/** What the echo writes to stderr when stderr is a terminal (`terminal`) or not, with NO_COLOR as `noColor`. */
-async function echoed({ terminal, noColor }: { readonly terminal: boolean; readonly noColor: string | undefined }) {
-  if (noColor === undefined) delete process.env["NO_COLOR"];
-  else process.env["NO_COLOR"] = noColor;
+/** What the echo writes to stderr when stderr is a terminal (`terminal`) or not, with NO_COLOR as `maybeNoColor`. */
+async function echoed({ terminal, maybeNoColor }: { readonly terminal: boolean; readonly maybeNoColor: e.Option.Option<string> }) {
+  setNoColor(maybeNoColor);
   const stderr: Array<string> = [];
   await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () { yield* (yield* modules.commandEcho).show(clone); }),
@@ -65,10 +65,10 @@ async function echoed({ terminal, noColor }: { readonly terminal: boolean; reado
 }
 
 test.each([
-  { name: "a terminal, NO_COLOR unset: teal", terminal: true, noColor: undefined, text: `\u001b[36m${cloneText}\u001b[0m\n` },
-  { name: "a terminal, NO_COLOR empty: teal", terminal: true, noColor: "", text: `\u001b[36m${cloneText}\u001b[0m\n` },
-  { name: "a terminal, NO_COLOR=1: plain", terminal: true, noColor: "1", text: `${cloneText}\n` },
-  { name: "no terminal: plain", terminal: false, noColor: undefined, text: `${cloneText}\n` },
-])("echoes on stderr to $name", async ({ terminal, noColor, text }) => {
-  expect(await echoed({ terminal, noColor })).toBe(text);
+  { name: "a terminal, NO_COLOR unset: teal", terminal: true, maybeNoColor: e.Option.none(), text: `\u001b[36m${cloneText}\u001b[0m\n` },
+  { name: "a terminal, NO_COLOR empty: teal", terminal: true, maybeNoColor: e.Option.some(""), text: `\u001b[36m${cloneText}\u001b[0m\n` },
+  { name: "a terminal, NO_COLOR=1: plain", terminal: true, maybeNoColor: e.Option.some("1"), text: `${cloneText}\n` },
+  { name: "no terminal: plain", terminal: false, maybeNoColor: e.Option.none(), text: `${cloneText}\n` },
+])("echoes on stderr to $name", async ({ terminal, maybeNoColor, text }) => {
+  expect(await echoed({ terminal, maybeNoColor })).toBe(text);
 });

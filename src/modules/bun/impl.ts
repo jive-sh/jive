@@ -11,13 +11,13 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependenc
 /** A dependent naming one of these already chose a local copy itself. */
 const LOCAL_SPECIFIER = /^(link|file|workspace|portal):/;
 
-const Dependencies = e.Schema.optionalKey(e.Schema.Record(e.Schema.String, e.Schema.String));
+const Dependencies = e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String));
 const PackageManifest = e.Schema.fromJsonString(e.Schema.Struct({
-  name: e.Schema.optionalKey(e.Schema.String),
-  version: e.Schema.optionalKey(e.Schema.String),
-  main: e.Schema.optionalKey(e.Schema.Unknown),
-  module: e.Schema.optionalKey(e.Schema.Unknown),
-  exports: e.Schema.optionalKey(e.Schema.Unknown),
+  name: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  version: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  main: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+  module: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+  exports: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
   dependencies: Dependencies,
   devDependencies: Dependencies,
   optionalDependencies: Dependencies,
@@ -27,7 +27,7 @@ type PackageManifest = typeof PackageManifest.Type;
 
 interface WorkspacePackage {
   readonly name: string;
-  readonly version: string;
+  readonly maybeVersion: e.Option.Option<string>;
   readonly directory: string;
   /** The directory with every symlink resolved, which is what two paths to one package share. */
   readonly realDirectory: string;
@@ -45,26 +45,27 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
 
   *packageName(directory: string): EffectGen<e.Option.Option<string>> {
     const maybeManifest = yield* this.readManifest(directory);
-    return e.Option.flatMap(maybeManifest, manifest => e.Option.fromUndefinedOr(manifest.name));
+    return e.Option.flatMap(maybeManifest, manifest => manifest.name);
   }
 
   *linkWorkspace({ repositories, scope }: { readonly repositories: ReadonlyArray<string>; readonly scope: LinkScope }): EffectGen<ReadonlyArray<WorkspaceLink>, BadPreconditionsError> {
     const packages = yield* this.workspacePackages(repositories);
-    const scopeDirectory = scope._tag === "Workspace" ? e.Option.none<string>() : e.Option.some(yield* this.realPath(scope.directory));
-    const byName = new Map<string, Array<WorkspacePackage>>();
-    for (const workspacePackage of packages) byName.set(workspacePackage.name, [...(byName.get(workspacePackage.name) ?? []), workspacePackage]);
+    const maybeScopeDirectory = scope._tag === "Workspace" ? e.Option.none<string>() : e.Option.some(yield* this.realPath(scope.directory));
+    const byName = Map.groupBy(packages, ({ name }) => name);
     const links: Array<WorkspaceLink> = [];
     for (const dependent of packages) {
       for (const [dependencyName, specifier] of dependenciesOf(dependent.manifest)) {
-        const candidates = byName.get(dependencyName);
-        if (candidates === undefined || dependencyName === dependent.name || !inScope({ scope, scopeDirectory, dependent: dependent.realDirectory, dependency: candidates[0]!.realDirectory })) continue;
-        const dependency = candidates[0]!;
+        const candidates = e.Option.getOrElse(e.Option.fromUndefinedOr(byName.get(dependencyName)), (): ReadonlyArray<WorkspacePackage> => []);
+        const maybeDependency = e.Option.filter(e.Array.head(candidates), ({ realDirectory }) =>
+          dependencyName !== dependent.name && inScope({ scope, maybeScopeDirectory, dependent: dependent.realDirectory, dependency: realDirectory }));
+        if (e.Option.isNone(maybeDependency)) continue;
+        const dependency = maybeDependency.value;
         links.push({
           dependent: dependent.name,
           dependency: dependencyName,
           specifier,
-          checkoutVersion: dependency.version,
-          specifierSatisfied: Bun.semver.satisfies(dependency.version, specifier),
+          maybeCheckoutVersion: dependency.maybeVersion,
+          specifierSatisfied: e.Option.exists(dependency.maybeVersion, (version) => Bun.semver.satisfies(version, specifier)),
           result: candidates.length > 1
             ? LinkResult.SameName({ directories: candidates.map(candidate => candidate.directory) })
             : yield* this.link({ dependent, dependency, specifier }),
@@ -78,8 +79,9 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     if (!(yield* this.pathExistsWithoutFollowing(packageDirectory))) return [];
     const packages = yield* this.workspacePackages(repositories);
     const removedRealPath = yield* this.realPath(packageDirectory);
-    const removed = packages.find(workspacePackage => workspacePackage.realDirectory === removedRealPath);
-    if (removed === undefined) return [];
+    const maybeRemoved = e.Array.findFirst(packages, workspacePackage => workspacePackage.realDirectory === removedRealPath);
+    if (e.Option.isNone(maybeRemoved)) return [];
+    const removed = maybeRemoved.value;
     const reinstalled: Array<string> = [];
     for (const dependent of packages) {
       if (dependent === removed) continue;
@@ -107,7 +109,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     // Relative, as `bun link` writes it, so the link survives the workspace moving.
     yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).symlink(path.relative(path.dirname(linkPath), target), linkPath),
-      e.Effect.mapError(({ message }) => BadPreconditionsError.withoutFix(`Failed to link ${linkPath} to ${target}`, message)),
+      e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to link ${linkPath} to ${target}`, message)),
     );
     return maybeTarget;
   }
@@ -120,16 +122,19 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
    */
   private *linkTarget(dependency: WorkspacePackage): EffectGen<LinkResult, BadPreconditionsError> {
     const { manifest } = dependency;
-    if (manifest.main !== undefined || manifest.module !== undefined || manifest.exports !== undefined) {
+    if ([manifest.main, manifest.module, manifest.exports].some(e.Option.isSome)) {
       return LinkResult.Linked({ target: dependency.directory });
     }
     const build = path.join(dependency.directory, "dist", "base");
     const maybeBuilt = yield* this.readManifest(build);
-    if (e.Option.isNone(maybeBuilt) || maybeBuilt.value.name !== dependency.name) return LinkResult.NotBuilt();
-    const builtVersion = maybeBuilt.value.version ?? "";
-    if (!isBuildOfCheckout({ builtVersion, checkoutVersion: dependency.version })) {
-      return LinkResult.StaleBuild({ builtVersion });
-    }
+    if (e.Option.isNone(maybeBuilt) || !e.Option.contains(maybeBuilt.value.name, dependency.name)) return LinkResult.NotBuilt();
+    const maybeBuiltVersion = maybeBuilt.value.version;
+    // A build and a checkout that both state no version are one another's.
+    const isCurrent = e.Option.match(e.Option.all({ builtVersion: maybeBuiltVersion, checkoutVersion: dependency.maybeVersion }), {
+      onNone: () => e.Option.isNone(maybeBuiltVersion) && e.Option.isNone(dependency.maybeVersion),
+      onSome: isBuildOfCheckout,
+    });
+    if (!isCurrent) return LinkResult.StaleBuild({ maybeBuiltVersion });
     return LinkResult.Linked({ target: build });
   }
 
@@ -138,8 +143,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const packages: Array<WorkspacePackage> = [];
     for (const directory of repositories) {
       const maybeManifest = yield* this.readManifest(directory);
-      if (e.Option.isNone(maybeManifest) || maybeManifest.value.name === undefined) continue;
-      packages.push({ name: maybeManifest.value.name, version: maybeManifest.value.version ?? "", directory, realDirectory: yield* this.realPath(directory), manifest: maybeManifest.value });
+      const maybeNamed = e.Option.flatMap(maybeManifest, (manifest) => e.Option.map(manifest.name, (name) => ({ name, manifest })));
+      if (e.Option.isNone(maybeNamed)) continue;
+      const { name, manifest } = maybeNamed.value;
+      packages.push({ name, maybeVersion: manifest.version, directory, realDirectory: yield* this.realPath(directory), manifest });
     }
     return packages;
   }
@@ -174,7 +181,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
         stdout: "inherit",
         stderr: "inherit",
       })),
-      e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run ${commandLine}`, message)),
+      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run ${commandLine}`, message)),
     );
     if (exitCode !== 0) {
       return yield* new BadPreconditionsError({
@@ -203,14 +210,14 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
   private *realPath(target: string): EffectGen<string, BadPreconditionsError> {
     return yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).realPath(target),
-      e.Effect.mapError(({ message }) => BadPreconditionsError.withoutFix(`Failed to resolve ${target}`, message)),
+      e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to resolve ${target}`, message)),
     );
   }
 
   private *removePath(target: string): EffectGen<void, BadPreconditionsError> {
     yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).remove(target, { recursive: true, force: true }),
-      e.Effect.mapError(({ message }) => BadPreconditionsError.withoutFix(`Failed to remove ${target}`, message)),
+      e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to remove ${target}`, message)),
     );
   }
 }
@@ -219,17 +226,17 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
 function dependenciesOf(manifest: PackageManifest): ReadonlyMap<string, string> {
   const dependencies = new Map<string, string>();
   for (const field of DEPENDENCY_FIELDS) {
-    for (const [name, specifier] of Object.entries(manifest[field] ?? {})) {
+    for (const [name, specifier] of Object.entries(e.Option.getOrElse(manifest[field], (): Readonly<Record<string, string>> => ({})))) {
       if (!dependencies.has(name)) dependencies.set(name, specifier);
     }
   }
   return dependencies;
 }
 
-function inScope({ scope, scopeDirectory, dependent, dependency }: { readonly scope: LinkScope; readonly scopeDirectory: e.Option.Option<string>; readonly dependent: string; readonly dependency: string }): boolean {
+function inScope({ scope, maybeScopeDirectory, dependent, dependency }: { readonly scope: LinkScope; readonly maybeScopeDirectory: e.Option.Option<string>; readonly dependent: string; readonly dependency: string }): boolean {
   return e.pipe(scope, LinkScope.$match({
     Workspace: () => true,
-    Touching: () => e.Option.contains(scopeDirectory, dependent) || e.Option.contains(scopeDirectory, dependency),
+    Touching: () => e.Option.contains(maybeScopeDirectory, dependent) || e.Option.contains(maybeScopeDirectory, dependency),
   }));
 }
 

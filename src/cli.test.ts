@@ -1,4 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
+import * as e from "effect";
+import { currentEnvironment } from "jive-abstract-library";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -15,7 +17,7 @@ afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
 async function jive(...args: ReadonlyArray<string>) {
   // Async spawn, so the test process stays responsive while the child runs.
-  const proc = Bun.spawn(["bun", entrypoint, ...args], { cwd: workspace, env: process.env, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["bun", entrypoint, ...args], { cwd: workspace, env: currentEnvironment(), stdout: "pipe", stderr: "pipe" });
   const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { exitCode, stdout, stderr };
 }
@@ -29,10 +31,10 @@ test("--help lists the commands", async () => {
   expect(exitCode).toBe(0);
   for (const command of ["load", "unload", "on", "login", "whoami"]) expect(stdout).toContain(command);
   // ssh runs as `jive-ssh`, and signing as `jive-ssh-sign`.
-  expect(stdout).not.toMatch(/^  ssh /m);
-  expect(stdout).not.toMatch(/^  version/m);
+  expect(stdout).not.toMatch(/^ {2}ssh /m);
+  expect(stdout).not.toMatch(/^ {2}version/m);
   // Relinking is `jive init` run again.
-  expect(stdout).not.toMatch(/^  link /m);
+  expect(stdout).not.toMatch(/^ {2}link /m);
 });
 
 test("Tab answers from the workspace the shell is in", async () => {
@@ -42,9 +44,9 @@ test("Tab answers from the workspace the shell is in", async () => {
 test("no test can open a browser: the openers a sign-in would run refuse", () => {
   // jive spawns with `process.env` (jive-abstract-library's spawnProcess), so this is the PATH its opener is found on.
   for (const opener of ["open", "xdg-open"]) {
-    const resolved = Bun.which(opener, { PATH: process.env["PATH"]! });
-    expect(resolved).toStartWith(process.env["HOME"]!);
-    const run = Bun.spawnSync([opener, "https://jive.sh/login"], { env: process.env, stdout: "pipe", stderr: "pipe" });
+    const { PATH, HOME } = e.Schema.decodeUnknownSync(e.Schema.Struct({ PATH: e.Schema.String, HOME: e.Schema.String }))(process.env);
+    expect(e.Option.exists(e.Option.fromNullOr(Bun.which(opener, { PATH })), (resolved) => resolved.startsWith(HOME))).toBe(true);
+    const run = Bun.spawnSync([opener, "https://jive.sh/login"], { env: currentEnvironment(), stdout: "pipe", stderr: "pipe" });
     expect({ exitCode: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exitCode: 1, stderr: "tests never open a browser\n" });
   }
 });

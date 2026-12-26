@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import * as e from "effect";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -31,7 +32,7 @@ test("a pipe to another program is one; a file, /dev/null, a closed output and a
   expect(await answerIn('"$1" "$2" 2> "$3" | cat > /dev/null')).toBe("true");
   expect(await answerIn('"$1" "$2" 2> "$3" > "$3.log"')).toBe("false");
   expect(await answerIn('"$1" "$2" 2> "$3" > /dev/null')).toBe("false");
-  if (Bun.which("script") !== null && process.platform === "linux") {
+  if (e.Option.isSome(e.Option.fromNullOr(Bun.which("script"))) && process.platform === "linux") {
     expect(await answerIn('script -qec "\'$1\' \'$2\' 2> \'$3\'" /dev/null')).toBe("false");
   }
 }, 60_000);

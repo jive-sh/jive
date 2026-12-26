@@ -199,7 +199,7 @@ const licensed: CreatablePackage = {
   name: "jive-abstract-licensed",
   version: "1.1.0",
   inputs: [{ name: "packageName", input: { _tag: "FreeText" } }, { name: "license", input: { _tag: "Choice", options: ["MIT", "ISC"] } }],
-  hasCreateCode: true,
+  hasCreateCode: true, otherPublisher: e.Option.none(),
 };
 const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
   *listPackages() { return [{ name: licensed.name, version: licensed.version }]; },

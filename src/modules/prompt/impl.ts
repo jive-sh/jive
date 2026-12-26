@@ -42,6 +42,5 @@ export class TerminalPromptImpl extends implementing(modules.prompt).uses(e.Term
 function pickOption({ options, answer }: { readonly options: ReadonlyArray<string>; readonly answer: string }): e.Option.Option<string> {
   if (options.includes(answer)) return e.Option.some(answer);
   if (!/^[1-9][0-9]*$/.test(answer)) return e.Option.none();
-  const numbered = options[Number(answer) - 1];
-  return numbered === undefined ? e.Option.none() : e.Option.some(numbered);
+  return e.Array.get(options, Number(answer) - 1);
 }

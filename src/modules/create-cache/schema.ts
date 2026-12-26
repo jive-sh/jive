@@ -27,7 +27,7 @@ export const CreatablePackage = e.Schema.Struct({
    * none). Nothing of such a version was downloaded: `inputs` are its template's as npm's document states them, all
    * free text, and `jive create` downloads the package and runs its code and template itself, when someone creates from it.
    */
-  otherPublisher: e.Schema.optionalKey(e.Schema.NonEmptyString),
+  otherPublisher: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
 });
 export type CreatablePackage = typeof CreatablePackage.Type;
 

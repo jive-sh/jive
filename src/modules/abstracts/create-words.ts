@@ -1,3 +1,5 @@
+import * as e from "effect";
+import { WordReader, readFlagWord } from "@/command-words";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT } from "./new-package";
 
@@ -29,8 +31,8 @@ export function createPosition(input: { readonly typed: ReadonlyArray<string>; r
 export function nextKindWords(input: { readonly packages: ReadonlyArray<CreatablePackageVersion>; readonly kindWords: ReadonlyArray<string> }): ReadonlyArray<string> {
   const next = input.packages
     .map(({ name }) => kindWordsOf(name))
-    .filter((words) => words.length > input.kindWords.length && input.kindWords.every((word, index) => words[index] === word))
-    .map((words) => words[input.kindWords.length]!);
+    .filter((words) => input.kindWords.every((word, index) => e.Option.contains(e.Array.get(words, index), word)))
+    .flatMap((words) => e.Option.toArray(e.Array.get(words, input.kindWords.length)));
   return [...new Set(next)].sort();
 }
 
@@ -40,18 +42,19 @@ export function nextKindWords(input: { readonly packages: ReadonlyArray<Creatabl
  */
 export function inputCandidates(input: { readonly cached: CreatablePackage; readonly flagWords: ReadonlyArray<string>; readonly current: string }): ReadonlyArray<string> {
   const given = new Set<string>();
-  for (let index = 0; index < input.flagWords.length; index++) {
-    const word = input.flagWords[index]!;
+  const words = new WordReader(input.flagWords);
+  for (const word of words.remaining()) {
     if (!word.startsWith("--")) continue;
-    const equals = word.indexOf("=");
-    const name = equals === -1 ? word.slice(2) : word.slice(2, equals);
+    const { name, maybeInlineValue } = readFlagWord(word);
     given.add(name);
-    if (equals !== -1) continue;
-    if (index === input.flagWords.length - 1) {
-      const asked = input.cached.inputs.find((cached) => cached.name === name);
-      return asked !== undefined && asked.input._tag === "Choice" ? asked.input.options : [];
+    if (e.Option.isSome(maybeInlineValue)) continue;
+    // The last word is a flag, so what is being typed is its value.
+    if (e.Option.isNone(words.take())) {
+      return e.Option.match(e.Array.findFirst(input.cached.inputs, (cached) => cached.name === name), {
+        onNone: () => [],
+        onSome: (asked) => asked.input._tag === "Choice" ? asked.input.options : [],
+      });
     }
-    index++;
   }
   return [...input.cached.inputs.map(({ name }) => name), REPOSITORY_INPUT].filter((name) => !given.has(name)).map((name) => `--${name}`);
 }
@@ -62,6 +65,6 @@ export function listingLine(cached: CreatablePackage): string {
     ...cached.inputs.map(({ name, input }) => `--${name} <${input._tag === "Choice" ? input.options.join("|") : "text"}>`),
     `--${REPOSITORY_INPUT} <owner>/<name>`,
   ];
-  const published = cached.otherPublisher !== undefined ? `, published by npm account ${cached.otherPublisher}, not Jive's` : "";
+  const published = e.Option.match(cached.otherPublisher, { onNone: () => "", onSome: (publisher) => `, published by npm account ${publisher}, not Jive's` });
   return `${kindWordsOf(cached.name).join(" ")} (${cached.name} ${cached.version}${published}): ${inputs.join(" ")}`;
 }

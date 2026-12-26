@@ -42,7 +42,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
     yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, "modules", submoduleName), { recursive: true, force: true }),
-      e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.fail(BadPreconditionsError.withoutFix(
+      e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.fail(BadPreconditionsError.fromInternalError(
         `Failed to remove the git directory of submodule ${relativePath}`, message,
       ))),
     );
@@ -153,7 +153,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     }
 
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const failToMove = (what: string) => ({ message }: { readonly message: string }) => BadPreconditionsError.withoutFix(what, message);
+    const failToMove = (what: string) => ({ message }: { readonly message: string }) => BadPreconditionsError.fromInternalError(what, message);
     yield* e.pipe(fs.remove(staging, { recursive: true, force: true }), e.Effect.mapError(failToMove(`Failed to clear ${staging}`)));
     yield* e.pipe(fs.makeDirectory(path.dirname(staging), { recursive: true }), e.Effect.mapError(failToMove(`Failed to create ${path.dirname(staging)}`)));
     yield* this.git([...yield* this.fetchConfig(), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
@@ -269,7 +269,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     const { stdout: indexed } = yield* this.gitAllowingFailure(["cat-file", "blob", ":.gitmodules"], workspaceRoot);
     yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).writeFileString(staged, indexed),
-      e.Effect.mapError(({ message }) => BadPreconditionsError.withoutFix(`Failed to write ${staged}`, message)),
+      e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to write ${staged}`, message)),
     );
     for (const [field, value] of Object.entries(fields)) {
       yield* this.git(["config", "-f", staged, `submodule.${relativePath}.${field}`, value], workspaceRoot, "capture");
@@ -480,7 +480,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
         stdout: stdio,
         stderr: stdio,
       })),
-      e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run ${commandLine}`, message)),
+      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run ${commandLine}`, message)),
     );
     if (result.exitCode !== 0) {
       return yield* new BadPreconditionsError({
@@ -502,7 +502,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
         stdout: "pipe",
         stderr: "pipe",
       })),
-      e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run git ${args.join(" ")}`, message)),
+      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run git ${args.join(" ")}`, message)),
     );
     return { stdout: result.exitCode === 0 ? result.stdout : "" };
   }
@@ -533,7 +533,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   private *readDirectory(directory: string): EffectGen<string[], BadPreconditionsError> {
     return yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).readDirectory(directory),
-      e.Effect.mapError(({ message }) => BadPreconditionsError.withoutFix(`Failed to read ${directory} as a directory`, message)),
+      e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to read ${directory} as a directory`, message)),
     );
   }
 }

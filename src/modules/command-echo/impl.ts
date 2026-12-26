@@ -15,8 +15,8 @@ const RESET = "\u001b[0m";
 export class CommandEchoImpl extends implementing(modules.commandEcho).uses(e.Stdio.Stdio) implements ICommandEcho {
   *show(command: ShellCommand): EffectGen<void> {
     const stdio = this.getDependency(e.Stdio.Stdio);
-    const noColor = process.env["NO_COLOR"];
-    const colored = (yield* stdio.stderrIsTerminal) && (noColor === undefined || noColor === "");
+    const maybeNoColor = e.Option.filter(e.Option.fromUndefinedOr(process.env["NO_COLOR"]), (value) => value !== "");
+    const colored = (yield* stdio.stderrIsTerminal) && e.Option.isNone(maybeNoColor);
     const text = formatShellCommand(command);
     // A command echo that can't be written leaves the command itself to run.
     yield* e.Effect.ignore(e.Stream.run(e.Stream.make(colored ? `${TEAL}${text}${RESET}\n` : `${text}\n`), stdio.stderr()));
