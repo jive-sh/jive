@@ -3,5 +3,7 @@
   // Bun resolves an extended tsconfig's paths from that file's folder, not this package's, so the alias stays here.
   "compilerOptions": {
     "paths": { "@/*": ["./src/*"] }
-  }
+  },
+  // The type check covers these too; design and each action have a tsconfig.json of their own.
+  "include": ["src/**/*.ts", "native/**/*.ts", "scripts/**/*.ts"]
 }
