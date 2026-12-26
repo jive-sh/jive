@@ -16,6 +16,7 @@ import type { IMachineCheckIn } from "./machine-check-in/interface";
 import type { IMachineIdentity } from "./machine-identity/interface";
 import type { IMachineSignIn } from "./machine-sign-in/interface";
 import type { INpmCredentialPoster } from "./npm-credential-poster/interface";
+import type { IOrgConnectors } from "./org-connectors/interface";
 import type { IOrganizations } from "./organizations/interface";
 import type { IPipelineIdentity } from "./pipeline-identity/interface";
 import type { IPrompt } from "./prompt/interface";
@@ -43,6 +44,7 @@ export enum Module {
   machineIdentity = "machineIdentity",
   machineSignIn = "machineSignIn",
   npmCredentialPoster = "npmCredentialPoster",
+  orgConnectors = "orgConnectors",
   organizations = "organizations",
   pipelineIdentity = "pipelineIdentity",
   prompt = "prompt",
@@ -73,6 +75,7 @@ export const modules = interfaces<Module, {
   [Module.machineIdentity]: IMachineIdentity;
   [Module.machineSignIn]: IMachineSignIn;
   [Module.npmCredentialPoster]: INpmCredentialPoster;
+  [Module.orgConnectors]: IOrgConnectors;
   [Module.organizations]: IOrganizations;
   [Module.pipelineIdentity]: IPipelineIdentity;
   [Module.prompt]: IPrompt;

@@ -6,6 +6,7 @@ import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { OrganizationPasskey } from "./organization-keys";
+import type { ConnectResult, DisconnectResult, DiscoverResult, OnResult, RequestedResource } from "./organization-connectors";
 
 /**
  * The calls jive makes to `@jive-sh/server`, Jive's Convex backend. Every call that acts for a person takes a session
@@ -228,6 +229,65 @@ export interface IJiveServer {
   }): EffectGen<Uint8Array, JiveServerError>;
   /** Clears cached `organizations:accessToken` entries, e.g. when the machine signs out. */
   clearOrganizationAccessCache?(): void;
+  /** Lists organization names accessible to `session` (`organizations:list`). */
+  listOrganizations?(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError>;
+  /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
+  discoverOrganizationConnectors?(input: {
+    readonly session: Session;
+    readonly organization: string;
+  }): EffectGen<DiscoverResult, JiveServerError>;
+  /** Starts connecting (or auto-installing) a connector on `organization` (`connectors:connect`). Owner-only. */
+  connectOrganizationConnector?(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly connector: string;
+    readonly id?: string;
+    readonly inputs?: Readonly<Record<string, string>>;
+    readonly requested?: ReadonlyArray<RequestedResource>;
+    readonly blob?: string;
+    readonly reach?: ReadonlyArray<string>;
+  }): EffectGen<ConnectResult, JiveServerError>;
+  /** Polls an in-flight device-code connect request on `organization` (`connectors:pollConnect`). Owner-only. */
+  pollOrganizationConnect?(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly connector: string;
+    readonly requestId: string;
+    readonly id?: string;
+  }): EffectGen<ConnectResult, JiveServerError>;
+  /** Disconnects a connected account on `organization` (`connectors:disconnect`). Owner-only. */
+  disconnectOrganizationConnector?(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly connection: string;
+    readonly forgetUnreadable?: boolean;
+  }): EffectGen<DisconnectResult, JiveServerError>;
+  /** Invokes a dynamic resource provider action on `organization` (`connectors:on`). */
+  invokeOrganizationConnector?(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly provider: string;
+    readonly resource: string;
+    readonly action: string;
+    readonly connector?: string;
+    readonly workflow?: string;
+    readonly args?: unknown;
+  }): EffectGen<OnResult, JiveServerError>;
+  /** Discovers connectors on `organization` as a CI OIDC job (`POST <orgHttpBase>/ci/connectors/discover`). */
+  discoverOrganizationConnectorsAsCi?(input: {
+    readonly organization: string;
+    readonly idToken: (audience: string) => EffectGen<string, string>;
+  }): EffectGen<DiscoverResult, JiveServerError>;
+  /** Invokes a dynamic resource provider action on `organization` as a CI OIDC job (`POST <orgHttpBase>/ci/connectors/on`). */
+  invokeOrganizationConnectorAsCi?(input: {
+    readonly organization: string;
+    readonly idToken: (audience: string) => EffectGen<string, string>;
+    readonly provider: string;
+    readonly resource: string;
+    readonly action: string;
+    readonly connector?: string;
+    readonly args?: unknown;
+  }): EffectGen<OnResult, JiveServerError>;
   /**
    * Asks the server to make sure one instance of a resource kind exists (`provision`). The caller names the kind,
    * e.g. `connector-package-registry`, never the implementation: the organization has one configured. A person's session

@@ -1,4 +1,5 @@
 import * as e from "effect";
+import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
 import { Cli, OSPlatform, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
 import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
@@ -11,6 +12,19 @@ import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT, abstractNameForKind, checkChoic
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
+import { completeConnectWords, completeDisconnectWords, completeOnWords } from "@/modules/org-connectors/completion";
+import type { IOrgConnectors, OrgConnectorFailed } from "@/modules/org-connectors/interface";
+import {
+  buildOnPayload,
+  formatConnectorList,
+  isExplicitConnectionSpecifier,
+  parseConnectArgs,
+  parseDisconnectArgs,
+  parseOnRawArgs,
+  resolveActionSchema,
+  resolveDisconnectTarget,
+  type ResolvedFlagOccurrence,
+} from "@/modules/org-connectors/schema-args";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import { LoadOutcome } from "@/modules/git/interface";
 import { accountKeyFailure } from "@/modules/account-key/interface";
@@ -328,6 +342,225 @@ export const jive = Cli.make(TOOL_NAME, {
       );
     },
   }),
+
+  org: Cli.choose({
+    description: `act on an organization's connectors and resources: \`${TOOL_NAME} org <organization> connector list | connect | disconnect | on\``,
+    *choices() {
+      const orgConnectors = yield* modules.orgConnectors;
+      return yield* e.pipe(
+        e.Effect.gen(() => orgConnectors.listOrganizations()),
+        e.Effect.mapError(({ reason }) => new Error(reason)),
+      );
+    },
+    next: (organization) => ({
+      connector: {
+        list: Cli.command({
+          description: `list connectors installed on ${organization} and their active <connector>.<id> connections`,
+          flags: {
+            json: Cli.flag.boolean({ description: "print the full discovery payload as JSON on stdout" }),
+          },
+          *run({ flags }) {
+            const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization));
+            if (flags.json) {
+              const stdio = yield* e.Stdio.Stdio;
+              yield* e.Stream.run(e.Stream.make(`${JSON.stringify(catalog, null, 2)}\n`), stdio.stdout());
+              return;
+            }
+            yield* e.Effect.log(formatConnectorList(catalog));
+          },
+        }),
+      },
+
+      connect: Cli.passThroughCommand({
+        description: `connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]\``,
+        *complete({ typed, current }) {
+          const catalog = yield* discoverForCompletion(organization);
+          return completeConnectWords({ catalog, typed, current });
+        },
+        *run({ args }) {
+          const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
+          const initial = yield* orgConnectorCall((orgConnectors) => orgConnectors.connect({
+            organization,
+            connector: parsed.connector,
+            ...(parsed.id === undefined ? {} : { id: parsed.id }),
+            ...(Object.keys(parsed.inputs).length === 0 ? {} : { inputs: parsed.inputs }),
+            ...(parsed.requested.length === 0 ? {} : { requested: parsed.requested }),
+            ...(parsed.blob === undefined ? {} : { blob: parsed.blob }),
+            ...(parsed.reach.length === 0 ? {} : { reach: parsed.reach }),
+          }));
+          if (initial.status === "installing") {
+            yield* e.Effect.log(formatInstallingConnector(initial));
+            return;
+          }
+          if (initial.status === "connected") {
+            yield* e.Effect.log(`Connected ${initial.ref} (${initial.account.name}).`);
+            return;
+          }
+          if (initial.status === "needsGitHost" || initial.status === "refused") {
+            return yield* new BadPreconditionsError({ cause: initial.reason, fix: "" });
+          }
+
+          let current = initial;
+          const url = current.step.verificationUrlComplete ?? current.step.verificationUrl;
+          yield* e.Effect.log(
+            current.step.verificationUrlComplete !== undefined
+              ? `Open ${url} (or ${current.step.verificationUrl} with code ${current.step.userCode}) to finish connecting ${current.ref}.`
+              : `Open ${url} and enter code ${current.step.userCode} to finish connecting ${current.ref}.`,
+          );
+
+          while (true) {
+            const now = yield* e.Clock.currentTimeMillis;
+            if (now >= current.step.expiresAt) {
+              return yield* new BadPreconditionsError({
+                cause: `Sign-in for ${current.ref} expired before it was approved.`,
+                fix: `Run \`${TOOL_NAME} org ${organization} connect ${parsed.connector}${parsed.id === undefined ? "" : ` ${parsed.id}`}\` again.`,
+              });
+            }
+            const waitMs = current.step.pollAfterMs > 0 ? current.step.pollAfterMs : 1_000;
+            yield* e.Effect.sleep(e.Duration.millis(waitMs));
+            const next = yield* orgConnectorCall((orgConnectors) => orgConnectors.pollConnect({
+              organization,
+              connector: current.connector,
+              requestId: current.requestId,
+              id: current.id,
+            }));
+            if (next.status === "waiting") {
+              current = next;
+              continue;
+            }
+            if (next.status === "connected") {
+              yield* e.Effect.log(`Connected ${next.ref} (${next.account.name}).`);
+              return;
+            }
+            if (next.status === "installing") {
+              yield* e.Effect.log(formatInstallingConnector(next));
+              return;
+            }
+            return yield* new BadPreconditionsError({ cause: next.reason, fix: "" });
+          }
+        },
+      }),
+
+      disconnect: Cli.passThroughCommand({
+        description: `disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${organization} disconnect <connector>[.<id>]\``,
+        *complete({ typed, current }) {
+          const catalog = yield* discoverForCompletion(organization);
+          return completeDisconnectWords({ catalog, typed, current });
+        },
+        *run({ args }) {
+          const parsed = yield* fromResult(parseDisconnectArgs(args), "arguments");
+          const connection = isExplicitConnectionSpecifier(parsed.target)
+            ? parsed.target
+            : yield* fromResult(
+              resolveDisconnectTarget({
+                target: parsed.target,
+                catalog: yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization)),
+              }),
+              "connection",
+            );
+          const disconnected = yield* orgConnectorCall((orgConnectors) => orgConnectors.disconnect({
+            organization,
+            connection,
+            ...(parsed.forgetUnreadable ? { forgetUnreadable: true } : {}),
+          }));
+          yield* e.Effect.log(`Disconnected ${disconnected.ref ?? disconnected.connectionId}.`);
+        },
+      }),
+
+      on: Cli.passThroughCommand({
+        description: `invoke a resource provider action on ${organization} using live connector schemas: \`${TOOL_NAME} org ${organization} on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - | --input @<path> | --<field> <value>…]\``,
+        *complete({ typed, current }) {
+          const catalog = yield* discoverForCompletion(organization);
+          return completeOnWords({ catalog, typed, current });
+        },
+        *run({ args }) {
+          const parsed = yield* fromResult(parseOnRawArgs(args), "arguments");
+          const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization));
+          const resolvedSchema = yield* fromResult(
+            resolveActionSchema({
+              catalog,
+              provider: parsed.provider,
+              resource: parsed.resource,
+              action: parsed.action,
+              maybeConnector: parsed.maybeConnector,
+            }),
+            `${parsed.provider}.${parsed.resource} ${parsed.action}`,
+          );
+          let stdinConsumed = false;
+          const readStdinOnce = (argument: string) => e.Effect.gen(function* () {
+            if (stdinConsumed) {
+              return yield* new BadArgumentError({ argument, reason: "standard input (-) can only be read once per command" });
+            }
+            stdinConsumed = true;
+            const stdio = yield* e.Stdio.Stdio;
+            return yield* e.pipe(
+              e.Stream.decodeText(stdio.stdin),
+              e.Stream.mkString,
+              e.Effect.mapError((error) => BadPreconditionsError.withoutFix("Could not read standard input", error.message)),
+            );
+          });
+          const readFileText = (filePath: string, argument: string) => e.Effect.gen(function* () {
+            const fs = yield* e.FileSystem.FileSystem;
+            return yield* e.pipe(
+              fs.readFileString(filePath),
+              e.Effect.mapError((error) => new BadArgumentError({ argument, reason: `could not read ${filePath}: ${error.message}` })),
+            );
+          });
+
+          const baseInput = yield* e.Option.match(parsed.maybeInput, {
+            onNone: () => e.Effect.succeed(e.Option.none<unknown>()),
+            onSome: (source) => e.Effect.gen(function* () {
+              const rawJson = source === "-"
+                ? yield* readStdinOnce("--input")
+                : source.startsWith("@")
+                  ? source === "@-"
+                    ? yield* readStdinOnce("--input")
+                    : yield* readFileText(source.slice(1), "--input")
+                  : source;
+              const decoded = yield* e.Effect.try({
+                try: () => JSON.parse(rawJson) as unknown,
+                catch: () => new BadArgumentError({ argument: "--input", reason: "is not valid JSON" }),
+              });
+              return e.Option.some(decoded);
+            }),
+          });
+
+          const resolvedFlags: Array<ResolvedFlagOccurrence> = [];
+          for (const occurrence of parsed.flags) {
+            if (occurrence.rawValue === "@-") {
+              const text = yield* readStdinOnce(`--${occurrence.name}`);
+              resolvedFlags.push({ name: occurrence.name, rawValue: text, fromFileOrStdin: true });
+            } else if (occurrence.rawValue !== undefined && occurrence.rawValue.startsWith("@") && occurrence.rawValue.length > 1) {
+              const text = yield* readFileText(occurrence.rawValue.slice(1), `--${occurrence.name}`);
+              resolvedFlags.push({ name: occurrence.name, rawValue: text, fromFileOrStdin: true });
+            } else {
+              resolvedFlags.push({ name: occurrence.name, rawValue: occurrence.rawValue, fromFileOrStdin: false });
+            }
+          }
+
+          const payload = yield* fromResult(
+            buildOnPayload({
+              actionSchema: resolvedSchema.input,
+              baseInput,
+              flags: resolvedFlags,
+            }),
+            "arguments",
+          );
+          const { result } = yield* orgConnectorCall((orgConnectors) => orgConnectors.invoke({
+            organization,
+            provider: parsed.provider,
+            resource: parsed.resource,
+            action: parsed.action,
+            ...e.Option.match(parsed.maybeConnector, { onNone: () => ({}), onSome: (connector) => ({ connector }) }),
+            ...e.Option.match(parsed.maybeWorkflow, { onNone: () => ({}), onSome: (workflow) => ({ workflow }) }),
+            args: payload,
+          }));
+          const stdio = yield* e.Stdio.Stdio;
+          yield* e.Stream.run(e.Stream.make(`${JSON.stringify(result, null, 2)}\n`), stdio.stdout());
+        },
+      }),
+    }),
+  }),
 });
 
 /** The pipeline a person names with `--repository <owner>/<name>` and `--environment`; none in a deploy job. */
@@ -364,6 +597,48 @@ const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, 
     const instance = declared.success.jive.resources[kind]?.[name];
     return instance === undefined ? named : instance;
   });
+
+/** Runs an `orgConnectors` call, translating `OrgConnectorFailed` into `BadPreconditionsError` while preserving `NotLoggedInError`. */
+function orgConnectorCall<A>(
+  run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed>,
+) {
+  return e.Effect.gen(function* () {
+    const orgConnectors = yield* modules.orgConnectors;
+    return yield* e.pipe(
+      e.Effect.gen(() => run(orgConnectors)),
+      e.Effect.catchTag("OrgConnectorFailed", ({ reason, fix }) =>
+        e.Effect.fail(new BadPreconditionsError({ cause: reason, fix: fix ?? "" })),
+      ),
+    );
+  });
+}
+
+function discoverForCompletion(organization: string) {
+  return e.Effect.gen(function* () {
+    const orgConnectors = yield* modules.orgConnectors;
+    return yield* e.pipe(
+      e.Effect.gen(() => orgConnectors.discover(organization)),
+      e.Effect.catchTags({
+        NotLoggedInError: ({ reason }) => e.Effect.fail(new Error(reason ?? "not logged in")),
+        OrgConnectorFailed: ({ reason }) => e.Effect.fail(new Error(reason)),
+      }),
+    );
+  });
+}
+
+function formatInstallingConnector(result: {
+  readonly connector: string;
+  readonly package: string;
+  readonly version: string;
+  readonly commit: string;
+  readonly repository: string;
+  readonly alreadyPending: boolean;
+}): string {
+  const lead = result.alreadyPending
+    ? `Connector ${result.connector} (${result.package}@${result.version}) install is already pending`
+    : `Queued installation of connector ${result.connector} (${result.package}@${result.version})`;
+  return `${lead} in ${result.repository} (commit ${result.commit}). Wait for the organization deploy to finish, then run connect again.`;
+}
 
 /** A step's result, its failure being the person's argument `argument` that it names. */
 const fromResult = <A>(result: e.Result.Result<A, string>, argument: string): e.Effect.Effect<A, BadArgumentError> =>

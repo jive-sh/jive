@@ -18,6 +18,7 @@ import { MachineCheckInImpl } from "./machine-check-in/impl";
 import { MachineIdentityImpl } from "./machine-identity/impl";
 import { MachineSignInImpl } from "./machine-sign-in/impl";
 import { NpmCredentialPosterNotDecidedImpl } from "./npm-credential-poster/not-decided";
+import { OrgConnectorsImpl } from "./org-connectors/impl";
 import { OrganizationsImpl } from "./organizations/impl";
 import { GitHubActionsIdentityImpl } from "./pipeline-identity/impl";
 import { TerminalPromptImpl } from "./prompt/impl";
@@ -53,6 +54,7 @@ export const ModulesLayer = e.pipe(
   e.Layer.provideMerge(CommandEchoImpl.Layer),
   e.Layer.provideMerge(ToolStateImpl.Layer),
   e.Layer.provideMerge(OrganizationsImpl.Layer),
+  e.Layer.provideMerge(OrgConnectorsImpl.Layer),
   e.Layer.provideMerge(ProvisioningImpl.Layer),
   e.Layer.provideMerge(StandardOutputImpl.Layer),
   e.Layer.provideMerge(TerminalPromptImpl.Layer),
