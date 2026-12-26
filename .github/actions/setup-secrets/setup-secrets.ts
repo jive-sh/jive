@@ -27,14 +27,12 @@ export function splitRequiredSecrets(input: {
   readonly required: ReadonlyArray<string>;
   readonly secrets: Readonly<Record<string, string>>;
 }): { readonly fromRepository: Readonly<Record<string, string>>; readonly missing: ReadonlyArray<string> } {
-  const fromRepository: Record<string, string> = {};
-  const missing: Array<string> = [];
-  for (const name of input.required) {
-    const value = input.secrets[name];
-    if (value !== undefined && value !== "") fromRepository[name] = value;
-    else missing.push(name);
-  }
-  return { fromRepository, missing };
+  const fromRepository = e.Record.filter(input.secrets, (value, name) => value !== "" && input.required.includes(name));
+  return {
+    // In the order the package lists them, which is the order they are written in.
+    fromRepository: Object.fromEntries(e.Array.getSomes(input.required.map((name) => e.Option.map(e.Record.get(fromRepository, name), (value) => [name, value] as const)))),
+    missing: input.required.filter((name) => !e.Record.has(fromRepository, name)),
+  };
 }
 
 /**
@@ -86,8 +84,11 @@ const callAction = <A>(input: {
     e.Option.isSome(input.maybeBearer) ? HttpClientRequest.bearerToken(input.maybeBearer.value) : e.identity,
   );
   const response = yield* e.pipe(client.execute(request), e.Effect.mapError((error) => `${input.path} could not be reached: ${error.message}`));
-  const body = yield* e.pipe(response.json, e.Effect.mapError((error) => `${input.path} answered ${response.status} without JSON: ${error.message}`));
-  const answer = yield* e.pipe(e.Schema.decodeUnknownEffect(ConvexAnswer)(body), e.Effect.mapError((error) => `${input.path} answered ${response.status}: ${formatSchemaError(error.issue)}`));
+  const answer = yield* e.pipe(
+    response.json,
+    e.Effect.mapError((error) => `${input.path} answered ${response.status} without JSON: ${error.message}`),
+    e.Effect.flatMap(e.flow(e.Schema.decodeUnknownEffect(ConvexAnswer), e.Effect.mapError((error) => `${input.path} answered ${response.status}: ${formatSchemaError(error.issue)}`))),
+  );
   if (answer.status === "error") return yield* e.Effect.fail(`${input.path} failed: ${answer.errorMessage}`);
   return yield* e.pipe(e.Schema.decodeUnknownEffect(input.answer)(answer.value), e.Effect.mapError((error) => `${input.path} answered something else: ${formatSchemaError(error.issue)}`));
 });
@@ -109,8 +110,11 @@ export const jiveLayer = (input: {
       client.execute(e.pipe(HttpClientRequest.get(url), HttpClientRequest.setHeader("authorization", `bearer ${request.token}`))),
       e.Effect.mapError((error) => `GitHub's ID token service could not be reached: ${error.message}`),
     );
-    const body = yield* e.pipe(response.json, e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without JSON`));
-    const answer = yield* e.pipe(e.Schema.decodeUnknownEffect(IdTokenAnswer)(body), e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without a token`));
+    const answer = yield* e.pipe(
+      response.json,
+      e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without JSON`),
+      e.Effect.flatMap(e.flow(e.Schema.decodeUnknownEffect(IdTokenAnswer), e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without a token`))),
+    );
     return answer.value;
   });
   const ask = (variables: ReadonlyArray<string>) => e.pipe(
@@ -163,18 +167,18 @@ export function* resolveSecrets(input: {
   }
   const jive = yield* Jive;
   const answer = yield* jive.variablesFor(missing);
-  const fromJive = missing.filter((variable) => answer.issued[variable] !== undefined);
-  for (const variable of fromJive) yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${answer.issued[variable]}\n`));
+  const fromJive = e.Array.getSomes(missing.map((variable) => e.Option.map(e.Record.get(answer.issued, variable), (value) => [variable, value] as const)));
+  for (const [, value] of fromJive) yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${value}\n`));
   const unset = missing
-    .filter((variable) => answer.issued[variable] === undefined)
+    .filter((variable) => !e.Record.has(answer.issued, variable))
     .map((variable) => {
-      const refusal = answer.refused.find((candidate) => candidate.variable === variable);
-      return { variable, reason: refusal !== undefined ? refusal.reason : "Jive answered nothing for it" };
+      const maybeRefusal = e.Array.findFirst(answer.refused, (candidate) => candidate.variable === variable);
+      return { variable, reason: e.Option.match(maybeRefusal, { onNone: () => "Jive answered nothing for it", onSome: ({ reason }) => reason }) };
     });
   return {
-    variables: { ...fromRepository, ...Object.fromEntries(fromJive.map((variable) => [variable, answer.issued[variable]!])) },
+    variables: { ...fromRepository, ...Object.fromEntries(fromJive) },
     fromRepository: Object.keys(fromRepository),
-    fromJive,
+    fromJive: fromJive.map(([variable]) => variable),
     unset,
   };
 }
@@ -183,10 +187,10 @@ const ActionInputs = e.Schema.Struct({
   SECRETS_JSON: e.Schema.String,
   PHASE: e.Schema.Literals(["build", "deploy"]),
   GITHUB_ENV: e.Schema.NonEmptyString,
-  ACTIONS_ID_TOKEN_REQUEST_URL: e.Schema.optionalKey(e.Schema.String),
-  ACTIONS_ID_TOKEN_REQUEST_TOKEN: e.Schema.optionalKey(e.Schema.String),
+  ACTIONS_ID_TOKEN_REQUEST_URL: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN: e.Schema.OptionFromOptionalKey(e.Schema.String),
 });
-const Secrets = e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.NullOr(e.Schema.String)));
+const Secrets = e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.OptionFromNullOr(e.Schema.String)));
 const PackageJson = e.Schema.fromJsonString(e.Schema.Struct({
   jive: e.Schema.Struct({ cicd: e.Schema.Struct({ requiredSecrets: e.Schema.Array(e.Schema.String) }) }),
 }));
@@ -202,12 +206,8 @@ function* main(): e.Effect.fn.Return<void, string> {
   );
   // Mask each value, never the JSON blob itself: GitHub masks every line of a multi-line value separately, so
   // masking the blob made a lone "{" a secret and silently dropped any job output containing one.
-  const secrets: Record<string, string> = {};
-  for (const [name, value] of Object.entries(rawSecrets)) {
-    if (value === null || value === "") continue;
-    secrets[name] = value;
-    yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${value}\n`));
-  }
+  const secrets = e.Record.filter(e.Record.getSomes(rawSecrets), (value) => value !== "");
+  for (const value of Object.values(secrets)) yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${value}\n`));
   const manifest = yield* e.pipe(
     e.Effect.try({ try: () => readFileSync("package.json", "utf8"), catch: () => "setup-secrets found no package.json in the job's working directory" }),
     e.Effect.flatMap((text) => e.pipe(e.Schema.decodeUnknownEffect(PackageJson)(text), e.Effect.mapError((error) => `package.json has no jive.cicd.requiredSecrets list: ${formatSchemaError(error.issue)}`))),
@@ -215,9 +215,7 @@ function* main(): e.Effect.fn.Return<void, string> {
   const required = manifest.jive.cicd.requiredSecrets;
   yield* e.Effect.log(`package.json's jive.cicd.requiredSecrets: ${required.length > 0 ? required.join(", ") : "none"}; this is the ${inputs.PHASE} job`);
 
-  const maybeIdTokenRequest = inputs.ACTIONS_ID_TOKEN_REQUEST_URL !== undefined && inputs.ACTIONS_ID_TOKEN_REQUEST_TOKEN !== undefined
-    ? e.Option.some({ url: inputs.ACTIONS_ID_TOKEN_REQUEST_URL, token: inputs.ACTIONS_ID_TOKEN_REQUEST_TOKEN })
-    : e.Option.none();
+  const maybeIdTokenRequest = e.Option.all({ url: inputs.ACTIONS_ID_TOKEN_REQUEST_URL, token: inputs.ACTIONS_ID_TOKEN_REQUEST_TOKEN });
   const resolved = yield* e.pipe(
     e.Effect.gen(() => resolveSecrets({ phase: inputs.PHASE, required, secrets })),
     e.Effect.provide(e.pipe(jiveLayer({ serverUrl: JIVE_API, maybeIdTokenRequest }), e.Layer.provide(FetchHttpClient.layer))),

@@ -66,6 +66,36 @@ async function outcome(...given: Parameters<typeof run>): Promise<Outcome> {
   return { stdout, stderr, exitCode, ran };
 }
 
+describe("the install before it", () => {
+  /** Runs install.ts with a program of the test's own as bun, in a copy of its own, and says how long it took. */
+  const install = (command: string) => {
+    const folder = mkdtempSync(join(scratch, "install-"));
+    const bun = join(folder, "bun");
+    writeFileSync(join(folder, "install.ts"), readFileSync(join(import.meta.dir, "install.ts")));
+    writeFileSync(join(folder, "stand-in.ts"), `process.execPath = ${JSON.stringify(bun)};\n`);
+    writeFileSync(bun, `#!/bin/sh\nprintf '%s\\n' "$PWD" "$@" > ${join(folder, "asked")}\necho noise; echo noise >&2\n${command}\n`);
+    chmodSync(bun, 0o755);
+    const { PATH = "" } = process.env;
+    const started = performance.now();
+    const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, "--preload", join(folder, "stand-in.ts"), join(folder, "install.ts")], { cwd: scratch, env: { PATH, HOME: folder }, stdout: "pipe", stderr: "pipe" });
+    const asked = readFileSync(join(folder, "asked"), "utf8").replace(folder, "ACTION").split("\n").slice(0, -1);
+    return { exitCode, stdout: stdout.toString(), stderr: stderr.toString(), asked, seconds: (performance.now() - started) / 1000 };
+  };
+  const asked = ["ACTION", "install", "--frozen-lockfile", "--production", "--ignore-scripts"];
+  const failed = { exitCode: 1, stdout: "", stderr: "jive telemetry: skipped (its dependencies could not be installed within 15 seconds)\n", asked };
+
+  test("takes what the action's own lock names, runs no package's script, and says nothing", () => {
+    expect(install("exit 0")).toMatchObject({ exitCode: 0, stdout: "", stderr: "", asked });
+  });
+
+  test("says that nothing is sent when it fails, and when it takes too long", () => {
+    expect(install("exit 1")).toMatchObject(failed);
+    const { seconds, ...slow } = install("exec sleep 60");
+    expect(slow).toEqual(failed);
+    expect(seconds).toBeLessThan(25);
+  });
+});
+
 describe("a job of a repository whose owner is an organization", () => {
   test("has its run, its length and each step that ran sent through the installed jive", async () => {
     const before = Date.now();

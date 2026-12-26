@@ -41,4 +41,5 @@ runs:
           echo "jive telemetry: skipped for ${TELEMETRY_JOB} (bun is not available)" >&2
           exit 0
         fi
-        bun "$GITHUB_ACTION_PATH/emit-telemetry.ts" || true
+        # The script uses Effect, so this action installs its own pinned copy first, for 15 seconds at most.
+        { bun "$GITHUB_ACTION_PATH/install.ts" && bun "$GITHUB_ACTION_PATH/emit-telemetry.ts"; } || true

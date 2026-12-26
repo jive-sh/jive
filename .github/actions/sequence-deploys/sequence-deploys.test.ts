@@ -42,19 +42,19 @@ describe("decodeDeployPlan", () => {
 });
 
 describe("selectEnvironments", () => {
-  const mapped = e.Option.some(["Staging", "Production"]);
-  const unmapped = e.Option.none<ReadonlyArray<string>>();
+  const maybeMapped = e.Option.some(["Staging", "Production"]);
+  const maybeUnmapped = e.Option.none<ReadonlyArray<string>>();
   test.each([
-    { name: "a push to a mapped branch", branchEnvironments: mapped, eventType: "COMMIT", previews: true, expected: ["Staging", "Production"] },
-    { name: "a manual run on a mapped branch", branchEnvironments: mapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Staging", "Production"] },
-    { name: "a pull request, previews on", branchEnvironments: mapped, eventType: "PULL_REQUEST", previews: true, expected: ["Preview"] },
-    { name: "a pull request, previews off", branchEnvironments: mapped, eventType: "PULL_REQUEST", previews: false, expected: [] },
-    { name: "a manual run on an unmapped branch, previews on", branchEnvironments: unmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Preview"] },
-    { name: "a manual run on an unmapped branch, previews off", branchEnvironments: unmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: false, expected: [] },
-    { name: "a push to an unmapped branch, previews on", branchEnvironments: unmapped, eventType: "COMMIT", previews: true, expected: [] },
-    { name: "a push to an unmapped branch, previews off", branchEnvironments: unmapped, eventType: "COMMIT", previews: false, expected: [] },
-  ] as const)("selects $expected for $name", ({ branchEnvironments, eventType, previews, expected }) => {
-    expect(selectEnvironments({ branchEnvironments, eventType, previews })).toEqual(expected);
+    { name: "a push to a mapped branch", maybeBranchEnvironments: maybeMapped, eventType: "COMMIT", previews: true, expected: ["Staging", "Production"] },
+    { name: "a manual run on a mapped branch", maybeBranchEnvironments: maybeMapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Staging", "Production"] },
+    { name: "a pull request, previews on", maybeBranchEnvironments: maybeMapped, eventType: "PULL_REQUEST", previews: true, expected: ["Preview"] },
+    { name: "a pull request, previews off", maybeBranchEnvironments: maybeMapped, eventType: "PULL_REQUEST", previews: false, expected: [] },
+    { name: "a manual run on an unmapped branch, previews on", maybeBranchEnvironments: maybeUnmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Preview"] },
+    { name: "a manual run on an unmapped branch, previews off", maybeBranchEnvironments: maybeUnmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: false, expected: [] },
+    { name: "a push to an unmapped branch, previews on", maybeBranchEnvironments: maybeUnmapped, eventType: "COMMIT", previews: true, expected: [] },
+    { name: "a push to an unmapped branch, previews off", maybeBranchEnvironments: maybeUnmapped, eventType: "COMMIT", previews: false, expected: [] },
+  ] as const)("selects $expected for $name", ({ maybeBranchEnvironments, eventType, previews, expected }) => {
+    expect(selectEnvironments({ maybeBranchEnvironments, eventType, previews })).toEqual(expected);
   });
 });
 
@@ -66,9 +66,10 @@ describe("planDeployments", () => {
       e.Effect.gen(() => planDeployments(environments)),
       e.Effect.provide(e.Layer.succeed(PlanHook, {
         *run(environment: string) {
-          const stdout = printed[environment];
-          if (stdout === undefined) return yield* e.Effect.fail(`jive:cicd:deploy:plan exited with code 1 for ${environment}`);
-          return stdout;
+          return yield* e.pipe(
+            e.Effect.fromOption(e.Record.get(printed, environment)),
+            e.Effect.mapError(() => `jive:cicd:deploy:plan exited with code 1 for ${environment}`),
+          );
         },
       })),
       e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => { logs.push(String(message)); })])),
@@ -105,13 +106,13 @@ describe("the action's script", () => {
    * Runs the script as the action does, on a push to `main` mapped to `latest` unless `inputs` says otherwise, in a
    * package whose plan hook runs the shell command `hook`, returning its exit code and outputs.
    */
-  const runAction = (hook: string, inputs: { readonly DEPLOY_ENVIRONMENTS?: string; readonly PREVIEWS?: string } = {}) => {
+  const runAction = (hook: string, inputs: Readonly<Record<string, string>> = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "sequence-deploys-test-"));
     writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "jive:cicd:deploy:plan": hook } }));
     const result = Bun.spawnSync(["bun", SCRIPT], {
       cwd: dir,
       env: {
-        ...process.env,
+        ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)),
         BRANCH: "main",
         DEPLOY_ENVIRONMENTS: '["latest"]',
         PREVIEWS: "false",

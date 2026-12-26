@@ -9,7 +9,7 @@ import * as e from "effect";
 
 const HttpUrl = e.Schema.String.check(e.Schema.makeFilter(
   (url: string) => URL.canParse(url) && ["http:", "https:"].includes(new URL(url).protocol) && !/\s/.test(url)
-    ? undefined
+    ? true
     : `"${url}" is not an absolute HTTP(S) URL`,
 ));
 
@@ -37,18 +37,18 @@ export type PipelineEventType = typeof PipelineEventType.Type;
 
 /**
  * The environments a run considers. A pull request, or a manual run on a branch absent from `deploy.branches`
- * (`branchEnvironments` is none), gets only a preview, and only when previews are on. A push to such a branch is
+ * (`maybeBranchEnvironments` is none), gets only a preview, and only when previews are on. A push to such a branch is
  * built and audited but never deployed, so a package that publishes nothing still tests every push. Otherwise the
  * branch's own list, in order.
  */
 export function selectEnvironments(input: {
-  readonly branchEnvironments: e.Option.Option<ReadonlyArray<string>>;
+  readonly maybeBranchEnvironments: e.Option.Option<ReadonlyArray<string>>;
   readonly eventType: PipelineEventType;
   readonly previews: boolean;
 }): ReadonlyArray<string> {
   const preview = input.previews ? [PREVIEW_ENVIRONMENT] : [];
   if (input.eventType === "PULL_REQUEST") return preview;
-  if (e.Option.isSome(input.branchEnvironments)) return input.branchEnvironments.value;
+  if (e.Option.isSome(input.maybeBranchEnvironments)) return input.maybeBranchEnvironments.value;
   return input.eventType === "DIRECT_WORKFLOW_RUN" ? preview : [];
 }
 
@@ -76,7 +76,7 @@ export class PlanHook extends e.Context.Service<PlanHook, IPlanHook>()("PlanHook
 export const planHookLayer = (pipelineContext: string) => e.Layer.succeed(PlanHook, {
   *run(environment) {
     const result = yield* e.Effect.sync(() => Bun.spawnSync(["bun", "run", PLAN_HOOK], {
-      env: { ...process.env, JIVE_DEPLOY_ENVIRONMENT: environment, JIVE_PIPELINE_CONTEXT: pipelineContext },
+      env: { ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)), JIVE_DEPLOY_ENVIRONMENT: environment, JIVE_PIPELINE_CONTEXT: pipelineContext },
       stdout: "pipe",
       stderr: "inherit",
     }));
@@ -108,7 +108,7 @@ export function* planDeployments(environments: ReadonlyArray<string>): e.Effect.
 const ActionInputs = e.Schema.Struct({
   BRANCH: e.Schema.String,
   // A branch with no entry in deploy.branches arrives as the JSON literal null.
-  DEPLOY_ENVIRONMENTS: e.Schema.fromJsonString(e.Schema.NullOr(e.Schema.Array(e.Schema.String))),
+  DEPLOY_ENVIRONMENTS: e.Schema.fromJsonString(e.Schema.OptionFromNullOr(e.Schema.Array(e.Schema.String))),
   PREVIEWS: e.Schema.Literals(["true", "false"]),
   // Kept as the raw string for the hook; only the event type is read here.
   PIPELINE_CONTEXT: e.Schema.NonEmptyString,
@@ -127,13 +127,14 @@ function* main(): e.Effect.fn.Return<void, string> {
     e.Effect.mapError((error) => `sequence-deploys was given an invalid pipeline context: ${formatSchemaError(error.issue)}`),
   );
   const previews = inputs.PREVIEWS === "true";
-  const branchEnvironments = e.Option.fromNullOr(inputs.DEPLOY_ENVIRONMENTS);
-  yield* e.Effect.log(`cicd config specified the following deploy environments for branch ${inputs.BRANCH}: ${JSON.stringify(inputs.DEPLOY_ENVIRONMENTS)}`);
+  const maybeBranchEnvironments = inputs.DEPLOY_ENVIRONMENTS;
+  const listed = e.Option.match(maybeBranchEnvironments, { onNone: () => "null", onSome: (environments) => JSON.stringify(environments) });
+  yield* e.Effect.log(`cicd config specified the following deploy environments for branch ${inputs.BRANCH}: ${listed}`);
   yield* e.Effect.log(`pipeline event: ${event.type}`);
   yield* e.Effect.log(previews ? "previews deploys enabled" : "preview deploys disabled");
 
   const deployments = yield* e.pipe(
-    e.Effect.gen(() => planDeployments(selectEnvironments({ branchEnvironments, eventType: event.type, previews }))),
+    e.Effect.gen(() => planDeployments(selectEnvironments({ maybeBranchEnvironments, eventType: event.type, previews }))),
     e.Effect.provide(planHookLayer(inputs.PIPELINE_CONTEXT)),
   );
   const concurrency = inputs.SEQUENTIAL_DEPLOYMENTS === "true" ? "sequentially" : "in parallel";

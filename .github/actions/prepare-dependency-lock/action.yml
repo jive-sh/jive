@@ -13,6 +13,12 @@ inputs:
 runs:
   using: composite
   steps:
+    # The script validates what it reads with Effect's Schema, so this action installs its own pinned copy rather than
+    # relying on whatever the organization's repository depends on.
+    - name: Install Dependency Lock Dependencies
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: bun install --frozen-lockfile --production
     - shell: bash
       env:
         ADD_PACKAGE: ${{ inputs.package }}

@@ -18,8 +18,8 @@ function fakeJive(issued: Record<string, string>) {
     *variablesFor(variables) {
       asked.push(variables);
       return {
-        issued: Object.fromEntries(variables.filter((variable) => issued[variable] !== undefined).map((variable) => [variable, issued[variable]!])),
-        refused: variables.filter((variable) => issued[variable] === undefined).map((variable) => ({ variable, reason: `no ${variable} here` })),
+        issued: e.Record.filter(issued, (_, variable) => variables.includes(variable)),
+        refused: variables.filter((variable) => !e.Record.has(issued, variable)).map((variable) => ({ variable, reason: `no ${variable} here` })),
       } satisfies JiveAnswer;
     },
   });
@@ -30,6 +30,10 @@ describe("splitRequiredSecrets", () => {
   test("takes what the repository sets, and lists the rest, an empty value among them", () => {
     expect(splitRequiredSecrets({ required: ["A", "NPM_TOKEN", "B"], secrets: { A: "a", B: "", OTHER: "x" } }))
       .toEqual({ fromRepository: { A: "a" }, missing: ["NPM_TOKEN", "B"] });
+  });
+
+  test("a name every object has is set only when the repository sets it", () => {
+    expect(splitRequiredSecrets({ required: ["toString"], secrets: {} })).toEqual({ fromRepository: {}, missing: ["toString"] });
   });
 });
 
@@ -80,7 +84,14 @@ describe("resolveSecrets", () => {
 });
 
 describe("jiveLayer, against a fake GitHub ID token service and a fake Jive", () => {
-  const seen = { audiences: [] as Array<string | null>, idTokenAuthorizations: [] as Array<string | null>, signInBearers: [] as Array<string | null>, issueArgs: [] as Array<unknown> };
+  const seen = {
+    maybeAudiences: e.Array.empty<e.Option.Option<string>>(),
+    maybeIdTokenAuthorizations: e.Array.empty<e.Option.Option<string>>(),
+    maybeSignInBearers: e.Array.empty<e.Option.Option<string>>(),
+    issueArgs: e.Array.empty<unknown>(),
+  };
+  const Call = e.Schema.Struct({ path: e.Schema.String, args: e.Schema.Unknown });
+  const authorizationOf = (request: Request) => e.Option.fromNullOr(request.headers.get("authorization"));
   let signInAnswer: unknown = { status: "signedIn", sessionToken: "jive_session" };
   let server: ReturnType<typeof Bun.serve>;
 
@@ -91,14 +102,14 @@ describe("jiveLayer, against a fake GitHub ID token service and a fake Jive", ()
       async fetch(request) {
         const url = new URL(request.url);
         if (url.pathname === "/id-token") {
-          seen.audiences.push(url.searchParams.get("audience"));
-          seen.idTokenAuthorizations.push(request.headers.get("authorization"));
+          seen.maybeAudiences.push(e.Option.fromNullOr(url.searchParams.get("audience")));
+          seen.maybeIdTokenAuthorizations.push(authorizationOf(request));
           return Response.json({ value: "github-id-token" });
         }
         if (url.pathname === "/api/action") {
-          const body = await request.json() as { path: string; args: unknown };
+          const body = e.Schema.decodeUnknownSync(Call)(await request.json());
           if (body.path === "pipelineSessions:signIn") {
-            seen.signInBearers.push(request.headers.get("authorization"));
+            seen.maybeSignInBearers.push(authorizationOf(request));
             return Response.json({ status: "success", value: signInAnswer });
           }
           if (body.path === "connectorCredentials:issue") {
@@ -112,22 +123,24 @@ describe("jiveLayer, against a fake GitHub ID token service and a fake Jive", ()
   });
   afterAll(() => server.stop(true));
 
-  const ask = (variables: ReadonlyArray<string>, maybeIdTokenRequest = e.Option.some({ url: `http://127.0.0.1:${server.port}/id-token?api-version=2.0`, token: "request-token" })) =>
+  const ask = (variables: ReadonlyArray<string>, maybeIdTokenRequest = e.Option.some({ url: `${server.url.origin}/id-token?api-version=2.0`, token: "request-token" })) =>
     e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         const jive = yield* Jive;
         return yield* jive.variablesFor(variables);
       }),
-      e.Effect.provide(e.pipe(jiveLayer({ serverUrl: `http://127.0.0.1:${server.port}`, maybeIdTokenRequest }), e.Layer.provide(FetchHttpClient.layer))),
+      e.Effect.provide(e.pipe(jiveLayer({ serverUrl: server.url.origin, maybeIdTokenRequest }), e.Layer.provide(FetchHttpClient.layer))),
     ));
 
   test("signs in with an ID token for Jive's API, then asks for the variables with the session", async () => {
     signInAnswer = { status: "signedIn", sessionToken: "jive_session" };
     expect(await ask(["NPM_TOKEN", "OTHER"])).toEqual({ issued: { NPM_TOKEN: "npm-from-jive" }, refused: [{ variable: "OTHER", reason: "no connector" }] });
-    expect(seen.audiences.at(-1)).toBe(JIVE_API);
-    expect(seen.idTokenAuthorizations.at(-1)).toBe("bearer request-token");
-    expect(seen.signInBearers.at(-1)).toBe("Bearer github-id-token");
-    expect(seen.issueArgs.at(-1)).toEqual({ sessionToken: "jive_session", variables: ["NPM_TOKEN", "OTHER"] });
+    expect(seen).toEqual({
+      maybeAudiences: [e.Option.some(JIVE_API)],
+      maybeIdTokenAuthorizations: [e.Option.some("bearer request-token")],
+      maybeSignInBearers: [e.Option.some("Bearer github-id-token")],
+      issueArgs: [{ sessionToken: "jive_session", variables: ["NPM_TOKEN", "OTHER"] }],
+    });
   });
 
   test("a refused sign-in refuses every variable, with Jive's reason", async () => {
@@ -136,18 +149,17 @@ describe("jiveLayer, against a fake GitHub ID token service and a fake Jive", ()
   });
 
   test("a job that can't request an ID token, or a Jive that can't be reached, refuses every variable, saying so", async () => {
-    expect((await ask(["NPM_TOKEN"], e.Option.none())).refused[0]!.reason).toContain("lacks id-token: write");
+    expect((await ask(["NPM_TOKEN"], e.Option.none())).refused).toEqual([{ variable: "NPM_TOKEN", reason: expect.stringContaining("lacks id-token: write") }]);
     const unreachable = await e.Effect.runPromise(e.pipe(
       e.Effect.gen(function* () {
         return yield* (yield* Jive).variablesFor(["NPM_TOKEN"]);
       }),
       e.Effect.provide(e.pipe(
-        jiveLayer({ serverUrl: "http://127.0.0.1:1", maybeIdTokenRequest: e.Option.some({ url: `http://127.0.0.1:${server.port}/id-token`, token: "t" }) }),
+        jiveLayer({ serverUrl: "http://127.0.0.1:1", maybeIdTokenRequest: e.Option.some({ url: `${server.url.origin}/id-token`, token: "t" }) }),
         e.Layer.provide(FetchHttpClient.layer),
       )),
     ));
-    expect(unreachable.issued).toEqual({});
-    expect(unreachable.refused[0]!.reason).toContain("pipelineSessions:signIn could not be reached");
+    expect(unreachable).toEqual({ issued: {}, refused: [{ variable: "NPM_TOKEN", reason: expect.stringContaining("pipelineSessions:signIn could not be reached") }] });
   });
 });
 
@@ -161,8 +173,7 @@ describe("the action, as the pipeline runs it", () => {
     writeFileSync(join(directory, "package.json"), JSON.stringify({ jive: { cicd: { requiredSecrets: input.required } } }));
     const githubEnv = join(directory, "github-env");
     writeFileSync(githubEnv, "");
-    const environment: Record<string, string> = {};
-    for (const [name, value] of Object.entries(process.env)) if (value !== undefined && !name.startsWith("ACTIONS_ID_TOKEN_")) environment[name] = value;
+    const environment = e.Record.filter(e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)), (_, name) => !name.startsWith("ACTIONS_ID_TOKEN_"));
     const child = Bun.spawn(["bun", SCRIPT], {
       cwd: directory,
       env: { ...environment, SECRETS_JSON: JSON.stringify(input.secrets), PHASE: input.phase, GITHUB_ENV: githubEnv },

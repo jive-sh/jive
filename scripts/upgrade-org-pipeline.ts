@@ -1,3 +1,5 @@
+import * as e from "effect"
+
 /** Upgrades the standard caller in a coordinator-owned checkout. Custom callers require an explicit migration. */
 export function upgradeCaller(source: string): string {
   const caller = "    uses: jive-sh/jive/.github/workflows/reusable-pipeline.yml@main\n"
@@ -16,9 +18,9 @@ export function upgradeCaller(source: string): string {
 }
 
 if (import.meta.main) {
-  const path = process.argv[2]
-  if (!path?.endsWith("/.github/workflows/pipeline.yml")) throw new Error("Expected the path to the organization pipeline caller")
-  const file = Bun.file(path)
+  const maybePath = e.Option.filter(e.Array.get(process.argv, 2), (path) => path.endsWith("/.github/workflows/pipeline.yml"))
+  if (e.Option.isNone(maybePath)) throw new Error("Expected the path to the organization pipeline caller")
+  const file = Bun.file(maybePath.value)
   const before = await file.text()
   const after = upgradeCaller(before)
   if (after !== before) await Bun.write(file, after)
