@@ -11,6 +11,7 @@ const realPlatform = e.Effect.runSync(e.pipe(e.Effect.gen(function* () { return 
  */
 export const platformWithHome = (home: string) => OSPlatformImpl.mockLayer({
   *getHomeDirectory() { return home; },
-  *findExecutable(command: string, options?: { readonly searchPath?: string }) { return yield* realPlatform.findExecutable(command, options); },
+  *findExecutable(command: string) { return yield* realPlatform.findExecutable(command); },
+  *findExecutableOnSearchPath(input) { return yield* realPlatform.findExecutableOnSearchPath(input); },
   *spawnProcess(input) { return yield* realPlatform.spawnProcess(input); },
 });

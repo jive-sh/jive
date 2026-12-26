@@ -1,6 +1,6 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
+import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { hostname } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -71,6 +71,7 @@ export class MachineIdentityImpl extends implementing(modules.machineIdentity).u
   private *osName(): EffectGen<string> {
     if (process.platform === "darwin") {
       const named = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
         command: "/usr/sbin/scutil",
         args: ["--get", "ComputerName"],
         stdin: "ignore",

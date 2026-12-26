@@ -1,7 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
-import { Cli, OSPlatform, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
+import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
 import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
@@ -35,7 +35,7 @@ import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { packageRelativePath } from "@/modules/tool-state/workspace-layout";
 
 /** Tab after an org lists the repos already loaded under it in this workspace. */
-const loadedRepoChoice = (description: string, next: (repo: RepoIdentifier) => Cli.Node) => (org: string) =>
+const loadedRepoChoice = <E, R>(description: string, next: (repo: RepoIdentifier) => Cli.Node<E, R>) => (org: string) =>
   Cli.choose({
     description,
     *choices() {
@@ -45,7 +45,7 @@ const loadedRepoChoice = (description: string, next: (repo: RepoIdentifier) => C
     next: (repo) => next(new RepoIdentifier(org, repo)),
   });
 
-const workspaceOrgChoice = (description: string, next: (org: string) => Cli.Node) =>
+const workspaceOrgChoice = <E, R>(description: string, next: (org: string) => Cli.Node<E, R>) =>
   Cli.choose({
     description,
     *choices() { return yield* (yield* modules.git).localOrgs(); },
@@ -59,6 +59,7 @@ export const jive = Cli.make(TOOL_NAME, {
     // The repo is a word of the command, not a choice: listing an org's repos needs a GitHub sign-in, which jive doesn't have.
     next: (org) => Cli.command({
       description: `add the GitHub repo <repo> of ${org}: \`${TOOL_NAME} load ${org} <repo>\``,
+      flags: {},
       *run({ args }) {
         const [repo, ...extra] = args;
         if (repo === undefined || extra.length > 0) {
@@ -100,7 +101,7 @@ export const jive = Cli.make(TOOL_NAME, {
 
   create: Cli.passThroughCommand({
     description: "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, and the GitHub repository it will be in as --repository <owner>/<name>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
-    *complete({ typed, current }) {
+    maybeComplete: e.Option.some(function* ({ typed, current }) {
       const position = createPosition({ typed, current });
       const cache = yield* modules.createCache;
       const packages = yield* e.pipe(e.Effect.gen(() => cache.listPackages()), e.Effect.mapError(({ reason }) => new Error(reason)));
@@ -110,7 +111,7 @@ export const jive = Cli.make(TOOL_NAME, {
       if (!packages.some((cached) => cached.name === name)) return [];
       const cached = yield* e.pipe(e.Effect.gen(() => cache.getPackage({ name })), e.Effect.mapError(({ reason }) => new Error(reason)));
       return inputCandidates({ cached, flagWords: position.flagWords, current });
-    },
+    }),
     *run({ args }) {
       // Scoped so what loading the create code unpacked stays until its hook has run.
       yield* e.Effect.scoped(e.Effect.gen(function* () {
@@ -204,6 +205,7 @@ export const jive = Cli.make(TOOL_NAME, {
 
   unload: workspaceOrgChoice("remove a loaded repo from this workspace", loadedRepoChoice("a repo loaded in this workspace", (repo) => Cli.command({
     description: `remove ${repo.packageName()} from this workspace`,
+    flags: {},
     *run() {
       const { location: { absolutePath } } = yield* (yield* modules.git).loadedRepository(repo);
       const { repositories } = yield* workspaceRepositories();
@@ -215,6 +217,7 @@ export const jive = Cli.make(TOOL_NAME, {
 
   on: workspaceOrgChoice("run a command in a loaded repo's directory", loadedRepoChoice("a repo loaded in this workspace", (repo) => Cli.command({
     description: `run a command in ${repo.packageName()}'s directory; put -- before the command's own flags`,
+    flags: {},
     *run({ args }) {
       const [command, ...commandArgs] = args;
       if (command === undefined) {
@@ -260,6 +263,7 @@ export const jive = Cli.make(TOOL_NAME, {
 
   whoami: Cli.command({
     description: "print the handle of the Jive account this machine is signed in as, as jive-daemon reports it",
+    flags: {},
     *run() {
       const daemonClient = yield* modules.daemonClient;
       const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession({ renew: true })));
@@ -277,6 +281,7 @@ export const jive = Cli.make(TOOL_NAME, {
 
   init: Cli.command({
     description: "set up the nearest git repository as a Jive workspace, or create one on main. Use the complete Git identity from your Account Profile, the root's local Git config, or the terminal. Configure signing and SSH through Jive, check out missing submodules, normalize existing .gitmodules URLs, and link workspace packages",
+    flags: {},
     *run() {
       yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity: e.Option.none(), useAccountGitIdentity: true });
     },
@@ -314,7 +319,8 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   daemons: Cli.command({
-    description: "list every Jive daemon registered on this machine, with where its executable lives, after repairing any broken registration record",
+    description: "list every Jive daemon registered on this machine, with where its executable lives, after repairing any broken registration record and pruning stale daemon log files",
+    flags: {},
     *run() {
       yield* repairDaemonRecords;
       const statuses = yield* daemonStatuses;
@@ -335,9 +341,10 @@ export const jive = Cli.make(TOOL_NAME, {
 
   upgrade: Cli.command({
     description: `upgrade ${TOOL_NAME} to its latest version with the package manager that installed it`,
+    flags: {},
     *run() {
       yield* e.pipe(
-        upgrade({ packageName: PACKAGE_NAME }),
+        upgrade({ packageName: PACKAGE_NAME, maybeCommandPath: e.Option.none() }),
         e.Effect.mapError((reason) => BadPreconditionsError.withoutFix(`Could not upgrade ${PACKAGE_NAME}`, reason)),
       );
     },
@@ -373,10 +380,10 @@ export const jive = Cli.make(TOOL_NAME, {
 
       connect: Cli.passThroughCommand({
         description: `connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]\``,
-        *complete({ typed, current }) {
+        maybeComplete: e.Option.some(function* ({ typed, current }) {
           const catalog = yield* discoverForCompletion(organization);
           return completeConnectWords({ catalog, typed, current });
-        },
+        }),
         *run({ args }) {
           const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
           const initial = yield* orgConnectorCall((orgConnectors) => orgConnectors.connect({
@@ -443,10 +450,10 @@ export const jive = Cli.make(TOOL_NAME, {
 
       disconnect: Cli.passThroughCommand({
         description: `disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${organization} disconnect <connector>[.<id>]\``,
-        *complete({ typed, current }) {
+        maybeComplete: e.Option.some(function* ({ typed, current }) {
           const catalog = yield* discoverForCompletion(organization);
           return completeDisconnectWords({ catalog, typed, current });
-        },
+        }),
         *run({ args }) {
           const parsed = yield* fromResult(parseDisconnectArgs(args), "arguments");
           const connection = isExplicitConnectionSpecifier(parsed.target)
@@ -469,10 +476,10 @@ export const jive = Cli.make(TOOL_NAME, {
 
       on: Cli.passThroughCommand({
         description: `invoke a resource provider action on ${organization} using live connector schemas: \`${TOOL_NAME} org ${organization} on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - | --input @<path> | --<field> <value>…]\``,
-        *complete({ typed, current }) {
+        maybeComplete: e.Option.some(function* ({ typed, current }) {
           const catalog = yield* discoverForCompletion(organization);
           return completeOnWords({ catalog, typed, current });
-        },
+        }),
         *run({ args }) {
           const parsed = yield* fromResult(parseOnRawArgs(args), "arguments");
           const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization));
@@ -911,7 +918,15 @@ function runInThisTerminal({ command, args, cwd }: {
       return yield* BadPreconditionsError.commandNotFound(command);
     }
     const { exitCode } = yield* e.pipe(
-      e.Effect.gen(() => osPlatform.spawnProcess({ command, args, ...(cwd === undefined ? {} : { cwd }), stdin: "inherit", stdout: "inherit", stderr: "inherit" })),
+      e.Effect.gen(() => osPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command,
+        args,
+        maybeCwd: e.Option.fromUndefinedOr(cwd),
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      })),
       e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run ${command}`, message)),
     );
     if (exitCode !== 0) {

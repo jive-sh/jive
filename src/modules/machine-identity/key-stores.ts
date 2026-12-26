@@ -1,6 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import type { IOSPlatform } from "jive-abstract-library";
+import { SPAWN_PROCESS_DEFAULTS, type IOSPlatform } from "jive-abstract-library";
 import * as path from "node:path";
 import { MachineKeyUnavailable, type KeyStorage } from "./interface";
 
@@ -33,7 +33,12 @@ const toBase64Url = (bytes: Uint8Array): string => Buffer.from(bytes).toString("
 /** Runs a host program; a nonzero exit fails with its own words. */
 function* runTool(host: KeyStoreHost, input: { readonly command: string; readonly args: ReadonlyArray<string> }): EffectGen<string, MachineKeyUnavailable> {
   const result = yield* e.pipe(
-    e.Effect.gen(() => host.osPlatform.spawnProcess({ command: input.command, args: [...input.args], stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 20_000 })),
+    e.Effect.gen(() => host.osPlatform.spawnProcess({
+      ...SPAWN_PROCESS_DEFAULTS,
+      command: input.command,
+      args: [...input.args],
+      maybeTimeoutMs: e.Option.some(20_000),
+    })),
     e.Effect.mapError((reason) => unavailable(`could not run ${path.basename(input.command)}: ${reason}`)),
   );
   if (result.exitCode !== 0) return yield* unavailable(`${path.basename(input.command)} ${input.args[0] ?? ""} exited ${result.exitCode}: ${result.stderr.trim()}`);
@@ -60,7 +65,12 @@ export class SecureEnclaveKeyStore implements MachineKeyStore {
     if (process.platform !== "darwin") return false;
     const copied = yield* e.Effect.result(e.Effect.gen(() => this.copyHelper()));
     if (e.Result.isFailure(copied) || !copied.success) return false;
-    const answered = yield* e.Effect.result(e.Effect.gen(() => this.host.osPlatform.spawnProcess({ command: this.helper, args: ["available"], stdin: "ignore", stdout: "pipe", stderr: "pipe", timeoutMs: 10_000 })));
+    const answered = yield* e.Effect.result(e.Effect.gen(() => this.host.osPlatform.spawnProcess({
+      ...SPAWN_PROCESS_DEFAULTS,
+      command: this.helper,
+      args: ["available"],
+      maybeTimeoutMs: e.Option.some(10_000),
+    })));
     return e.Result.isSuccess(answered) && answered.success.exitCode === 0;
   }
 

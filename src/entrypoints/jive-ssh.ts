@@ -1,6 +1,6 @@
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { OSPlatform, OSPlatformImpl, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import * as path from "node:path";
 import { SSH_COMMAND_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
@@ -103,6 +103,7 @@ const program = e.Effect.gen(function* () {
   }
 
   const ran = yield* e.Effect.result(e.Effect.gen(() => osPlatform.spawnProcess({
+    ...SPAWN_PROCESS_DEFAULTS,
     command: "ssh",
     args: [...sshArgumentsThroughAgent({ homeDirectory, publicKeyFile }), ...args],
     stdin: "inherit",

@@ -1,7 +1,7 @@
 import * as e from "effect";
 import * as path from "node:path";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
+import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
@@ -166,7 +166,14 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const elsewhere = directory !== (yield* this.dependencies.OSPlatform.getCurrentDirectory());
     yield* this.dependencies.commandEcho.show({ program: "bun", optionLines: [], arguments: elsewhere ? [...args, "--cwd", directory] : args });
     const { exitCode } = yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({ command: "bun", args, cwd: directory, stdout: "inherit", stderr: "inherit" })),
+      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command: "bun",
+        args,
+        maybeCwd: e.Option.some(directory),
+        stdout: "inherit",
+        stderr: "inherit",
+      })),
       e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run ${commandLine}`, message)),
     );
     if (exitCode !== 0) {

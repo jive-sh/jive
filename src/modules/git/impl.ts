@@ -1,7 +1,7 @@
 import * as e from "effect";
 import * as path from "node:path";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
+import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { SIGNING_COMMAND_NAME, SSH_COMMAND_NAME, TOOL_NAME, installedCommandPath } from "@/constants";
 import { BadArgumentError, BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
@@ -472,7 +472,14 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     }
     const stdio = output === "inherit" ? "inherit" : "pipe";
     const result = yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({ command: "git", args, cwd, stdout: stdio, stderr: stdio })),
+      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command: "git",
+        args,
+        maybeCwd: e.Option.some(cwd),
+        stdout: stdio,
+        stderr: stdio,
+      })),
       e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run ${commandLine}`, message)),
     );
     if (result.exitCode !== 0) {
@@ -487,7 +494,14 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   /** For a git query whose nonzero exit means "nothing found" (`config --get` of an unset key): its output, empty then. */
   private *gitAllowingFailure(args: ReadonlyArray<string>, cwd: string): EffectGen<{ stdout: string }, BadPreconditionsError> {
     const result = yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({ command: "git", args, cwd, stdout: "pipe", stderr: "pipe" })),
+      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command: "git",
+        args,
+        maybeCwd: e.Option.some(cwd),
+        stdout: "pipe",
+        stderr: "pipe",
+      })),
       e.Effect.mapError(message => BadPreconditionsError.withoutFix(`Failed to run git ${args.join(" ")}`, message)),
     );
     return { stdout: result.exitCode === 0 ? result.stdout : "" };

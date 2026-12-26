@@ -1,6 +1,6 @@
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { OSPlatform, OSPlatformImpl, SPAWN_PROCESS_DEFAULTS, currentEnvironment } from "jive-abstract-library";
 import { SIGNING_COMMAND_NAME } from "@/constants";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
@@ -52,9 +52,10 @@ const program = e.Effect.gen(function* () {
   }
   const homeDirectory = yield* osPlatform.getHomeDirectory();
   const ran = yield* e.Effect.result(e.Effect.gen(() => osPlatform.spawnProcess({
+    ...SPAWN_PROCESS_DEFAULTS,
     command: "ssh-keygen",
     args,
-    env: sshKeygenEnvironmentThroughAgent({ inherited: process.env, homeDirectory }),
+    maybeEnv: e.Option.some(sshKeygenEnvironmentThroughAgent({ inherited: currentEnvironment(), homeDirectory })),
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { EffectGen } from "effective-modules";
@@ -68,8 +68,8 @@ const repositories = () => ["@acme/source", "built", "stale", "unbuilt", "peer",
 const recordingHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
   const real = yield* OSPlatform;
   return Object.assign(Object.create(real), {
-    *spawnProcess(input: { command: string; args?: ReadonlyArray<string>; cwd?: string }) {
-      spawned.push({ command: input.command, args: input.args ?? [], cwd: input.cwd });
+    *spawnProcess(input: SpawnProcessInput) {
+      spawned.push({ command: input.command, args: input.args, cwd: e.Option.getOrUndefined(input.maybeCwd) });
       return { exitCode: 0, stdout: "", stderr: "" };
     },
   });

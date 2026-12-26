@@ -1,6 +1,6 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
+import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { modules } from "@/modules";
 import type { IBrowser } from "./interface";
 
@@ -17,7 +17,7 @@ export class BrowserImpl extends implementing(modules.browser).uses(OSPlatform) 
     const osPlatform = this.dependencies.OSPlatform;
     const { os } = yield* osPlatform.getCurrentPlatform();
     const { command, args } = openerFor(os, url);
-    const { exitCode, stderr } = yield* osPlatform.spawnProcess({ command, args: [...args] });
+    const { exitCode, stderr } = yield* osPlatform.spawnProcess({ ...SPAWN_PROCESS_DEFAULTS, command, args: [...args] });
     if (exitCode !== 0) {
       return yield* e.Effect.fail(`${command} could not open ${url}: ${stderr.trim() || `exit code ${exitCode}`}`);
     }

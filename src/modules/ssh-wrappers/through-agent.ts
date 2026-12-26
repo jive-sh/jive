@@ -16,9 +16,9 @@ export function sshArgumentsThroughAgent({ homeDirectory, publicKeyFile }: { rea
 
 /** ssh-keygen's environment: `inherited`, with SSH_AUTH_SOCK naming the agent's socket. */
 export function sshKeygenEnvironmentThroughAgent({ inherited, homeDirectory }: {
-  readonly inherited: Readonly<Record<string, string | undefined>>;
+  readonly inherited: Readonly<Record<string, string>>;
   readonly homeDirectory: string;
-}): Record<string, string | undefined> {
+}): Record<string, string> {
   return { ...inherited, SSH_AUTH_SOCK: jiveHomePaths(homeDirectory).agentSocket };
 }
 
