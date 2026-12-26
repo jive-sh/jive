@@ -48,21 +48,41 @@ jobs:
     # what this job's job is to determine (it lives in the caller's own package.json, so it can
     # only be read once the caller's repo is checked out).
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       pipeline-context: ${{ steps.load.outputs.pipeline-context }}
       package-config: ${{ steps.load.outputs.package-config }}
     steps:
+      - name: Record Job Start
+        id: telemetry-start
+        shell: bash
+        run: printf 'started-at-ms=%s000\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Checkout Repo
+        id: checkout
         uses: actions/checkout@v7
       - name: Setup Bun
+        id: setup-bun
         uses: oven-sh/setup-bun@v2
       - name: Install Dependencies
+        id: install
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun install --frozen-lockfile
       - name: Load Context
         id: load
         uses: jive-sh/jive/.github/actions/load-context@main
+      - name: Emit Telemetry
+        if: always()
+        continue-on-error: true
+        uses: jive-sh/jive/.github/actions/emit-telemetry@main
+        with:
+          job: context
+          status: ${{ job.status }}
+          started-at-ms: ${{ steps.telemetry-start.outputs['started-at-ms'] }}
+          step-outcomes: >-
+            checkout=${{ steps.checkout.outcome }},setup-bun=${{ steps.setup-bun.outcome }},install=${{ steps.install.outcome }},load-context=${{ steps.load.outcome }}
 
   build:
     name: Build & Unit Test
@@ -72,30 +92,43 @@ jobs:
       || github.event_name == 'workflow_dispatch'
       || github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.context.outputs.package-config).cicd.runsOn }}
+    permissions:
+      contents: read
+      id-token: write
     # Base64, decoded by the read-deploy-plan job: see the Encode Outputs step.
     outputs:
       environments-base64: ${{ steps.encode-outputs.outputs.environments }}
       will-deploy-base64: ${{ steps.encode-outputs.outputs['will-deploy'] }}
     steps:
+      - name: Record Job Start
+        id: telemetry-start
+        shell: bash
+        run: printf 'started-at-ms=%s000\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Checkout Repo
+        id: checkout
         uses: actions/checkout@v7
       - name: Setup Bun
+        id: setup-bun
         uses: oven-sh/setup-bun@v2
       - name: Setup Secrets
+        id: setup-secrets
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         uses: jive-sh/jive/.github/actions/setup-secrets@main
         with:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
           phase: build
       - name: Install Dependencies
+        id: install
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun install --frozen-lockfile
       - name: Build
+        id: build
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun run jive:cicd:build
       - name: Audit
+        id: audit
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         # The run's own token, with the permissions the caller grants (contents: read), so the audit can read the
@@ -133,6 +166,16 @@ jobs:
         run: |
           echo "environments=$(printf '%s' "$ENVIRONMENTS" | base64 -w0)" >> "$GITHUB_OUTPUT"
           echo "will-deploy=$(printf '%s' "$WILL_DEPLOY" | base64 -w0)" >> "$GITHUB_OUTPUT"
+      - name: Emit Telemetry
+        if: always()
+        continue-on-error: true
+        uses: jive-sh/jive/.github/actions/emit-telemetry@main
+        with:
+          job: build
+          status: ${{ job.status }}
+          started-at-ms: ${{ steps.telemetry-start.outputs['started-at-ms'] }}
+          step-outcomes: >-
+            checkout=${{ steps.checkout.outcome }},setup-bun=${{ steps.setup-bun.outcome }},setup-secrets=${{ steps.setup-secrets.outcome }},install=${{ steps.install.outcome }},build=${{ steps.build.outcome }},audit=${{ steps.audit.outcome }},sequence-deploys=${{ steps.sequence-deploys.outcome }},upload-artifacts=${{ steps.upload-artifacts.outcome }},encode-outputs=${{ steps.encode-outputs.outcome }}
 
   read-deploy-plan:
     name: Read Deploy Plan
@@ -179,24 +222,32 @@ jobs:
       matrix:
         environment: ${{ fromJSON(needs.read-deploy-plan.outputs.environments) }}
     steps:
+      - name: Record Job Start
+        id: telemetry-start
+        shell: bash
+        run: printf 'started-at-ms=%s000\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
       # TODO: In the future, use Jive-controlled runner with persistent state per workflow
       #       such that there is no need to upload or download artifacts.
       - name: Checkout Deploy Commit
+        id: checkout
         if: ${{ inputs.prepare_workspace_in_deploy }}
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Download Artifacts
+        id: download-artifacts
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         uses: actions/download-artifact@v4
         with:
           name: build-output
       - name: Setup Bun
+        id: setup-bun
         uses: oven-sh/setup-bun@v2
       # The artifact carries build output only, so the dependencies the deploy hook needs — including
       # the template's own CLI — are reinstalled here rather than shipped through the artifact.
       - name: Install Dependencies
+        id: install
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
         run: bun install --frozen-lockfile
@@ -217,6 +268,7 @@ jobs:
           test -f "$package_dir/package.json"
           printf 'package_dir=%s\n' "$package_dir" >> "$GITHUB_OUTPUT"
       - name: Build and Audit Workspace
+        id: build-and-audit
         if: ${{ inputs.prepare_workspace_in_deploy }}
         working-directory: ${{ steps.workspace.outputs.package_dir }}
         shell: bash
@@ -227,14 +279,27 @@ jobs:
       # the ID token below: Jive hands over a connector's credential (NPM_TOKEN) only to this job of this workflow, on
       # main, in a repository of an organization registered with Jive.
       - name: Setup Secrets
+        id: setup-secrets
         uses: jive-sh/jive/.github/actions/setup-secrets@main
         with:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
           phase: deploy
       - name: Deploy
+        id: deploy
         working-directory: ${{ steps.workspace.outputs.package_dir || github.workspace }}
         shell: bash
         env:
           JIVE_DEPLOY_ENVIRONMENT: ${{ matrix.environment.name }}
           JIVE_PIPELINE_CONTEXT: ${{ needs.context.outputs.pipeline-context }}
         run: bun run jive:cicd:deploy
+      - name: Emit Telemetry
+        if: always()
+        continue-on-error: true
+        uses: jive-sh/jive/.github/actions/emit-telemetry@main
+        with:
+          job: deploy
+          status: ${{ job.status }}
+          started-at-ms: ${{ steps.telemetry-start.outputs['started-at-ms'] }}
+          environment: ${{ matrix.environment.name }}
+          step-outcomes: >-
+            checkout=${{ steps.checkout.outcome }},download-artifacts=${{ steps.download-artifacts.outcome }},setup-bun=${{ steps.setup-bun.outcome }},install=${{ steps.install.outcome }},prepare-workspace=${{ steps.workspace.outcome }},build-and-audit=${{ steps.build-and-audit.outcome }},setup-secrets=${{ steps.setup-secrets.outcome }},deploy=${{ steps.deploy.outcome }}

@@ -95,6 +95,37 @@ one and Jive's reason. The build job never asks Jive. It sets what the repositor
 the rest, which the deploy job will ask for. So a hook in the build job must not depend on a
 secret the repository leaves to Jive.
 
+### CI observability
+
+At the end of the `context`, `build`, and `deploy` jobs (`if: always()`), the reusable pipeline
+emits low-cardinality job and step metrics through `.github/actions/emit-telemetry` by invoking
+the vendor-agnostic CLI v2 command:
+
+```sh
+jive org <org> on observability.metric ingestBatch --id cicd --input -
+```
+
+- **Authentication and permissions:** relies solely on GitHub Actions CI OIDC (`id-token: write`
+  alongside `contents: read`). No GitHub Actions secrets are required, workflow permissions are
+  never widened beyond `id-token: write`, and `pull_request_target` is never used.
+- **Organization and connector resolution:** `<org>` is derived from `JIVE_ORGANIZATION` when set
+  or the lowercased `github.repository_owner`. Package manifests (`package.json`) carry no
+  `selectors` or connector names; the organization server resolves the target observability
+  connector from its repository/workflow binding or default `observability` connector.
+- **Metrics emitted (namespace `cicd`):**
+  - `ci.job.runs` (`counter`, unit `1`): job conclusion count tagged with `repository`, `job`,
+    `outcome`, `event`, `ref_category` (`default_branch`, `branch`, `pull_request`, `tag`,
+    `other`), and `environment` on `deploy` jobs.
+  - `ci.job.duration` (`histogram`, unit `ms`): wall-clock job duration from job start to
+    telemetry emission with the same low-cardinality tags.
+  - `ci.step.runs` (`counter`, unit `1`): executed step outcomes (`success`, `failure`,
+    `cancelled`), tagged with the job attributes plus `step`.
+- **Non-fatal and credential-safe:** telemetry runs with `continue-on-error: true` and exits
+  non-fatally when OIDC is unavailable (such as fork pull requests), when the organization has no
+  active observability connector or grant, or on transient network/timeout errors. Deploy-phase
+  secrets in `GITHUB_ENV` are excluded from the telemetry subprocess environment, and diagnostic
+  logs never print OIDC tokens.
+
 ## Hook overview
 
 Schemas below use TypeScript-style notation. `PipelineContext` is the object documented

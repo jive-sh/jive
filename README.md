@@ -125,6 +125,11 @@ pipeline, and Jive supplies what a monorepo would:
   that the repository doesn't set, signing in with its GitHub Actions ID token, and the server hands over the
   organization's connector credential (`NPM_TOKEN` today) only to the shared pipeline's deploy job on `main` in a
   repository of an organization registered with Jive ([Secret setup](CICD_API.md#secret-setup)).
+- **Zero-secret CI observability:** the reusable pipeline's `context`, `build`, and `deploy` jobs emit low-cardinality
+  job and step metrics (`ci.job.runs`, `ci.job.duration`, `ci.step.runs`) through
+  `jive org <org> on observability.metric ingestBatch --id cicd --input -` using only `id-token: write` and
+  organization-side connector binding/default resolution, with zero GitHub Actions secrets and non-fatal handling when
+  no observability connector or grant is configured ([CI observability](CICD_API.md#ci-observability)).
 - **Connectors instead of shared code:** a package declares the resources it needs and the organization's connectors
   provide them, so nothing has to live in the same repository to work together. *Planned:* the code-repository
   resource of the git host provider (`jive-resource-provider-git-host`, GitHub for jive-sh), so a package's repository and

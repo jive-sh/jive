@@ -1,0 +1,44 @@
+name: Jive Emit CI Telemetry
+description: >-
+  Emits low-cardinality CI job and step observability metrics to the organization's bound
+  observability connector using `jive org <org> on observability.metric ingestBatch --id cicd --input -`
+  with GitHub Actions OIDC (`id-token: write`) and zero GitHub Actions secrets. Non-fatal on any error.
+
+inputs:
+  job:
+    description: Pipeline job name (`context`, `build`, or `deploy`).
+    required: true
+  status:
+    description: GitHub Actions job status (`${{ job.status }}`).
+    required: true
+  started-at-ms:
+    description: Epoch milliseconds recorded at the start of the job.
+    required: false
+    default: ""
+  environment:
+    description: Deployment environment name for `deploy` matrix jobs.
+    required: false
+    default: ""
+  step-outcomes:
+    description: Comma-separated `step=outcome` entries for executed steps in the job.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Emit CI Telemetry
+      shell: bash
+      env:
+        TELEMETRY_JOB: ${{ inputs.job }}
+        TELEMETRY_STATUS: ${{ inputs.status }}
+        TELEMETRY_STARTED_AT_MS: ${{ inputs['started-at-ms'] }}
+        TELEMETRY_ENVIRONMENT: ${{ inputs.environment }}
+        TELEMETRY_STEP_OUTCOMES: ${{ inputs['step-outcomes'] }}
+        GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        if ! command -v bun >/dev/null 2>&1; then
+          echo "jive telemetry: skipped for ${TELEMETRY_JOB} (bun is not available)" >&2
+          exit 0
+        fi
+        bun "$GITHUB_ACTION_PATH/emit-telemetry.ts" || true
