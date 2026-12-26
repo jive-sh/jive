@@ -18,29 +18,31 @@ const session: Session = { sessionToken: "jive_pipeline_session", expiresAt: Dat
 /** A person's stored session, which provisioning must leave to the daemon. */
 const personSession: Session = { sessionToken: "jive_persons_session", expiresAt: Date.now() + 3_600_000 };
 
-function run(answers: ReadonlyArray<ProvisionAnswer>, stored: e.Option.Option<Session> = e.Option.some(session), maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(), person = { stdoutIsPipe: true, daemonRuns: true }, kind = "convex-deployment") {
+function run(answers: ReadonlyArray<ProvisionAnswer>, maybeStored: e.Option.Option<Session> = e.Option.some(session), maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(), person = { stdoutIsPipe: true, daemonRuns: true }, kind = "convex-deployment") {
+  /** The answer to call number `count`, the last one from then on. */
+  const answerTo = (count: number) => e.Option.getOrThrow(e.Array.get(answers, Math.min(count, answers.length) - 1));
   const calls: Array<{ sessionToken: string; kind: string; instance: unknown }> = [];
   const daemonCalls: Array<{ kind: string; instance: unknown; pipeline: NamedPipeline }> = [];
   const orgCalls: Array<{ packageName: string; token: string }> = [];
   const layer = e.pipe(
     ProvisioningImpl.Layer,
-    e.Layer.provideMerge(SessionImpl.mockLayer({ *currentPipeline() { return stored; }, *current() { return e.Option.orElseSome(stored, () => personSession); } })),
+    e.Layer.provideMerge(SessionImpl.mockLayer({ *currentPipeline() { return maybeStored; }, *current() { return e.Option.orElseSome(maybeStored, () => personSession); } })),
     e.Layer.provideMerge(JiveServerImpl.mockLayer({
       *provision({ session: given, kind, instance }: { session: Session; kind: string; instance: unknown }) {
         calls.push({ sessionToken: given.sessionToken, kind, instance });
-        return answers[Math.min(calls.length, answers.length) - 1]!;
+        return answerTo(calls.length);
       },
       *provisionOrganizationNpm({ packageName, idToken }) {
         const token = yield* e.pipe(e.Effect.gen(() => idToken("jive-organization:acme")), e.Effect.mapError((reason) => new JiveServerRefused({ call: "idToken", reason })));
         orgCalls.push({ packageName, token });
-        return answers[Math.min(orgCalls.length, answers.length) - 1]!;
+        return answerTo(orgCalls.length);
       },
     })),
     e.Layer.provideMerge(DaemonClientImpl.mockLayer({
       *provision(input: { kind: string; instance: unknown; pipeline: NamedPipeline }) {
         if (!person.daemonRuns) return yield* new DaemonNotRunning({ socketPath: "/jive-daemon.sock" });
         daemonCalls.push(input);
-        return answers[Math.min(daemonCalls.length, answers.length) - 1]!;
+        return answerTo(daemonCalls.length);
       },
     })),
     e.Layer.provideMerge(StandardOutputImpl.mockLayer({ *isPipe() { return person.stdoutIsPipe; } })),
@@ -95,8 +97,8 @@ test("an outside system needing a person fails with its page, without asking aga
 });
 
 test("a passkey approval fails naming the organization's passkey, without asking again", async () => {
-  const unregistered = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", passkeyId: undefined })]).outcome;
-  const approved = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", passkeyId: "org-passkey" })]).outcome;
+  const unregistered = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", maybePasskeyId: e.Option.none() })]).outcome;
+  const approved = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", maybePasskeyId: e.Option.some("org-passkey") })]).outcome;
   expect(e.Result.isFailure(unregistered) && unregistered.failure.reason).toContain("register the organization's passkey for www.npmjs.com");
   expect(e.Result.isFailure(approved) && approved.failure.reason).toContain("approve with the organization's passkey org-passkey");
 });

@@ -41,9 +41,10 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
         return yield* new ProvisionFailed({ reason: `${kind} needs a person first: ${answer.reason} (${answer.url})` });
       }
       if (ProvisionAnswer.$is("PasskeyApproval")(answer)) {
-        const withPasskey = answer.passkeyId === undefined
-          ? `register the organization's passkey for ${answer.rpId}`
-          : `approve with the organization's passkey ${answer.passkeyId}`;
+        const withPasskey = e.Option.match(answer.maybePasskeyId, {
+          onNone: () => `register the organization's passkey for ${answer.rpId}`,
+          onSome: (passkeyId) => `approve with the organization's passkey ${passkeyId}`,
+        });
         return yield* new ProvisionFailed({
           reason: `${kind} needs the organization's passkey to ${withPasskey}: ${answer.reason} (${answer.url})`,
         });
@@ -66,9 +67,9 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
       if (e.Option.isSome(maybePipeline)) {
         return yield* new ProvisionFailed({ reason: "npm provisioning runs in the publishing job; leave out --repository and --environment" });
       }
-      const decoded = e.Schema.decodeUnknownOption(NpmInstance)(instance);
-      if (e.Option.isNone(decoded)) return yield* new ProvisionFailed({ reason: 'npm provisioning expects an instance with a nonempty "packageName"' });
-      const { packageName } = decoded.value;
+      const maybeInstance = e.Schema.decodeUnknownOption(NpmInstance)(instance);
+      if (e.Option.isNone(maybeInstance)) return yield* new ProvisionFailed({ reason: 'npm provisioning expects an instance with a nonempty "packageName"' });
+      const { packageName } = maybeInstance.value;
       const maybeOrganization = yield* os.readEnv("JIVE_ORGANIZATION");
       const maybeRepositoryOwner = yield* os.readEnv("GITHUB_REPOSITORY_OWNER");
       return e.pipe(

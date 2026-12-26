@@ -28,8 +28,8 @@ import { ListPasskeysValue, LookupPasskeyValue, OrganizationPasskey, Organizatio
  * type through `convex_encoded_json` the way a call does, which is where bytes once came back in a shape jive misread.
  */
 
-/** True when every answer the server declares for `F` is a value `S` decodes to. */
-type Decodes<S extends e.Schema.Top, F extends FunctionReference<"query" | "action">> = [FunctionReturnType<F>] extends [S["Type"]] ? true : false;
+/** True when every answer the server declares for `F` is one `S` decodes. */
+type Decodes<S extends e.Schema.Top, F extends FunctionReference<"query" | "action">> = [FunctionReturnType<F>] extends [S["Encoded"]] ? true : false;
 
 const contract: {
   readonly open: Decodes<typeof OpenedSignInRequestValue, typeof api.signInRequests.open>;

@@ -12,7 +12,8 @@ const encodeResponseLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseE
 type Peer = Omit<Parameters<IExtensionDaemon["answerLine"]>[0], "line">;
 export type VerifyCommand = (fd: number, command: Parameters<CheckInstalledPeer>[0]) => boolean;
 
-const verifyCommand: VerifyCommand = (fd, command) =>
+/** Whether the program on the other end of the socket is the installed one of that name. */
+export const verifyCommand: VerifyCommand = (fd, command) =>
   command === "jive" ? peerIsInstalledJive(fd) : peerIsInstalledSkillSync(fd);
 
 /** Only privileged requests may read argv[0]. Recheck the original peer on both sides of that lookup. */

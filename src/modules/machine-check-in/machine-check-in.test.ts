@@ -30,6 +30,7 @@ interface CheckIn {
 
 let home = "";
 let received: Array<CheckIn> = [];
+const lastReceived = () => e.Option.getOrThrow(e.Array.last(received));
 let answer: "recorded" | "refused" | "unreachable" | "defect" = "recorded";
 const SESSION = "jive_session_of_this_machine";
 
@@ -64,7 +65,7 @@ function storeSession(stored: object): void {
 }
 
 beforeEach(() => {
-  home = mkdtempSync(path.join(process.env["HOME"]!, "check-in-"));
+  home = mkdtempSync(path.join(e.Option.getOrThrow(e.Option.fromUndefinedOr(process.env["HOME"])), "check-in-"));
   received = [];
   answer = "recorded";
 });
@@ -75,7 +76,7 @@ describe("jive-daemon's check-in", () => {
     const before = readFileSync(jiveHomePaths(home).sessionFile, "utf8");
     expect(await checkIn()).toBe("recorded");
     expect(received).toHaveLength(1);
-    const { session, machine, signedAt, signature } = received[0]!;
+    const { session, machine, signedAt, signature } = lastReceived();
     expect(session.sessionToken).toBe(SESSION);
     expect(machine.osName).not.toBe("");
     const hash = createHash("sha256").update(SESSION).digest("hex");
@@ -87,7 +88,8 @@ describe("jive-daemon's check-in", () => {
     expect(readFileSync(jiveHomePaths(home).sessionFile, "utf8")).toBe(before);
     // The same key the next time, so the server sees the same computer.
     await checkIn();
-    expect(received[1]!.machine.publicKey).toBe(machine.publicKey);
+    expect(received).toHaveLength(2);
+    expect(lastReceived().machine.publicKey).toBe(machine.publicKey);
   });
 
   test("without a session, or with one the server ended, sends nothing and makes no key", async () => {
@@ -116,7 +118,7 @@ describe("jive-daemon's check-in", () => {
     ));
     for (let waited = 0; waited < 100 && received.length === 0; waited += 1) await Bun.sleep(50);
     await Bun.sleep(200);
-    expect(watching.pollUnsafe()).toBeUndefined();
+    expect(e.Option.isNone(e.Option.fromUndefinedOr(watching.pollUnsafe()))).toBe(true);
     await e.Effect.runPromise(e.Fiber.interrupt(watching));
     expect(received).toHaveLength(1);
   });

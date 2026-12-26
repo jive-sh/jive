@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
-import { stopProcess, waitForPidFile } from "@/test-pid-file";
+import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
@@ -96,7 +96,7 @@ const daemonLayer = e.pipe(
 const signIn = () => writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session", expiresAt: Date.now() + 3_600_000, username: "tester" })}\n`, { mode: 0o600 });
 
 let closeDaemon: () => Promise<void> = async () => {};
-let sshdPid: number | undefined;
+let maybeSshdPid = e.Option.none<number>();
 let port = 0;
 
 beforeAll(async () => {
@@ -120,7 +120,7 @@ beforeAll(async () => {
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitUserRC no", "",
   ].join("\n"));
   expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", path.join(sshdDir, "sshd.log")]).exitCode).toBe(0);
-  sshdPid = await waitForPidFile({ pidFile: path.join(sshdDir, "sshd.pid") });
+  maybeSshdPid = e.Option.some(await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(sshdDir, "sshd.pid") }));
 
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(
@@ -135,7 +135,7 @@ afterAll(async () => {
   try {
     await closeDaemon();
   } finally {
-    stopProcess(sshdPid);
+    if (e.Option.isSome(maybeSshdPid)) stopProcess(maybeSshdPid.value);
     rmSync(scratch, { recursive: true, force: true });
   }
 });

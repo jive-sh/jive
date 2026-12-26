@@ -82,7 +82,7 @@ export const DaemonRequest = e.Schema.Union([
     rpId: e.Schema.NonEmptyString,
     origin: e.Schema.NonEmptyString,
     crossOrigin: e.Schema.Boolean,
-    allowCredentials: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
+    allowCredentials: e.Schema.OptionFromOptionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
   }),
   /**
    * Fetches and caches `organization`'s OpenSSH public key (`keys:sshPublicKey` on the organization's Convex server)
@@ -101,7 +101,7 @@ export const DaemonRequest = e.Schema.Union([
     instance: e.Schema.Unknown,
     repositoryOwner: e.Schema.NonEmptyString,
     repositoryName: e.Schema.NonEmptyString,
-    environment: e.Schema.optionalKey(e.Schema.String),
+    environment: e.Schema.OptionFromOptionalKey(e.Schema.String),
   }),
   /**
    * Creates an organization with this machine's session, as `jive create organization` asks. It may carry a self-hosted
@@ -147,7 +147,7 @@ export const SessionStatus = e.Schema.Union([
    * Waiting for the person to sign in on `loginUrl` before `expiresAt` (ISO-8601); `approvalDevices` is how many of
    * the account's phones were asked.
    */
-  e.Schema.TaggedStruct("SigningIn", { loginUrl: e.Schema.String, expiresAt: e.Schema.String, approvalDevices: e.Schema.optionalKey(e.Schema.Number) }),
+  e.Schema.TaggedStruct("SigningIn", { loginUrl: e.Schema.String, expiresAt: e.Schema.String, approvalDevices: e.Schema.OptionFromOptionalKey(e.Schema.Number) }),
   /**
    * Signed in as `username`; `expiresAt` (ISO-8601) is when Jive ends this machine's session unless it is used before
    * then. `confirmedByServer` is false when the server at `unreachableServerUrl` could not be reached: `username` and
@@ -155,10 +155,10 @@ export const SessionStatus = e.Schema.Union([
    * file saved before jive kept usernames. `unreachableServerUrl` is present exactly when `confirmedByServer` is false.
    */
   e.Schema.TaggedStruct("SignedIn", {
-    username: e.Schema.optionalKey(e.Schema.NonEmptyString),
+    username: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
     expiresAt: e.Schema.String,
     confirmedByServer: e.Schema.Boolean,
-    unreachableServerUrl: e.Schema.optionalKey(e.Schema.String),
+    unreachableServerUrl: e.Schema.OptionFromOptionalKey(e.Schema.String),
   }),
 ]);
 export type SessionStatus = typeof SessionStatus.Type;
@@ -178,7 +178,7 @@ export type PostOutcome = typeof PostOutcome.Type;
 /** What came of connecting a system. Nothing in it comes from the code or from what it was exchanged for. */
 export const ConnectOutcome = e.Schema.Union([
   /** `previousNotEnded`: why the sign-in this one replaced still works at the system. */
-  e.Schema.TaggedStruct("SystemConnected", { account: e.Schema.String, previousNotEnded: e.Schema.optionalKey(e.Schema.String) }),
+  e.Schema.TaggedStruct("SystemConnected", { account: e.Schema.String, previousNotEnded: e.Schema.OptionFromOptionalKey(e.Schema.String) }),
   e.Schema.TaggedStruct("SystemNotConnected", { reason: e.Schema.String }),
 ]);
 export type ConnectOutcome = typeof ConnectOutcome.Type;
@@ -193,7 +193,7 @@ export const ProvisionOutcome = e.Schema.Union([
     reason: e.Schema.String,
     url: e.Schema.String,
     rpId: e.Schema.String,
-    passkeyId: e.Schema.optionalKey(e.Schema.String),
+    passkeyId: e.Schema.OptionFromOptionalKey(e.Schema.String),
   }),
   e.Schema.TaggedStruct("ProvisionRefused", { reason: e.Schema.String }),
 ]);
@@ -234,8 +234,8 @@ export const DaemonResponse = e.Schema.Union([
     credentialId: e.Schema.NonEmptyString,
     clientDataJSON: e.Schema.NonEmptyString,
     authenticatorData: e.Schema.NonEmptyString,
-    signature: e.Schema.optionalKey(e.Schema.NonEmptyString),
-    attestationObject: e.Schema.optionalKey(e.Schema.NonEmptyString),
+    signature: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
+    attestationObject: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
   }),
   e.Schema.TaggedStruct("SecurityKeyRefused", { reason: e.Schema.String }),
   /** `GetOrganizationSshPublicKey`'s answer: the organization's OpenSSH public key and its cached file path. */

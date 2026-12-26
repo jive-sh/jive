@@ -24,7 +24,7 @@ import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { sshString } from "@/modules/signing-agent/protocol";
 import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 import { jive } from "@/program";
-import { stopProcess, waitForPidFile } from "@/test-pid-file";
+import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 
 /**
  * The cutover from ozy to jive, on a scratch copy of a workspace shaped like Alex's: a root repository whose submodule
@@ -145,7 +145,7 @@ async function verifyHeadSignature(repository: string) {
 let sshGitConfig = "";
 
 let closeAgent: () => Promise<void> = async () => {};
-let sshdPid: number | undefined;
+let maybeSshdPid = e.Option.none<number>();
 
 function freePort(): number {
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -177,7 +177,7 @@ beforeAll(async () => {
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "",
   ].join("\n"));
   sh(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", path.join(sshdDir, "sshd.log")], scratch);
-  sshdPid = await waitForPidFile({ pidFile: path.join(sshdDir, "sshd.pid") });
+  maybeSshdPid = e.Option.some(await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(sshdDir, "sshd.pid") }));
 
   // The acme repos: from the local bare repositories while jive init fetches, and through the sshd for the SSH runs.
   // Each prefix is longer than jive's own https://github.com/ rewrite, so git takes it in this test.
@@ -248,7 +248,7 @@ afterAll(async () => {
   try {
     await closeAgent();
   } finally {
-    stopProcess(sshdPid);
+    if (e.Option.isSome(maybeSshdPid)) stopProcess(maybeSshdPid.value);
     process.chdir(originalDirectory);
     for (const name of Object.keys(process.env)) {
       if (!(name in originalEnv)) delete process.env[name];

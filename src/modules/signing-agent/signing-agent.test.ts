@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
-import { stopProcess, waitForPidFile } from "@/test-pid-file";
+import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
@@ -274,7 +274,7 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
   ].join("\n"));
   const sshdLog = path.join(sshdDir, "sshd.log");
   expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", sshdLog]).exitCode).toBe(0);
-  const sshdPid = await waitForPidFile({ pidFile: path.join(sshdDir, "sshd.pid") });
+  const sshdPid = await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(sshdDir, "sshd.pid") });
   try {
     // The README's command, with absolute paths for the scratch home, and no ~/.ssh read on either side.
     const loggedIn = await run([

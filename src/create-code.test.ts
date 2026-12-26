@@ -242,7 +242,8 @@ describe("a hook that creates an organization", () => {
   });
 
   test.each([
-    { packageName: "bound-infra", outcome: { status: "recorded", repository: { owner: "Acme", name: "Widgets" } }, message: "Selected Acme/Widgets as the infrastructure repository for acme." },
+    { packageName: "bound-infra", outcome: { status: "recorded", repository: { owner: "Acme", name: "Widgets" }, remaining: e.Option.none() }, message: "Selected Acme/Widgets as the infrastructure repository for acme." },
+    { packageName: "more-to-choose", outcome: { status: "recorded", repository: { owner: "Acme", name: "Widgets" }, remaining: e.Option.some(["Database", "Mail"]) }, message: "Open https://jive.sh/organizations?name=acme as an owner to choose Database, Mail." },
     { packageName: "pending-infra", outcome: { status: "needsChoice", reason: "No eligible connection lists acme/widgets." }, message: "https://jive.sh/organizations?name=acme" },
     { packageName: "awaiting-setup", outcome: { status: "needsChoice", reason: "The organization's connector is available after server setup finishes." }, message: "after server setup finishes. Open https://jive.sh/organizations?name=acme" },
     { packageName: "existing-choice", outcome: { status: "satisfied" }, message: "no outstanding required resources" },

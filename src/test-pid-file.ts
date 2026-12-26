@@ -1,66 +1,60 @@
+import * as e from "effect";
 import { readFileSync } from "node:fs";
 
+const decodeCoded = e.Schema.decodeUnknownOption(e.Schema.Struct({ code: e.Schema.String }));
+/** Whether a caught error is the system's own `code`, such as `ENOENT`. */
+const hasCode = (error: unknown, code: string): boolean => e.Option.exists(decodeCoded(error), (coded) => coded.code === code);
+
 /** Parses pidfile text strictly as a positive safe integer PID. */
-export function parsePid(raw: string): number | undefined {
+export function parsePid(raw: string): e.Option.Option<number> {
   const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const pid = Number(trimmed);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
+  if (!/^\d+$/.test(trimmed)) return e.Option.none();
+  return e.Option.liftPredicate(Number(trimmed), (pid) => Number.isSafeInteger(pid) && pid > 0);
 }
 
-/** Reads a pidfile when present and holding a valid positive integer PID, or returns `undefined`. */
-export function readPidFile(pidFile: string): number | undefined {
+/** What a pidfile holds; none when there is no such file. */
+function readText(pidFile: string): e.Option.Option<string> {
   try {
-    return parsePid(readFileSync(pidFile, "utf8"));
+    return e.Option.some(readFileSync(pidFile, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (hasCode(error, "ENOENT")) return e.Option.none();
     throw error;
   }
 }
 
+/** Reads a pidfile when present and holding a valid positive integer PID; none otherwise. */
+export const readPidFile = (pidFile: string): e.Option.Option<number> => e.Option.flatMap(readText(pidFile), parsePid);
+
+/** How long `waitForPidFile` waits, and how often it looks, unless a test says otherwise. */
+export const PID_FILE_WAIT = { timeoutMs: 5_000, pollIntervalMs: 100 };
+
 /**
- * Waits until `pidFile` exists and holds a valid positive integer PID, failing clearly if `timeoutMs` (default 5s)
- * expires first. Daemons such as `sshd` can create the pidfile before flushing the PID bytes, so existence alone is
- * insufficient.
+ * Waits until `pidFile` exists and holds a valid positive integer PID, failing clearly if `timeoutMs` expires first.
+ * Daemons such as `sshd` can create the pidfile before flushing the PID bytes, so existence alone is insufficient.
  */
-export async function waitForPidFile(input: {
-  readonly pidFile: string;
-  readonly timeoutMs?: number;
-  readonly pollIntervalMs?: number;
-}): Promise<number> {
-  const timeoutMs = input.timeoutMs !== undefined ? input.timeoutMs : 5_000;
-  const pollIntervalMs = input.pollIntervalMs !== undefined ? input.pollIntervalMs : 100;
+export async function waitForPidFile({ pidFile, timeoutMs, pollIntervalMs }: typeof PID_FILE_WAIT & { readonly pidFile: string }): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   while (true) {
-    const pid = readPidFile(input.pidFile);
-    if (pid !== undefined) return pid;
+    const maybeText = readText(pidFile);
+    const maybePid = e.Option.flatMap(maybeText, parsePid);
+    if (e.Option.isSome(maybePid)) return maybePid.value;
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
-      let state = "file does not exist";
-      try {
-        const raw = readFileSync(input.pidFile, "utf8");
-        const finalPid = parsePid(raw);
-        if (finalPid !== undefined) return finalPid;
-        state = `contents: ${JSON.stringify(raw)}`;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      throw new Error(`Timed out after ${timeoutMs}ms waiting for valid PID in ${input.pidFile} (${state})`);
+      const state = e.Option.match(maybeText, { onNone: () => "file does not exist", onSome: (text) => `contents: ${JSON.stringify(text)}` });
+      throw new Error(`Timed out after ${timeoutMs}ms waiting for valid PID in ${pidFile} (${state})`);
     }
     await Bun.sleep(Math.min(pollIntervalMs, remainingMs));
   }
 }
 
-/** Sends `signal` to `pid` when defined, ignoring `ESRCH` if the process has already exited. */
-export function stopProcess(pid: number | undefined, signal: NodeJS.Signals = "SIGTERM"): void {
-  if (pid === undefined) return;
+/** Sends `signal` to `pid`, ignoring `ESRCH` if the process has already exited. */
+export function stopProcess(pid: number, signal: NodeJS.Signals = "SIGTERM"): void {
   if (!Number.isSafeInteger(pid) || pid <= 0) {
     throw new RangeError(`Expected a positive safe integer PID, received ${String(pid)}`);
   }
   try {
     process.kill(pid, signal);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-    throw error;
+    if (!hasCode(error, "ESRCH")) throw error;
   }
 }

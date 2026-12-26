@@ -10,8 +10,8 @@ import { OrganizationsImpl } from "./impl";
 
 async function create(input: {
   readonly hosting: "managed" | "selfHosted";
-  readonly env?: Record<string, string>;
-  readonly daemonFails?: DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused;
+  readonly env: Record<string, string>;
+  readonly maybeDaemonFails: e.Option.Option<DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
 }) {
   const asked: Array<NewOrganization> = [];
   const outcome = await e.Effect.runPromise(e.pipe(
@@ -21,25 +21,25 @@ async function create(input: {
     e.Effect.provide(DaemonClientImpl.mockLayer({
       *createOrganization(organization: NewOrganization) {
         asked.push(organization);
-        if (input.daemonFails !== undefined) return yield* input.daemonFails;
+        if (e.Option.isSome(input.maybeDaemonFails)) return yield* input.maybeDaemonFails.value;
         return { url: "https://acme.example" };
       },
     })),
-    e.Effect.provide(e.ConfigProvider.layer(e.ConfigProvider.fromEnv({ env: input.env !== undefined ? input.env : {} }))),
+    e.Effect.provide(e.ConfigProvider.layer(e.ConfigProvider.fromEnv({ env: input.env }))),
   ));
-  return { asked, outcome, reason: e.Result.isFailure(outcome) ? outcome.failure.reason : undefined };
+  return { asked, outcome: e.Result.mapError(outcome, ({ reason }) => reason) };
 }
 
 const selfHostedEnv = { CONVEX_SELF_HOSTED_URL: "http://127.0.0.1:3210", CONVEX_SELF_HOSTED_ADMIN_KEY: "acme|admin-secret" };
 
 test("a managed one is asked for by name alone, whatever Convex variables the shell holds", async () => {
-  const { asked, outcome } = await create({ hosting: "managed", env: selfHostedEnv });
+  const { asked, outcome } = await create({ hosting: "managed", env: selfHostedEnv, maybeDaemonFails: e.Option.none() });
   expect(outcome).toEqual(e.Result.succeed({ url: "https://acme.example" }));
   expect(asked).toEqual([{ name: "acme", convexServer: { hosting: "managed" } }]);
 });
 
 test("a self-hosted one takes its address and admin key from Convex's own variables", async () => {
-  const { asked, outcome } = await create({ hosting: "selfHosted", env: selfHostedEnv });
+  const { asked, outcome } = await create({ hosting: "selfHosted", env: selfHostedEnv, maybeDaemonFails: e.Option.none() });
   expect(outcome).toEqual(e.Result.succeed({ url: "https://acme.example" }));
   expect(asked).toEqual([{ name: "acme", convexServer: { hosting: "selfHosted", url: "http://127.0.0.1:3210", adminKey: "acme|admin-secret" } }]);
 });
@@ -51,8 +51,8 @@ const missing = [
   { name: "an empty admin key", env: { ...selfHostedEnv, CONVEX_SELF_HOSTED_ADMIN_KEY: " " }, named: "CONVEX_SELF_HOSTED_ADMIN_KEY" },
 ];
 test.each(missing)("a self-hosted one with $name is refused naming what to set, asking nothing", async ({ env, named }) => {
-  const { asked, reason } = await create({ hosting: "selfHosted", env });
-  expect(reason).toBe(`set ${named} to your own Convex server's, as the convex CLI reads them`);
+  const { asked, outcome } = await create({ hosting: "selfHosted", env, maybeDaemonFails: e.Option.none() });
+  expect(outcome).toEqual(e.Result.fail(`set ${named} to your own Convex server's, as the convex CLI reads them`));
   expect(asked).toEqual([]);
 });
 
@@ -62,6 +62,6 @@ const failures = [
   { name: "doesn't answer", fails: new DaemonDidNotAnswer({ detail: "no answer within 2m" }), reason: "jive-daemon did not answer (no answer within 2m), so whether acme was created is unknown" },
 ];
 test.each(failures)("when the daemon $name, says so, quoting no key", async ({ fails, reason: expected }) => {
-  const { reason } = await create({ hosting: "selfHosted", env: selfHostedEnv, daemonFails: fails });
-  expect(reason).toBe(expected);
+  const { outcome } = await create({ hosting: "selfHosted", env: selfHostedEnv, maybeDaemonFails: e.Option.some(fails) });
+  expect(outcome).toEqual(e.Result.fail(expected));
 });

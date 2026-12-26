@@ -1,9 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
+import * as e from "effect";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
-import { readPidFile, stopProcess, waitForPidFile } from "@/test-pid-file";
+import { PID_FILE_WAIT, readPidFile, stopProcess, waitForPidFile } from "@/test-pid-file";
 
 /**
  * Upgrading a machine that runs jive 0.7.0, whose `jive-signing-agent` and `jive-extension-daemon` are registered and
@@ -19,7 +20,7 @@ import { readPidFile, stopProcess, waitForPidFile } from "@/test-pid-file";
 
 const installer = path.join(import.meta.dir, "..", "dist", "base", "postinstall.cjs");
 const built = existsSync(installer);
-if (!built && process.env["CI"] !== undefined) throw new Error(`${installer} is missing: CI runs the build before this test`);
+if (!built && "CI" in process.env) throw new Error(`${installer} is missing: CI runs the build before this test`);
 
 // Short: the daemon's socket paths must stay under macOS's 104-byte limit.
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "ju-")));
@@ -35,7 +36,8 @@ afterAll(async () => {
   // Every daemon the fake service manager started, by the pid it recorded, then the stand-ins.
   for (const entry of existsSync(services) ? readdirSync(services) : []) {
     if (!entry.endsWith(".pid")) continue;
-    stopProcess(readPidFile(path.join(services, entry)));
+    const maybePid = readPidFile(path.join(services, entry));
+    if (e.Option.isSome(maybePid)) stopProcess(maybePid.value);
   }
   for (const oldDaemon of started) oldDaemon.kill();
   await Promise.all(started.map((oldDaemon) => oldDaemon.exited));
@@ -64,11 +66,11 @@ function oldRegistration(name: string) {
   const label = `jive-daemon.jive-sh.jive.${name}.0000000000`;
   const plist = path.join(home, "Library", "LaunchAgents", `${label}.plist`);
   writeFileSync(plist, "<plist/>\n");
-  writeFileSync(path.join(home, ".jive", "daemons", `${label}.json`), `${JSON.stringify({
+  writeFileSync(path.join(home, ".jive", "daemons", `${label}.json`), `${e.Formatter.formatJson({
     id: label, name, packageName: "@jive-sh/jive", packageDir, workingDirectory: path.dirname(packageDir),
     executable: path.join(packageDir, "bin", name), files: [plist], kind: "launchd", unit: label,
     unregister: ["launchctl", "bootout", `gui/501/${label}`],
-  }, null, 2)}\n`);
+  }, { space: 2 })}\n`);
   return { label, plist };
 }
 
@@ -110,20 +112,20 @@ test.skipIf(!built)("installing over 0.7.0 stops and unregisters jive-signing-ag
   const extensionDaemon = oldRegistration("jive-extension-daemon");
   const oldSigningAgent = startOldDaemon({ label: signingAgent.label, pidFile: paths.agentPidFile });
   const oldExtensionDaemon = startOldDaemon({ label: extensionDaemon.label, pidFile: paths.extensionDaemonPidFile });
-  await waitFor({ probe: () => readPidFile(paths.agentPidFile) !== undefined && readPidFile(paths.extensionDaemonPidFile) !== undefined, what: "the 0.7.0 daemons to write their pidfiles" });
+  await waitFor({ probe: () => [paths.agentPidFile, paths.extensionDaemonPidFile].every((pidFile) => e.Option.isSome(readPidFile(pidFile))), what: "the 0.7.0 daemons to write their pidfiles" });
 
-  const environment: Record<string, string | undefined> = {
-    ...process.env,
+  const inherited = e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr));
+  // The installer skips registering in CI, as a build agent's install should; this test is the person's machine.
+  const environment = {
+    ...e.Record.remove(inherited, "CI"),
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, ".config"),
     ZDOTDIR: home,
-    PATH: `${fakeBin}${path.delimiter}${process.env["PATH"]}`,
+    PATH: `${fakeBin}${path.delimiter}${e.Option.getOrThrow(e.Record.get(inherited, "PATH"))}`,
     FAKE_SERVICE_LOG: serviceLog,
     FAKE_SERVICES: services,
     FAKE_DAEMON_COMMAND: `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(import.meta.dir, "daemons", "jive-daemon.ts"))}`,
   };
-  // The installer skips registering in CI, as a build agent's install should; this test is the person's machine.
-  delete environment["CI"];
   const install = Bun.spawn([process.execPath, path.join(packageDir, "postinstall.cjs")], { cwd: packageDir, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [installOutput, installErrors, installExit] = await Promise.all([new Response(install.stdout).text(), new Response(install.stderr).text(), install.exited]);
   expect({ installExit, installErrors }).toEqual({ installExit: 0, installErrors: expect.not.stringContaining("failed") });
@@ -143,11 +145,11 @@ test.skipIf(!built)("installing over 0.7.0 stops and unregisters jive-signing-ag
   // jive-daemon is registered for this install and, once the old daemons have gone, serves both sockets.
   const newRecords = records.filter((record) => record.startsWith("jive-daemon.jive-sh.jive.jive-daemon."));
   expect(newRecords).toHaveLength(1);
-  const record = JSON.parse(readFileSync(path.join(home, ".jive", "daemons", newRecords[0]!), "utf8"));
-  expect({ name: record.name, executable: record.executable }).toEqual({ name: "jive-daemon", executable: path.join(packageDir, "bin", "jive-daemon") });
-  const newLabel = newRecords[0]!.replace(/\.json$/, "");
+  const newRecord = e.Option.getOrThrow(e.Array.head(newRecords));
+  expect(JSON.parse(readFileSync(path.join(home, ".jive", "daemons", newRecord), "utf8"))).toMatchObject({ name: "jive-daemon", executable: path.join(packageDir, "bin", "jive-daemon") });
+  const newLabel = newRecord.replace(/\.json$/, "");
   await waitFor({ probe: () => existsSync(paths.daemonSocket) && existsSync(paths.agentSocket), what: "jive-daemon to serve both sockets" });
-  const newPid = await waitForPidFile({ pidFile: path.join(services, `${newLabel}.pid`) });
+  const newPid = await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(services, `${newLabel}.pid`) });
   expect(readFileSync(paths.daemonPidFile, "utf8")).toBe(String(newPid));
   expect(readFileSync(path.join(services, `${newLabel}.log`), "utf8")).not.toContain("standing down");
 }, 60_000);

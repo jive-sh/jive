@@ -83,7 +83,7 @@ test("only an eligible connection sees the scoped token and Jive records the ins
       { ...instance, name: "DifferentOwner/Infra" }, { ...instance, name: "Acme/Infrastructure" },
     ] } },
   });
-  expect(result).toEqual(e.Result.succeed(recorded));
+  expect(result).toEqual(e.Result.succeed({ ...recorded, remaining: e.Option.none() }));
   expect(calls).toEqual([
     { url: convexUrl + "/api/query", path: "organizations:requiredResources", args: named, authorization: undefined },
     { url: convexUrl + "/api/query", path: "organizations:list", args: { sessionToken: named.sessionToken }, authorization: undefined },
@@ -242,7 +242,7 @@ test("reflected credentials stay out of refusals and an invalid token reply neve
 test("the flag satisfies only the infrastructure repository when other generic resources are pending", async () => {
   const other = { ...required, name: "sourceMirror", label: "Source mirror" };
   const { result, calls } = await choose({ required: [other, required] });
-  expect(result).toEqual(e.Result.succeed({ ...recorded, remaining: ["Source mirror"] }));
+  expect(result).toEqual(e.Result.succeed({ ...recorded, remaining: e.Option.some(["Source mirror"]) }));
   expect(calls.at(-1)?.args["resource"]).toBe(required.name);
 });
 

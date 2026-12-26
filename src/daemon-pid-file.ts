@@ -1,3 +1,4 @@
+import * as e from "effect";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
@@ -6,18 +7,13 @@ import * as path from "node:path";
  * the first records its pid, and a later one that finds that pid alive stands down.
  */
 
-/** The live daemon the pidfile names, unless it is this process. */
-function incumbentPid(pidFile: string): number | undefined {
-  try {
-    const pid = Number.parseInt(readFileSync(pidFile, "utf-8"), 10);
-    if (!Number.isInteger(pid) || pid === process.pid) return undefined;
-    // Signal 0 sends nothing; it only asks whether the process exists.
-    process.kill(pid, 0);
-    return pid;
-  } catch {
-    return undefined;
-  }
-}
+const readPid = e.Option.liftThrowable((pidFile: string) => Number.parseInt(readFileSync(pidFile, "utf-8"), 10));
+/** Signal 0 sends nothing; it only asks whether the process exists, and throws when it doesn't. */
+const askWhetherRunning = e.Option.liftThrowable((pid: number) => process.kill(pid, 0));
+
+/** The live daemon the pidfile names, unless it is this process; none when no pidfile can be read, or nothing runs under its pid. */
+const incumbentPid = (pidFile: string): e.Option.Option<number> =>
+  e.Option.filter(readPid(pidFile), (pid) => Number.isInteger(pid) && pid !== process.pid && e.Option.isSome(askWhetherRunning(pid)));
 
 /**
  * Exits when another daemon already serves `served`, from a second installed copy of jive. Exiting zero is what keeps
@@ -25,9 +21,9 @@ function incumbentPid(pidFile: string): number | undefined {
  * socket.
  */
 export function standDownIfAnotherServes(input: { readonly daemonName: string; readonly pidFile: string; readonly served: string }): void {
-  const incumbent = incumbentPid(input.pidFile);
-  if (incumbent === undefined) return;
-  process.stderr.write(`${input.daemonName} ${incumbent} already serves ${input.served}; standing down\n`);
+  const maybeIncumbent = incumbentPid(input.pidFile);
+  if (e.Option.isNone(maybeIncumbent)) return;
+  process.stderr.write(`${input.daemonName} ${maybeIncumbent.value} already serves ${input.served}; standing down\n`);
   process.exit(0);
 }
 
@@ -39,7 +35,9 @@ export function holdPidFile(pidFile: string): void {
     // Only this daemon's own pidfile: a later daemon may have written its own after this one stood down.
     try {
       if (readFileSync(pidFile, "utf-8") === String(process.pid)) rmSync(pidFile);
-    } catch {}
+    } catch {
+      // Already gone, or unreadable: there is no record of this process to remove.
+    }
   });
 }
 
@@ -51,6 +49,6 @@ export function holdPidFile(pidFile: string): void {
  */
 export function standDownIfStillServedAfter(input: { readonly daemonName: string; readonly pidFile: string; readonly served: string; readonly waitMs: number }): void {
   const deadline = Date.now() + input.waitMs;
-  while (incumbentPid(input.pidFile) !== undefined && Date.now() < deadline) Bun.sleepSync(100);
+  while (e.Option.isSome(incumbentPid(input.pidFile)) && Date.now() < deadline) Bun.sleepSync(100);
   standDownIfAnotherServes(input);
 }

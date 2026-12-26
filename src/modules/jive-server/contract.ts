@@ -51,7 +51,7 @@ export const ProvisionValue = e.Schema.Union([
     reason: e.Schema.String,
     url: e.Schema.String,
     rpId: e.Schema.String,
-    passkeyId: e.Schema.optionalKey(e.Schema.String),
+    passkeyId: e.Schema.OptionFromOptionalKey(e.Schema.String),
   }),
   e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String }),
 ]);

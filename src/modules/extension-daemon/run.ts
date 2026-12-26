@@ -2,7 +2,7 @@ import * as e from "effect";
 import * as path from "node:path";
 import type { Module } from "@/modules";
 import type { JiveHomePaths } from "@/jive-home";
-import { serveExtensionDaemon, type VerifyCommand } from "./socket-server";
+import { serveExtensionDaemon, verifyCommand, type VerifyCommand } from "./socket-server";
 
 /** Manifest filename written by earlier versions of `jive-daemon` for Chrome/Chromium native messaging. */
 export const LEGACY_NATIVE_HOST_MANIFEST_FILENAME = "sh.jive.daemon.json";
@@ -55,9 +55,8 @@ export function cleanupLegacyNativeHostFiles(input: {
  */
 export const runExtensionDaemon = (input: {
   readonly paths: JiveHomePaths;
-  readonly legacyManifestDirs?: ReadonlyArray<string>;
-  readonly verifyCommand?: VerifyCommand;
-}): e.Effect.Effect<void, string, Module.extensionDaemon | e.FileSystem.FileSystem | e.Scope.Scope> =>
+  readonly legacyManifestDirs: ReadonlyArray<string>;
+}, verify: VerifyCommand = verifyCommand): e.Effect.Effect<void, string, Module.extensionDaemon | e.FileSystem.FileSystem | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const fs = yield* e.FileSystem.FileSystem;
     yield* e.pipe(
@@ -66,10 +65,10 @@ export const runExtensionDaemon = (input: {
     );
     const removed = yield* cleanupLegacyNativeHostFiles({
       paths: input.paths,
-      manifestDirs: input.legacyManifestDirs ?? [],
+      manifestDirs: input.legacyManifestDirs,
     });
     if (removed.length > 0) {
       yield* e.Effect.log(`Removed stale native-messaging host files: ${removed.join(", ")}`);
     }
-    yield* serveExtensionDaemon(input.paths.daemonSocket, input.verifyCommand);
+    yield* serveExtensionDaemon(input.paths.daemonSocket, verify);
   });

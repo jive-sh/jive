@@ -1,4 +1,5 @@
 import { afterAll } from "bun:test";
+import * as e from "effect";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 
@@ -21,7 +22,7 @@ for (const opener of ["open", "xdg-open"]) {
   writeFileSync(path.join(refusingOpeners, opener), "#!/bin/sh\necho 'tests never open a browser' >&2\nexit 1\n", { mode: 0o755 });
 }
 Object.assign(process.env, {
-  PATH: `${refusingOpeners}${path.delimiter}${process.env["PATH"]}`,
+  PATH: [refusingOpeners, ...e.Option.toArray(e.Option.fromUndefinedOr(process.env["PATH"]))].join(path.delimiter),
   HOME: home,
   XDG_CONFIG_HOME: path.join(home, ".config"),
   XDG_CACHE_HOME: path.join(home, ".cache"),

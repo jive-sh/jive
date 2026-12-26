@@ -48,9 +48,9 @@ export function signingSessionOf(answer: e.Result.Result<SessionStatus, DaemonNo
   if (e.Result.isFailure(answer)) return SigningSession.Blocked({ problem: daemonProblem(answer.failure), maybeUsername: e.Option.none() });
   const status = answer.success;
   if (status._tag !== "SignedIn") return SigningSession.Blocked({ problem: notSignedIn, maybeUsername: e.Option.none() });
-  const maybeUsername = e.Option.fromUndefinedOr(status.username);
+  const { username: maybeUsername, unreachableServerUrl: maybeUrl } = status;
   if (status.confirmedByServer) return SigningSession.Ready({ maybeUsername });
-  const url = status.unreachableServerUrl !== undefined ? status.unreachableServerUrl : "its address unknown";
+  const url = e.Option.getOrElse(maybeUrl, () => "its address unknown");
   return SigningSession.Blocked({ problem: serverUnreachable({ url, maybeUsername }), maybeUsername });
 }
 

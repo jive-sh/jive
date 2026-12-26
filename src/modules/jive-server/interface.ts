@@ -74,8 +74,8 @@ export type ProvisionAnswer = e.Data.TaggedEnum<{
   InProgress: { readonly retryAfterSeconds: number };
   /** The outside system wants a person first, on its own page. */
   PersonNeeded: { readonly reason: string; readonly url: string };
-  /** The organization's passkey must answer `url`. `passkeyId` is absent until the organization has registered one for `rpId`. */
-  PasskeyApproval: { readonly reason: string; readonly url: string; readonly rpId: string; readonly passkeyId: string | undefined };
+  /** The organization's passkey must answer `url`. `maybePasskeyId` is none until the organization has registered one for `rpId`. */
+  PasskeyApproval: { readonly reason: string; readonly url: string; readonly rpId: string; readonly maybePasskeyId: e.Option.Option<string> };
   Refused: { readonly reason: string };
 }>;
 export const ProvisionAnswer = e.Data.taggedEnum<ProvisionAnswer>();

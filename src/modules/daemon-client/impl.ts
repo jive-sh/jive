@@ -30,8 +30,16 @@ const PROVISION_TIMEOUT = e.Duration.minutes(2);
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
 
 export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OSPlatform) implements IDaemonClient {
-  *getSession({ renew = false }: { readonly renew?: boolean } = {}): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: renew ? "WhoAmI" : "GetSession" });
+  *getSession(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    return yield* this.sessionStatus({ _tag: "GetSession" });
+  }
+
+  *whoAmI(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    return yield* this.sessionStatus({ _tag: "WhoAmI" });
+  }
+
+  private *sessionStatus(request: Extract<DaemonRequest, { readonly _tag: "GetSession" | "WhoAmI" }>): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const response = yield* this.ask(request);
     switch (response._tag) {
       case "SignedOut":
       case "SigningIn":
@@ -48,7 +56,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     const response = yield* this.ask({ _tag: "StartSignIn" });
     switch (response._tag) {
       case "SigningIn":
-        return { loginUrl: response.loginUrl, approvalDevices: response.approvalDevices !== undefined ? response.approvalDevices : 0, expiresAt: Date.parse(response.expiresAt) };
+        return { loginUrl: response.loginUrl, approvalDevices: e.Option.getOrElse(response.approvalDevices, () => 0), expiresAt: Date.parse(response.expiresAt) };
       case "SignInFailed":
         return yield* new SignInFailed({ reason: response.reason });
       case "Failed":
@@ -75,8 +83,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   *provision({ kind, instance, pipeline }: { readonly kind: string; readonly instance: unknown; readonly pipeline: NamedPipeline }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
     const { repository: { owner, name }, maybeEnvironment } = pipeline;
     const response = yield* this.ask({
-      _tag: "Provision", kind, instance, repositoryOwner: owner, repositoryName: name,
-      ...e.Option.match(maybeEnvironment, { onNone: () => ({}), onSome: (environment) => ({ environment }) }),
+      _tag: "Provision", kind, instance, repositoryOwner: owner, repositoryName: name, environment: maybeEnvironment,
     }, PROVISION_TIMEOUT);
     switch (response._tag) {
       case "ProvisionReady":
@@ -86,7 +93,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
       case "ProvisionPersonNeeded":
         return ProvisionAnswer.PersonNeeded({ reason: response.reason, url: response.url });
       case "ProvisionPasskeyApproval":
-        return ProvisionAnswer.PasskeyApproval({ reason: response.reason, url: response.url, rpId: response.rpId, passkeyId: response.passkeyId });
+        return ProvisionAnswer.PasskeyApproval({ reason: response.reason, url: response.url, rpId: response.rpId, maybePasskeyId: response.passkeyId });
       case "ProvisionRefused":
         return ProvisionAnswer.Refused({ reason: response.reason });
       case "Failed":
@@ -190,9 +197,11 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
           resume(e.Effect.succeed(received.slice(0, newline)));
         });
         socket.on("error", (cause: NodeJS.ErrnoException) => {
-          resume(e.Effect.fail(!connected && (cause.code === "ENOENT" || cause.code === "ECONNREFUSED")
+          const maybeCode = e.Option.fromUndefinedOr(cause.code);
+          const nothingListens = e.Option.exists(maybeCode, (code) => code === "ENOENT" || code === "ECONNREFUSED");
+          resume(e.Effect.fail(!connected && nothingListens
             ? new DaemonNotRunning({ socketPath: daemonSocket })
-            : new DaemonDidNotAnswer({ detail: cause.code !== undefined ? cause.code : cause.message })));
+            : new DaemonDidNotAnswer({ detail: e.Option.getOrElse(maybeCode, () => cause.message) })));
         });
         // After an answer or an error this changes nothing: only the first resume counts.
         socket.on("close", () => resume(e.Effect.fail(new DaemonDidNotAnswer({ detail: "it closed the connection without answering" }))));

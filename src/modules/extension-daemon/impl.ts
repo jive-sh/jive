@@ -51,13 +51,11 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     switch (request._tag) {
       case "GetWorkerToken": {
         if (!isInstalled("skill-sync")) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
-        const current = yield* session.current();
-        const server = this.dependencies.jiveServer;
-        const ask = server.workerToken?.bind(server);
-        if (e.Option.isNone(current) || ask === undefined) return { _tag: "Refused", reason: "worker grants are unavailable" };
-        const identity = this.dependencies.machineIdentity;
-        const grant = yield* e.Effect.result(e.Effect.gen(() => ask({
-          session: current.value, organization: request.organization, purpose: request.purpose,
+        const maybeSession = yield* session.current();
+        if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "worker grants are unavailable" };
+        const { jiveServer, machineIdentity: identity } = this.dependencies;
+        const grant = yield* e.Effect.result(e.Effect.gen(() => jiveServer.workerToken({
+          session: maybeSession.value, organization: request.organization, purpose: request.purpose,
           *sign(message) {
             return yield* e.pipe(
               e.Effect.gen(() => identity.sign(message)),
@@ -77,14 +75,14 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         }
         return yield* SignedInAccount.$match(account.success, {
           Confirmed: ({ username, session: confirmed }) => e.Effect.succeed<DaemonResponse>({
-            _tag: "SignedIn", username, expiresAt: isoTime(confirmed.expiresAt), confirmedByServer: true,
+            _tag: "SignedIn", username: e.Option.some(username), expiresAt: isoTime(confirmed.expiresAt), confirmedByServer: true, unreachableServerUrl: e.Option.none(),
           }),
           Unconfirmed: ({ maybeUsername, session: unconfirmed, unreachableUrl }) => e.Effect.succeed<DaemonResponse>({
             _tag: "SignedIn",
-            ...e.Option.match(maybeUsername, { onNone: () => ({}), onSome: (username) => ({ username }) }),
+            username: maybeUsername,
             expiresAt: isoTime(unconfirmed.expiresAt),
             confirmedByServer: false,
-            unreachableServerUrl: unreachableUrl,
+            unreachableServerUrl: e.Option.some(unreachableUrl),
           }),
           SignedOut: () => e.Effect.map(e.Effect.gen(() => machineSignIn.waiting()), e.Option.match({
             onNone: (): DaemonResponse => ({ _tag: "SignedOut" }),
@@ -107,7 +105,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       case "SignOut":
         yield* machineSignIn.cancel();
         yield* session.forget();
-        this.dependencies.jiveServer.clearOrganizationAccessCache?.();
+        this.dependencies.jiveServer.clearOrganizationAccessCache();
         return { _tag: "SignedOut" };
       case "GetNpmConnectionReadiness": {
         if (e.Option.isNone(yield* session.current())) return { _tag: "NotReady", reason: "this machine is not signed in to Jive" };
@@ -193,9 +191,9 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     if (e.Option.isNone(maybeSession)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
     const checked = yield* e.Effect.result(e.Effect.gen(() => session.checkWithServer(maybeSession.value)));
     if (e.Result.isFailure(checked)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
-    const live = checked.success;
-    if (e.Option.isNone(live)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
-    const signingSession = live.value.session;
+    const maybeLive = checked.success;
+    if (e.Option.isNone(maybeLive)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
+    const signingSession = maybeLive.value.session;
     const challenge = readBase64Url(request.challenge);
     if (challenge._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the challenge is not base64url" };
 
@@ -228,7 +226,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         credentialId: bytesToBase64(credentialId.bytes),
         clientDataJSON: bytesToBase64(built.ceremony.clientDataJSON),
         authenticatorData: bytesToBase64(built.ceremony.authenticatorData),
-        attestationObject: bytesToBase64(built.ceremony.attestationObject),
+        signature: e.Option.none(),
+        attestationObject: e.Option.some(bytesToBase64(built.ceremony.attestationObject)),
       };
     }
 
@@ -244,7 +243,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     const passkey = lookedUp.success.value;
     const credentialId = readBase64Url(passkey.credentialId);
     if (credentialId._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the passkey's credential id is not base64url" };
-    if (request.allowCredentials !== undefined && request.allowCredentials.length > 0 && !matchesAllowedCredential(request.allowCredentials, credentialId.bytes)) {
+    // A page that allows none in particular takes any.
+    if (e.Option.exists(request.allowCredentials, (allowed) => allowed.length > 0 && !matchesAllowedCredential(allowed, credentialId.bytes))) {
       return { _tag: "SecurityKeyRefused", reason: `allowCredentials does not include organization ${request.organization}'s passkey` };
     }
     const built = buildCeremony({
@@ -271,7 +271,8 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       credentialId: bytesToBase64(credentialId.bytes),
       clientDataJSON: bytesToBase64(ceremony.clientDataJSON),
       authenticatorData: bytesToBase64(ceremony.authenticatorData),
-      signature: bytesToBase64(signed.success),
+      signature: e.Option.some(bytesToBase64(signed.success)),
+      attestationObject: e.Option.none(),
     };
   }
 
@@ -306,16 +307,14 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         instance: request.instance,
         maybePipeline: e.Option.some({
           repository: { owner: request.repositoryOwner, name: request.repositoryName },
-          maybeEnvironment: e.Option.fromUndefinedOr(request.environment),
+          maybeEnvironment: request.environment,
         }),
       })),
       e.Effect.map(ProvisionAnswer.$match({
         Ready: ({ instanceId, outputs }): ProvisionOutcome => ({ _tag: "ProvisionReady", instanceId, outputs }),
         InProgress: ({ retryAfterSeconds }): ProvisionOutcome => ({ _tag: "ProvisionInProgress", retryAfterSeconds }),
         PersonNeeded: ({ reason, url }): ProvisionOutcome => ({ _tag: "ProvisionPersonNeeded", reason, url }),
-        PasskeyApproval: ({ reason, url, rpId, passkeyId }): ProvisionOutcome => ({
-          _tag: "ProvisionPasskeyApproval", reason, url, rpId, ...(passkeyId === undefined ? {} : { passkeyId }),
-        }),
+        PasskeyApproval: ({ reason, url, rpId, maybePasskeyId }): ProvisionOutcome => ({ _tag: "ProvisionPasskeyApproval", reason, url, rpId, passkeyId: maybePasskeyId }),
         Refused: ({ reason }): ProvisionOutcome => ({ _tag: "ProvisionRefused", reason }),
       })),
       e.Effect.catchTags({
@@ -335,7 +334,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         Connected: ({ account, maybePreviousNotEnded }): ConnectOutcome => ({
           _tag: "SystemConnected",
           account,
-          ...e.Option.match(maybePreviousNotEnded, { onNone: () => ({}), onSome: (previousNotEnded) => ({ previousNotEnded }) }),
+          previousNotEnded: maybePreviousNotEnded,
         }),
         Refused: ({ reason }): ConnectOutcome => ({ _tag: "SystemNotConnected", reason }),
       })),
@@ -386,5 +385,5 @@ const refused = (error: JiveServerError, challenge: string): DaemonResponse => {
 };
 
 function signingIn(request: OpenedSignInRequest): DaemonResponse {
-  return { _tag: "SigningIn", loginUrl: request.loginUrl, expiresAt: isoTime(request.expiresAt), approvalDevices: request.approvalDevices };
+  return { _tag: "SigningIn", loginUrl: request.loginUrl, expiresAt: isoTime(request.expiresAt), approvalDevices: e.Option.some(request.approvalDevices) };
 }

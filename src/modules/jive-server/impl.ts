@@ -616,7 +616,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const answer = yield* this.call("action", api.organizations.chooseRequiredResource, { ...named, resource: resource.name, ...maybeChoice.value }, ChosenResource);
     if (answer.status === "refused") return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.chooseRequiredResource), reason: answer.reason });
     const remaining = pending.filter((other) => other.name !== resource.name).map(({ label }) => label);
-    return remaining.length === 0 ? answer : { ...answer, remaining };
+    return { ...answer, remaining: e.Option.liftPredicate(remaining, (names) => names.length > 0) };
   }
 
   /**
@@ -818,7 +818,7 @@ function provisionAnswer(answer: typeof ProvisionValue.Type): ProvisionAnswer {
     case "inProgress": return ProvisionAnswer.InProgress({ retryAfterSeconds: answer.retryAfterSeconds });
     case "personNeeded": return ProvisionAnswer.PersonNeeded({ reason: answer.reason, url: answer.url });
     case "passkeyApproval": return ProvisionAnswer.PasskeyApproval({
-      reason: answer.reason, url: answer.url, rpId: answer.rpId, passkeyId: answer.passkeyId,
+      reason: answer.reason, url: answer.url, rpId: answer.rpId, maybePasskeyId: answer.passkeyId,
     });
     case "refused": return ProvisionAnswer.Refused({ reason: answer.reason });
   }
