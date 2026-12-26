@@ -23,18 +23,12 @@ export interface GenerateInput {
 
 export interface IDesignPageGenerator {
   /** Builds the page from the design data, the package folders under `packagesRoot`, npm, and the jive CLI's help. */
-  generate(input: GenerateInput): Effect.fn.Return<
+  generate(
+    input: GenerateInput,
+  ): Effect.fn.Return<
     GeneratedDesignPage,
-    | DesignDataInvalid
-    | PackageManifestInvalid
-    | PlatformError.PlatformError
-    | NpmRegistryUnreachable
-    | AmbiguousExtends
-    | ExtendsCycle
-    | JiveCliHelpUnreadable
+    DesignDataInvalid | PackageManifestInvalid | PlatformError.PlatformError | NpmRegistryUnreachable | AmbiguousExtends | ExtendsCycle | JiveCliHelpUnreadable
   >;
 }
 
-export class DesignPageGenerator extends Context.Service<DesignPageGenerator, IDesignPageGenerator>()(
-  "DesignPageGenerator",
-) {}
+export class DesignPageGenerator extends Context.Service<DesignPageGenerator, IDesignPageGenerator>()("DesignPageGenerator") {}

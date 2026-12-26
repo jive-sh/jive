@@ -5,7 +5,9 @@ import { executableNamesOf } from "./program-names";
 
 test("the kernel identifies the executable even when the caller supplies a different argv[0] and a credential", async () => {
   const child = Bun.spawn([process.execPath, "-e", "await Bun.sleep(60_000)", "synthetic-credential"], {
-    argv0: "synthetic-launch-name", stdout: "ignore", stderr: "ignore",
+    argv0: "synthetic-launch-name",
+    stdout: "ignore",
+    stderr: "ignore",
   });
   try {
     const names = executableNamesOf(child.pid);

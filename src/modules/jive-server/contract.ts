@@ -43,7 +43,12 @@ export const PipelineSignInValue = e.Schema.Union([
 ]);
 
 export const ProvisionValue = e.Schema.Union([
-  e.Schema.Struct({ status: e.Schema.Literal("ready"), instanceId: e.Schema.String, instance: e.Schema.Unknown, outputs: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)) }),
+  e.Schema.Struct({
+    status: e.Schema.Literal("ready"),
+    instanceId: e.Schema.String,
+    instance: e.Schema.Unknown,
+    outputs: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
+  }),
   e.Schema.Struct({ status: e.Schema.Literal("inProgress"), retryAfterSeconds: e.Schema.Number }),
   e.Schema.Struct({ status: e.Schema.Literal("personNeeded"), reason: e.Schema.String, url: e.Schema.String }),
   e.Schema.Struct({

@@ -41,17 +41,21 @@ interface Run {
 }
 
 /** Each connector name connects its own way. */
-const waiting = (rest: string) => `{ "status": "waiting", "connector": "device", "mount": "device", "id": "default", "ref": "device.default", "requestId": "r1", "step": { "kind": "device-code", "verificationUrl": "https://device.example", "userCode": "ABCD", ${rest} } }`;
+const waiting = (rest: string) =>
+  `{ "status": "waiting", "connector": "device", "mount": "device", "id": "default", "ref": "device.default", "requestId": "r1", "step": { "kind": "device-code", "verificationUrl": "https://device.example", "userCode": "ABCD", ${rest} } }`;
 const CONNECT_ANSWERS: Readonly<Record<string, string>> = {
-  installing: '{ "status": "installing", "connector": "installing", "package": "jive-connector-installing", "version": "1.0.0", "commit": "abc", "repository": "acme/org", "alreadyPending": false }',
-  pending: '{ "status": "installing", "connector": "pending", "package": "jive-connector-pending", "version": "1.0.0", "commit": "abc", "repository": "acme/org", "alreadyPending": true }',
+  installing:
+    '{ "status": "installing", "connector": "installing", "package": "jive-connector-installing", "version": "1.0.0", "commit": "abc", "repository": "acme/org", "alreadyPending": false }',
+  pending:
+    '{ "status": "installing", "connector": "pending", "package": "jive-connector-pending", "version": "1.0.0", "commit": "abc", "repository": "acme/org", "alreadyPending": true }',
   device: waiting('"expiresAt": 9000000000000, "pollAfterMs": 1'),
   complete: waiting('"verificationUrlComplete": "https://device.example?code=ABCD", "expiresAt": 9000000000000, "pollAfterMs": 1'),
   expired: waiting('"expiresAt": 1, "pollAfterMs": 1'),
   "no-host": '{ "status": "needsGitHost", "reason": "Connect a git host first" }',
   refusing: '{ "status": "refused", "reason": "No such connector" }',
 };
-const CONNECTED = '{ "status": "connected", "connector": "demo", "mount": "demoMount", "id": "default", "ref": "demo.default", "connectionId": "demoMount:c3", "account": { "id": "a3", "name": "Acme" } }';
+const CONNECTED =
+  '{ "status": "connected", "connector": "demo", "mount": "demoMount", "id": "default", "ref": "demo.default", "connectionId": "demoMount:c3", "account": { "id": "a3", "name": "Acme" } }';
 
 const FAR = "9000000000000";
 
@@ -62,26 +66,43 @@ function answerOf(request: FakeRequest): Response {
   if (url === `${ciOrigin}/ci/connectors/on`) {
     return text.includes('"action":"poke"')
       ? new Response('{ "status": "refused", "reason": "This repository may not poke" }', { status: 403 })
-      : new Response(`{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "binding" }, "result": null }`);
+      : new Response(
+          `{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "binding" }, "result": null }`,
+        );
   }
   if (!url.startsWith(`${convexUrl}/api/`) && !url.startsWith(`${deployment}/api/`)) throw new Error(`Unexpected request: ${url}`);
   const { path: name, args } = convexCall(request);
   switch (name) {
     case "organizations:list":
-      if (args["sessionToken"] === "an-ended-session") return new Response('{ "status": "error", "errorMessage": "Uncaught ConvexError", "errorData": "The session token opens no live session." }');
+      if (args["sessionToken"] === "an-ended-session")
+        return new Response('{ "status": "error", "errorMessage": "Uncaught ConvexError", "errorData": "The session token opens no live session." }');
       return success(`[{ "name": "acme", "convexServer": { "hosting": "managed", "url": "${deployment}" } }, { "name": "unhosted" }]`);
-    case "organizations:accessToken": return success(`{ "token": "${args["sessionToken"] === "another-session" ? "another-token" : "org-token"}", "expiresAt": ${FAR} }`);
-    case "organizationBuildPlan:authenticatedUrl": return success(args["name"] === "acme" ? `"${deployment}"` : "null");
-    case "connectors:discover": return success(e.Option.contains(maybeAuthorization, "Bearer another-token") ? '{ "status": "refused", "reason": "Only members see its connectors" }' : catalog);
-    case "connectors:connect": return success(e.Option.getOrElse(e.Record.get(CONNECT_ANSWERS, String(args["connector"])), () => CONNECTED));
-    case "connectors:pollConnect": return success(CONNECTED);
+    case "organizations:accessToken":
+      return success(`{ "token": "${args["sessionToken"] === "another-session" ? "another-token" : "org-token"}", "expiresAt": ${FAR} }`);
+    case "organizationBuildPlan:authenticatedUrl":
+      return success(args["name"] === "acme" ? `"${deployment}"` : "null");
+    case "connectors:discover":
+      return success(
+        e.Option.contains(maybeAuthorization, "Bearer another-token") ? '{ "status": "refused", "reason": "Only members see its connectors" }' : catalog,
+      );
+    case "connectors:connect":
+      return success(e.Option.getOrElse(e.Record.get(CONNECT_ANSWERS, String(args["connector"])), () => CONNECTED));
+    case "connectors:pollConnect":
+      return success(CONNECTED);
     case "connectors:disconnect":
       if (args["connection"] === "demo.gone") return success('{ "status": "refused", "reason": "No such connection" }');
-      return success(args["connection"] === "demo.prod" ? '{ "status": "disconnected", "connectionId": "demoMount:c1", "ref": "demo.prod" }' : '{ "status": "disconnected", "connectionId": "demoMount:c2" }');
+      return success(
+        args["connection"] === "demo.prod"
+          ? '{ "status": "disconnected", "connectionId": "demoMount:c1", "ref": "demo.prod" }'
+          : '{ "status": "disconnected", "connectionId": "demoMount:c2" }',
+      );
     case "connectors:on":
       if (args["action"] === "remove") return success('{ "status": "refused", "reason": "It is still in use" }');
-      return success(`{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "default" }, "result": { "id": "t1", "parent": null, "tags": [], "size": 1.5 } }`);
-    default: throw new Error(`Unexpected call: ${name}`);
+      return success(
+        `{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "default" }, "result": { "id": "t1", "parent": null, "tags": [], "size": 1.5 } }`,
+      );
+    default:
+      throw new Error(`Unexpected call: ${name}`);
   }
 }
 
@@ -97,53 +118,93 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
   });
 
   const session = { sessionToken: e.Option.getOrElse(e.Record.get(SESSION_TOKENS, as), () => "the-session"), expiresAt: Number(FAR) };
-  const host = e.Layer.effect(OSPlatform, e.Effect.map(e.Effect.gen(function* () { return yield* OSPlatform; }), (real) => new Proxy(real, {
-    get: (target, name) => name === "readEnv"
-      ? function* (variable: string) { return as === "job not signed in" && variable.startsWith("ACTIONS_ID_TOKEN_REQUEST_") ? e.Option.some("set") : e.Option.none(); }
-      : Reflect.get(target, name, target),
-  })));
-  const printed = (kind: string) => () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
-    lines.push(`${kind} ${typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)}`);
-  }));
-  const exit = await e.Effect.runPromise(e.pipe(
-    Cli.run(jive, { version: "0.0.0-test" }),
-    // As the entrypoint reports them.
-    e.Effect.catchTags({
-      BadArgumentError: (error) => error.report(),
-      BadPreconditionsError: (error) => error.report(),
-      NotLoggedInError: (error) => error.report(),
-    }),
-    e.Effect.provide(e.Logger.layer([e.Logger.make(({ message, logLevel }) => {
-      lines.push(`${logLevel} ${(Array.isArray(message) ? message : [message]).map(String).join(" ")}`);
-    })])),
-    e.Effect.provide(e.pipe(
-      OrgConnectorsImpl.Layer,
-      e.Layer.provideMerge(SessionImpl.mockLayer({
-        *current() { return as.startsWith("user") || as === "job" ? e.Option.some(session) : e.Option.none(); },
-        *currentPipeline() { return as === "job" ? e.Option.some(session) : e.Option.none(); },
-        *checkWithServer(checked) { return as === "user whose session ended" ? e.Option.none() : e.Option.some({ username: "someone", session: checked }); },
-      })),
-      e.Layer.provideMerge(JiveServerImpl.Layer),
-      e.Layer.provideMerge(servers.layer),
-      e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({ *idToken(audience: string) { return `id-token-for-${audience}`; } })),
-    )),
-    e.Effect.provide(ModulesLayer),
-    e.Effect.provide(e.pipe(host, e.Layer.provide(OSPlatformImpl.Layer))),
-    e.Effect.provide(e.Stdio.layerTest({
-      args: e.Effect.succeed(args.map((word) => word.replace("$scratch", scratch))),
-      stdin: e.Stream.make(new TextEncoder().encode(stdin)),
-      stdout: printed("stdout"),
-      stderr: printed("stderr"),
-    })),
-    e.Effect.provide(BunServices.layer),
-    e.Effect.exit,
-  ));
+  const host = e.Layer.effect(
+    OSPlatform,
+    e.Effect.map(
+      e.Effect.gen(function* () {
+        return yield* OSPlatform;
+      }),
+      (real) =>
+        new Proxy(real, {
+          get: (target, name) =>
+            name === "readEnv"
+              ? function* (variable: string) {
+                  return as === "job not signed in" && variable.startsWith("ACTIONS_ID_TOKEN_REQUEST_") ? e.Option.some("set") : e.Option.none();
+                }
+              : Reflect.get(target, name, target),
+        }),
+    ),
+  );
+  const printed = (kind: string) => () =>
+    e.Sink.forEach((chunk: string | Uint8Array) =>
+      e.Effect.sync(() => {
+        lines.push(`${kind} ${typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)}`);
+      }),
+    );
+  const exit = await e.Effect.runPromise(
+    e.pipe(
+      Cli.run(jive, { version: "0.0.0-test" }),
+      // As the entrypoint reports them.
+      e.Effect.catchTags({
+        BadArgumentError: (error) => error.report(),
+        BadPreconditionsError: (error) => error.report(),
+        NotLoggedInError: (error) => error.report(),
+      }),
+      e.Effect.provide(
+        e.Logger.layer([
+          e.Logger.make(({ message, logLevel }) => {
+            lines.push(`${logLevel} ${(Array.isArray(message) ? message : [message]).map(String).join(" ")}`);
+          }),
+        ]),
+      ),
+      e.Effect.provide(
+        e.pipe(
+          OrgConnectorsImpl.Layer,
+          e.Layer.provideMerge(
+            SessionImpl.mockLayer({
+              *current() {
+                return as.startsWith("user") || as === "job" ? e.Option.some(session) : e.Option.none();
+              },
+              *currentPipeline() {
+                return as === "job" ? e.Option.some(session) : e.Option.none();
+              },
+              *checkWithServer(checked) {
+                return as === "user whose session ended" ? e.Option.none() : e.Option.some({ username: "someone", session: checked });
+              },
+            }),
+          ),
+          e.Layer.provideMerge(JiveServerImpl.Layer),
+          e.Layer.provideMerge(servers.layer),
+          e.Layer.provideMerge(
+            GitHubActionsIdentityImpl.mockLayer({
+              *idToken(audience: string) {
+                return `id-token-for-${audience}`;
+              },
+            }),
+          ),
+        ),
+      ),
+      e.Effect.provide(ModulesLayer),
+      e.Effect.provide(e.pipe(host, e.Layer.provide(OSPlatformImpl.Layer))),
+      e.Effect.provide(
+        e.Stdio.layerTest({
+          args: e.Effect.succeed(args.map((word) => word.replace("$scratch", scratch))),
+          stdin: e.Stream.make(new TextEncoder().encode(stdin)),
+          stdout: printed("stdout"),
+          stderr: printed("stderr"),
+        }),
+      ),
+      e.Effect.provide(BunServices.layer),
+      e.Effect.exit,
+    ),
+  );
   const outcome = e.Exit.match(exit, {
     onSuccess: () => "exit 0",
-    onFailure: (cause) => e.Option.match(e.Cause.findErrorOption(cause), {
-      onNone: () => `died: ${e.Cause.pretty(cause)}`,
-      onSome: (error) => error instanceof Cli.CliError ? `exit ${error.exitCode}` : `failed: ${String(error)}`,
-    }),
+    onFailure: (cause) =>
+      e.Option.match(e.Cause.findErrorOption(cause), {
+        onNone: () => `died: ${e.Cause.pretty(cause)}`,
+        onSome: (error) => (error instanceof Cli.CliError ? `exit ${error.exitCode}` : `failed: ${String(error)}`),
+      }),
   });
   return [...lines, outcome].join("\n").replaceAll(scratch, "$scratch");
 }
@@ -165,7 +226,7 @@ const FIELD_VALUES: Readonly<Record<string, ReadonlyArray<string>>> = {
   exact: ["true", "yes", "false", "x"],
   void: ["null", "nil"],
   blob: ["AAEC"],
-  tags: ['["a","b"]', "a", '[1]', "@$scratch/tags.json"],
+  tags: ['["a","b"]', "a", "[1]", "@$scratch/tags.json"],
   place: ['{"x":1}', '{"x":1,"note":null}', '{"x":1,"note":"n"}', '{"x":"1"}', '{"note":"n"}', '{"x":1,"y":2}', '{"x":null}', "[]", "{", "null"],
   labels: ['{"a":1,"b":2}', '{"a":"1"}', "{}", "[1]"],
   limit: ["5", "five", "null", "true"],
@@ -185,62 +246,278 @@ const COMMAND_LINES: ReadonlyArray<ReadonlyArray<string>> = [
 
   // ---- connect
   ...[
-    [], ["demo"], ["demo", "prod"], ["demo", "prod", "extra"], ["demo", "-bad"], ["demo", "bad id"],
-    ["demo", "--input", "region=us", "--input=label=a=b", "--resource", "things.thing", "--resource=things.metric", "--reach", "a", "--reach=b", "--blob", "secret-blob"],
-    ["demo", "--input"], ["demo", "--input", "--resource"], ["demo", "--input", "region"], ["demo", "--input", "=us"], ["demo", "--input", "region="], ["demo", "--input", "region=us", "--input", "region=eu"],
-    ["demo", "--resource"], ["demo", "--resource", "things"], ["demo", "--resource=Things.thing"], ["demo", "--resource", "a.b.c"], ["demo", "--resource", "things."],
-    ["demo", "--blob", "a", "--blob", "b"], ["demo", "--blob"], ["demo", "--blob="], ["demo", "--reach"], ["demo", "--other", "x"], ["demo", "--other=x"], ["demo", "-x"], ["demo", "--"],
-    ["installing"], ["pending"], ["device"], ["complete", "main"], ["expired"], ["expired", "main"], ["no-host"], ["refusing"],
+    [],
+    ["demo"],
+    ["demo", "prod"],
+    ["demo", "prod", "extra"],
+    ["demo", "-bad"],
+    ["demo", "bad id"],
+    [
+      "demo",
+      "--input",
+      "region=us",
+      "--input=label=a=b",
+      "--resource",
+      "things.thing",
+      "--resource=things.metric",
+      "--reach",
+      "a",
+      "--reach=b",
+      "--blob",
+      "secret-blob",
+    ],
+    ["demo", "--input"],
+    ["demo", "--input", "--resource"],
+    ["demo", "--input", "region"],
+    ["demo", "--input", "=us"],
+    ["demo", "--input", "region="],
+    ["demo", "--input", "region=us", "--input", "region=eu"],
+    ["demo", "--resource"],
+    ["demo", "--resource", "things"],
+    ["demo", "--resource=Things.thing"],
+    ["demo", "--resource", "a.b.c"],
+    ["demo", "--resource", "things."],
+    ["demo", "--blob", "a", "--blob", "b"],
+    ["demo", "--blob"],
+    ["demo", "--blob="],
+    ["demo", "--reach"],
+    ["demo", "--other", "x"],
+    ["demo", "--other=x"],
+    ["demo", "-x"],
+    ["demo", "--"],
+    ["installing"],
+    ["pending"],
+    ["device"],
+    ["complete", "main"],
+    ["expired"],
+    ["expired", "main"],
+    ["no-host"],
+    ["refusing"],
   ].map((args) => ["org", "acme", "connect", ...args]),
 
   // ---- disconnect
   ...[
-    [], ["demo.prod"], ["demo.staging", "--forget-unreadable"], ["demo.prod", "--forget-unreadable", "--forget-unreadable"], ["demo.prod", "--other"], ["demo.prod", "more"], ["demo.gone"],
-    ["demo"], ["other"], ["OTHER"], ["jive-connector-other"], ["idle"], ["missing"], ["demoMount"], ["a.b.c"], ["demoMount:c2"], ["a:"], [" other "],
+    [],
+    ["demo.prod"],
+    ["demo.staging", "--forget-unreadable"],
+    ["demo.prod", "--forget-unreadable", "--forget-unreadable"],
+    ["demo.prod", "--other"],
+    ["demo.prod", "more"],
+    ["demo.gone"],
+    ["demo"],
+    ["other"],
+    ["OTHER"],
+    ["jive-connector-other"],
+    ["idle"],
+    ["missing"],
+    ["demoMount"],
+    ["a.b.c"],
+    ["demoMount:c2"],
+    ["a:"],
+    [" other "],
   ].map((args) => ["org", "acme", "disconnect", ...args]),
 
   // ---- on: the target, the action and the flags jive keeps for itself
   ...[
-    [], ["things.thing"], ["--name", "x"], ["things", "get"], ["things.thing", "--id"], ["things.thing", "bad-action"], ["things.thing", "vanish"], ["nothing.here", "get", "--id", "1"], ["things.nothing", "get"],
-    ["things.thing", "get", "--id", "t1"], ["things.thing", "get", "--id=t1"], ["things.thing", "get", "--id="], ["things.thing", "get", "--id"], ["things.thing", "get"], ["things.thing", "get", "--id", "a", "--id", "b"], ["things.thing", "get", "t1"], ["things.thing", "get", "--", "t1"],
-    ["things.thing", "get", "--id", "t1", "--connection", "x"], ["things.thing", "get", "--id", "t1", "--caller=x"], ["things.thing", "get", "--id", "t1", "--other", "x"],
-    ["things.thing", "remove", "--id", "t1"], ["things.thing", "poke", "--id", "t1"], ["things.thing", "poke", "--id", "t1", "--force"], ["things.thing", "poke", "--id", "t1", "--no-force", "--target", "t2"], ["things.thing", "poke", "--id", "t1", "--no-force=x"], ["things.thing", "poke", "--id", "t1", "--force", "false"],
-    ["things.thing", "get", "--id", "t1", "--connector", "demo.staging"], ["things.thing", "get", "--id", "t1", "--connector=demoMount:c2"], ["things.thing", "get", "--id", "t1", "--connector", "DEMO.staging"], ["things.thing", "spin", "--id", "t1", "--connector", "other.default"],
-    ["things.thing", "get", "--id", "t1", "--connector", "demo.missing"], ["sleep.nap", "get", "--id", "1", "--connector", "demo.prod"], ["things.thing", "get", "--id", "t1", "--connector", "demo"], ["things.thing", "get", "--id", "t1", "--connector"], ["things.thing", "get", "--id", "t1", "--connector", "demo.prod", "--connector", "demo.prod"],
-    ["things.thing", "get", "--id", "t1", "--workflow", "deploy"], ["things.thing", "get", "--id", "t1", "--workflow=deploy", "--workflow", "deploy"], ["things.thing", "get", "--id", "t1", "--workflow"], ["things.thing", "get", "--input", "{}", "--input", "{}"], ["things.thing", "get", "--input"],
-    ["sleep.nap", "create", "--minutes", "20"], ["ancient.relic", "get", "--id", "1"], ["ancient.relic", "get", "--id", "1", "--connector", "old.default"],
+    [],
+    ["things.thing"],
+    ["--name", "x"],
+    ["things", "get"],
+    ["things.thing", "--id"],
+    ["things.thing", "bad-action"],
+    ["things.thing", "vanish"],
+    ["nothing.here", "get", "--id", "1"],
+    ["things.nothing", "get"],
+    ["things.thing", "get", "--id", "t1"],
+    ["things.thing", "get", "--id=t1"],
+    ["things.thing", "get", "--id="],
+    ["things.thing", "get", "--id"],
+    ["things.thing", "get"],
+    ["things.thing", "get", "--id", "a", "--id", "b"],
+    ["things.thing", "get", "t1"],
+    ["things.thing", "get", "--", "t1"],
+    ["things.thing", "get", "--id", "t1", "--connection", "x"],
+    ["things.thing", "get", "--id", "t1", "--caller=x"],
+    ["things.thing", "get", "--id", "t1", "--other", "x"],
+    ["things.thing", "remove", "--id", "t1"],
+    ["things.thing", "poke", "--id", "t1"],
+    ["things.thing", "poke", "--id", "t1", "--force"],
+    ["things.thing", "poke", "--id", "t1", "--no-force", "--target", "t2"],
+    ["things.thing", "poke", "--id", "t1", "--no-force=x"],
+    ["things.thing", "poke", "--id", "t1", "--force", "false"],
+    ["things.thing", "get", "--id", "t1", "--connector", "demo.staging"],
+    ["things.thing", "get", "--id", "t1", "--connector=demoMount:c2"],
+    ["things.thing", "get", "--id", "t1", "--connector", "DEMO.staging"],
+    ["things.thing", "spin", "--id", "t1", "--connector", "other.default"],
+    ["things.thing", "get", "--id", "t1", "--connector", "demo.missing"],
+    ["sleep.nap", "get", "--id", "1", "--connector", "demo.prod"],
+    ["things.thing", "get", "--id", "t1", "--connector", "demo"],
+    ["things.thing", "get", "--id", "t1", "--connector"],
+    ["things.thing", "get", "--id", "t1", "--connector", "demo.prod", "--connector", "demo.prod"],
+    ["things.thing", "get", "--id", "t1", "--workflow", "deploy"],
+    ["things.thing", "get", "--id", "t1", "--workflow=deploy", "--workflow", "deploy"],
+    ["things.thing", "get", "--id", "t1", "--workflow"],
+    ["things.thing", "get", "--input", "{}", "--input", "{}"],
+    ["things.thing", "get", "--input"],
+    ["sleep.nap", "create", "--minutes", "20"],
+    ["ancient.relic", "get", "--id", "1"],
+    ["ancient.relic", "get", "--id", "1", "--connector", "old.default"],
   ].map((args) => on(...args)),
 
   // ---- on: each kind of field
   ...Object.entries(FIELD_VALUES).flatMap(([field, values]) => values.map((value) => create(`--${field}=${value}`))),
   ...Object.entries(FIELD_VALUES).map(([field]) => create(`--${field}`)),
-  create("--tags", "a", "--tags", "b"), create("--tags", "a", "--tags"), create("--lists", "1", "--lists", "2"), create("--lists", "1", "--lists", "x"), create("--size", "1", "--size", "2"),
-  create("--live"), create("--no-live"), create("--no-live", "true"), create("--no-size"), create("--no-op"), create("--no-no-op"), create("--live", "--no-live"), create("--name", "again"),
-  create("--extra", "@$scratch/note.txt"), create("--owner", "@$scratch/note.txt"), create("--live", "@$scratch/note.txt"), create("--owner", "@$scratch/missing.txt"), create("--owner", "@"), create("--owner", "@-"), create("--owner", "@-", "--extra", "@-"),
-  on("things.thing", "create"), on("things.thing", "create", "--spec", '{"name":"n"}'), on("things.thing", "create", "--spec", '{"name":"n"}', "--name", "m", "--size", "2"), on("things.thing", "create", "--spec", "{"), on("things.thing", "create", "--spec", "[]"), on("things.thing", "create", "--spec"), on("things.thing", "create", "--spec", "{}", "--spec", "{}"), on("things.thing", "create", "--spec", '{"name":null}'),
+  create("--tags", "a", "--tags", "b"),
+  create("--tags", "a", "--tags"),
+  create("--lists", "1", "--lists", "2"),
+  create("--lists", "1", "--lists", "x"),
+  create("--size", "1", "--size", "2"),
+  create("--live"),
+  create("--no-live"),
+  create("--no-live", "true"),
+  create("--no-size"),
+  create("--no-op"),
+  create("--no-no-op"),
+  create("--live", "--no-live"),
+  create("--name", "again"),
+  create("--extra", "@$scratch/note.txt"),
+  create("--owner", "@$scratch/note.txt"),
+  create("--live", "@$scratch/note.txt"),
+  create("--owner", "@$scratch/missing.txt"),
+  create("--owner", "@"),
+  create("--owner", "@-"),
+  create("--owner", "@-", "--extra", "@-"),
+  on("things.thing", "create"),
+  on("things.thing", "create", "--spec", '{"name":"n"}'),
+  on("things.thing", "create", "--spec", '{"name":"n"}', "--name", "m", "--size", "2"),
+  on("things.thing", "create", "--spec", "{"),
+  on("things.thing", "create", "--spec", "[]"),
+  on("things.thing", "create", "--spec"),
+  on("things.thing", "create", "--spec", "{}", "--spec", "{}"),
+  on("things.thing", "create", "--spec", '{"name":null}'),
 
   // ---- on: --input
-  inputJson('{"name":"n","size":1}'), inputJson('{"spec":{"name":"n"}}'), inputJson('{"spec":{"name":"n"}}', "--size", "4"), inputJson('{"spec":{"name":"n"},"size":1}'), inputJson('{"spec":[]}'), inputJson("[]"), inputJson("null"), inputJson("{"), inputJson('{"name":"n","connection":"x"}'), inputJson('{"name":"n","caller":"x"}'), inputJson('{"spec":{"connection":"x"}}'), inputJson('{"name":"n","nothing":null,"void":null,"count":2,"stamp":3,"live":true,"level":3,"exact":true,"kind":"gear","blob":"AA","tags":[],"labels":{},"limit":null,"severity":false,"extra":null,"hook":"h","lists":[1],"unknown":1}'),
-  ...['"nothing":1', '"void":1', '"count":1.5', '"size":"1"', '"live":1', '"level":4', '"exact":false', '"kind":3', '"blob":1', '"tags":[1]', '"tags":{}', '"labels":[]', '"labels":{"a":"b"}', '"limit":true', '"hook":1', '"place":{"x":1,"y":1}', '"place":{}', '"other":1', '"owner":null'].map((field) => inputJson(`{"name":"n",${field}}`)),
-  inputJson("-"), inputJson("@-"), inputJson("-", "--owner", "@-"), inputJson("@$scratch/spec.json"), inputJson("@$scratch/spec.json", "--size", "3"), inputJson("@$scratch/missing.json"),
+  inputJson('{"name":"n","size":1}'),
+  inputJson('{"spec":{"name":"n"}}'),
+  inputJson('{"spec":{"name":"n"}}', "--size", "4"),
+  inputJson('{"spec":{"name":"n"},"size":1}'),
+  inputJson('{"spec":[]}'),
+  inputJson("[]"),
+  inputJson("null"),
+  inputJson("{"),
+  inputJson('{"name":"n","connection":"x"}'),
+  inputJson('{"name":"n","caller":"x"}'),
+  inputJson('{"spec":{"connection":"x"}}'),
+  inputJson(
+    '{"name":"n","nothing":null,"void":null,"count":2,"stamp":3,"live":true,"level":3,"exact":true,"kind":"gear","blob":"AA","tags":[],"labels":{},"limit":null,"severity":false,"extra":null,"hook":"h","lists":[1],"unknown":1}',
+  ),
+  ...[
+    '"nothing":1',
+    '"void":1',
+    '"count":1.5',
+    '"size":"1"',
+    '"live":1',
+    '"level":4',
+    '"exact":false',
+    '"kind":3',
+    '"blob":1',
+    '"tags":[1]',
+    '"tags":{}',
+    '"labels":[]',
+    '"labels":{"a":"b"}',
+    '"limit":true',
+    '"hook":1',
+    '"place":{"x":1,"y":1}',
+    '"place":{}',
+    '"other":1',
+    '"owner":null',
+  ].map((field) => inputJson(`{"name":"n",${field}}`)),
+  inputJson("-"),
+  inputJson("@-"),
+  inputJson("-", "--owner", "@-"),
+  inputJson("@$scratch/spec.json"),
+  inputJson("@$scratch/spec.json", "--size", "3"),
+  inputJson("@$scratch/missing.json"),
 
   // ---- on: list, update, and what has no object to wrap
-  on("things.thing", "list"), on("things.thing", "list", "--region", "eu"), on("things.thing", "list", "--parent", '{"region":"eu"}'), on("things.thing", "list", "--input", '{"parent":{"region":"eu"}}'),
-  on("things.metric", "list"), on("things.metric", "list", "--parent", "null"), on("things.metric", "list", "--parent"), on("things.metric", "list", "--parent", "x"), on("things.metric", "list", "--other", "x"), on("things.metric", "list", "--input", '{"parent":null}'), on("things.metric", "list", "--input", '{"parent":1}'), on("things.metric", "list", "--input", '{"other":null}'), on("things.metric", "list", "--input", "{}"),
-  on("things.loose", "list", "--parent", "p"), on("things.loose", "list"), on("things.metric", "create", "--spec", "s"), on("things.metric", "update", "--id", "m", "--changes", "null"), on("things.metric", "update", "--id", "m", "--changes", '{"a":1}'), on("things.metric", "update", "--id", "m"),
-  on("things.thing", "update", "--id", "t1", "--size", "2"), on("things.thing", "update", "--size", "2"), on("things.thing", "update", "--id", "--size", "2"), on("things.thing", "update", "--id", "a", "--id", "b"), on("things.thing", "update", "--id=", "--size", "2"), on("things.thing", "update", "--id", "t1", "--note", "null"), on("things.thing", "update", "--id", "t1"),
-  on("things.thing", "update", "--id", "t1", "--changes", '{"size":3}', "--note", "n"), on("things.thing", "update", "--input", '{"id":"t1","size":2}'), on("things.thing", "update", "--input", '{"id":"t1","changes":{"size":2}}'), on("things.thing", "update", "--input", '{"id":"t1","changes":{"size":2}}', "--id", "t2"), on("things.thing", "update", "--input", '{"id":null,"changes":{}}'), on("things.thing", "update", "--input", '{"id":5,"size":2}'), on("things.thing", "update", "--input", '{"size":2}'),
-  on("things.loose", "create", "--spec", "s"), on("things.loose", "update", "--id", "l"), on("things.loose", "update", "--input", '{"id":"l"}'),
+  on("things.thing", "list"),
+  on("things.thing", "list", "--region", "eu"),
+  on("things.thing", "list", "--parent", '{"region":"eu"}'),
+  on("things.thing", "list", "--input", '{"parent":{"region":"eu"}}'),
+  on("things.metric", "list"),
+  on("things.metric", "list", "--parent", "null"),
+  on("things.metric", "list", "--parent"),
+  on("things.metric", "list", "--parent", "x"),
+  on("things.metric", "list", "--other", "x"),
+  on("things.metric", "list", "--input", '{"parent":null}'),
+  on("things.metric", "list", "--input", '{"parent":1}'),
+  on("things.metric", "list", "--input", '{"other":null}'),
+  on("things.metric", "list", "--input", "{}"),
+  on("things.loose", "list", "--parent", "p"),
+  on("things.loose", "list"),
+  on("things.metric", "create", "--spec", "s"),
+  on("things.metric", "update", "--id", "m", "--changes", "null"),
+  on("things.metric", "update", "--id", "m", "--changes", '{"a":1}'),
+  on("things.metric", "update", "--id", "m"),
+  on("things.thing", "update", "--id", "t1", "--size", "2"),
+  on("things.thing", "update", "--size", "2"),
+  on("things.thing", "update", "--id", "--size", "2"),
+  on("things.thing", "update", "--id", "a", "--id", "b"),
+  on("things.thing", "update", "--id=", "--size", "2"),
+  on("things.thing", "update", "--id", "t1", "--note", "null"),
+  on("things.thing", "update", "--id", "t1"),
+  on("things.thing", "update", "--id", "t1", "--changes", '{"size":3}', "--note", "n"),
+  on("things.thing", "update", "--input", '{"id":"t1","size":2}'),
+  on("things.thing", "update", "--input", '{"id":"t1","changes":{"size":2}}'),
+  on("things.thing", "update", "--input", '{"id":"t1","changes":{"size":2}}', "--id", "t2"),
+  on("things.thing", "update", "--input", '{"id":null,"changes":{}}'),
+  on("things.thing", "update", "--input", '{"id":5,"size":2}'),
+  on("things.thing", "update", "--input", '{"size":2}'),
+  on("things.loose", "create", "--spec", "s"),
+  on("things.loose", "update", "--id", "l"),
+  on("things.loose", "update", "--input", '{"id":"l"}'),
 
   // ---- Tab
   ["--compgen", "org", ""],
   ...[
-    ["on", ""], ["on", "things.thing", ""], ["on", "things", ""], ["on", "nothing.here", ""], ["on", "ancient.relic", ""], ["on", "things.thing", "create", "--"], ["on", "things.thing", "create", "--name", "n", "--size=1", "--connector", "demo.prod", "--"], ["on", "things.thing", "update", "--"], ["on", "things.metric", "list", "--"], ["on", "things.thing", "vanish", "--"], ["on", "nothing.here", "get", "--"],
-    ["on", "things.thing", "create", "--connector", ""], ["on", "things.thing", "create", "--workflow", ""], ["on", "things.thing", "create", "--input", ""], ["on", "things.thing", "create", "--connector", "other.default", "--"], ["on", "things.thing", "create", "--connector=other.default", "--"], ["on", "things.thing", "create", "--connector=other:c1", "--"], ["on", "things.thing", "create", "--connector=missing.x", "--"],
-    ["on", "sleep.nap", "create", "--minutes", ""], ["on", "nothing.here", "create", "--minutes", ""], ["on", "things.metric", "list", "--parent", ""], ["on", "things.thing", "update", "--id", ""], ["on", "things.thing", "create", "--other", ""], ["on", "things.thing", "create", "stray", "--live", "--kind", ""],
+    ["on", ""],
+    ["on", "things.thing", ""],
+    ["on", "things", ""],
+    ["on", "nothing.here", ""],
+    ["on", "ancient.relic", ""],
+    ["on", "things.thing", "create", "--"],
+    ["on", "things.thing", "create", "--name", "n", "--size=1", "--connector", "demo.prod", "--"],
+    ["on", "things.thing", "update", "--"],
+    ["on", "things.metric", "list", "--"],
+    ["on", "things.thing", "vanish", "--"],
+    ["on", "nothing.here", "get", "--"],
+    ["on", "things.thing", "create", "--connector", ""],
+    ["on", "things.thing", "create", "--workflow", ""],
+    ["on", "things.thing", "create", "--input", ""],
+    ["on", "things.thing", "create", "--connector", "other.default", "--"],
+    ["on", "things.thing", "create", "--connector=other.default", "--"],
+    ["on", "things.thing", "create", "--connector=other:c1", "--"],
+    ["on", "things.thing", "create", "--connector=missing.x", "--"],
+    ["on", "sleep.nap", "create", "--minutes", ""],
+    ["on", "nothing.here", "create", "--minutes", ""],
+    ["on", "things.metric", "list", "--parent", ""],
+    ["on", "things.thing", "update", "--id", ""],
+    ["on", "things.thing", "create", "--other", ""],
+    ["on", "things.thing", "create", "stray", "--live", "--kind", ""],
     ...Object.keys(FIELD_VALUES).map((field) => ["on", "things.thing", "create", `--${field}`, ""]),
-    ["connect", ""], ["connect", "demo", ""], ["connect", "demo", "--resource", ""], ["connect", "demoMount", "--resource", ""], ["connect", "other", "--resource", ""], ["connect", "missing", "--resource", ""], ["connect", "demo", "--input", ""], ["connect", "other", "--input", ""], ["connect", "missing", "--input", ""], ["connect", "idle", "--input", ""],
-    ["disconnect", ""], ["disconnect", "demo.prod", ""], ["disconnect", "demo.prod", "--forget-unreadable", ""],
+    ["connect", ""],
+    ["connect", "demo", ""],
+    ["connect", "demo", "--resource", ""],
+    ["connect", "demoMount", "--resource", ""],
+    ["connect", "other", "--resource", ""],
+    ["connect", "missing", "--resource", ""],
+    ["connect", "demo", "--input", ""],
+    ["connect", "other", "--input", ""],
+    ["connect", "missing", "--input", ""],
+    ["connect", "idle", "--input", ""],
+    ["disconnect", ""],
+    ["disconnect", "demo.prod", ""],
+    ["disconnect", "demo.prod", "--forget-unreadable", ""],
   ].map((args) => tab(...args)),
 ];
 
@@ -251,10 +528,22 @@ test.each(COMMAND_LINES.map((args) => ({ name: show(args), args })))("$name", as
 });
 
 const AS_OTHERS: ReadonlyArray<ReadonlyArray<string>> = [
-  ["org", "acme", "connector", "list"], ["org", "nowhere", "connector", "list"], ["org", "acme", "connect", "demo"], ["org", "acme", "disconnect", "demo.prod"], ["org", "acme", "disconnect", "demo"],
-  on("things.thing", "get", "--id", "t1"), on("things.thing", "get", "--id", "t1", "--connector", "demo.staging"), on("things.thing", "get", "--id", "t1", "--workflow", "deploy"), on("things.thing", "poke", "--id", "t1"), on("things.metric", "list"),
-  ["--compgen", "org", ""], tab("on", ""),
+  ["org", "acme", "connector", "list"],
+  ["org", "nowhere", "connector", "list"],
+  ["org", "acme", "connect", "demo"],
+  ["org", "acme", "disconnect", "demo.prod"],
+  ["org", "acme", "disconnect", "demo"],
+  on("things.thing", "get", "--id", "t1"),
+  on("things.thing", "get", "--id", "t1", "--connector", "demo.staging"),
+  on("things.thing", "get", "--id", "t1", "--workflow", "deploy"),
+  on("things.thing", "poke", "--id", "t1"),
+  on("things.metric", "list"),
+  ["--compgen", "org", ""],
+  tab("on", ""),
 ];
-test.each(["user whose session ended", "user of another organization", "job", "job not signed in", "nobody"] satisfies ReadonlyArray<Caller>)("as %s", async (as) => {
-  for (const args of AS_OTHERS) expect(`${show(args)}\n${await transcript({ as, stdin: "", args })}`).toMatchSnapshot();
-});
+test.each(["user whose session ended", "user of another organization", "job", "job not signed in", "nobody"] satisfies ReadonlyArray<Caller>)(
+  "as %s",
+  async (as) => {
+    for (const args of AS_OTHERS) expect(`${show(args)}\n${await transcript({ as, stdin: "", args })}`).toMatchSnapshot();
+  },
+);

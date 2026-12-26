@@ -147,7 +147,11 @@ export const SessionStatus = e.Schema.Union([
    * Waiting for the person to sign in on `loginUrl` before `expiresAt` (ISO-8601); `approvalDevices` is how many of
    * the account's phones were asked.
    */
-  e.Schema.TaggedStruct("SigningIn", { loginUrl: e.Schema.String, expiresAt: e.Schema.String, approvalDevices: e.Schema.OptionFromOptionalKey(e.Schema.Number) }),
+  e.Schema.TaggedStruct("SigningIn", {
+    loginUrl: e.Schema.String,
+    expiresAt: e.Schema.String,
+    approvalDevices: e.Schema.OptionFromOptionalKey(e.Schema.Number),
+  }),
   /**
    * Signed in as `username`; `expiresAt` (ISO-8601) is when Jive ends this machine's session unless it is used before
    * then. `confirmedByServer` is false when the server at `unreachableServerUrl` could not be reached: `username` and
@@ -163,16 +167,10 @@ export const SessionStatus = e.Schema.Union([
 ]);
 export type SessionStatus = typeof SessionStatus.Type;
 
-export const NpmConnectionReadiness = e.Schema.Union([
-  e.Schema.TaggedStruct("Ready", {}),
-  e.Schema.TaggedStruct("NotReady", { reason: e.Schema.String }),
-]);
+export const NpmConnectionReadiness = e.Schema.Union([e.Schema.TaggedStruct("Ready", {}), e.Schema.TaggedStruct("NotReady", { reason: e.Schema.String })]);
 export type NpmConnectionReadiness = typeof NpmConnectionReadiness.Type;
 
-export const PostOutcome = e.Schema.Union([
-  e.Schema.TaggedStruct("Posted", {}),
-  e.Schema.TaggedStruct("Refused", { reason: e.Schema.String }),
-]);
+export const PostOutcome = e.Schema.Union([e.Schema.TaggedStruct("Posted", {}), e.Schema.TaggedStruct("Refused", { reason: e.Schema.String })]);
 export type PostOutcome = typeof PostOutcome.Type;
 
 /** What came of connecting a system. Nothing in it comes from the code or from what it was exchanged for. */
@@ -182,7 +180,6 @@ export const ConnectOutcome = e.Schema.Union([
   e.Schema.TaggedStruct("SystemNotConnected", { reason: e.Schema.String }),
 ]);
 export type ConnectOutcome = typeof ConnectOutcome.Type;
-
 
 /** What the server answered a `Provision`. `outputs` may be secret: never logged, by the daemon or by who asked. */
 export const ProvisionOutcome = e.Schema.Union([
@@ -208,8 +205,11 @@ export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
 
 export const DaemonResponse = e.Schema.Union([
   e.Schema.TaggedStruct("WorkerToken", {
-    organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]),
-    deployment: e.Schema.String, token: e.Schema.String, expiresAt: e.Schema.Number,
+    organization: e.Schema.Literal("jive-sh"),
+    purpose: e.Schema.Literals(["work", "intake"]),
+    deployment: e.Schema.String,
+    token: e.Schema.String,
+    expiresAt: e.Schema.Number,
   }),
   ...SessionStatus.members,
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
@@ -277,5 +277,4 @@ export const programSignedMessage = (input: { readonly program: string; readonly
   `jive-program-signature\n${input.program}\n${input.message}`;
 
 /** One request, as the daemon's socket reads it: one JSON object, no trailing newline. */
-export const encodeRequestLine = (envelope: RequestEnvelope): string =>
-  e.Schema.encodeSync(e.Schema.fromJsonString(RequestEnvelope))(envelope);
+export const encodeRequestLine = (envelope: RequestEnvelope): string => e.Schema.encodeSync(e.Schema.fromJsonString(RequestEnvelope))(envelope);

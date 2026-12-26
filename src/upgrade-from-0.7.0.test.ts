@@ -66,21 +66,41 @@ function oldRegistration(name: string) {
   const label = `jive-daemon.jive-sh.jive.${name}.0000000000`;
   const plist = path.join(home, "Library", "LaunchAgents", `${label}.plist`);
   writeFileSync(plist, "<plist/>\n");
-  writeFileSync(path.join(home, ".jive", "daemons", `${label}.json`), `${e.Formatter.formatJson({
-    id: label, name, packageName: "@jive-sh/jive", packageDir, workingDirectory: path.dirname(packageDir),
-    executable: path.join(packageDir, "bin", name), files: [plist], kind: "launchd", unit: label,
-    unregister: ["launchctl", "bootout", `gui/501/${label}`],
-  }, { space: 2 })}\n`);
+  writeFileSync(
+    path.join(home, ".jive", "daemons", `${label}.json`),
+    `${e.Formatter.formatJson(
+      {
+        id: label,
+        name,
+        packageName: "@jive-sh/jive",
+        packageDir,
+        workingDirectory: path.dirname(packageDir),
+        executable: path.join(packageDir, "bin", name),
+        files: [plist],
+        kind: "launchd",
+        unit: label,
+        unregister: ["launchctl", "bootout", `gui/501/${label}`],
+      },
+      { space: 2 },
+    )}\n`,
+  );
   return { label, plist };
 }
 
 /** A running 0.7.0 daemon: it holds its pidfile, and exits 1.5 seconds after SIGTERM. */
 function startOldDaemon({ label, pidFile }: { readonly label: string; readonly pidFile: string }) {
-  const child = Bun.spawn([process.execPath, "-e", [
-    `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
-    "setInterval(() => {}, 1000);",
-    "process.on(\"SIGTERM\", () => setTimeout(() => process.exit(0), 1500));",
-  ].join("\n")], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      [
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        "setInterval(() => {}, 1000);",
+        'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 1500));',
+      ].join("\n"),
+    ],
+    { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+  );
   writeFileSync(path.join(services, `${label}.pid`), String(child.pid));
   started.push({ label, kill: () => child.kill("SIGKILL"), exited: child.exited });
   return child;
@@ -95,76 +115,108 @@ async function waitFor(input: { readonly probe: () => boolean; readonly what: st
   throw new Error(`timed out waiting for ${input.what}`);
 }
 
-test.skipIf(!built)("installing over 0.7.0 stops and unregisters jive-signing-agent and jive-extension-daemon, and jive-daemon starts and serves both sockets", async () => {
-  // This package installed where 0.7.0 was: the built installer, and the platform package the build installed.
-  mkdirSync(path.join(packageDir, "bin"), { recursive: true });
-  copyFileSync(installer, path.join(packageDir, "postinstall.cjs"));
-  copyFileSync(path.join(path.dirname(installer), "package.json"), path.join(packageDir, "package.json"));
-  copyFileSync(path.join(path.dirname(installer), "bin", "package.json"), path.join(packageDir, "bin", "package.json"));
-  const builtPackages = path.join(import.meta.dir, "..", "node_modules", "@jive-sh");
-  for (const entry of readdirSync(builtPackages).filter((name) => /^jive-(darwin|linux|windows)-/.test(name))) {
-    symlinkSync(path.join(builtPackages, entry), path.join(path.dirname(packageDir), entry));
-  }
-  for (const directory of [fakeBin, services, path.join(home, ".jive", "daemons"), path.join(home, "Library", "LaunchAgents")]) mkdirSync(directory, { recursive: true });
-  for (const name of ["launchctl", "systemctl", "loginctl"]) writeFileSync(path.join(fakeBin, name), FAKE_SERVICE_MANAGER, { mode: 0o755 });
+test.skipIf(!built)(
+  "installing over 0.7.0 stops and unregisters jive-signing-agent and jive-extension-daemon, and jive-daemon starts and serves both sockets",
+  async () => {
+    // This package installed where 0.7.0 was: the built installer, and the platform package the build installed.
+    mkdirSync(path.join(packageDir, "bin"), { recursive: true });
+    copyFileSync(installer, path.join(packageDir, "postinstall.cjs"));
+    copyFileSync(path.join(path.dirname(installer), "package.json"), path.join(packageDir, "package.json"));
+    copyFileSync(path.join(path.dirname(installer), "bin", "package.json"), path.join(packageDir, "bin", "package.json"));
+    const builtPackages = path.join(import.meta.dir, "..", "node_modules", "@jive-sh");
+    for (const entry of readdirSync(builtPackages).filter((name) => /^jive-(darwin|linux|windows)-/.test(name))) {
+      symlinkSync(path.join(builtPackages, entry), path.join(path.dirname(packageDir), entry));
+    }
+    for (const directory of [fakeBin, services, path.join(home, ".jive", "daemons"), path.join(home, "Library", "LaunchAgents")])
+      mkdirSync(directory, { recursive: true });
+    for (const name of ["launchctl", "systemctl", "loginctl"]) writeFileSync(path.join(fakeBin, name), FAKE_SERVICE_MANAGER, { mode: 0o755 });
 
-  const signingAgent = oldRegistration("jive-signing-agent");
-  const extensionDaemon = oldRegistration("jive-extension-daemon");
-  const oldSigningAgent = startOldDaemon({ label: signingAgent.label, pidFile: paths.agentPidFile });
-  const oldExtensionDaemon = startOldDaemon({ label: extensionDaemon.label, pidFile: paths.extensionDaemonPidFile });
-  await waitFor({ probe: () => [paths.agentPidFile, paths.extensionDaemonPidFile].every((pidFile) => e.Option.isSome(readPidFile(pidFile))), what: "the 0.7.0 daemons to write their pidfiles" });
+    const signingAgent = oldRegistration("jive-signing-agent");
+    const extensionDaemon = oldRegistration("jive-extension-daemon");
+    const oldSigningAgent = startOldDaemon({ label: signingAgent.label, pidFile: paths.agentPidFile });
+    const oldExtensionDaemon = startOldDaemon({ label: extensionDaemon.label, pidFile: paths.extensionDaemonPidFile });
+    await waitFor({
+      probe: () => [paths.agentPidFile, paths.extensionDaemonPidFile].every((pidFile) => e.Option.isSome(readPidFile(pidFile))),
+      what: "the 0.7.0 daemons to write their pidfiles",
+    });
 
-  const inherited = e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr));
-  // The installer skips registering in CI, as a build agent's install should; this test is the person's machine.
-  const environment = {
-    ...e.Record.remove(inherited, "CI"),
-    HOME: home,
-    XDG_CONFIG_HOME: path.join(home, ".config"),
-    ZDOTDIR: home,
-    PATH: `${fakeBin}${path.delimiter}${e.Option.getOrThrow(e.Record.get(inherited, "PATH"))}`,
-    FAKE_SERVICE_LOG: serviceLog,
-    FAKE_SERVICES: services,
-    FAKE_DAEMON_COMMAND: `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(import.meta.dir, "daemons", "jive-daemon.ts"))}`,
-  };
-  const install = Bun.spawn([process.execPath, path.join(packageDir, "postinstall.cjs")], { cwd: packageDir, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [installOutput, installErrors, installExit] = await Promise.all([new Response(install.stdout).text(), new Response(install.stderr).text(), install.exited]);
-  expect({ installExit, installErrors }).toEqual({ installExit: 0, installErrors: expect.not.stringContaining("failed") });
-  expect(installOutput).toContain(`Removing daemon ${signingAgent.label}`);
-  expect(installOutput).toContain(`Removing daemon ${extensionDaemon.label}`);
+    const inherited = e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr));
+    // The installer skips registering in CI, as a build agent's install should; this test is the person's machine.
+    const environment = {
+      ...e.Record.remove(inherited, "CI"),
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      ZDOTDIR: home,
+      PATH: `${fakeBin}${path.delimiter}${e.Option.getOrThrow(e.Record.get(inherited, "PATH"))}`,
+      FAKE_SERVICE_LOG: serviceLog,
+      FAKE_SERVICES: services,
+      FAKE_DAEMON_COMMAND: `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(import.meta.dir, "daemons", "jive-daemon.ts"))}`,
+    };
+    const install = Bun.spawn([process.execPath, path.join(packageDir, "postinstall.cjs")], {
+      cwd: packageDir,
+      env: environment,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [installOutput, installErrors, installExit] = await Promise.all([
+      new Response(install.stdout).text(),
+      new Response(install.stderr).text(),
+      install.exited,
+    ]);
+    expect({ installExit, installErrors }).toEqual({ installExit: 0, installErrors: expect.not.stringContaining("failed") });
+    expect(installOutput).toContain(`Removing daemon ${signingAgent.label}`);
+    expect(installOutput).toContain(`Removing daemon ${extensionDaemon.label}`);
 
-  // Both old registrations are gone, and their daemons were told to stop and did.
-  const calls = readFileSync(serviceLog, "utf8");
-  expect(calls).toContain(`launchctl bootout gui/501/${signingAgent.label}`);
-  expect(calls).toContain(`launchctl bootout gui/501/${extensionDaemon.label}`);
-  expect(await oldSigningAgent.exited).toBe(0);
-  expect(await oldExtensionDaemon.exited).toBe(0);
-  const records = readdirSync(path.join(home, ".jive", "daemons"));
-  expect(records.filter((record) => record.includes("jive-signing-agent") || record.includes("jive-extension-daemon"))).toEqual([]);
-  expect(existsSync(signingAgent.plist) || existsSync(extensionDaemon.plist)).toBe(false);
+    // Both old registrations are gone, and their daemons were told to stop and did.
+    const calls = readFileSync(serviceLog, "utf8");
+    expect(calls).toContain(`launchctl bootout gui/501/${signingAgent.label}`);
+    expect(calls).toContain(`launchctl bootout gui/501/${extensionDaemon.label}`);
+    expect(await oldSigningAgent.exited).toBe(0);
+    expect(await oldExtensionDaemon.exited).toBe(0);
+    const records = readdirSync(path.join(home, ".jive", "daemons"));
+    expect(records.filter((record) => record.includes("jive-signing-agent") || record.includes("jive-extension-daemon"))).toEqual([]);
+    expect(existsSync(signingAgent.plist) || existsSync(extensionDaemon.plist)).toBe(false);
 
-  // jive-daemon is registered for this install and, once the old daemons have gone, serves both sockets.
-  const newRecords = records.filter((record) => record.startsWith("jive-daemon.jive-sh.jive.jive-daemon."));
-  expect(newRecords).toHaveLength(1);
-  const newRecord = e.Option.getOrThrow(e.Array.head(newRecords));
-  expect(JSON.parse(readFileSync(path.join(home, ".jive", "daemons", newRecord), "utf8"))).toMatchObject({ name: "jive-daemon", executable: path.join(packageDir, "bin", "jive-daemon") });
-  const newLabel = newRecord.replace(/\.json$/, "");
-  await waitFor({ probe: () => existsSync(paths.daemonSocket) && existsSync(paths.agentSocket), what: "jive-daemon to serve both sockets" });
-  const newPid = await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(services, `${newLabel}.pid`) });
-  expect(readFileSync(paths.daemonPidFile, "utf8")).toBe(String(newPid));
-  expect(readFileSync(path.join(services, `${newLabel}.log`), "utf8")).not.toContain("standing down");
-}, 60_000);
+    // jive-daemon is registered for this install and, once the old daemons have gone, serves both sockets.
+    const newRecords = records.filter((record) => record.startsWith("jive-daemon.jive-sh.jive.jive-daemon."));
+    expect(newRecords).toHaveLength(1);
+    const newRecord = e.Option.getOrThrow(e.Array.head(newRecords));
+    expect(JSON.parse(readFileSync(path.join(home, ".jive", "daemons", newRecord), "utf8"))).toMatchObject({
+      name: "jive-daemon",
+      executable: path.join(packageDir, "bin", "jive-daemon"),
+    });
+    const newLabel = newRecord.replace(/\.json$/, "");
+    await waitFor({ probe: () => existsSync(paths.daemonSocket) && existsSync(paths.agentSocket), what: "jive-daemon to serve both sockets" });
+    const newPid = await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(services, `${newLabel}.pid`) });
+    expect(readFileSync(paths.daemonPidFile, "utf8")).toBe(String(newPid));
+    expect(readFileSync(path.join(services, `${newLabel}.log`), "utf8")).not.toContain("standing down");
+  },
+  60_000,
+);
 
 test("a 0.7.0 daemon still running after the wait makes jive-daemon stand down, exiting zero", async () => {
   const pidFile = path.join(scratch, "still-running.pid");
   // This test process stands in for the 0.7.0 daemon that never exits.
   writeFileSync(pidFile, String(process.pid));
   const startedAt = Date.now();
-  const child = Bun.spawn([process.execPath, "-e", [
-    `const { standDownIfStillServedAfter } = require(${JSON.stringify(path.join(import.meta.dir, "daemon-pid-file.ts"))});`,
-    `standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: ${JSON.stringify(pidFile)}, served: "the agent socket", waitMs: 500 });`,
-    "console.log(\"did not stand down\");",
-  ].join("\n")], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      [
+        `const { standDownIfStillServedAfter } = require(${JSON.stringify(path.join(import.meta.dir, "daemon-pid-file.ts"))});`,
+        `standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: ${JSON.stringify(pidFile)}, served: "the agent socket", waitMs: 500 });`,
+        'console.log("did not stand down");',
+      ].join("\n"),
+    ],
+    { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+  );
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: `jive-signing-agent ${process.pid} already serves the agent socket; standing down\n` });
+  expect({ exitCode, stdout, stderr }).toEqual({
+    exitCode: 0,
+    stdout: "",
+    stderr: `jive-signing-agent ${process.pid} already serves the agent socket; standing down\n`,
+  });
   expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
 });

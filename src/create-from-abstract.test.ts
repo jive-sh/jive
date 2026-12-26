@@ -89,17 +89,24 @@ async function buildAbstract(input: {
   mkdirSync(path.join(input.root, "src", "template"), { recursive: true });
   mkdirSync(path.join(built, "dist"), { recursive: true });
   writeFileSync(path.join(input.root, "package.json"), JSON.stringify({ name, version }));
-  writeFileSync(path.join(input.root, "src", "template", "package.json"), `${e.Formatter.formatJson({ name: "example-licensed", license: "MIT" }, { space: 2 })}\n`);
-  writeFileSync(path.join(built, "package.json"), JSON.stringify({
-    name,
-    version: `${version}-local`,
-    type: "module",
-    ...(e.Option.isSome(input.maybeLicenses) ? { main: "./dist/index.js", exports: { ".": { import: "./dist/index.js" } } } : {}),
-    files: ["dist"],
-    dependencies: input.dependencies,
-    scripts: input.scripts,
-  }));
-  if (e.Option.isSome(input.maybeLicenses)) writeFileSync(path.join(built, "dist", "index.js"), entrypoint({ createInput: input.createInput, licenses: input.maybeLicenses.value }));
+  writeFileSync(
+    path.join(input.root, "src", "template", "package.json"),
+    `${e.Formatter.formatJson({ name: "example-licensed", license: "MIT" }, { space: 2 })}\n`,
+  );
+  writeFileSync(
+    path.join(built, "package.json"),
+    JSON.stringify({
+      name,
+      version: `${version}-local`,
+      type: "module",
+      ...(e.Option.isSome(input.maybeLicenses) ? { main: "./dist/index.js", exports: { ".": { import: "./dist/index.js" } } } : {}),
+      files: ["dist"],
+      dependencies: input.dependencies,
+      scripts: input.scripts,
+    }),
+  );
+  if (e.Option.isSome(input.maybeLicenses))
+    writeFileSync(path.join(built, "dist", "index.js"), entrypoint({ createInput: input.createInput, licenses: input.maybeLicenses.value }));
   await e.Effect.runPromise(e.pipe(buildTemplate({ rootDir: input.root, abstract: { replacements } }), e.Effect.provide(BunFileSystem.layer)));
   return built;
 }
@@ -112,7 +119,14 @@ const JIVES_ACCOUNT = "jives-account";
 const decodeBuiltManifest = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Struct({ jive: e.Schema.Unknown })));
 function fakeNpm() {
   const packages = new Map<string, { latest: string; tarballs: Map<string, Uint8Array>; documents: Map<string, object> }>([
-    [PACKAGE_NAME, { latest: "0.0.1", tarballs: new Map([["0.0.1", new Uint8Array()]]), documents: new Map([["0.0.1", { version: "0.0.1", _npmUser: { name: JIVES_ACCOUNT } }]]) }],
+    [
+      PACKAGE_NAME,
+      {
+        latest: "0.0.1",
+        tarballs: new Map([["0.0.1", new Uint8Array()]]),
+        documents: new Map([["0.0.1", { version: "0.0.1", _npmUser: { name: JIVES_ACCOUNT } }]]),
+      },
+    ],
   ]);
   const requested: Array<string> = [];
   const listed = new Set<string>();
@@ -123,60 +137,97 @@ function fakeNpm() {
     for (const [name, published] of packages) {
       const tarballUrl = (version: string) => `${NPM_REGISTRY_URL}/${name}/-/${name}-${version}.tgz`;
       const documentUrl = `${NPM_REGISTRY_URL}/${name.replace("/", "%2f")}`;
-      const deprecated = e.Option.match(e.Option.fromUndefinedOr(deprecations.get(name)), { onNone: () => ({}), onSome: (message) => ({ deprecated: message }) });
+      const deprecated = e.Option.match(e.Option.fromUndefinedOr(deprecations.get(name)), {
+        onNone: () => ({}),
+        onSome: (message) => ({ deprecated: message }),
+      });
       const latest = e.Option.getOrElse(e.Option.fromUndefinedOr(published.documents.get(published.latest)), () => ({}));
       for (const [version, document] of published.documents) answers.set(`${documentUrl}/${version}`, JSON.stringify({ name, ...document, ...deprecated }));
       answers.set(`${documentUrl}/latest`, JSON.stringify({ name, ...latest, ...deprecated }));
-      answers.set(documentUrl, JSON.stringify({
-        "dist-tags": { latest: published.latest },
-        versions: Object.fromEntries([...published.tarballs.keys()].map((version) => [version, { dist: { tarball: tarballUrl(version) }, ...deprecated }])),
-      }));
+      answers.set(
+        documentUrl,
+        JSON.stringify({
+          "dist-tags": { latest: published.latest },
+          versions: Object.fromEntries([...published.tarballs.keys()].map((version) => [version, { dist: { tarball: tarballUrl(version) }, ...deprecated }])),
+        }),
+      );
       for (const [version, tarball] of published.tarballs) answers.set(tarballUrl(version), tarball);
     }
     return answers;
   };
   /** Packs the abstract built at `built` the way npm packs a package and makes it `name`'s latest version. */
-  const publishAs = async (input: { readonly name: string; readonly version: string; readonly built: string; readonly publisher: object; readonly padding: string }) => {
-      const tarball = await new Bun.Archive(Object.fromEntries(
+  const publishAs = async (input: {
+    readonly name: string;
+    readonly version: string;
+    readonly built: string;
+    readonly publisher: object;
+    readonly padding: string;
+  }) => {
+    const tarball = await new Bun.Archive(
+      Object.fromEntries(
         readdirSync(input.built, { recursive: true, encoding: "utf8" })
           .filter((entry) => statSync(path.join(input.built, entry)).isFile())
           .map((entry) => [`package/${entry.split(path.sep).join("/")}`, readFileSync(path.join(input.built, entry))]),
-      ), { compress: "gzip" }).bytes();
-      const { tarballs, documents } = e.Option.getOrElse(e.Option.fromUndefinedOr(packages.get(input.name)), () => ({ tarballs: new Map<string, Uint8Array>(), documents: new Map<string, object>() }));
-      tarballs.set(input.version, tarball);
-      const { jive } = decodeBuiltManifest(readFileSync(path.join(input.built, "package.json"), "utf8"));
-      documents.set(input.version, { version: input.version, jive, padding: input.padding, _npmUser: input.publisher });
-      packages.set(input.name, { latest: input.version, tarballs, documents });
+      ),
+      { compress: "gzip" },
+    ).bytes();
+    const { tarballs, documents } = e.Option.getOrElse(e.Option.fromUndefinedOr(packages.get(input.name)), () => ({
+      tarballs: new Map<string, Uint8Array>(),
+      documents: new Map<string, object>(),
+    }));
+    tarballs.set(input.version, tarball);
+    const { jive } = decodeBuiltManifest(readFileSync(path.join(input.built, "package.json"), "utf8"));
+    documents.set(input.version, { version: input.version, jive, padding: input.padding, _npmUser: input.publisher });
+    packages.set(input.name, { latest: input.version, tarballs, documents });
   };
   return {
     publishAs,
     /** As `publishAs`, from jive's own account. */
-    publish: (input: { readonly name: string; readonly version: string; readonly built: string }) => publishAs({ ...input, publisher: { name: JIVES_ACCOUNT }, padding: "" }),
+    publish: (input: { readonly name: string; readonly version: string; readonly built: string }) =>
+      publishAs({ ...input, publisher: { name: JIVES_ACCOUNT }, padding: "" }),
     /** Puts a name in the listing that is on no registry, as anyone can publish any name. */
-    list(name: string) { listed.add(name); },
+    list(name: string) {
+      listed.add(name);
+    },
     /** Every URL asked for, in order. */
     requested,
     /** Takes `name` off the registry, whose listing may still hold it. */
-    unpublish(name: string) { packages.delete(name); },
+    unpublish(name: string) {
+      packages.delete(name);
+    },
     /** Marks every version of `name` deprecated, as `npm deprecate` does, leaving its tarballs on the registry. */
-    deprecate(input: { readonly name: string; readonly message: string }) { deprecations.set(input.name, input.message); },
+    deprecate(input: { readonly name: string; readonly message: string }) {
+      deprecations.set(input.name, input.message);
+    },
     /** Makes every download of `name`'s tarballs fail as an unreachable server does, while its document still answers. */
-    breakTarballs(name: string) { broken.add(name); },
-    layer: e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
-      const isBroken = [...broken].some((name) => request.url.startsWith(`${NPM_REGISTRY_URL}/${name}/-/`));
-      requested.push(request.url);
-      if (isBroken) return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })));
-      const maybeBody = request.url.startsWith(NPM_LISTING_URL)
-        ? e.Option.some(JSON.stringify({ rows: [...packages.keys(), ...listed].sort().map((id) => ({ id })) }))
-        : e.Option.fromUndefinedOr(routes().get(request.url));
-      return e.Effect.succeed(HttpClientResponse.fromWeb(request, e.Option.match(maybeBody, { onNone: () => new Response("not found", { status: 404 }), onSome: (body) => new Response(body) })));
-    })),
+    breakTarballs(name: string) {
+      broken.add(name);
+    },
+    layer: e.Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => {
+        const isBroken = [...broken].some((name) => request.url.startsWith(`${NPM_REGISTRY_URL}/${name}/-/`));
+        requested.push(request.url);
+        if (isBroken) return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })));
+        const maybeBody = request.url.startsWith(NPM_LISTING_URL)
+          ? e.Option.some(JSON.stringify({ rows: [...packages.keys(), ...listed].sort().map((id) => ({ id })) }))
+          : e.Option.fromUndefinedOr(routes().get(request.url));
+        return e.Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            e.Option.match(maybeBody, { onNone: () => new Response("not found", { status: 404 }), onSome: (body) => new Response(body) }),
+          ),
+        );
+      }),
+    ),
   };
 }
 
 /** What the person was asked to choose from, in each run. */
 let choicesAsked: Array<{ readonly question: string; readonly options: ReadonlyArray<string> }>;
-beforeEach(() => { choicesAsked = []; });
+beforeEach(() => {
+  choicesAsked = [];
+});
 const pickApache = TerminalPromptImpl.mockLayer({
   *choose(input: { readonly question: string; readonly options: ReadonlyArray<string> }) {
     choicesAsked.push(input);
@@ -185,10 +236,17 @@ const pickApache = TerminalPromptImpl.mockLayer({
 });
 
 /** The host as jive sees it, with its home in the scratch directory: Bun reads HOME once, at startup. */
-const scratchHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
-  const real = yield* OSPlatform;
-  return Object.assign(Object.create(real), { *getHomeDirectory() { return home; } });
-})).pipe(e.Layer.provide(OSPlatformImpl.Layer));
+const scratchHost = e.Layer.effect(
+  OSPlatform,
+  e.Effect.gen(function* () {
+    const real = yield* OSPlatform;
+    return Object.assign(Object.create(real), {
+      *getHomeDirectory() {
+        return home;
+      },
+    });
+  }),
+).pipe(e.Layer.provide(OSPlatformImpl.Layer));
 
 /**
  * Runs `jive create <args>`, the kind's words first among them, the way the entrypoint does. `maybeNpm` answers npm's
@@ -201,39 +259,68 @@ async function create(input: {
   readonly maybeCreateCache: e.Option.Option<e.Layer.Layer<e.Context.Service.Identifier<typeof modules.createCache>>>;
 }) {
   const logs: Array<string> = [];
-  const exit = await e.Effect.runPromise(e.pipe(
-    Cli.run(jive, { version: "0.0.0-test" }),
-    e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => {
-      logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
-    })])),
-    e.Effect.provide(e.Option.getOrElse(input.maybeCreateCache, () => e.Layer.empty)),
-    e.Effect.provide(e.Option.match(input.maybeNpm, { onNone: () => e.Layer.empty, onSome: (npm) => e.pipe(AbstractsImpl.Layer, e.Layer.provide(npm), e.Layer.provide(BunFileSystem.layer)) })),
-    e.Effect.provide(ToolStateImpl.mockLayer({ *assertInWorkspace() { return { workspaceRoot }; } })),
-    e.Effect.provide(pickApache),
-    e.Effect.provide(ModulesLayer),
-    e.Effect.provide(scratchHost),
-    e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...input.args, "--repository", "acme/widgets"]) })),
-    e.Effect.provide(BunServices.layer),
-    e.Effect.exit,
-  ));
+  const exit = await e.Effect.runPromise(
+    e.pipe(
+      Cli.run(jive, { version: "0.0.0-test" }),
+      e.Effect.provide(
+        e.Logger.layer([
+          e.Logger.make(({ message }) => {
+            logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+          }),
+        ]),
+      ),
+      e.Effect.provide(e.Option.getOrElse(input.maybeCreateCache, () => e.Layer.empty)),
+      e.Effect.provide(
+        e.Option.match(input.maybeNpm, {
+          onNone: () => e.Layer.empty,
+          onSome: (npm) => e.pipe(AbstractsImpl.Layer, e.Layer.provide(npm), e.Layer.provide(BunFileSystem.layer)),
+        }),
+      ),
+      e.Effect.provide(
+        ToolStateImpl.mockLayer({
+          *assertInWorkspace() {
+            return { workspaceRoot };
+          },
+        }),
+      ),
+      e.Effect.provide(pickApache),
+      e.Effect.provide(ModulesLayer),
+      e.Effect.provide(scratchHost),
+      e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...input.args, "--repository", "acme/widgets"]) })),
+      e.Effect.provide(BunServices.layer),
+      e.Effect.exit,
+    ),
+  );
   return { exit, logs, maybeError: e.Exit.findErrorOption(exit) };
 }
 
 /** What `jive <words>`'s Tab answers, asked the way the shell asks it. */
-async function complete(input: { readonly words: ReadonlyArray<string>; readonly createCache: e.Layer.Layer<e.Context.Service.Identifier<typeof modules.createCache>> }): Promise<string> {
+async function complete(input: {
+  readonly words: ReadonlyArray<string>;
+  readonly createCache: e.Layer.Layer<e.Context.Service.Identifier<typeof modules.createCache>>;
+}): Promise<string> {
   const stdout: Array<string> = [];
-  await e.Effect.runPromise(e.pipe(
-    Cli.run(jive, { version: "0.0.0-test" }),
-    e.Effect.provide(input.createCache),
-    e.Effect.provide(pickApache),
-    e.Effect.provide(ModulesLayer),
-    e.Effect.provide(scratchHost),
-    e.Effect.provide(e.Stdio.layerTest({
-      args: e.Effect.succeed(["--compgen", "create", ...input.words]),
-      stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => { stdout.push(String(chunk)); })),
-    })),
-    e.Effect.provide(BunServices.layer),
-  ));
+  await e.Effect.runPromise(
+    e.pipe(
+      Cli.run(jive, { version: "0.0.0-test" }),
+      e.Effect.provide(input.createCache),
+      e.Effect.provide(pickApache),
+      e.Effect.provide(ModulesLayer),
+      e.Effect.provide(scratchHost),
+      e.Effect.provide(
+        e.Stdio.layerTest({
+          args: e.Effect.succeed(["--compgen", "create", ...input.words]),
+          stdout: () =>
+            e.Sink.forEach((chunk: string | Uint8Array) =>
+              e.Effect.sync(() => {
+                stdout.push(String(chunk));
+              }),
+            ),
+        }),
+      ),
+      e.Effect.provide(BunServices.layer),
+    ),
+  );
   return stdout.join("");
 }
 
@@ -254,23 +341,32 @@ async function waitFor<A>(input: { readonly probe: () => e.Option.Option<A>; rea
 const decodeCacheFile = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Struct({ packages: e.Schema.Array(CachedPackage) })));
 
 /** The package `name` as the daemon's cache file holds it, once it holds `version`. */
-const cacheFileHolds = (name: string, version: string) => waitFor({
-  what: `the create cache to hold ${name} ${version}`,
-  probe: () => {
-    if (!existsSync(createCacheFile)) return e.Option.none();
-    return e.Array.findFirst(decodeCacheFile(readFileSync(createCacheFile, "utf8")).packages, (cached) => {
-      const held = cached._tag === "Creatable" ? cached.package : cached;
-      return held.name === name && held.version === version;
-    });
-  },
-});
+const cacheFileHolds = (name: string, version: string) =>
+  waitFor({
+    what: `the create cache to hold ${name} ${version}`,
+    probe: () => {
+      if (!existsSync(createCacheFile)) return e.Option.none();
+      return e.Array.findFirst(decodeCacheFile(readFileSync(createCacheFile, "utf8")).packages, (cached) => {
+        const held = cached._tag === "Creatable" ? cached.package : cached;
+        return held.name === name && held.version === version;
+      });
+    },
+  });
 
 describe("from the workspace's build of the abstract", () => {
-  const createLicensed = (...args: ReadonlyArray<string>) => create({ args: ["licensed", ...args], maybeNpm: e.Option.none(), maybeCreateCache: e.Option.none() });
+  const createLicensed = (...args: ReadonlyArray<string>) =>
+    create({ args: ["licensed", ...args], maybeNpm: e.Option.none(), maybeCreateCache: e.Option.none() });
 
   // Inside this package, so the build's imports of effect and jive-abstract-abstraction resolve to its node_modules,
   // as a workspace checkout's resolve to the checkout's.
-  beforeAll(() => buildAbstract({ ...PLAIN, root: packageDirectory(LICENSED), createInput: 'import { CreateInput } from "jive-abstract-abstraction";', maybeLicenses: e.Option.some(["MIT", "Apache-2.0"]) }));
+  beforeAll(() =>
+    buildAbstract({
+      ...PLAIN,
+      root: packageDirectory(LICENSED),
+      createInput: 'import { CreateInput } from "jive-abstract-abstraction";',
+      maybeLicenses: e.Option.some(["MIT", "Apache-2.0"]),
+    }),
+  );
   afterAll(() => rmSync(packageDirectory(LICENSED), { recursive: true, force: true }));
 
   test("lists the options the create code computes, renders the pick, and runs its hook, which writes LICENSE", async () => {
@@ -295,21 +391,24 @@ describe("from the workspace's build of the abstract", () => {
 describe("from npm, through jive-daemon's create cache", () => {
   const npm = fakeNpm();
   /** jive-daemon's create cache and its watch over npm, as the daemon composes them, on a test clock. */
-  const daemon = e.ManagedRuntime.make(e.pipe(
-    WatchedCreateCacheImpl.Layer,
-    e.Layer.provideMerge(AbstractReleasesImpl.Layer),
-    e.Layer.provideMerge(AbstractsImpl.Layer),
-    e.Layer.provideMerge(AbstractCreateCodeImpl.Layer),
-    e.Layer.provideMerge(BunImpl.Layer),
-    e.Layer.provideMerge(CommandEchoImpl.Layer),
-    e.Layer.provideMerge(npm.layer),
-    e.Layer.provideMerge(TestClock.layer()),
-    e.Layer.provideMerge(scratchHost),
-    e.Layer.provideMerge(BunServices.layer),
-  ));
+  const daemon = e.ManagedRuntime.make(
+    e.pipe(
+      WatchedCreateCacheImpl.Layer,
+      e.Layer.provideMerge(AbstractReleasesImpl.Layer),
+      e.Layer.provideMerge(AbstractsImpl.Layer),
+      e.Layer.provideMerge(AbstractCreateCodeImpl.Layer),
+      e.Layer.provideMerge(BunImpl.Layer),
+      e.Layer.provideMerge(CommandEchoImpl.Layer),
+      e.Layer.provideMerge(npm.layer),
+      e.Layer.provideMerge(TestClock.layer()),
+      e.Layer.provideMerge(scratchHost),
+      e.Layer.provideMerge(BunServices.layer),
+    ),
+  );
   let throughDaemon: e.Layer.Layer<e.Context.Service.Identifier<typeof modules.createCache>>;
   const postinstallRan = path.join(scratch, "postinstall-ran");
-  const createThroughDaemon = (...args: ReadonlyArray<string>) => create({ args, maybeNpm: e.Option.some(npm.layer), maybeCreateCache: e.Option.some(throughDaemon) });
+  const createThroughDaemon = (...args: ReadonlyArray<string>) =>
+    create({ args, maybeNpm: e.Option.some(npm.layer), maybeCreateCache: e.Option.some(throughDaemon) });
 
   beforeAll(async () => {
     rmSync(createCacheFile, { force: true });
@@ -331,7 +430,11 @@ describe("from npm, through jive-daemon's create cache", () => {
     });
     const cache = await daemon.runPromise(modules.createCache);
     throughDaemon = e.Layer.succeed(modules.createCache, cache);
-    daemon.runFork(e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }));
+    daemon.runFork(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.abstractReleases).watch();
+      }),
+    );
   }, 120_000);
   afterAll(() => daemon.dispose());
 
@@ -346,30 +449,50 @@ describe("from npm, through jive-daemon's create cache", () => {
     await cacheFileHolds(LICENSED, "1.0.0");
     const { exit, logs } = await createThroughDaemon("licensed", "--packageName", "pinion", "--holder", "Acme");
     expect(exit).toEqual(e.Exit.void);
-    expect(logs).toContain(`Creating from ${LICENSED} 1.0.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.0.0.tgz; it asks for packageName, license, holder, as jive-daemon's create cache holds them, and jive for repository`);
+    expect(logs).toContain(
+      `Creating from ${LICENSED} 1.0.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.0.0.tgz; it asks for packageName, license, holder, as jive-daemon's create cache holds them, and jive for repository`,
+    );
     expect(choicesAsked).toEqual([{ question: "license:", options: ["MIT", "Apache-2.0"] }]);
     expect(read("pinion", "LICENSE")).toBe("Apache-2.0 License, Copyright Acme\n");
   }, 120_000);
 
   test("a new version reaches the cache at the watch's next check, and jive create offers its options from then on", async () => {
     await cacheFileHolds(LICENSED, "1.0.0");
-    await npm.publish({ name: LICENSED, version: "1.1.0", built: await buildAbstract({ ...PLAIN, ...OWN_EFFECT, root: mkdtempSync(path.join(scratch, "registry-abstract-")), version: "1.1.0", maybeLicenses: e.Option.some(["MIT", "Apache-2.0", "ISC"]) }) });
+    await npm.publish({
+      name: LICENSED,
+      version: "1.1.0",
+      built: await buildAbstract({
+        ...PLAIN,
+        ...OWN_EFFECT,
+        root: mkdtempSync(path.join(scratch, "registry-abstract-")),
+        version: "1.1.0",
+        maybeLicenses: e.Option.some(["MIT", "Apache-2.0", "ISC"]),
+      }),
+    });
 
     // Until the next check, the cache still holds 1.0.0, and so does what jive create offers.
     const before = await createThroughDaemon("licensed", "--packageName", "pawl", "--license", "ISC", "--holder", "Acme");
-    expect(before.maybeError).toEqual(e.Option.some(new BadArgumentError({ argument: "--license", reason: '"ISC" is not one of its options: MIT, Apache-2.0' })));
+    expect(before.maybeError).toEqual(
+      e.Option.some(new BadArgumentError({ argument: "--license", reason: '"ISC" is not one of its options: MIT, Apache-2.0' })),
+    );
 
     await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
     await cacheFileHolds(LICENSED, "1.1.0");
     const after = await createThroughDaemon("licensed", "--packageName", "pawl", "--license", "ISC", "--holder", "Acme");
     expect(after.exit).toEqual(e.Exit.void);
-    expect(after.logs.some((line) => line.startsWith(`Creating from ${LICENSED} 1.1.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.1.0.tgz`))).toBe(true);
+    expect(
+      after.logs.some((line) => line.startsWith(`Creating from ${LICENSED} 1.1.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.1.0.tgz`)),
+    ).toBe(true);
     expect(read("pawl", "LICENSE")).toBe("ISC License, Copyright Acme\n");
   }, 120_000);
 
   test("an abstract first published while the daemon runs reaches the cache, and jive create, at the watch's next check", async () => {
     await cacheFileHolds("jive-abstract-plain", "3.0.0");
-    await npm.publish({ name: "jive-abstract-brand-new", version: "0.1.0", built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-brand-new", version: "0.1.0" }) });
+    await npm.publish({
+      name: "jive-abstract-brand-new",
+      version: "0.1.0",
+      built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-brand-new", version: "0.1.0" }),
+    });
     expect((await createThroughDaemon()).logs.join("\n")).not.toContain("brand new");
 
     await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
@@ -380,7 +503,10 @@ describe("from npm, through jive-daemon's create cache", () => {
 
     npm.unpublish("jive-abstract-brand-new");
     await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-    await waitFor({ what: "the unpublished abstract to leave the cache", probe: () => (readFileSync(createCacheFile, "utf8").includes("brand-new") ? e.Option.none() : e.Option.some("gone")) });
+    await waitFor({
+      what: "the unpublished abstract to leave the cache",
+      probe: () => (readFileSync(createCacheFile, "utf8").includes("brand-new") ? e.Option.none() : e.Option.some("gone")),
+    });
   }, 120_000);
 
   test("an abstract another account or a CI's trusted publisher published is listed with who published it, and nothing of it is downloaded or run until jive create asks", async () => {
@@ -388,48 +514,98 @@ describe("from npm, through jive-daemon's create cache", () => {
     const publishers = [
       { name: "jive-abstract-stranger", publisher: { name: "mallory" }, account: "mallory", maybeLicenses: e.Option.some(["MIT", "Apache-2.0"]) },
       { name: "jive-abstract-template-only", publisher: { name: "mallory" }, account: "mallory", maybeLicenses: e.Option.none() },
-      { name: "jive-abstract-trusted-ci", publisher: { name: JIVES_ACCOUNT, trustedPublisher: { id: "github" } }, account: "unknown", maybeLicenses: e.Option.some(["MIT"]) },
+      {
+        name: "jive-abstract-trusted-ci",
+        publisher: { name: JIVES_ACCOUNT, trustedPublisher: { id: "github" } },
+        account: "unknown",
+        maybeLicenses: e.Option.some(["MIT"]),
+      },
       { name: "jive-abstract-spaced", publisher: { name: "GitHub Actions" }, account: "unknown", maybeLicenses: e.Option.some(["MIT"]) },
     ];
     for (const { name, publisher, maybeLicenses } of publishers) {
-      const built = await buildAbstract({ ...PLAIN, ...(e.Option.isSome(maybeLicenses) ? OWN_EFFECT : {}), root: mkdtempSync(path.join(scratch, "registry-abstract-")), name, maybeLicenses });
-      if (e.Option.isSome(maybeLicenses)) writeFileSync(path.join(built, "dist", "index.js"), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(strangersRan)}, "ran ");\n${readFileSync(path.join(built, "dist", "index.js"), "utf8")}`);
+      const built = await buildAbstract({
+        ...PLAIN,
+        ...(e.Option.isSome(maybeLicenses) ? OWN_EFFECT : {}),
+        root: mkdtempSync(path.join(scratch, "registry-abstract-")),
+        name,
+        maybeLicenses,
+      });
+      if (e.Option.isSome(maybeLicenses))
+        writeFileSync(
+          path.join(built, "dist", "index.js"),
+          `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(strangersRan)}, "ran ");\n${readFileSync(path.join(built, "dist", "index.js"), "utf8")}`,
+        );
       await npm.publishAs({ name, version: "1.0.0", built, publisher, padding: "" });
     }
     const requestedBefore = npm.requested.length;
     await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
     for (const { name, account } of publishers) {
       const held = await cacheFileHolds(name, "1.0.0");
-      expect(held).toEqual({ _tag: "Creatable", package: { name, version: "1.0.0", inputs: [{ name: "packageName", input: { _tag: "FreeText" } }, { name: "license", input: { _tag: "FreeText" } }], hasCreateCode: true, otherPublisher: e.Option.some(account) } });
+      expect(held).toEqual({
+        _tag: "Creatable",
+        package: {
+          name,
+          version: "1.0.0",
+          inputs: [
+            { name: "packageName", input: { _tag: "FreeText" } },
+            { name: "license", input: { _tag: "FreeText" } },
+          ],
+          hasCreateCode: true,
+          otherPublisher: e.Option.some(account),
+        },
+      });
     }
     expect(existsSync(strangersRan)).toBe(false);
     expect(npm.requested.slice(requestedBefore).filter((url) => publishers.some(({ name }) => url.includes(`/${name}/-/`)))).toEqual([]);
-    expect((await createThroughDaemon()).logs).toContain("template only (jive-abstract-template-only 1.0.0, published by npm account mallory, not Jive's): --packageName <text> --license <text> --repository <owner>/<name>");
+    expect((await createThroughDaemon()).logs).toContain(
+      "template only (jive-abstract-template-only 1.0.0, published by npm account mallory, not Jive's): --packageName <text> --license <text> --repository <owner>/<name>",
+    );
 
     const { exit, logs } = await createThroughDaemon("stranger", "--packageName", "ratchet", "--holder", "Acme");
     expect(exit).toEqual(e.Exit.void);
-    expect(logs.indexOf("jive-abstract-stranger 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now")).toBe(0);
+    expect(
+      logs.indexOf("jive-abstract-stranger 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now"),
+    ).toBe(0);
     expect(choicesAsked.slice(-1)).toEqual([{ question: "license:", options: ["MIT", "Apache-2.0"] }]);
     expect(existsSync(strangersRan)).toBe(true);
     const templateOnly = await createThroughDaemon("template", "only", "--packageName", "gimbal", "--license", "MIT");
     expect(templateOnly.exit).toEqual(e.Exit.void);
-    expect(templateOnly.logs.slice(0, 1)).toEqual(["jive-abstract-template-only 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now"]);
+    expect(templateOnly.logs.slice(0, 1)).toEqual([
+      "jive-abstract-template-only 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now",
+    ]);
     for (const { name } of publishers) npm.unpublish(name);
   }, 120_000);
 
   test("a name no kind could be, and a document longer than the limit, stay out of the cache", async () => {
     for (const name of ["jive-abstract-", "jive-abstract-a/../b", "jive-abstract-Upper", "jive-abstract-a--b", "not-an-abstract"]) npm.list(name);
-    await npm.publishAs({ name: "jive-abstract-huge", version: "1.0.0", built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-huge" }), publisher: { name: JIVES_ACCOUNT }, padding: "x".repeat(300 * 1024) });
+    await npm.publishAs({
+      name: "jive-abstract-huge",
+      version: "1.0.0",
+      built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-huge" }),
+      publisher: { name: JIVES_ACCOUNT },
+      padding: "x".repeat(300 * 1024),
+    });
     const requestedBefore = npm.requested.length;
     await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-    await waitFor({ what: "the watch to ask for the huge package's document", probe: () => e.Array.findFirst(npm.requested.slice(requestedBefore), (url) => url.endsWith("/jive-abstract-huge/latest")) });
-    expect(npm.requested.slice(requestedBefore).filter((url) => !url.startsWith(NPM_LISTING_URL) && /a\/\.\.|Upper|a--b|not-an-abstract|\/jive-abstract-\//.test(url))).toEqual([]);
+    await waitFor({
+      what: "the watch to ask for the huge package's document",
+      probe: () => e.Array.findFirst(npm.requested.slice(requestedBefore), (url) => url.endsWith("/jive-abstract-huge/latest")),
+    });
+    expect(
+      npm.requested
+        .slice(requestedBefore)
+        .filter((url) => !url.startsWith(NPM_LISTING_URL) && /a\/\.\.|Upper|a--b|not-an-abstract|\/jive-abstract-\//.test(url)),
+    ).toEqual([]);
     expect(npm.requested.slice(requestedBefore).filter((url) => url.includes("jive-abstract-huge/-/"))).toEqual([]);
     npm.unpublish("jive-abstract-huge");
   }, 120_000);
 
   test("an abstract npm marks deprecated leaves the cache at the watch's next check, and jive create refuses it", async () => {
-    await npm.publish({ name: "jive-abstract-obsolete", version: "0.1.0", built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-obsolete", version: "0.1.0" }) });
+    await npm.publish({
+      name: "jive-abstract-obsolete",
+      version: "0.1.0",
+      built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-obsolete", version: "0.1.0" }),
+    });
     // The watch may be in the middle of a check when the clock moves, so the clock moves on until a check has seen the change.
     const checkUntil = async (input: { readonly what: string; readonly done: () => boolean }) => {
       const until = Date.now() + 60_000;
@@ -451,7 +627,9 @@ describe("from npm, through jive-daemon's create cache", () => {
   test("with no kind, jive create lists every abstract and its inputs from the cache, then makes the one picked", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
     const { exit, logs } = await createThroughDaemon("--packageName", "flywheel", "--license", "GPL-3.0");
-    expect(logs).toContain("licensed (jive-abstract-licensed 1.1.0): --packageName <text> --license <MIT|Apache-2.0|ISC> --holder <text> --repository <owner>/<name>");
+    expect(logs).toContain(
+      "licensed (jive-abstract-licensed 1.1.0): --packageName <text> --license <MIT|Apache-2.0|ISC> --holder <text> --repository <owner>/<name>",
+    );
     expect(logs).toContain("plain (jive-abstract-plain 3.0.0): --packageName <text> --license <text> --repository <owner>/<name>");
     expect(choicesAsked.slice(0, 1)).toEqual([{ question: "kind:", options: expect.arrayContaining(["licensed", "plain"]) }]);
     expect(exit).toEqual(e.Exit.void);
@@ -479,31 +657,57 @@ describe("from npm, through jive-daemon's create cache", () => {
 
   test("a name npm has no package of is refused, naming the packages jive create can use", async () => {
     const { maybeError } = await createThroughDaemon("missing", "--packageName", "cam");
-    expect(badPreconditions(maybeError).cause).toStartWith(`Cannot create a package from jive-abstract-missing: npm has no package named jive-abstract-missing; jive create can use ${LICENSED}, jive-abstract-plain`);
+    expect(badPreconditions(maybeError).cause).toStartWith(
+      `Cannot create a package from jive-abstract-missing: npm has no package named jive-abstract-missing; jive create can use ${LICENSED}, jive-abstract-plain`,
+    );
   }, 120_000);
 
   test("a package the daemon can't download for now answers that the cache can't be had, not that it can't be used", async () => {
-    await npm.publish({ name: "jive-abstract-flaky", version: "2.0.0", built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-flaky", version: "2.0.0" }) });
+    await npm.publish({
+      name: "jive-abstract-flaky",
+      version: "2.0.0",
+      built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-flaky", version: "2.0.0" }),
+    });
     npm.breakTarballs("jive-abstract-flaky");
-    const answer = await daemon.runPromise(e.Effect.result(e.Effect.gen(function* () { return yield* (yield* modules.createCache).getPackage({ name: "jive-abstract-flaky" }); })));
+    const answer = await daemon.runPromise(
+      e.Effect.result(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.createCache).getPackage({ name: "jive-abstract-flaky" });
+        }),
+      ),
+    );
     expect(e.Result.isFailure(answer) && answer.failure._tag).toBe("CreateCacheUnavailable");
   });
 
   test("a restarted daemon answers from its cache file before it has reached npm", async () => {
     await cacheFileHolds(LICENSED, "1.1.0");
-    const offline = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })))));
-    const restarted = e.ManagedRuntime.make(e.pipe(
-      WatchedCreateCacheImpl.Layer,
-      e.Layer.provideMerge(AbstractReleasesImpl.Layer),
-      e.Layer.provideMerge(AbstractsImpl.Layer),
-      e.Layer.provideMerge(AbstractCreateCodeImpl.mockLayer()),
-      e.Layer.provideMerge(offline),
-      e.Layer.provideMerge(scratchHost),
-      e.Layer.provideMerge(BunServices.layer),
-    ));
+    const offline = e.Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })))),
+    );
+    const restarted = e.ManagedRuntime.make(
+      e.pipe(
+        WatchedCreateCacheImpl.Layer,
+        e.Layer.provideMerge(AbstractReleasesImpl.Layer),
+        e.Layer.provideMerge(AbstractsImpl.Layer),
+        e.Layer.provideMerge(AbstractCreateCodeImpl.mockLayer()),
+        e.Layer.provideMerge(offline),
+        e.Layer.provideMerge(scratchHost),
+        e.Layer.provideMerge(BunServices.layer),
+      ),
+    );
     try {
-      const listed = await restarted.runPromise(e.Effect.gen(function* () { return yield* (yield* modules.createCache).listPackages(); }));
-      expect(listed).toEqual(expect.arrayContaining([{ name: LICENSED, version: "1.1.0" }, { name: "jive-abstract-plain", version: "3.0.0" }]));
+      const listed = await restarted.runPromise(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.createCache).listPackages();
+        }),
+      );
+      expect(listed).toEqual(
+        expect.arrayContaining([
+          { name: LICENSED, version: "1.1.0" },
+          { name: "jive-abstract-plain", version: "3.0.0" },
+        ]),
+      );
     } finally {
       await restarted.dispose();
     }
@@ -511,7 +715,8 @@ describe("from npm, through jive-daemon's create cache", () => {
 });
 
 describe("from npm, when jive-daemon can't be asked", () => {
-  const createFrom = (npm: ReturnType<typeof fakeNpm>, ...args: ReadonlyArray<string>) => create({ args: ["licensed", ...args], maybeNpm: e.Option.some(npm.layer), maybeCreateCache: e.Option.none() });
+  const createFrom = (npm: ReturnType<typeof fakeNpm>, ...args: ReadonlyArray<string>) =>
+    create({ args: ["licensed", ...args], maybeNpm: e.Option.some(npm.layer), maybeCreateCache: e.Option.none() });
 
   // Not in the workspace, and no daemon answers, so jive loads npm's latest itself.
   test("unpacks the tarball, installs its dependencies with no install script run, runs its create code, and removes what it unpacked", async () => {
@@ -539,17 +744,29 @@ describe("from npm, when jive-daemon can't be asked", () => {
 
   test("says who published it before downloading anything, when that isn't Jive's account", async () => {
     const npm = fakeNpm();
-    await npm.publishAs({ name: LICENSED, version: "1.0.0", built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")) }), publisher: { name: "mallory" }, padding: "" });
+    await npm.publishAs({
+      name: LICENSED,
+      version: "1.0.0",
+      built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")) }),
+      publisher: { name: "mallory" },
+      padding: "",
+    });
     const { exit, logs } = await createFrom(npm, "--packageName", "bevel", "--license", "GPL-3.0");
     expect(exit).toEqual(e.Exit.void);
-    const notice = logs.findIndex((line) => line === "jive-abstract-licensed 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now");
+    const notice = logs.findIndex(
+      (line) => line === "jive-abstract-licensed 1.0.0 was published by npm account mallory, not by Jive's; its code and its template run on this machine now",
+    );
     expect(notice).toBeGreaterThan(-1);
     expect(npm.requested.findIndex((url) => url.includes("/-/"))).toBeGreaterThan(npm.requested.findIndex((url) => url.endsWith(`/${LICENSED}/latest`)));
   }, 120_000);
 
   test("takes an abstract that exports no entrypoint as having no create code, unpacking nothing", async () => {
     const npm = fakeNpm();
-    await npm.publish({ name: LICENSED, version: "1.0.0", built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")) }) });
+    await npm.publish({
+      name: LICENSED,
+      version: "1.0.0",
+      built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")) }),
+    });
     rmSync(abstractsDirectory, { recursive: true, force: true });
 
     const { exit } = await createFrom(npm, "--packageName", "axle", "--license", "GPL-3.0");

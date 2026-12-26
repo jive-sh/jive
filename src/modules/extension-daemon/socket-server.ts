@@ -13,8 +13,7 @@ type Peer = Omit<Parameters<IExtensionDaemon["answerLine"]>[0], "line">;
 export type VerifyCommand = (fd: number, command: Parameters<CheckInstalledPeer>[0]) => boolean;
 
 /** Whether the program on the other end of the socket is the installed one of that name. */
-export const verifyCommand: VerifyCommand = (fd, command) =>
-  command === "jive" ? peerIsInstalledJive(fd) : peerIsInstalledSkillSync(fd);
+export const verifyCommand: VerifyCommand = (fd, command) => (command === "jive" ? peerIsInstalledJive(fd) : peerIsInstalledSkillSync(fd));
 
 /** Only privileged requests may read argv[0]. Recheck the original peer on both sides of that lookup. */
 export function connectionCheck(readIdentity: () => string, verify: CheckInstalledPeer): CheckInstalledPeer {
@@ -30,7 +29,10 @@ function peerOf(socket: object, verify: VerifyCommand): Peer {
   // Bun exposes the socket descriptor at runtime only.
   const fd: unknown = Reflect.get(socket, "fd");
   if (typeof fd !== "number") return { caller: { executableNames: [] }, isInstalled: () => false };
-  const isInstalled = connectionCheck(() => peerIdentity(fd), (command) => verify(fd, command));
+  const isInstalled = connectionCheck(
+    () => peerIdentity(fd),
+    (command) => verify(fd, command),
+  );
   const names = e.Option.liftThrowable(() => executableNamesOf(getPeerPidFromFd(fd)));
   return { caller: { executableNames: e.Option.getOrElse(names(), () => []) }, isInstalled };
 }
@@ -40,11 +42,20 @@ function peerOf(socket: object, verify: VerifyCommand): Peer {
  * JSON, one response line per request line, answered in the order each connection sent them. The socket is owner-only.
  * Any process of that user can connect. Only the verified command can receive a credential.
  */
-export const serveExtensionDaemon = (socketPath: string, verify: VerifyCommand = verifyCommand): e.Effect.Effect<void, string, Module.extensionDaemon | e.Scope.Scope> =>
+export const serveExtensionDaemon = (
+  socketPath: string,
+  verify: VerifyCommand = verifyCommand,
+): e.Effect.Effect<void, string, Module.extensionDaemon | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const daemon = yield* modules.extensionDaemon;
     const context = yield* e.Effect.context<never>();
-    const answer = (input: Parameters<IExtensionDaemon["answerLine"]>[0]) => e.Effect.runPromiseWith(context)(e.Effect.map(e.Effect.gen(() => daemon.answerLine(input)), encodeResponseLine));
+    const answer = (input: Parameters<IExtensionDaemon["answerLine"]>[0]) =>
+      e.Effect.runPromiseWith(context)(
+        e.Effect.map(
+          e.Effect.gen(() => daemon.answerLine(input)),
+          encodeResponseLine,
+        ),
+      );
     // The kernel's limit on a unix socket path, terminator included (`sun_path`): 104 bytes on macOS, 108 on Linux.
     const limit = process.platform === "darwin" ? 104 : 108;
     if (Buffer.byteLength(socketPath) >= limit) {
@@ -81,10 +92,11 @@ export const serveExtensionDaemon = (socketPath: string, verify: VerifyCommand =
         },
         catch: (cause) => `could not listen on ${socketPath}: ${String(cause)}`,
       }),
-      (listener) => e.Effect.sync(() => {
-        listener.stop(true);
-        rmSync(socketPath, { force: true });
-      }),
+      (listener) =>
+        e.Effect.sync(() => {
+          listener.stop(true);
+          rmSync(socketPath, { force: true });
+        }),
     );
     yield* e.Effect.log(`Listening on ${socketPath}`);
   });

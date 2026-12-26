@@ -53,10 +53,13 @@ export function cleanupLegacyNativeHostFiles(input: {
  * Starts the daemon API socket: ensures `~/.jive` exists, performs best-effort cleanup of stale native-messaging
  * host files left behind by earlier versions, and answers local socket clients until the scope closes.
  */
-export const runExtensionDaemon = (input: {
-  readonly paths: JiveHomePaths;
-  readonly legacyManifestDirs: ReadonlyArray<string>;
-}, verify: VerifyCommand = verifyCommand): e.Effect.Effect<void, string, Module.extensionDaemon | e.FileSystem.FileSystem | e.Scope.Scope> =>
+export const runExtensionDaemon = (
+  input: {
+    readonly paths: JiveHomePaths;
+    readonly legacyManifestDirs: ReadonlyArray<string>;
+  },
+  verify: VerifyCommand = verifyCommand,
+): e.Effect.Effect<void, string, Module.extensionDaemon | e.FileSystem.FileSystem | e.Scope.Scope> =>
   e.Effect.gen(function* () {
     const fs = yield* e.FileSystem.FileSystem;
     yield* e.pipe(

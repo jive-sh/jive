@@ -47,7 +47,10 @@ export interface IAbstracts {
    */
   get(input: { readonly name: string; readonly workspaceRoot: string }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract>;
   /** The workspace's build of the abstract `name`, when the workspace holds a built checkout of it at `packages/<name>`. */
-  getWorkspaceBuild(input: { readonly name: string; readonly workspaceRoot: string }): EffectGen<e.Option.Option<Abstract>, AbstractUnavailable | NotAnAbstract>;
+  getWorkspaceBuild(input: {
+    readonly name: string;
+    readonly workspaceRoot: string;
+  }): EffectGen<e.Option.Option<Abstract>, AbstractUnavailable | NotAnAbstract>;
   /** The abstract `name` as npm publishes it: version `maybeVersion`, or the one npm's `latest` tag names when none. */
   getPublished(input: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract>;
   /**

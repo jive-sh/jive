@@ -18,7 +18,13 @@ const session: Session = { sessionToken: "jive_pipeline_session", expiresAt: Dat
 /** A person's stored session, which provisioning must leave to the daemon. */
 const personSession: Session = { sessionToken: "jive_persons_session", expiresAt: Date.now() + 3_600_000 };
 
-function run(answers: ReadonlyArray<ProvisionAnswer>, maybeStored: e.Option.Option<Session> = e.Option.some(session), maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(), person = { stdoutIsPipe: true, daemonRuns: true }, kind = "convex-deployment") {
+function run(
+  answers: ReadonlyArray<ProvisionAnswer>,
+  maybeStored: e.Option.Option<Session> = e.Option.some(session),
+  maybePipeline: e.Option.Option<NamedPipeline> = e.Option.none(),
+  person = { stdoutIsPipe: true, daemonRuns: true },
+  kind = "convex-deployment",
+) {
   /** The answer to call number `count`, the last one from then on. */
   const answerTo = (count: number) => e.Option.getOrThrow(e.Array.get(answers, Math.min(count, answers.length) - 1));
   const calls: Array<{ sessionToken: string; kind: string; instance: unknown }> = [];
@@ -26,36 +32,76 @@ function run(answers: ReadonlyArray<ProvisionAnswer>, maybeStored: e.Option.Opti
   const orgCalls: Array<{ packageName: string; token: string }> = [];
   const layer = e.pipe(
     ProvisioningImpl.Layer,
-    e.Layer.provideMerge(SessionImpl.mockLayer({ *currentPipeline() { return maybeStored; }, *current() { return e.Option.orElseSome(maybeStored, () => personSession); } })),
-    e.Layer.provideMerge(JiveServerImpl.mockLayer({
-      *provision({ session: given, kind, instance }: { session: Session; kind: string; instance: unknown }) {
-        calls.push({ sessionToken: given.sessionToken, kind, instance });
-        return answerTo(calls.length);
-      },
-      *provisionOrganizationNpm({ packageName, idToken }) {
-        const token = yield* e.pipe(e.Effect.gen(() => idToken("jive-organization:acme")), e.Effect.mapError((reason) => new JiveServerRefused({ call: "idToken", reason })));
-        orgCalls.push({ packageName, token });
-        return answerTo(orgCalls.length);
-      },
-    })),
-    e.Layer.provideMerge(DaemonClientImpl.mockLayer({
-      *provision(input: { kind: string; instance: unknown; pipeline: NamedPipeline }) {
-        if (!person.daemonRuns) return yield* new DaemonNotRunning({ socketPath: "/jive-daemon.sock" });
-        daemonCalls.push(input);
-        return answerTo(daemonCalls.length);
-      },
-    })),
-    e.Layer.provideMerge(StandardOutputImpl.mockLayer({ *isPipe() { return person.stdoutIsPipe; } })),
-    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({ *idToken(audience) { return `test-token:${audience}`; } })),
-    e.Layer.provideMerge(OSPlatformImpl.mockLayer({ *readEnv() { return e.Option.none(); } })),
+    e.Layer.provideMerge(
+      SessionImpl.mockLayer({
+        *currentPipeline() {
+          return maybeStored;
+        },
+        *current() {
+          return e.Option.orElseSome(maybeStored, () => personSession);
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      JiveServerImpl.mockLayer({
+        *provision({ session: given, kind, instance }: { session: Session; kind: string; instance: unknown }) {
+          calls.push({ sessionToken: given.sessionToken, kind, instance });
+          return answerTo(calls.length);
+        },
+        *provisionOrganizationNpm({ packageName, idToken }) {
+          const token = yield* e.pipe(
+            e.Effect.gen(() => idToken("jive-organization:acme")),
+            e.Effect.mapError((reason) => new JiveServerRefused({ call: "idToken", reason })),
+          );
+          orgCalls.push({ packageName, token });
+          return answerTo(orgCalls.length);
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      DaemonClientImpl.mockLayer({
+        *provision(input: { kind: string; instance: unknown; pipeline: NamedPipeline }) {
+          if (!person.daemonRuns) return yield* new DaemonNotRunning({ socketPath: "/jive-daemon.sock" });
+          daemonCalls.push(input);
+          return answerTo(daemonCalls.length);
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      StandardOutputImpl.mockLayer({
+        *isPipe() {
+          return person.stdoutIsPipe;
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      GitHubActionsIdentityImpl.mockLayer({
+        *idToken(audience) {
+          return `test-token:${audience}`;
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      OSPlatformImpl.mockLayer({
+        *readEnv() {
+          return e.Option.none();
+        },
+      }),
+    ),
   );
-  const outcome = e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.provisioning).ensure({ kind, instance: kind === "connector-package-registry" ? { packageName: "@acme/widget" } : { name: "acme" }, maybePipeline });
-    }),
-    e.Effect.result,
-    e.Effect.provide(layer),
-  ));
+  const outcome = e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.provisioning).ensure({
+          kind,
+          instance: kind === "connector-package-registry" ? { packageName: "@acme/widget" } : { name: "acme" },
+          maybePipeline,
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(layer),
+    ),
+  );
   return { outcome, calls, daemonCalls, orgCalls };
 }
 
@@ -97,8 +143,17 @@ test("an outside system needing a person fails with its page, without asking aga
 });
 
 test("a passkey approval fails naming the organization's passkey, without asking again", async () => {
-  const unregistered = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", maybePasskeyId: e.Option.none() })]).outcome;
-  const approved = await run([ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", maybePasskeyId: e.Option.some("org-passkey") })]).outcome;
+  const unregistered = await run([
+    ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://www.npmjs.com/auth/x", rpId: "www.npmjs.com", maybePasskeyId: e.Option.none() }),
+  ]).outcome;
+  const approved = await run([
+    ProvisionAnswer.PasskeyApproval({
+      reason: "npm asks",
+      url: "https://www.npmjs.com/auth/x",
+      rpId: "www.npmjs.com",
+      maybePasskeyId: e.Option.some("org-passkey"),
+    }),
+  ]).outcome;
   expect(e.Result.isFailure(unregistered) && unregistered.failure.reason).toContain("register the organization's passkey for www.npmjs.com");
   expect(e.Result.isFailure(approved) && approved.failure.reason).toContain("approve with the organization's passkey org-passkey");
 });
@@ -111,7 +166,8 @@ test("with no session it calls nothing and says to sign the job in", async () =>
 });
 
 /** Why it failed, or what it answered when it should have failed. */
-const reasonOf = (result: e.Result.Result<unknown, { readonly reason: string }>): string => e.Result.isFailure(result) ? result.failure.reason : `succeeded with ${JSON.stringify(result.success)}`;
+const reasonOf = (result: e.Result.Result<unknown, { readonly reason: string }>): string =>
+  e.Result.isFailure(result) ? result.failure.reason : `succeeded with ${JSON.stringify(result.success)}`;
 const pipeline: NamedPipeline = { repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.some("latest") };
 const ready = ProvisionAnswer.Ready({ instanceId: "npm:@acme/widget", outputs: { deployKey: "key" } });
 
@@ -152,7 +208,11 @@ test("with no daemon running it says so", async () => {
 
 test("npm goes directly to the organization's CI gate without a pipeline session", async () => {
   const { outcome, calls, daemonCalls, orgCalls } = run(
-    [ready], e.Option.none(), e.Option.none(), { stdoutIsPipe: false, daemonRuns: false }, "connector-package-registry",
+    [ready],
+    e.Option.none(),
+    e.Option.none(),
+    { stdoutIsPipe: false, daemonRuns: false },
+    "connector-package-registry",
   );
   expect(e.Result.isSuccess(await outcome)).toBe(true);
   expect([...calls, ...daemonCalls]).toEqual([]);
@@ -161,7 +221,11 @@ test("npm goes directly to the organization's CI gate without a pipeline session
 
 test("npm does not send a person's named pipeline to the main server", async () => {
   const { outcome, calls, daemonCalls, orgCalls } = run(
-    [ready], e.Option.none(), e.Option.some(pipeline), { stdoutIsPipe: true, daemonRuns: true }, "connector-package-registry",
+    [ready],
+    e.Option.none(),
+    e.Option.some(pipeline),
+    { stdoutIsPipe: true, daemonRuns: true },
+    "connector-package-registry",
   );
   expect(reasonOf(await outcome)).toContain("runs in the publishing job");
   expect([...calls, ...daemonCalls, ...orgCalls]).toEqual([]);

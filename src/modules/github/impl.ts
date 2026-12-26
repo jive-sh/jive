@@ -17,10 +17,12 @@ export class GitHubImpl extends implementing(modules.github).uses(HttpClient.Htt
   *accountExists(name: string): EffectGen<boolean, GitHubUnanswered> {
     if (!ACCOUNT_NAME.test(name)) return false;
     const response = yield* e.pipe(
-      this.getDependency(HttpClient.HttpClient).execute(e.pipe(
-        HttpClientRequest.get(`https://api.github.com/users/${name}`),
-        HttpClientRequest.setHeaders({ accept: "application/vnd.github+json", "user-agent": TOOL_NAME }),
-      )),
+      this.getDependency(HttpClient.HttpClient).execute(
+        e.pipe(
+          HttpClientRequest.get(`https://api.github.com/users/${name}`),
+          HttpClientRequest.setHeaders({ accept: "application/vnd.github+json", "user-agent": TOOL_NAME }),
+        ),
+      ),
       e.Effect.timeout(ANSWER_TIMEOUT),
       e.Effect.catchTag("HttpClientError", (error) => e.Effect.fail(new GitHubUnanswered({ reason: error.reason._tag }))),
       e.Effect.catchTag("TimeoutError", () => e.Effect.fail(new GitHubUnanswered({ reason: `no answer within ${e.Duration.format(ANSWER_TIMEOUT)}` }))),

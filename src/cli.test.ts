@@ -11,7 +11,10 @@ import { version } from "../package.json";
 const entrypoint = path.join(import.meta.dir, "entrypoints", "jive.ts");
 const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), "jive-entrypoint-test-")));
 // A workspace, a git repository whose .gitmodules lists one repo, not checked out.
-writeFileSync(path.join(workspace, ".gitmodules"), `[submodule "packages/@acme/widget"]\n\tpath = packages/@acme/widget\n\turl = https://github.com/acme/widget\n`);
+writeFileSync(
+  path.join(workspace, ".gitmodules"),
+  `[submodule "packages/@acme/widget"]\n\tpath = packages/@acme/widget\n\turl = https://github.com/acme/widget\n`,
+);
 Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
 afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
@@ -55,7 +58,8 @@ test("a refused command prints its cause and fix, without a stack, and exits 1",
   expect(await jive("on", "acme", "widget", "--", "ls")).toEqual({
     exitCode: 1,
     stdout: "",
-    stderr: "ERROR: @acme/widget is a submodule at packages/@acme/widget, but it isn't checked out\nERROR: Fix: Run `jive init`, which checks out every submodule\n",
+    stderr:
+      "ERROR: @acme/widget is a submodule at packages/@acme/widget, but it isn't checked out\nERROR: Fix: Run `jive init`, which checks out every submodule\n",
   });
 });
 
@@ -75,6 +79,7 @@ test("whoami with no daemon running says so, with the fix", async () => {
   expect(await jive("whoami")).toEqual({
     exitCode: 1,
     stdout: "",
-    stderr: "ERROR: jive's daemon is not running\nERROR: Fix: run `jive daemons` to see why; `jive upgrade` registers and starts it again, and so does logging in again\n",
+    stderr:
+      "ERROR: jive's daemon is not running\nERROR: Fix: run `jive daemons` to see why; `jive upgrade` registers and starts it again, and so does logging in again\n",
   });
 });

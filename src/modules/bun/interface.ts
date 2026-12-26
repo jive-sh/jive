@@ -58,11 +58,17 @@ export interface IBun {
    * stay as they are. A later `bun install` or `bun add` in a dependent puts the registry copy back; linking again
    * restores the symlinks.
    */
-  linkWorkspace(input: { readonly repositories: ReadonlyArray<string>; readonly scope: LinkScope }): EffectGen<ReadonlyArray<WorkspaceLink>, BadPreconditionsError>;
+  linkWorkspace(input: {
+    readonly repositories: ReadonlyArray<string>;
+    readonly scope: LinkScope;
+  }): EffectGen<ReadonlyArray<WorkspaceLink>, BadPreconditionsError>;
   /**
    * Undoes `linkWorkspace` for the package in `packageDirectory`, before it leaves the workspace: every other package
    * among `repositories` whose `node_modules` links into it gets the link removed and `bun install` run, which puts
    * the registry copy back. Returns the names of the packages it reinstalled.
    */
-  unlinkPackage(input: { readonly repositories: ReadonlyArray<string>; readonly packageDirectory: string }): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
+  unlinkPackage(input: {
+    readonly repositories: ReadonlyArray<string>;
+    readonly packageDirectory: string;
+  }): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
 }

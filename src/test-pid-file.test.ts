@@ -76,13 +76,15 @@ test("waitForPidFile, unless told otherwise, looks every tenth of a second for f
 test("waitForPidFile fails clearly when the deadline expires before a valid PID appears", async () => {
   const dir = makeScratch();
   const missingFile = path.join(dir, "missing.pid");
-  await expect(waitForPidFile({ pidFile: missingFile, timeoutMs: 30, pollIntervalMs: 10 }))
-    .rejects.toThrow(`Timed out after 30ms waiting for valid PID in ${missingFile} (file does not exist)`);
+  await expect(waitForPidFile({ pidFile: missingFile, timeoutMs: 30, pollIntervalMs: 10 })).rejects.toThrow(
+    `Timed out after 30ms waiting for valid PID in ${missingFile} (file does not exist)`,
+  );
 
   const emptyFile = path.join(dir, "empty.pid");
   writeFileSync(emptyFile, "");
-  await expect(waitForPidFile({ pidFile: emptyFile, timeoutMs: 30, pollIntervalMs: 10 }))
-    .rejects.toThrow(`Timed out after 30ms waiting for valid PID in ${emptyFile} (contents: "")`);
+  await expect(waitForPidFile({ pidFile: emptyFile, timeoutMs: 30, pollIntervalMs: 10 })).rejects.toThrow(
+    `Timed out after 30ms waiting for valid PID in ${emptyFile} (contents: "")`,
+  );
 });
 
 test("stopProcess rejects invalid PIDs, terminates a live child, and tolerates ESRCH", async () => {

@@ -7,11 +7,21 @@ import { convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
 import { type ConnectorGroups, type RepositoryChoices, type RequiredResource } from "./organization-repository";
 
-const required = { name: "infrastructureRepository", provider: "git-host", type: "repository", label: "Infrastructure repository", chosen: false } satisfies RequiredResource;
+const required = {
+  name: "infrastructureRepository",
+  provider: "git-host",
+  type: "repository",
+  label: "Infrastructure repository",
+  chosen: false,
+} satisfies RequiredResource;
 const grant = { provider: required.provider, resourceType: required.type };
 const account = { connectionId: "forge:account-7", enabled: [grant] };
 const connector = {
-  mount: "forge", offers: [grant], connectHosts: ["app"], connect: { steps: [{ kind: "device-code" }] }, connections: [account],
+  mount: "forge",
+  offers: [grant],
+  connectHosts: ["app"],
+  connect: { steps: [{ kind: "device-code" }] },
+  connections: [account],
 };
 const groups = { canConnect: true, categories: [{ kind: grant.provider, connectors: [connector] }] };
 const instance = { name: "Acme/Infra", id: "opaque-id-45", defaultBranch: "main" };
@@ -35,7 +45,13 @@ interface Servers {
 }
 const listed = { status: "listed", repositories: [instance] } as const;
 const SERVERS: Servers = {
-  required: [required], groups, choices: () => listed, record: recorded, url: deployment, hosting: "managed", role: "owner",
+  required: [required],
+  groups,
+  choices: () => listed,
+  record: recorded,
+  url: deployment,
+  hosting: "managed",
+  role: "owner",
   groupResponse: (_authenticated, value) => convexSuccess(value),
   access: () => ({ token: "organization-token", expiresAt: Date.now() + 600_000 }),
   failingCall: "none",
@@ -44,32 +60,49 @@ const decodeCall = e.Schema.decodeUnknownSync(e.Schema.Struct({ path: e.Schema.S
 const last = <A>(values: ReadonlyArray<A>): A => e.Option.getOrThrow(e.Array.last(values));
 
 async function choose(servers: Servers) {
-  const calls: Array<{ readonly url: string; readonly path: string; readonly args: Readonly<Record<string, string>>; readonly maybeAuthorization: e.Option.Option<string> }> = [];
+  const calls: Array<{
+    readonly url: string;
+    readonly path: string;
+    readonly args: Readonly<Record<string, string>>;
+    readonly maybeAuthorization: e.Option.Option<string>;
+  }> = [];
   const { layer } = fakeServers(({ url, body, maybeAuthorization, redirect }) => {
     const { path, args } = decodeCall(body);
     calls.push({ url, path, args, maybeAuthorization });
     expect(redirect).toBe("error");
     if (path === servers.failingCall) return Response.json({ status: "error", errorMessage: "Access denied" });
     switch (path) {
-      case "organizations:requiredResources": return convexSuccess(servers.required);
-      case "organizations:list": return convexSuccess([{ name: named.name, convexServer: { hosting: servers.hosting, url: servers.url }, codeRepositories: [] }]);
-      case "organizationMemberships:list": return convexSuccess({ role: servers.role, users: [] });
-      case "organizations:accessToken": return convexSuccess(servers.access());
-      case "connectors:groups": return servers.groupResponse(e.Option.isSome(maybeAuthorization), servers.groups);
-      case "connectors:repositoryChoices": return convexSuccess(servers.choices(e.Option.getOrThrow(e.Record.get(args, "connection"))));
-      case "organizations:chooseRequiredResource": return convexSuccess(servers.record);
-      default: throw new Error(`Unexpected call ${path}`);
+      case "organizations:requiredResources":
+        return convexSuccess(servers.required);
+      case "organizations:list":
+        return convexSuccess([{ name: named.name, convexServer: { hosting: servers.hosting, url: servers.url }, codeRepositories: [] }]);
+      case "organizationMemberships:list":
+        return convexSuccess({ role: servers.role, users: [] });
+      case "organizations:accessToken":
+        return convexSuccess(servers.access());
+      case "connectors:groups":
+        return servers.groupResponse(e.Option.isSome(maybeAuthorization), servers.groups);
+      case "connectors:repositoryChoices":
+        return convexSuccess(servers.choices(e.Option.getOrThrow(e.Record.get(args, "connection"))));
+      case "organizations:chooseRequiredResource":
+        return convexSuccess(servers.record);
+      default:
+        throw new Error(`Unexpected call ${path}`);
     }
   });
-  const result = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).chooseOrganizationRepository({
-        session: { sessionToken: named.sessionToken, expiresAt: 12345 }, name: named.name, repository: { owner: "acme", name: "infra" },
-      });
-    }),
-    e.Effect.result,
-    e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
-  ));
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).chooseOrganizationRepository({
+          session: { sessionToken: named.sessionToken, expiresAt: 12345 },
+          name: named.name,
+          repository: { owner: "acme", name: "infra" },
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+    ),
+  );
   return { calls, result };
 }
 
@@ -77,29 +110,53 @@ test("only an eligible connection sees the scoped token and Jive records the ins
   const other = { ...account, connectionId: "forge:other" };
   const { calls, result } = await choose({
     ...SERVERS,
-    groups: { ...groups, categories: [
-      { kind: "other-provider", connectors: [connector] },
-      { kind: "git-host", connectors: [
-        { ...connector, offers: [] },
-        { ...connector, connections: [other, { connectionId: "forge:disabled", enabled: [] }, { ...account, connectionId: "another:account-7" }, account] },
-      ] },
-    ] },
-    choices: (connection) => connection === other.connectionId ? { status: "listed", repositories: [
-      { ...instance, name: "DifferentOwner/Infra" }, { ...instance, name: "Acme/Infrastructure" },
-    ] } : listed,
+    groups: {
+      ...groups,
+      categories: [
+        { kind: "other-provider", connectors: [connector] },
+        {
+          kind: "git-host",
+          connectors: [
+            { ...connector, offers: [] },
+            { ...connector, connections: [other, { connectionId: "forge:disabled", enabled: [] }, { ...account, connectionId: "another:account-7" }, account] },
+          ],
+        },
+      ],
+    },
+    choices: (connection) =>
+      connection === other.connectionId
+        ? {
+            status: "listed",
+            repositories: [
+              { ...instance, name: "DifferentOwner/Infra" },
+              { ...instance, name: "Acme/Infrastructure" },
+            ],
+          }
+        : listed,
   });
   expect(result).toEqual(e.Result.succeed({ ...recorded, remaining: e.Option.none() }));
   expect(calls).toEqual([
     { url: convexUrl + "/api/query", path: "organizations:requiredResources", args: named, maybeAuthorization: e.Option.none() },
     { url: convexUrl + "/api/query", path: "organizations:list", args: { sessionToken: named.sessionToken }, maybeAuthorization: e.Option.none() },
-    { url: convexUrl + "/api/action", path: "organizations:accessToken", args: { sessionToken: named.sessionToken, organization: named.name }, maybeAuthorization: e.Option.none() },
+    {
+      url: convexUrl + "/api/action",
+      path: "organizations:accessToken",
+      args: { sessionToken: named.sessionToken, organization: named.name },
+      maybeAuthorization: e.Option.none(),
+    },
     { url: deployment + "/api/query", path: "connectors:groups", args: {}, maybeAuthorization: e.Option.some("Bearer organization-token") },
     ...[other, account].map(({ connectionId }) => ({
-      url: deployment + "/api/action", path: "connectors:repositoryChoices", maybeAuthorization: e.Option.some("Bearer organization-token"),
+      url: deployment + "/api/action",
+      path: "connectors:repositoryChoices",
+      maybeAuthorization: e.Option.some("Bearer organization-token"),
       args: { resource: required.name, connection: connectionId },
     })),
-    { url: convexUrl + "/api/action", path: "organizations:chooseRequiredResource", maybeAuthorization: e.Option.none(),
-      args: { ...named, resource: required.name, connection: account.connectionId, instance: instance.id } },
+    {
+      url: convexUrl + "/api/action",
+      path: "organizations:chooseRequiredResource",
+      maybeAuthorization: e.Option.none(),
+      args: { ...named, resource: required.name, connection: account.connectionId, instance: instance.id },
+    },
   ]);
 });
 
@@ -136,7 +193,7 @@ test("a listing refusal on another connection keeps a partial search from record
   const { result, calls } = await choose({
     ...SERVERS,
     groups: { canConnect: true, categories: [{ kind: "git-host", connectors: [{ ...connector, connections: [account, second] }] }] },
-    choices: (connection) => connection === second.connectionId ? { status: "refused", reason: "Reconnect the account." } : listed,
+    choices: (connection) => (connection === second.connectionId ? { status: "refused", reason: "Reconnect the account." } : listed),
   });
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ reason: "Reconnect the account." })));
   expect(last(calls).path).toBe("connectors:repositoryChoices");
@@ -181,8 +238,10 @@ test.each([
   { auth: noProvidersConfigured, status: 200, body: missingQuery },
   { auth: noProvider, status: 404, body: missingPath },
 ])("a missing connector query on a new organization leaves the owner an app choice ($status)", async ({ auth, status, body }) => {
-  const { result, calls } = await choose({ ...SERVERS, groupResponse: (authenticated) =>
-    authenticated ? Response.json(auth, { status: 401 }) : Response.json(body, { status }) });
+  const { result, calls } = await choose({
+    ...SERVERS,
+    groupResponse: (authenticated) => (authenticated ? Response.json(auth, { status: 401 }) : Response.json(body, { status })),
+  });
   expect(result).toEqual(e.Result.succeed(pending));
   expect(calls.slice(3)).toEqual([
     { url: deployment + "/api/query", path: "connectors:groups", args: {}, maybeAuthorization: e.Option.some("Bearer organization-token") },
@@ -207,15 +266,18 @@ test.each([
   { label: "a malformed reply", status: 200, body: {} },
   { label: "a deployed query", status: 200, body: { status: "success", value: groups } },
 ])("a provider mismatch followed by $label preserves the authentication failure", async ({ status, body }) => {
-  const { result, calls } = await choose({ ...SERVERS, groupResponse: (authenticated) =>
-    authenticated ? Response.json(noProvider, { status: 401 }) : Response.json(body, { status }) });
+  const { result, calls } = await choose({
+    ...SERVERS,
+    groupResponse: (authenticated) => (authenticated ? Response.json(noProvider, { status: 401 }) : Response.json(body, { status })),
+  });
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ call: "connectors:groups", reason: expect.stringContaining("HTTP 401") })));
   expect(last(calls).maybeAuthorization).toEqual(e.Option.none());
   expect(calls).toHaveLength(5);
 });
 
 test.each([
-  { status: 403, body: noProvider }, { status: 401, body: { code: "InvalidAuthHeader", message: noProvider.message } },
+  { status: 403, body: noProvider },
+  { status: 401, body: { code: "InvalidAuthHeader", message: noProvider.message } },
   { status: 401, body: { ...noProvider, message: "The configured provider rejected this audience." } },
   { status: 200, body: { status: "error", errorData: missingPath.message, errorMessage: "Access denied" } },
   { status: 500, body: { status: "success", value: groups } },
@@ -226,10 +288,13 @@ test.each([
 });
 
 test("a lost anonymous check never becomes a deferred choice", async () => {
-  const { result } = await choose({ ...SERVERS, groupResponse: (authenticated) => {
-    if (authenticated) return Response.json(noProvider, { status: 401 });
-    throw new TypeError("Connection lost");
-  } });
+  const { result } = await choose({
+    ...SERVERS,
+    groupResponse: (authenticated) => {
+      if (authenticated) return Response.json(noProvider, { status: 401 });
+      throw new TypeError("Connection lost");
+    },
+  });
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerUnreachable", call: "connectors:groups" })));
 });
 

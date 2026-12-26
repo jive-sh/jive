@@ -30,7 +30,10 @@ const TARBALL_ROOT = "package/";
 /** The parts of npm's abbreviated package document a download needs. */
 const Packument = e.Schema.Struct({
   "dist-tags": e.Schema.Struct({ latest: e.Schema.String }),
-  versions: e.Schema.Record(e.Schema.String, e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }), deprecated: e.Schema.OptionFromOptionalKey(e.Schema.String) })),
+  versions: e.Schema.Record(
+    e.Schema.String,
+    e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }), deprecated: e.Schema.OptionFromOptionalKey(e.Schema.String) }),
+  ),
 });
 
 const ListingPage = e.Schema.Struct({ rows: e.Schema.Array(e.Schema.Struct({ id: e.Schema.String })) });
@@ -68,14 +71,26 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
     return yield* this.getPublished({ name, maybeVersion: e.Option.none() });
   }
 
-  *getWorkspaceBuild({ name, workspaceRoot }: { readonly name: string; readonly workspaceRoot: string }): EffectGen<e.Option.Option<Abstract>, AbstractUnavailable | NotAnAbstract> {
+  *getWorkspaceBuild({
+    name,
+    workspaceRoot,
+  }: {
+    readonly name: string;
+    readonly workspaceRoot: string;
+  }): EffectGen<e.Option.Option<Abstract>, AbstractUnavailable | NotAnAbstract> {
     const checkout = path.join(workspaceRoot, packageRelativePath(name));
     const built = path.join(checkout, BUILT_PACKAGE_DIRECTORY);
     if (!(yield* this.exists(path.join(built, TEMPLATE_DIRECTORY)))) return e.Option.none();
     return e.Option.some(yield* this.fromWorkspace({ name, checkout, built }));
   }
 
-  *getPublished({ name, maybeVersion }: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
+  *getPublished({
+    name,
+    maybeVersion,
+  }: {
+    readonly name: string;
+    readonly maybeVersion: e.Option.Option<string>;
+  }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
     const { documentUrl, document } = yield* this.packument(name);
     const version = e.Option.isSome(maybeVersion) ? maybeVersion.value : document["dist-tags"].latest;
     const maybePublished = e.Record.get(document.versions, version);
@@ -97,12 +112,21 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
     return [...new Set(page.rows.map(({ id }) => id).filter((name) => isAbstractName(name)))].sort().slice(0, MOST_ABSTRACTS);
   }
 
-  *release({ name, maybeVersion }: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<AbstractRelease, AbstractUnavailable | NotAnAbstract> {
+  *release({
+    name,
+    maybeVersion,
+  }: {
+    readonly name: string;
+    readonly maybeVersion: e.Option.Option<string>;
+  }): EffectGen<AbstractRelease, AbstractUnavailable | NotAnAbstract> {
     const url = `${NPM_REGISTRY_URL}/${name.replace("/", "%2f")}/${e.Option.getOrElse(maybeVersion, () => "latest")}`;
     const response = yield* e.pipe(this.getDependency(HttpClient.HttpClient).execute(HttpClientRequest.get(url)), e.Effect.mapError(unreachable(url)));
     if (response.status === 404) return yield* new NotAnAbstract({ reason: `npm has no package named ${name}` });
     const unreadable = (problem: string) => new AbstractUnavailable({ reason: `${url} ${problem}` });
-    const ok = yield* e.pipe(HttpClientResponse.filterStatusOk(response), e.Effect.mapError(() => unreadable(`answered ${response.status}`)));
+    const ok = yield* e.pipe(
+      HttpClientResponse.filterStatusOk(response),
+      e.Effect.mapError(() => unreadable(`answered ${response.status}`)),
+    );
     const body = yield* this.boundedBody({ response: ok, url });
     const document = yield* e.pipe(
       e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(VersionDocument))(body),
@@ -133,7 +157,13 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
   }
 
   /** The body as text, refused once it passes the limit, before the rest of it is read. */
-  private *boundedBody({ response, url }: { readonly response: HttpClientResponse.HttpClientResponse; readonly url: string }): EffectGen<string, AbstractUnavailable> {
+  private *boundedBody({
+    response,
+    url,
+  }: {
+    readonly response: HttpClientResponse.HttpClientResponse;
+    readonly url: string;
+  }): EffectGen<string, AbstractUnavailable> {
     const chunks: Array<Uint8Array> = [];
     let size = 0;
     const failed = (problem: string) => new AbstractUnavailable({ reason: `${url} ${problem}` });
@@ -150,24 +180,55 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
     return Buffer.concat(chunks).toString("utf8");
   }
 
-  private *fromWorkspace({ name, checkout, built }: { readonly name: string; readonly checkout: string; readonly built: string }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
+  private *fromWorkspace({
+    name,
+    checkout,
+    built,
+  }: {
+    readonly name: string;
+    readonly checkout: string;
+    readonly built: string;
+  }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const read = (file: string) => e.pipe(fs.readFileString(file), e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot read ${file}: ${message}` })));
+    const read = (file: string) =>
+      e.pipe(
+        fs.readFileString(file),
+        e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot read ${file}: ${message}` })),
+      );
     const manifestText = yield* read(path.join(built, "package.json"));
     const manifest = yield* decode({ schema: PublishedManifest, text: manifestText, problem: `${built}/package.json ${NOT_AN_ABSTRACT}` });
-    const { version } = yield* decode({ schema: CheckoutManifest, text: yield* read(path.join(checkout, "package.json")), problem: `${checkout}/package.json has no version` });
+    const { version } = yield* decode({
+      schema: CheckoutManifest,
+      text: yield* read(path.join(checkout, "package.json")),
+      problem: `${checkout}/package.json has no version`,
+    });
     if (manifest.name !== name || !isBuildOfCheckout({ builtVersion: manifest.version, checkoutVersion: version })) {
-      return yield* new AbstractUnavailable({ reason: `the workspace's build of ${name} at ${built} is ${manifest.name} ${manifest.version}, not of its checkout's version ${version}; run \`bun run jive:cicd:build\` in ${checkout}` });
+      return yield* new AbstractUnavailable({
+        reason: `the workspace's build of ${name} at ${built} is ${manifest.name} ${manifest.version}, not of its checkout's version ${version}; run \`bun run jive:cicd:build\` in ${checkout}`,
+      });
     }
     const templateDir = path.join(built, TEMPLATE_DIRECTORY);
-    const entries = yield* e.pipe(fs.readDirectory(templateDir, { recursive: true }), e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot list ${templateDir}: ${message}` })));
+    const entries = yield* e.pipe(
+      fs.readDirectory(templateDir, { recursive: true }),
+      e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot list ${templateDir}: ${message}` })),
+    );
     const templateFiles: Array<TemplateFile> = [];
     for (const entry of [...entries].sort()) {
       const file = path.join(templateDir, entry);
-      const info = yield* e.pipe(fs.stat(file), e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot read ${file}: ${message}` })));
+      const info = yield* e.pipe(
+        fs.stat(file),
+        e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot read ${file}: ${message}` })),
+      );
       if (info.type === "File") templateFiles.push({ path: entry.split(path.sep).join("/"), contents: yield* read(file) });
     }
-    return { name, version, replacements: manifest.jive.abstract.replacements, templateFiles, hasEntrypoint: hasEntrypoint(manifestText), source: AbstractSource.Workspace({ directory: built }) };
+    return {
+      name,
+      version,
+      replacements: manifest.jive.abstract.replacements,
+      templateFiles,
+      hasEntrypoint: hasEntrypoint(manifestText),
+      source: AbstractSource.Workspace({ directory: built }),
+    };
   }
 
   /** npm's abbreviated document for `name`: its dist-tags and each version's tarball. */
@@ -185,11 +246,20 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Effect.mapError(() => new AbstractUnavailable({ reason: `${documentUrl} answered ${response.status} in an unexpected shape` })),
     );
     const latest = document["dist-tags"].latest;
-    if (!Object.hasOwn(document.versions, latest)) return yield* new AbstractUnavailable({ reason: `${documentUrl} names ${latest} its latest version but does not list it` });
+    if (!Object.hasOwn(document.versions, latest))
+      return yield* new AbstractUnavailable({ reason: `${documentUrl} names ${latest} its latest version but does not list it` });
     return { documentUrl, document };
   }
 
-  private *fromTarball({ name, version, tarballUrl }: { readonly name: string; readonly version: string; readonly tarballUrl: string }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
+  private *fromTarball({
+    name,
+    version,
+    tarballUrl,
+  }: {
+    readonly name: string;
+    readonly version: string;
+    readonly tarballUrl: string;
+  }): EffectGen<Abstract, AbstractUnavailable | NotAnAbstract> {
     const client = this.getDependency(HttpClient.HttpClient);
     const tarball = yield* e.pipe(
       client.execute(HttpClientRequest.get(tarballUrl)),
@@ -215,17 +285,31 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       .filter((file) => file.path.startsWith(templatePrefix))
       .map((file) => ({ path: file.path.slice(templatePrefix.length), contents: file.contents }))
       .sort((a, b) => a.path.localeCompare(b.path));
-    if (templateFiles.length === 0) return yield* new NotAnAbstract({ reason: `${name}@${version} has no ${TEMPLATE_DIRECTORY}/: it was not built with jive-abstract-abstraction` });
-    return { name, version, replacements: manifest.jive.abstract.replacements, templateFiles, hasEntrypoint: hasEntrypoint(manifestText), source: AbstractSource.Registry({ tarballUrl, tarball }) };
+    if (templateFiles.length === 0)
+      return yield* new NotAnAbstract({ reason: `${name}@${version} has no ${TEMPLATE_DIRECTORY}/: it was not built with jive-abstract-abstraction` });
+    return {
+      name,
+      version,
+      replacements: manifest.jive.abstract.replacements,
+      templateFiles,
+      hasEntrypoint: hasEntrypoint(manifestText),
+      source: AbstractSource.Registry({ tarballUrl, tarball }),
+    };
   }
 
   private *exists(file: string): EffectGen<boolean> {
-    return yield* e.pipe(this.getDependency(e.FileSystem.FileSystem).exists(file), e.Effect.catchTag("PlatformError", () => e.Effect.succeed(false)));
+    return yield* e.pipe(
+      this.getDependency(e.FileSystem.FileSystem).exists(file),
+      e.Effect.catchTag("PlatformError", () => e.Effect.succeed(false)),
+    );
   }
 }
 
 const NOT_AN_ABSTRACT = "lacks a name, a version or jive.abstract.replacements: the abstract was not built with jive-abstract-abstraction";
 
 function decode<A>({ schema, text, problem }: { readonly schema: e.Schema.Codec<A, string>; readonly text: string; readonly problem: string }) {
-  return e.pipe(e.Schema.decodeUnknownEffect(schema)(text), e.Effect.mapError(() => new NotAnAbstract({ reason: problem })));
+  return e.pipe(
+    e.Schema.decodeUnknownEffect(schema)(text),
+    e.Effect.mapError(() => new NotAnAbstract({ reason: problem })),
+  );
 }

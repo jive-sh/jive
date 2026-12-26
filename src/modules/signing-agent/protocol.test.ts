@@ -16,8 +16,12 @@ describe("one message", () => {
   test("asks for a signature by a key, with flags", () => {
     expect(parseRequest(signRequest)).toEqual({ _tag: "SignRequest", keyBlob, data, flags: 258 });
     expect(parseRequest(Uint8Array.of(...signRequest, 5, 5))).toEqual({ _tag: "SignRequest", keyBlob, data, flags: 258 });
-    expect(parseRequest(Uint8Array.of(13, ...sshString(new Uint8Array(0)), ...sshString(new Uint8Array(0)), 0, 0, 0, 0)))
-      .toEqual({ _tag: "SignRequest", keyBlob: new Uint8Array(0), data: new Uint8Array(0), flags: 0 });
+    expect(parseRequest(Uint8Array.of(13, ...sshString(new Uint8Array(0)), ...sshString(new Uint8Array(0)), 0, 0, 0, 0))).toEqual({
+      _tag: "SignRequest",
+      keyBlob: new Uint8Array(0),
+      data: new Uint8Array(0),
+      flags: 0,
+    });
   });
 
   test("read out of the middle of what was received asks the same", () => {
@@ -46,7 +50,12 @@ test("messages are taken off what was received once they are whole, and the rest
     const { messages, rest } = takeMessages(all.subarray(0, length));
     const whole = length < 5 ? [] : length < all.length ? [first] : [first, signRequest];
     expect(messages).toEqual(whole);
-    expect(rest).toEqual(all.slice(whole.reduce((total, message) => total + 4 + message.length, 0), length));
+    expect(rest).toEqual(
+      all.slice(
+        whole.reduce((total, message) => total + 4 + message.length, 0),
+        length,
+      ),
+    );
   }
 });
 

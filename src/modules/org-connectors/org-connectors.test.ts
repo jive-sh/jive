@@ -62,7 +62,13 @@ const catalog: DiscoveredCatalog = {
                   threshold: { fieldType: { type: "number" }, optional: false },
                   enabled: { fieldType: { type: "boolean" }, optional: true },
                   severity: {
-                    fieldType: { type: "union", value: [{ type: "literal", value: "warn" }, { type: "literal", value: "critical" }] },
+                    fieldType: {
+                      type: "union",
+                      value: [
+                        { type: "literal", value: "warn" },
+                        { type: "literal", value: "critical" },
+                      ],
+                    },
                     optional: true,
                   },
                   tags: { fieldType: { type: "array", value: { type: "string" } }, optional: true },
@@ -214,7 +220,10 @@ const catalog: DiscoveredCatalog = {
               description: "Repositories",
               permissions: ["read", "write"],
               requires: { create: "write", get: "read", list: "read", update: "write", remove: "write" },
-              spec: { type: "object", value: { owner: { fieldType: { type: "string" }, optional: false }, name: { fieldType: { type: "string" }, optional: false } } },
+              spec: {
+                type: "object",
+                value: { owner: { fieldType: { type: "string" }, optional: false }, name: { fieldType: { type: "string" }, optional: false } },
+              },
               resource: { type: "object", value: { id: { fieldType: { type: "string" }, optional: false } } },
               changes: { type: "object", value: { private: { fieldType: { type: "boolean" }, optional: true } } },
               parent: { type: "object", value: { owner: { fieldType: { type: "string" }, optional: true } } },
@@ -272,8 +281,8 @@ const catalog: DiscoveredCatalog = {
 
 describe("pure org connector parsing and schema coercion", () => {
   test("parseConnectArgs handles connector, optional id, repeatable --input and --resource, and rejects bad shapes", () => {
-    expect(parseConnectArgs(["maple", "prod", "--input", "region=us", "--resource", "observability.monitor", "--resource=observability.metric"]))
-      .toEqual(e.Result.succeed({
+    expect(parseConnectArgs(["maple", "prod", "--input", "region=us", "--resource", "observability.monitor", "--resource=observability.metric"])).toEqual(
+      e.Result.succeed({
         connector: "maple",
         maybeId: e.Option.some("prod"),
         inputs: { region: "us" },
@@ -283,7 +292,8 @@ describe("pure org connector parsing and schema coercion", () => {
         ],
         maybeBlob: e.Option.none(),
         reach: [],
-      }));
+      }),
+    );
     expect(e.Result.isFailure(parseConnectArgs([]))).toBe(true);
     expect(e.Result.isFailure(parseConnectArgs(["maple", "--input", "no-equals"]))).toBe(true);
     expect(e.Result.isFailure(parseConnectArgs(["maple", "--resource", "missingdot"]))).toBe(true);
@@ -317,15 +327,17 @@ describe("pure org connector parsing and schema coercion", () => {
     }
     expect(e.Result.isFailure(parseOnRawArgs(["observability.monitor", "get", "--id", "1", "--connection", "maple:c1"]))).toBe(true);
     expect(e.Result.isFailure(parseOnRawArgs(["observability.monitor", "get", "--id", "1", "--caller", "root"]))).toBe(true);
-    expect(parseOnRawArgs(["git-host.pullRequest", "merge_now", "--id", "acme/app#1"])).toEqual(e.Result.succeed({
-      provider: "git-host",
-      resource: "pullRequest",
-      action: "merge_now",
-      maybeConnector: e.Option.none(),
-      maybeWorkflow: e.Option.none(),
-      maybeInput: e.Option.none(),
-      flags: [{ name: "id", maybeRawValue: e.Option.some("acme/app#1") }],
-    }));
+    expect(parseOnRawArgs(["git-host.pullRequest", "merge_now", "--id", "acme/app#1"])).toEqual(
+      e.Result.succeed({
+        provider: "git-host",
+        resource: "pullRequest",
+        action: "merge_now",
+        maybeConnector: e.Option.none(),
+        maybeWorkflow: e.Option.none(),
+        maybeInput: e.Option.none(),
+        flags: [{ name: "id", maybeRawValue: e.Option.some("acme/app#1") }],
+      }),
+    );
   });
 
   test("coerceValueForValidator coerces string, number, boolean, literal, array, object, and union types", () => {
@@ -336,9 +348,37 @@ describe("pure org connector parsing and schema coercion", () => {
     expect(coerceValueForValidator("false", { type: "boolean" }, "--b")).toEqual(e.Result.succeed(false));
     expect(e.Result.isFailure(coerceValueForValidator("maybe", { type: "boolean" }, "--b"))).toBe(true);
     expect(coerceValueForValidator('["a","b"]', { type: "array", value: { type: "string" } }, "--t")).toEqual(e.Result.succeed(["a", "b"]));
-    expect(coerceValueForValidator('{"x":1}', { type: "object", value: { x: { fieldType: { type: "number" }, optional: false } } }, "--o")).toEqual(e.Result.succeed({ x: 1 }));
-    expect(coerceValueForValidator("critical", { type: "union", value: [{ type: "literal", value: "warn" }, { type: "literal", value: "critical" }] }, "--s")).toEqual(e.Result.succeed("critical"));
-    expect(e.Result.isFailure(coerceValueForValidator("info", { type: "union", value: [{ type: "literal", value: "warn" }, { type: "literal", value: "critical" }] }, "--s"))).toBe(true);
+    expect(coerceValueForValidator('{"x":1}', { type: "object", value: { x: { fieldType: { type: "number" }, optional: false } } }, "--o")).toEqual(
+      e.Result.succeed({ x: 1 }),
+    );
+    expect(
+      coerceValueForValidator(
+        "critical",
+        {
+          type: "union",
+          value: [
+            { type: "literal", value: "warn" },
+            { type: "literal", value: "critical" },
+          ],
+        },
+        "--s",
+      ),
+    ).toEqual(e.Result.succeed("critical"));
+    expect(
+      e.Result.isFailure(
+        coerceValueForValidator(
+          "info",
+          {
+            type: "union",
+            value: [
+              { type: "literal", value: "warn" },
+              { type: "literal", value: "critical" },
+            ],
+          },
+          "--s",
+        ),
+      ),
+    ).toBe(true);
   });
 
   test("buildOnPayload handles CRUD wrapping, custom operations, repeated array flags, --no-<bool>, and rejects connection/caller in --input", () => {
@@ -357,57 +397,75 @@ describe("pure org connector parsing and schema coercion", () => {
           { name: "tags", maybeRawValue: e.Option.some("slo"), fromFileOrStdin: false },
         ],
       });
-      expect(built).toEqual(e.Result.succeed({
-        spec: { namespace: "prod", name: "p99", threshold: 250, enabled: false, tags: ["api", "slo"] },
-      }));
+      expect(built).toEqual(
+        e.Result.succeed({
+          spec: { namespace: "prod", name: "p99", threshold: 250, enabled: false, tags: ["api", "slo"] },
+        }),
+      );
     }
 
     const listNullParent = resolveActionSchema({ catalog, provider: "observability", resource: "metric", action: "list", maybeConnector: e.Option.none() });
     expect(e.Result.isSuccess(listNullParent)).toBe(true);
     if (e.Result.isSuccess(listNullParent)) {
-      expect(buildOnPayload({ actionSchema: listNullParent.success.input, maybeBaseInput: e.Option.none(), flags: [] }))
-        .toEqual(e.Result.succeed(JSON.parse('{ "parent": null }')));
+      expect(buildOnPayload({ actionSchema: listNullParent.success.input, maybeBaseInput: e.Option.none(), flags: [] })).toEqual(
+        e.Result.succeed(JSON.parse('{ "parent": null }')),
+      );
     }
 
-    const ingestSchema = resolveActionSchema({ catalog, provider: "observability", resource: "metric", action: "ingestBatch", maybeConnector: e.Option.none() });
+    const ingestSchema = resolveActionSchema({
+      catalog,
+      provider: "observability",
+      resource: "metric",
+      action: "ingestBatch",
+      maybeConnector: e.Option.none(),
+    });
     expect(e.Result.isSuccess(ingestSchema)).toBe(true);
     if (e.Result.isSuccess(ingestSchema)) {
-      expect(buildOnPayload({
-        actionSchema: ingestSchema.success.input,
-        maybeBaseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], connection: "injected" }),
-        flags: [{ name: "id", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false }],
-      })).toEqual(e.Result.fail('--input cannot contain reserved field "connection"'));
+      expect(
+        buildOnPayload({
+          actionSchema: ingestSchema.success.input,
+          maybeBaseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], connection: "injected" }),
+          flags: [{ name: "id", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false }],
+        }),
+      ).toEqual(e.Result.fail('--input cannot contain reserved field "connection"'));
 
-      expect(buildOnPayload({
-        actionSchema: ingestSchema.success.input,
-        maybeBaseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], caller: { holder: "evil" } }),
-        flags: [{ name: "id", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false }],
-      })).toEqual(e.Result.fail('--input cannot contain reserved field "caller"'));
+      expect(
+        buildOnPayload({
+          actionSchema: ingestSchema.success.input,
+          maybeBaseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], caller: { holder: "evil" } }),
+          flags: [{ name: "id", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false }],
+        }),
+      ).toEqual(e.Result.fail('--input cannot contain reserved field "caller"'));
     }
   });
 });
 
 test("an action goes to the provider's default connection, though another connector comes first", () => {
-  const defaults = { observability: { provider: "observability", ref: "datadog.staging", connector: "datadog", id: "staging", mount: "datadog", connectionId: "datadog:d1", source: "configured" as const } };
-  const resolved = resolveActionSchema({ catalog: { ...catalog, defaults }, provider: "observability", resource: "monitor", action: "get", maybeConnector: e.Option.none() });
+  const defaults = {
+    observability: {
+      provider: "observability",
+      ref: "datadog.staging",
+      connector: "datadog",
+      id: "staging",
+      mount: "datadog",
+      connectionId: "datadog:d1",
+      source: "configured" as const,
+    },
+  };
+  const resolved = resolveActionSchema({
+    catalog: { ...catalog, defaults },
+    provider: "observability",
+    resource: "monitor",
+    action: "get",
+    maybeConnector: e.Option.none(),
+  });
   expect(e.Result.map(resolved, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("datadog"));
 });
 
 describe("dynamic Tab completion for jive org", () => {
   test("completes targets, actions, dynamic field flags, literal values, and filters --connector to connections implementing <resource-provider>", () => {
-    expect(completeOnWords({ catalog, typed: [], current: "" })).toEqual([
-      "git-host.repository",
-      "observability.metric",
-      "observability.monitor",
-    ]);
-    expect(completeOnWords({ catalog, typed: ["observability.metric"], current: "" })).toEqual([
-      "create",
-      "get",
-      "ingestBatch",
-      "list",
-      "remove",
-      "update",
-    ]);
+    expect(completeOnWords({ catalog, typed: [], current: "" })).toEqual(["git-host.repository", "observability.metric", "observability.monitor"]);
+    expect(completeOnWords({ catalog, typed: ["observability.metric"], current: "" })).toEqual(["create", "get", "ingestBatch", "list", "remove", "update"]);
     // `--connector` for `observability.monitor` must include maple + datadog connections and EXCLUDE github.default.
     expect(completeOnWords({ catalog, typed: ["observability.monitor", "list", "--connector"], current: "" })).toEqual([
       "datadog.staging",
@@ -415,9 +473,7 @@ describe("dynamic Tab completion for jive org", () => {
       "maple.staging",
     ]);
     // `--connector` for `git-host.repository` must include only github.default.
-    expect(completeOnWords({ catalog, typed: ["git-host.repository", "get", "--connector"], current: "" })).toEqual([
-      "github.default",
-    ]);
+    expect(completeOnWords({ catalog, typed: ["git-host.repository", "get", "--connector"], current: "" })).toEqual(["github.default"]);
     // Dynamic flags for `observability.monitor create` include typed spec fields and exclude reserved fields.
     const createFlags = completeOnWords({ catalog, typed: ["observability.monitor", "create"], current: "--" });
     expect(createFlags).toContain("--namespace");
@@ -426,21 +482,10 @@ describe("dynamic Tab completion for jive org", () => {
     expect(createFlags).not.toContain("--connection");
     expect(createFlags).not.toContain("--caller");
     // Literal union value completion for `--severity`
-    expect(completeOnWords({ catalog, typed: ["observability.monitor", "create", "--severity"], current: "" })).toEqual([
-      "critical",
-      "warn",
-    ]);
+    expect(completeOnWords({ catalog, typed: ["observability.monitor", "create", "--severity"], current: "" })).toEqual(["critical", "warn"]);
     expect(completeConnectWords({ catalog, typed: [], current: "" })).toEqual(["datadog", "github", "maple"]);
-    expect(completeConnectWords({ catalog, typed: ["maple", "--resource"], current: "" })).toEqual([
-      "observability.metric",
-      "observability.monitor",
-    ]);
-    expect(completeDisconnectWords({ catalog, typed: [], current: "" })).toEqual([
-      "datadog.staging",
-      "github.default",
-      "maple.prod",
-      "maple.staging",
-    ]);
+    expect(completeConnectWords({ catalog, typed: ["maple", "--resource"], current: "" })).toEqual(["observability.metric", "observability.monitor"]);
+    expect(completeDisconnectWords({ catalog, typed: [], current: "" })).toEqual(["datadog.staging", "github.default", "maple.prod", "maple.staging"]);
   });
 });
 
@@ -463,7 +508,15 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
   }
-  const connected: ConnectResult = { status: "connected", connector: "maple", mount: "maple", id: "prod", ref: "maple.prod", connectionId: "maple:c1", account: { id: "m-1", name: "Maple Prod" } };
+  const connected: ConnectResult = {
+    status: "connected",
+    connector: "maple",
+    mount: "maple",
+    id: "prod",
+    ref: "maple.prod",
+    connectionId: "maple:c1",
+    account: { id: "m-1", name: "Maple Prod" },
+  };
   const SIGNED_IN: HarnessState = { mode: "user", stdinText: "", connectReply: connected, pollReplies: [connected] };
   const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
 
@@ -487,9 +540,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
             : e.Option.none();
       },
       *currentPipeline() {
-        return state.mode === "ci"
-          ? e.Option.some({ sessionToken: "ci-pipeline-secret", expiresAt: Date.now() + 3_600_000 })
-          : e.Option.none();
+        return state.mode === "ci" ? e.Option.some({ sessionToken: "ci-pipeline-secret", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
       },
       *checkWithServer(session) {
         return e.Option.some({ username: "alex", session });
@@ -497,7 +548,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     });
 
     const fakeServer = JiveServerImpl.mockLayer({
-      *listOrganizations() { return ["jive-sh"]; },
+      *listOrganizations() {
+        return ["jive-sh"];
+      },
       *discoverOrganizationConnectors() {
         calls.discoverUser += 1;
         return catalog;
@@ -546,42 +599,60 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     });
 
     const fakePipelineIdentity = GitHubActionsIdentityImpl.mockLayer({
-      *idToken(audience: string) { return `oidc-secret-token-for-${audience}`; },
+      *idToken(audience: string) {
+        return `oidc-secret-token-for-${audience}`;
+      },
     });
 
-    const host = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
-      const real = yield* OSPlatform;
-      return Object.assign(Object.create(real), {
-        *readEnv() { return e.Option.none(); },
-      });
-    })).pipe(e.Layer.provide(OSPlatformImpl.Layer));
+    const host = e.Layer.effect(
+      OSPlatform,
+      e.Effect.gen(function* () {
+        const real = yield* OSPlatform;
+        return Object.assign(Object.create(real), {
+          *readEnv() {
+            return e.Option.none();
+          },
+        });
+      }),
+    ).pipe(e.Layer.provide(OSPlatformImpl.Layer));
 
-    const exit = await e.Effect.runPromise(e.pipe(
-      Cli.run(jive, { version: "0.0.0-test" }),
-      e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => {
-        logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
-      })])),
-      e.Effect.provide(e.pipe(
-        OrgConnectorsImpl.Layer,
-        e.Layer.provideMerge(fakeSession),
-        e.Layer.provideMerge(fakeServer),
-        e.Layer.provideMerge(fakePipelineIdentity),
-      )),
-      e.Effect.provide(ModulesLayer),
-      e.Effect.provide(host),
-      e.Effect.provide(e.Stdio.layerTest({
-        args: e.Effect.succeed(args),
-        stdin: e.Stream.make(new TextEncoder().encode(state.stdinText)),
-        stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
-          stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-        })),
-        stderr: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
-          stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-        })),
-      })),
-      e.Effect.provide(BunServices.layer),
-      e.Effect.exit,
-    ));
+    const exit = await e.Effect.runPromise(
+      e.pipe(
+        Cli.run(jive, { version: "0.0.0-test" }),
+        e.Effect.provide(
+          e.Logger.layer([
+            e.Logger.make(({ message }) => {
+              logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+            }),
+          ]),
+        ),
+        e.Effect.provide(
+          e.pipe(OrgConnectorsImpl.Layer, e.Layer.provideMerge(fakeSession), e.Layer.provideMerge(fakeServer), e.Layer.provideMerge(fakePipelineIdentity)),
+        ),
+        e.Effect.provide(ModulesLayer),
+        e.Effect.provide(host),
+        e.Effect.provide(
+          e.Stdio.layerTest({
+            args: e.Effect.succeed(args),
+            stdin: e.Stream.make(new TextEncoder().encode(state.stdinText)),
+            stdout: () =>
+              e.Sink.forEach((chunk: string | Uint8Array) =>
+                e.Effect.sync(() => {
+                  stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+                }),
+              ),
+            stderr: () =>
+              e.Sink.forEach((chunk: string | Uint8Array) =>
+                e.Effect.sync(() => {
+                  stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+                }),
+              ),
+          }),
+        ),
+        e.Effect.provide(BunServices.layer),
+        e.Effect.exit,
+      ),
+    );
 
     const combined = stdout.join("") + stderr.join("") + logs.join("\n");
     expect(combined).not.toContain("user-tok-secret");
@@ -704,7 +775,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const unambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "github"], SIGNED_IN);
     expect(unambiguous.exit).toEqual(e.Exit.void);
     expect(unambiguous.calls.discoverUser).toBe(1);
-    expect(unambiguous.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection: "github.default", forgetUnreadable: false }]);
+    expect(unambiguous.calls.disconnect).toEqual([
+      { session: expect.anything(), organization: "jive-sh", connection: "github.default", forgetUnreadable: false },
+    ]);
 
     const ambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "maple"], SIGNED_IN);
     expect(errorsOf(ambiguous.exit)).toEqual(only(BadArgumentError));
@@ -718,26 +791,30 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     );
     expect(listed.exit).toEqual(e.Exit.void);
     expect(JSON.parse(listed.stdout)).toEqual({ status: "ok", echo: { parent: { namespace: "prod" } } });
-    expect(listed.calls.invokeUser).toMatchObject([{
-      organization: "jive-sh",
-      provider: "observability",
-      resource: "monitor",
-      action: "list",
-      maybeConnector: e.Option.some("datadog.staging"),
-      args: { parent: { namespace: "prod" } },
-    }]);
+    expect(listed.calls.invokeUser).toMatchObject([
+      {
+        organization: "jive-sh",
+        provider: "observability",
+        resource: "monitor",
+        action: "list",
+        maybeConnector: e.Option.some("datadog.staging"),
+        args: { parent: { namespace: "prod" } },
+      },
+    ]);
 
-    const fromStdin = await runOrgCli(
-      ["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"],
-      { ...SIGNED_IN, stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.42 }], dryRun: true }) },
-    );
+    const fromStdin = await runOrgCli(["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"], {
+      ...SIGNED_IN,
+      stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.42 }], dryRun: true }),
+    });
     expect(fromStdin.exit).toEqual(e.Exit.void);
-    expect(fromStdin.calls.invokeUser).toMatchObject([{
-      provider: "observability",
-      resource: "metric",
-      action: "ingestBatch",
-      args: { id: "prod", samples: [{ name: "cpu", value: 0.42 }], dryRun: true },
-    }]);
+    expect(fromStdin.calls.invokeUser).toMatchObject([
+      {
+        provider: "observability",
+        resource: "metric",
+        action: "ingestBatch",
+        args: { id: "prod", samples: [{ name: "cpu", value: 0.42 }], dryRun: true },
+      },
+    ]);
 
     const fromAtPath = await runOrgCli(
       ["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--samples", `@${sampleFile}`],
@@ -746,19 +823,16 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(fromAtPath.exit).toEqual(e.Exit.void);
     expect(fromAtPath.calls.invokeUser).toMatchObject([{ args: { id: "prod", samples: [{ name: "mem", value: 512 }] } }]);
 
-    const withWorkflow = await runOrgCli(
-      ["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"],
-      SIGNED_IN,
-    );
+    const withWorkflow = await runOrgCli(["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"], SIGNED_IN);
     expect(withWorkflow.exit).toEqual(e.Exit.void);
     expect(withWorkflow.calls.invokeUser).toMatchObject([{ maybeWorkflow: e.Option.some("deploy"), args: { id: "jive-sh/jive" } }]);
   });
 
   test("CI OIDC path calls /ci/connectors/discover and /ci/connectors/on and refuses owner-only connect/disconnect/--workflow", async () => {
-    const ciOn = await runOrgCli(
-      ["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"],
-      { ...AS_JOB, stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.9 }] }) },
-    );
+    const ciOn = await runOrgCli(["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"], {
+      ...AS_JOB,
+      stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.9 }] }),
+    });
     expect(ciOn.exit).toEqual(e.Exit.void);
     expect(ciOn.calls.discoverCi).toBe(1);
     expect(ciOn.calls.discoverUser).toBe(0);
@@ -766,10 +840,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(ciOn.calls.invokeUser).toHaveLength(0);
     expect(JSON.parse(ciOn.stdout)).toEqual({ status: "ingested", count: 1 });
 
-    const ciWorkflow = await runOrgCli(
-      ["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"],
-      AS_JOB,
-    );
+    const ciWorkflow = await runOrgCli(["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"], AS_JOB);
     expect(errorsOf(ciWorkflow.exit)).toEqual(only(BadPreconditionsError));
 
     const ciConnect = await runOrgCli(["org", "jive-sh", "connect", "maple"], AS_JOB);
@@ -784,9 +855,11 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
   test("compgen dynamically completes orgs, targets, actions, flags, and provider-filtered --connector values", async () => {
     expect((await runOrgCli(["--compgen", "org", ""], SIGNED_IN)).stdout).toBe("jive-sh\n");
-    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", ""], SIGNED_IN)).stdout)
-      .toBe("git-host.repository\nobservability.metric\nobservability.monitor\n");
-    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", "observability.monitor", "list", "--connector", ""], SIGNED_IN)).stdout)
-      .toBe("datadog.staging\nmaple.prod\nmaple.staging\n");
+    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", ""], SIGNED_IN)).stdout).toBe(
+      "git-host.repository\nobservability.metric\nobservability.monitor\n",
+    );
+    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", "observability.monitor", "list", "--connector", ""], SIGNED_IN)).stdout).toBe(
+      "datadog.staging\nmaple.prod\nmaple.staging\n",
+    );
   });
 });

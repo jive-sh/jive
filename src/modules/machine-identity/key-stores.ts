@@ -34,15 +34,20 @@ const toBase64Url = (bytes: Uint8Array): string => Buffer.from(bytes).toString("
 /** Runs a host program; a nonzero exit fails with its own words. */
 function* runTool(host: KeyStoreHost, input: { readonly command: string; readonly args: ReadonlyArray<string> }): EffectGen<string, MachineKeyUnavailable> {
   const result = yield* e.pipe(
-    e.Effect.gen(() => host.osPlatform.spawnProcess({
-      ...SPAWN_PROCESS_DEFAULTS,
-      command: input.command,
-      args: [...input.args],
-      maybeTimeoutMs: e.Option.some(20_000),
-    })),
+    e.Effect.gen(() =>
+      host.osPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command: input.command,
+        args: [...input.args],
+        maybeTimeoutMs: e.Option.some(20_000),
+      }),
+    ),
     e.Effect.mapError((reason) => unavailable(`could not run ${path.basename(input.command)}: ${reason}`)),
   );
-  if (result.exitCode !== 0) return yield* unavailable(`${path.basename(input.command)} ${e.Option.getOrElse(e.Array.head(input.args), () => "")} exited ${result.exitCode}: ${result.stderr.trim()}`);
+  if (result.exitCode !== 0)
+    return yield* unavailable(
+      `${path.basename(input.command)} ${e.Option.getOrElse(e.Array.head(input.args), () => "")} exited ${result.exitCode}: ${result.stderr.trim()}`,
+    );
   return result.stdout.trim();
 }
 
@@ -66,12 +71,16 @@ export class SecureEnclaveKeyStore implements MachineKeyStore {
     if (process.platform !== "darwin") return false;
     const copied = yield* e.Effect.result(e.Effect.gen(() => this.copyHelper()));
     if (e.Result.isFailure(copied) || !copied.success) return false;
-    const answered = yield* e.Effect.result(e.Effect.gen(() => this.host.osPlatform.spawnProcess({
-      ...SPAWN_PROCESS_DEFAULTS,
-      command: this.helper,
-      args: ["available"],
-      maybeTimeoutMs: e.Option.some(10_000),
-    })));
+    const answered = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        this.host.osPlatform.spawnProcess({
+          ...SPAWN_PROCESS_DEFAULTS,
+          command: this.helper,
+          args: ["available"],
+          maybeTimeoutMs: e.Option.some(10_000),
+        }),
+      ),
+    );
     return e.Result.isSuccess(answered) && answered.success.exitCode === 0;
   }
 
@@ -95,7 +104,10 @@ export class SecureEnclaveKeyStore implements MachineKeyStore {
   }
 
   *create(): EffectGen<string, MachineKeyUnavailable> {
-    yield* e.pipe(this.host.fs.makeDirectory(path.dirname(this.keyFile), { recursive: true, mode: 0o700 }), e.Effect.mapError((error) => unavailable(error.message)));
+    yield* e.pipe(
+      this.host.fs.makeDirectory(path.dirname(this.keyFile), { recursive: true, mode: 0o700 }),
+      e.Effect.mapError((error) => unavailable(error.message)),
+    );
     return yield* runTool(this.host, { command: this.helper, args: ["create", this.keyFile] });
   }
 
@@ -118,7 +130,10 @@ export class SecureEnclaveKeyStore implements MachineKeyStore {
  */
 export class TpmKeyStore implements MachineKeyStore {
   readonly keyStorage = "tpm" as const;
-  constructor(private readonly host: KeyStoreHost, private readonly directory: string) {}
+  constructor(
+    private readonly host: KeyStoreHost,
+    private readonly directory: string,
+  ) {}
 
   *isAvailable(): EffectGen<boolean> {
     if (process.platform !== "linux") return false;
@@ -137,16 +152,32 @@ export class TpmKeyStore implements MachineKeyStore {
 
   *create(): EffectGen<string, MachineKeyUnavailable> {
     const fs = this.host.fs;
-    yield* e.pipe(fs.makeDirectory(this.directory, { recursive: true, mode: 0o700 }), e.Effect.mapError((error) => unavailable(error.message)));
+    yield* e.pipe(
+      fs.makeDirectory(this.directory, { recursive: true, mode: 0o700 }),
+      e.Effect.mapError((error) => unavailable(error.message)),
+    );
     yield* this.primary();
-    yield* this.tool("tpm2_create", ["-Q", "-C", this.file("primary.ctx"), "-G", "ecc256:ecdsa-sha256", "-u", this.file("key.pub"), "-r", this.file("key.priv")]);
+    yield* this.tool("tpm2_create", [
+      "-Q",
+      "-C",
+      this.file("primary.ctx"),
+      "-G",
+      "ecc256:ecdsa-sha256",
+      "-u",
+      this.file("key.pub"),
+      "-r",
+      this.file("key.priv"),
+    ]);
     return yield* this.publicKey();
   }
 
   *publicKey(): EffectGen<string, MachineKeyUnavailable> {
     yield* this.loaded();
     yield* this.tool("tpm2_readpublic", ["-Q", "-c", this.file("key.ctx"), "-f", "der", "-o", this.file("key.der")]);
-    const der = yield* e.pipe(this.host.fs.readFile(this.file("key.der")), e.Effect.mapError((error) => unavailable(error.message)));
+    const der = yield* e.pipe(
+      this.host.fs.readFile(this.file("key.der")),
+      e.Effect.mapError((error) => unavailable(error.message)),
+    );
     // A P-256 SubjectPublicKeyInfo ends with the 65-byte uncompressed point.
     const point = der.subarray(-65);
     if (point.length < 65 || !startsWith(point, 0x04)) return yield* unavailable("the TPM's public key is not an uncompressed P-256 point");
@@ -158,10 +189,20 @@ export class TpmKeyStore implements MachineKeyStore {
     yield* this.loaded();
     const messageFile = this.file(`message.${process.pid}`);
     const signatureFile = this.file(`signature.${process.pid}`);
-    yield* e.pipe(fs.writeFile(messageFile, message, { mode: 0o600 }), e.Effect.mapError((error) => unavailable(error.message)));
+    yield* e.pipe(
+      fs.writeFile(messageFile, message, { mode: 0o600 }),
+      e.Effect.mapError((error) => unavailable(error.message)),
+    );
     const signed = yield* e.pipe(
-      e.Effect.gen(() => this.tool("tpm2_sign", ["-Q", "-c", this.file("key.ctx"), "-g", "sha256", "-s", "ecdsa", "-f", "plain", "-o", signatureFile, messageFile])),
-      e.Effect.andThen(e.pipe(fs.readFile(signatureFile), e.Effect.mapError((error) => unavailable(error.message)))),
+      e.Effect.gen(() =>
+        this.tool("tpm2_sign", ["-Q", "-c", this.file("key.ctx"), "-g", "sha256", "-s", "ecdsa", "-f", "plain", "-o", signatureFile, messageFile]),
+      ),
+      e.Effect.andThen(
+        e.pipe(
+          fs.readFile(signatureFile),
+          e.Effect.mapError((error) => unavailable(error.message)),
+        ),
+      ),
       e.Effect.ensuring(e.Effect.ignore(e.Effect.all([fs.remove(messageFile, { force: true }), fs.remove(signatureFile, { force: true })]))),
     );
     return toBase64Url(yield* rawSignatureOf(signed));
@@ -221,7 +262,10 @@ const ALGORITHM = { name: "ECDSA", namedCurve: "P-256" } as const;
  */
 export class FileKeyStore implements MachineKeyStore {
   readonly keyStorage = "file" as const;
-  constructor(private readonly host: KeyStoreHost, private readonly keyFile: string) {}
+  constructor(
+    private readonly host: KeyStoreHost,
+    private readonly keyFile: string,
+  ) {}
 
   *isAvailable(): EffectGen<boolean> {
     return true;

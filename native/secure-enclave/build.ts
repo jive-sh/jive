@@ -29,7 +29,8 @@ const mustRun = (command: ReadonlyArray<string>) => {
 };
 
 if (process.platform !== "darwin") {
-  if (e.Option.contains(e.Option.fromUndefinedOr(process.env["CI"]), "true")) throw new Error("jive-secure-enclave builds only on macOS; jive's pipeline must run on macos (jive.cicd.runsOn)");
+  if (e.Option.contains(e.Option.fromUndefinedOr(process.env["CI"]), "true"))
+    throw new Error("jive-secure-enclave builds only on macOS; jive's pipeline must run on macos (jive.cicd.runsOn)");
   console.error(`Not on macOS: leaving out ${helper}, so jive built here keeps a Mac's machine key in a file`);
   process.exit(0);
 }

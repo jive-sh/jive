@@ -77,7 +77,10 @@ export interface IGit {
    * every submodule not yet checked out, at any depth, fetching over SSH through `jive-ssh`. A submodule already checked
    * out keeps its HEAD and working tree. Returns how many URLs it rewrote and how many submodules it checked out.
    */
-  checkOutSubmodulesOverHttps(root: string, scope: WorkspaceRepositoryScope): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
+  checkOutSubmodulesOverHttps(
+    root: string,
+    scope: WorkspaceRepositoryScope,
+  ): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
   /**
    * Sets exactly what jive needs in `repository`: commits made as the workspace's git identity and signed with the
    * account key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed over SSH through `jive-ssh`.

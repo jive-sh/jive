@@ -14,10 +14,7 @@ class JiveCliImpl implements IJiveCli {
     input: { readonly entrypoint: string; readonly cwd: string },
     words: ReadonlyArray<string>,
   ): Effect.fn.Return<ReadonlyArray<CliCommand>, JiveCliHelpUnreadable | PlatformError.PlatformError> {
-    const output = yield* this.spawner.string(
-      ChildProcess.make("bun", [input.entrypoint, ...words, "--help"], { cwd: input.cwd }),
-      { includeStderr: true },
-    );
+    const output = yield* this.spawner.string(ChildProcess.make("bun", [input.entrypoint, ...words, "--help"], { cwd: input.cwd }), { includeStderr: true });
     const maybeListings = parseHelp(output);
     if (Option.isNone(maybeListings)) {
       return yield* new JiveCliHelpUnreadable({ command: ["jive", ...words, "--help"].join(" "), output });

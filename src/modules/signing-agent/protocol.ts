@@ -20,8 +20,7 @@ export type AgentRequest =
   /** A message the agent does not support (extensions, adding or removing keys, locking), answered with a failure. */
   | { readonly _tag: "Unsupported" };
 
-const readUint32 = (bytes: Uint8Array, offset: number): number =>
-  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset);
+const readUint32 = (bytes: Uint8Array, offset: number): number => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(offset);
 
 const uint32 = (value: number): Uint8Array => {
   const bytes = new Uint8Array(4);
@@ -89,8 +88,7 @@ export const identitiesAnswer = (identities: ReadonlyArray<{ readonly keyBlob: U
   ]);
 
 /** `signature` is already in SSH's encoding (`string algorithm || string signature`), as the server returns it. */
-export const signResponse = (signature: Uint8Array): Uint8Array =>
-  concat([Uint8Array.of(AgentMessageType.SignResponse), sshString(signature)]);
+export const signResponse = (signature: Uint8Array): Uint8Array => concat([Uint8Array.of(AgentMessageType.SignResponse), sshString(signature)]);
 
 /** An OpenSSH public key line's key blob (its base64 field, decoded) and comment. */
 export const parsePublicKeyLine = (line: string): { readonly keyBlob: Uint8Array; readonly comment: string } => {

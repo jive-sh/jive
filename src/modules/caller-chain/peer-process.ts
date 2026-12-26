@@ -9,21 +9,24 @@ import { once } from "./once";
  * it to name the programs asking it to sign in and to decide which program it answers.
  */
 
-const isMacOS = process.platform === 'darwin';
+const isMacOS = process.platform === "darwin";
 
 // ---- FFI: getsockopt ----
 
-const SOL_LOCAL = 0;           // macOS: SOL_LOCAL (sys/un.h)
-const LOCAL_PEERPID = 2;       // macOS: LOCAL_PEERPID (sys/un.h)
-const SOL_SOCKET_LINUX = 1;    // Linux: SOL_SOCKET
-const SO_PEERCRED_LINUX = 17;  // Linux: SO_PEERCRED
+const SOL_LOCAL = 0; // macOS: SOL_LOCAL (sys/un.h)
+const LOCAL_PEERPID = 2; // macOS: LOCAL_PEERPID (sys/un.h)
+const SOL_SOCKET_LINUX = 1; // Linux: SOL_SOCKET
+const SO_PEERCRED_LINUX = 17; // Linux: SO_PEERCRED
 
-const systemLibrary = once(() => dlopen(isMacOS ? 'libSystem.B.dylib' : 'libc.so.6', {
-  getsockopt: {
-    args: [FFIType.int, FFIType.int, FFIType.int, FFIType.ptr, FFIType.ptr],
-    returns: FFIType.int,
-  },
-}).symbols);
+const systemLibrary = once(
+  () =>
+    dlopen(isMacOS ? "libSystem.B.dylib" : "libc.so.6", {
+      getsockopt: {
+        args: [FFIType.int, FFIType.int, FFIType.int, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.int,
+      },
+    }).symbols,
+);
 
 export function getPeerPidFromFd(fd: number): number {
   const { getsockopt } = systemLibrary();
@@ -45,6 +48,6 @@ export function getPeerPidFromFd(fd: number): number {
 
 /** The pid of the process's parent, from `/proc/<pid>/status`; none when it names none. */
 export function parentPidLinux(pid: number): e.Option.Option<number> {
-  const status = readFileSync(`/proc/${pid}/status`, 'utf-8');
+  const status = readFileSync(`/proc/${pid}/status`, "utf-8");
   return e.Option.map(e.Option.fromNullOr(/(?<=^PPid:\s+)\d+/m.exec(status)), ([ppid]) => parseInt(ppid, 10));
 }

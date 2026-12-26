@@ -22,13 +22,14 @@ export type CreatePosition =
 export function createPosition(input: { readonly typed: ReadonlyArray<string>; readonly current: string }): CreatePosition {
   const firstFlag = input.typed.findIndex((word) => word.startsWith("--"));
   if (firstFlag !== -1) return { _tag: "Inputs", kindWords: input.typed.slice(0, firstFlag), flagWords: input.typed.slice(firstFlag) };
-  return input.current.startsWith("-")
-    ? { _tag: "Inputs", kindWords: input.typed, flagWords: [] }
-    : { _tag: "Kind", kindWords: input.typed };
+  return input.current.startsWith("-") ? { _tag: "Inputs", kindWords: input.typed, flagWords: [] } : { _tag: "Kind", kindWords: input.typed };
 }
 
 /** The words that can follow `kindWords` in a kind: the next word of every package whose kind starts with them, once each. */
-export function nextKindWords(input: { readonly packages: ReadonlyArray<CreatablePackageVersion>; readonly kindWords: ReadonlyArray<string> }): ReadonlyArray<string> {
+export function nextKindWords(input: {
+  readonly packages: ReadonlyArray<CreatablePackageVersion>;
+  readonly kindWords: ReadonlyArray<string>;
+}): ReadonlyArray<string> {
   const next = input.packages
     .map(({ name }) => kindWordsOf(name))
     .filter((words) => input.kindWords.every((word, index) => e.Option.contains(e.Array.get(words, index), word)))
@@ -40,7 +41,11 @@ export function nextKindWords(input: { readonly packages: ReadonlyArray<Creatabl
  * What Tab offers among `cached`'s inputs after `flagWords`: a choice's options right after its `--<input>`, otherwise
  * the inputs not given yet. Nothing where a free-text value is being typed.
  */
-export function inputCandidates(input: { readonly cached: CreatablePackage; readonly flagWords: ReadonlyArray<string>; readonly current: string }): ReadonlyArray<string> {
+export function inputCandidates(input: {
+  readonly cached: CreatablePackage;
+  readonly flagWords: ReadonlyArray<string>;
+  readonly current: string;
+}): ReadonlyArray<string> {
   const given = new Set<string>();
   const words = new WordReader(input.flagWords);
   for (const word of words.remaining()) {
@@ -50,10 +55,13 @@ export function inputCandidates(input: { readonly cached: CreatablePackage; read
     if (e.Option.isSome(maybeInlineValue)) continue;
     // The last word is a flag, so what is being typed is its value.
     if (e.Option.isNone(words.take())) {
-      return e.Option.match(e.Array.findFirst(input.cached.inputs, (cached) => cached.name === name), {
-        onNone: () => [],
-        onSome: (asked) => asked.input._tag === "Choice" ? asked.input.options : [],
-      });
+      return e.Option.match(
+        e.Array.findFirst(input.cached.inputs, (cached) => cached.name === name),
+        {
+          onNone: () => [],
+          onSome: (asked) => (asked.input._tag === "Choice" ? asked.input.options : []),
+        },
+      );
     }
   }
   return [...input.cached.inputs.map(({ name }) => name), REPOSITORY_INPUT].filter((name) => !given.has(name)).map((name) => `--${name}`);

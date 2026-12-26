@@ -36,45 +36,70 @@ const layer = e.pipe(
   ExtensionDaemonImpl.Layer,
   e.Layer.provideMerge(AccountKeyImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer({})),
-  e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.mockLayer({ *unavailableBecause() { return e.Option.none(); } })),
+  e.Layer.provideMerge(
+    NpmCredentialPosterNotDecidedImpl.mockLayer({
+      *unavailableBecause() {
+        return e.Option.none();
+      },
+    }),
+  ),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
   e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
-  e.Layer.provideMerge(JiveServerImpl.mockLayer({
-    *openMachineSignInRequest() {
-      return { requestId: "r1", claimSecret: "claim-secret", loginUrl: "https://jive.sh/login?request=r1", expiresAt: Date.now() + 600_000, approvalDevices: 2 };
-    },
-    *claimSignInRequest() { return SignInClaim.Pending(); },
-    *accountOf() {
-      if (!server.reachable) return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
-      return e.Option.some({ username: "ada", sessionExpiresAt: 4_102_444_800_000 });
-    },
-    *createOrganizationPasskey() { return yield* new JiveServerRefused({ call: "keys:createPasskey", reason: server.passkeyRefusal }); },
-    *lookupOrganizationPasskey() { return yield* new JiveServerRefused({ call: "keys:lookupPasskey", reason: server.passkeyRefusal }); },
-    clearOrganizationAccessCache() {},
-  })),
+  e.Layer.provideMerge(
+    JiveServerImpl.mockLayer({
+      *openMachineSignInRequest() {
+        return {
+          requestId: "r1",
+          claimSecret: "claim-secret",
+          loginUrl: "https://jive.sh/login?request=r1",
+          expiresAt: Date.now() + 600_000,
+          approvalDevices: 2,
+        };
+      },
+      *claimSignInRequest() {
+        return SignInClaim.Pending();
+      },
+      *accountOf() {
+        if (!server.reachable)
+          return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
+        return e.Option.some({ username: "ada", sessionExpiresAt: 4_102_444_800_000 });
+      },
+      *createOrganizationPasskey() {
+        return yield* new JiveServerRefused({ call: "keys:createPasskey", reason: server.passkeyRefusal });
+      },
+      *lookupOrganizationPasskey() {
+        return yield* new JiveServerRefused({ call: "keys:lookupPasskey", reason: server.passkeyRefusal });
+      },
+      clearOrganizationAccessCache() {},
+    }),
+  ),
   e.Layer.provideMerge(platformWithHome(home)),
   e.Layer.provideMerge(BunServices.layer),
 );
 const encodeLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseEnvelope));
 /** The daemon's answers to `requests`, one after another, to a program it takes for every installed one. */
-const answers = (...requests: ReadonlyArray<string>) => e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () {
-    const daemon = yield* modules.extensionDaemon;
-    const lines: Array<string> = [];
-    for (const request of requests) {
-      const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
-      lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: () => true })));
-    }
-    return lines;
-  }),
-  e.Effect.provide(layer),
-));
+const answers = (...requests: ReadonlyArray<string>) =>
+  e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const daemon = yield* modules.extensionDaemon;
+        const lines: Array<string> = [];
+        for (const request of requests) {
+          const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
+          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: () => true })));
+        }
+        return lines;
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 const answered = (response: string) => `{"requestId":"1","response":${response}}`;
 const signIn = () => writeFileSync(paths.sessionFile, '{"sessionToken":"stored-session","expiresAt":1}\n', { mode: 0o600 });
-const securityKey = (kind: "create" | "get") => `{"_tag":"AnswerSecurityKey","kind":"${kind}","organization":"acme","challenge":"Y2hhbGxlbmdl","rpId":"www.npmjs.com","origin":"https://www.npmjs.com","crossOrigin":false}`;
+const securityKey = (kind: "create" | "get") =>
+  `{"_tag":"AnswerSecurityKey","kind":"${kind}","organization":"acme","challenge":"Y2hhbGxlbmdl","rpId":"www.npmjs.com","origin":"https://www.npmjs.com","crossOrigin":false}`;
 
 beforeEach(() => {
   mkdirSync(path.dirname(paths.sessionFile), { recursive: true });
@@ -87,13 +112,28 @@ describe("signed out", () => {
   const loginFirst = `${signedOut}; run \`jive login\` first`;
   const refusals: ReadonlyArray<{ readonly request: string; readonly response: string }> = [
     { request: '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}', response: '{"_tag":"Refused","reason":"worker grants are unavailable"}' },
-    { request: '{"_tag":"Provision","kind":"k","instance":{},"repositoryOwner":"acme","repositoryName":"site"}', response: `{"_tag":"ProvisionRefused","reason":"${loginFirst}"}` },
-    { request: '{"_tag":"CreateOrganization","name":"acme","convexServer":{"hosting":"managed"}}', response: `{"_tag":"OrganizationRefused","reason":"${loginFirst}"}` },
-    { request: '{"_tag":"ChooseOrganizationRepository","name":"acme","repository":{"owner":"acme","name":"infra"}}', response: `{"_tag":"Refused","reason":"${loginFirst}"}` },
-    { request: '{"_tag":"PostNpmCredential","credential":{"npmUser":"u","token":"t"}}', response: '{"_tag":"Refused","reason":"this machine is no longer signed in to Jive"}' },
+    {
+      request: '{"_tag":"Provision","kind":"k","instance":{},"repositoryOwner":"acme","repositoryName":"site"}',
+      response: `{"_tag":"ProvisionRefused","reason":"${loginFirst}"}`,
+    },
+    {
+      request: '{"_tag":"CreateOrganization","name":"acme","convexServer":{"hosting":"managed"}}',
+      response: `{"_tag":"OrganizationRefused","reason":"${loginFirst}"}`,
+    },
+    {
+      request: '{"_tag":"ChooseOrganizationRepository","name":"acme","repository":{"owner":"acme","name":"infra"}}',
+      response: `{"_tag":"Refused","reason":"${loginFirst}"}`,
+    },
+    {
+      request: '{"_tag":"PostNpmCredential","credential":{"npmUser":"u","token":"t"}}',
+      response: '{"_tag":"Refused","reason":"this machine is no longer signed in to Jive"}',
+    },
     { request: '{"_tag":"GetNpmConnectionReadiness"}', response: `{"_tag":"NotReady","reason":"${signedOut}"}` },
     { request: '{"_tag":"ListConnectable","system":"github"}', response: '{"_tag":"Connectables","organizations":[]}' },
-    { request: `{"_tag":"ConnectSystem","system":"github","oneTimeCode":{"code":"c","codeVerifier":"${"v".repeat(43)}","redirectUri":"http://127.0.0.1:51739/callback"}}`, response: `{"_tag":"SystemNotConnected","reason":"${signedOut}"}` },
+    {
+      request: `{"_tag":"ConnectSystem","system":"github","oneTimeCode":{"code":"c","codeVerifier":"${"v".repeat(43)}","redirectUri":"http://127.0.0.1:51739/callback"}}`,
+      response: `{"_tag":"SystemNotConnected","reason":"${signedOut}"}`,
+    },
     { request: '{"_tag":"GetOrganizationSshPublicKey","organization":"acme"}', response: `{"_tag":"Refused","reason":"${loginFirst}"}` },
     { request: securityKey("create"), response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}` },
     { request: securityKey("get"), response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}` },
@@ -122,7 +162,12 @@ test.each([
 });
 
 test("signing out drops a sign-in that waits for the person", async () => {
-  const [started = "", waiting = "", ...after] = await answers('{"_tag":"StartSignIn"}', '{"_tag":"GetSession"}', '{"_tag":"SignOut"}', '{"_tag":"GetSession"}');
+  const [started = "", waiting = "", ...after] = await answers(
+    '{"_tag":"StartSignIn"}',
+    '{"_tag":"GetSession"}',
+    '{"_tag":"SignOut"}',
+    '{"_tag":"GetSession"}',
+  );
   expect(started).toStartWith('{"requestId":"1","response":{"_tag":"SigningIn","loginUrl":"https://jive.sh/login?request=r1",');
   expect(started).toEndWith('"approvalDevices":2}}');
   expect(waiting).toBe(started);

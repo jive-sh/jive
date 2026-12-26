@@ -27,9 +27,11 @@ export type ConnectInputField = typeof ConnectInputField.Type;
 
 export const ConnectDeclaration = e.Schema.Struct({
   inputs: e.Schema.Array(ConnectInputField),
-  steps: e.Schema.Array(e.Schema.Struct({
-    kind: e.Schema.Literals(["device-code", "oauth-pkce", "done"]),
-  })),
+  steps: e.Schema.Array(
+    e.Schema.Struct({
+      kind: e.Schema.Literals(["device-code", "oauth-pkce", "done"]),
+    }),
+  ),
 });
 export type ConnectDeclaration = typeof ConnectDeclaration.Type;
 
@@ -236,11 +238,7 @@ export const OnResultValue = e.Schema.Union([
 ]);
 export type OnResult = typeof OnResultValue.Type;
 
-export const connectorsDiscover = makeFunctionReference<
-  "query",
-  Record<string, never>,
-  DiscoverResult
->("connectors:discover");
+export const connectorsDiscover = makeFunctionReference<"query", Record<string, never>, DiscoverResult>("connectors:discover");
 
 const ConnectArguments = e.Schema.Struct({
   connector: e.Schema.String,
@@ -266,20 +264,19 @@ export interface ConnectRequest {
 }
 
 /** `connectors:connect`'s arguments: what the request leaves empty is left out. */
-export const connectArguments = ({ connector, maybeId, inputs, requested, maybeBlob, reach }: ConnectRequest) => encodeConnectArguments({
-  connector,
-  id: maybeId,
-  inputs: e.Option.liftPredicate(inputs, (given) => Object.keys(given).length > 0),
-  requested: e.Option.liftPredicate(requested, (given) => given.length > 0),
-  blob: maybeBlob,
-  reach: e.Option.liftPredicate(reach, (given) => given.length > 0),
-});
+export const connectArguments = ({ connector, maybeId, inputs, requested, maybeBlob, reach }: ConnectRequest) =>
+  encodeConnectArguments({
+    connector,
+    id: maybeId,
+    inputs: e.Option.liftPredicate(inputs, (given) => Object.keys(given).length > 0),
+    requested: e.Option.liftPredicate(requested, (given) => given.length > 0),
+    blob: maybeBlob,
+    reach: e.Option.liftPredicate(reach, (given) => given.length > 0),
+  });
 
-export const connectorsPollConnect = makeFunctionReference<
-  "action",
-  { connector: string; requestId: string; id: string },
-  ConnectResult
->("connectors:pollConnect");
+export const connectorsPollConnect = makeFunctionReference<"action", { connector: string; requestId: string; id: string }, ConnectResult>(
+  "connectors:pollConnect",
+);
 
 const DisconnectArguments = e.Schema.Struct({
   connection: e.Schema.String,

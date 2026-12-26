@@ -12,36 +12,36 @@ export const sha256 = (bytes: Uint8Array): Uint8Array => new Uint8Array(createHa
 
 export type Ceremony =
   | {
-    readonly _tag: "get";
-    readonly clientDataJSON: Uint8Array;
-    readonly authenticatorData: Uint8Array;
-    readonly signedBytes: Uint8Array;
-  }
+      readonly _tag: "get";
+      readonly clientDataJSON: Uint8Array;
+      readonly authenticatorData: Uint8Array;
+      readonly signedBytes: Uint8Array;
+    }
   | {
-    readonly _tag: "create";
-    readonly clientDataJSON: Uint8Array;
-    readonly authenticatorData: Uint8Array;
-    readonly attestationObject: Uint8Array;
-  };
+      readonly _tag: "create";
+      readonly clientDataJSON: Uint8Array;
+      readonly authenticatorData: Uint8Array;
+      readonly attestationObject: Uint8Array;
+    };
 
 export type CeremonyInput =
   | {
-    readonly kind: "get";
-    readonly challenge: Uint8Array;
-    readonly rpId: string;
-    readonly origin: string;
-    readonly crossOrigin: boolean;
-    readonly credentialId: Uint8Array;
-  }
+      readonly kind: "get";
+      readonly challenge: Uint8Array;
+      readonly rpId: string;
+      readonly origin: string;
+      readonly crossOrigin: boolean;
+      readonly credentialId: Uint8Array;
+    }
   | {
-    readonly kind: "create";
-    readonly challenge: Uint8Array;
-    readonly rpId: string;
-    readonly origin: string;
-    readonly crossOrigin: boolean;
-    readonly credentialId: Uint8Array;
-    readonly publicKeySpki: Uint8Array;
-  };
+      readonly kind: "create";
+      readonly challenge: Uint8Array;
+      readonly rpId: string;
+      readonly origin: string;
+      readonly crossOrigin: boolean;
+      readonly credentialId: Uint8Array;
+      readonly publicKeySpki: Uint8Array;
+    };
 
 export type CeremonyOutcome = { readonly _tag: "Built"; readonly ceremony: Ceremony } | { readonly _tag: "Rejected"; readonly reason: string };
 
@@ -80,14 +80,21 @@ const coseP256 = (spki: Uint8Array): e.Option.Option<Uint8Array> => {
   if (spki.length !== 91 || !startsWith(point, 0x04)) return e.Option.none();
   const x = point.subarray(1, 33);
   const y = point.subarray(33, 65);
-  return e.Option.some(concat([
-    new Uint8Array([0xa5]),
-    header(0, 1), header(0, 2),
-    header(0, 3), negative(-7),
-    negative(-1), header(0, 1),
-    negative(-2), bstr(x),
-    negative(-3), bstr(y),
-  ]));
+  return e.Option.some(
+    concat([
+      new Uint8Array([0xa5]),
+      header(0, 1),
+      header(0, 2),
+      header(0, 3),
+      negative(-7),
+      negative(-1),
+      header(0, 1),
+      negative(-2),
+      bstr(x),
+      negative(-3),
+      bstr(y),
+    ]),
+  );
 };
 
 const clientData = (input: {
@@ -95,27 +102,25 @@ const clientData = (input: {
   readonly challenge: Uint8Array;
   readonly origin: string;
   readonly crossOrigin: boolean;
-}): Uint8Array => new TextEncoder().encode(JSON.stringify({
-  type: input.kind === "create" ? "webauthn.create" : "webauthn.get",
-  challenge: bytesToBase64Url(input.challenge),
-  origin: input.origin,
-  crossOrigin: input.crossOrigin,
-}));
+}): Uint8Array =>
+  new TextEncoder().encode(
+    JSON.stringify({
+      type: input.kind === "create" ? "webauthn.create" : "webauthn.get",
+      challenge: bytesToBase64Url(input.challenge),
+      origin: input.origin,
+      crossOrigin: input.crossOrigin,
+    }),
+  );
 
 /**
  * Relying parties that require user verification reject a clear UV bit. This key is the organization's, and the
  * person already signed this machine in to use it, so UV is set. The component stores no signature counter, the
  * same as the server's jive.sh passkeys, so the counter is zero.
  */
-const authenticatorHead = (rpIdHash: Uint8Array, flags: number): Uint8Array =>
-  concat([rpIdHash, new Uint8Array([flags, 0, 0, 0, 0])]);
+const authenticatorHead = (rpIdHash: Uint8Array, flags: number): Uint8Array => concat([rpIdHash, new Uint8Array([flags, 0, 0, 0, 0])]);
 
-const attestationObject = (authData: Uint8Array): Uint8Array => concat([
-  new Uint8Array([0xa3]),
-  text("fmt"), text("none"),
-  text("attStmt"), new Uint8Array([0xa0]),
-  text("authData"), bstr(authData),
-]);
+const attestationObject = (authData: Uint8Array): Uint8Array =>
+  concat([new Uint8Array([0xa3]), text("fmt"), text("none"), text("attStmt"), new Uint8Array([0xa0]), text("authData"), bstr(authData)]);
 
 export const buildCeremony = (input: CeremonyInput): CeremonyOutcome => {
   const clientDataJSON = clientData(input);

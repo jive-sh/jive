@@ -56,7 +56,9 @@ export function abstractNameForKind(kindWords: ReadonlyArray<string>): e.Result.
   if (kindWords.length === 0) return e.Result.fail("name the kind of package to create, e.g. `create library`");
   const bad = kindWords.filter((word) => !KIND_WORD.test(word));
   if (bad.length > 0) {
-    return e.Result.fail(`${bad.map((word) => JSON.stringify(word)).join(", ")}: each word of a kind is lowercase letters and digits; a hyphen separates words, so give them as separate words`);
+    return e.Result.fail(
+      `${bad.map((word) => JSON.stringify(word)).join(", ")}: each word of a kind is lowercase letters and digits; a hyphen separates words, so give them as separate words`,
+    );
   }
   return e.Result.succeed(`${ABSTRACT_NAME_PREFIX}${kindWords.join("-")}`);
 }
@@ -65,7 +67,10 @@ export function abstractNameForKind(kindWords: ReadonlyArray<string>): e.Result.
  * A choice's options as its abstract computed them, refused when they leave nothing to choose or can't be told apart:
  * none at all, an empty one, or one given twice.
  */
-export function checkChoiceOptions(input: { readonly inputName: string; readonly options: ReadonlyArray<string> }): e.Result.Result<ReadonlyArray<string>, string> {
+export function checkChoiceOptions(input: {
+  readonly inputName: string;
+  readonly options: ReadonlyArray<string>;
+}): e.Result.Result<ReadonlyArray<string>, string> {
   if (input.options.length === 0) return e.Result.fail(`offers no options for ${input.inputName}`);
   if (input.options.includes("")) return e.Result.fail(`offers an empty option for ${input.inputName}`);
   const repeated = [...new Set(input.options.filter((option, index) => input.options.indexOf(option) !== index))];

@@ -32,8 +32,7 @@ const isJsonNull = (value: unknown): boolean => e.Predicate.isNull(value);
 
 /** What `flag` is given: what follows its `=`, or else the next word, unless that is a flag of its own. */
 export function takeFlagValue(words: WordReader, flag: FlagWord): e.Option.Option<string> {
-  return e.Option.orElse(flag.maybeInlineValue, () =>
-    e.Option.exists(words.peek(), (next) => !next.startsWith("--")) ? words.take() : e.Option.none());
+  return e.Option.orElse(flag.maybeInlineValue, () => (e.Option.exists(words.peek(), (next) => !next.startsWith("--")) ? words.take() : e.Option.none()));
 }
 
 const requireFlagValue = (words: WordReader, flag: FlagWord): e.Result.Result<string, string> =>
@@ -170,10 +169,7 @@ export function isExplicitConnectionSpecifier(value: string): boolean {
  * through; a bare `<connector>` resolves unambiguously when that connector has exactly one active connection, and
  * refuses clearly listing all refs when multiple accounts exist.
  */
-export function resolveDisconnectTarget(input: {
-  readonly target: string;
-  readonly catalog: DiscoveredCatalog;
-}): e.Result.Result<string, string> {
+export function resolveDisconnectTarget(input: { readonly target: string; readonly catalog: DiscoveredCatalog }): e.Result.Result<string, string> {
   const trimmed = input.target.trim();
   if (isExplicitConnectionSpecifier(trimmed)) {
     return e.Result.succeed(trimmed);
@@ -294,23 +290,23 @@ type ObjectFields = Readonly<Record<string, SerializedObjectField>>;
 
 export type ActionInputSchema =
   | {
-    readonly mode: "flat";
-    readonly fields: ObjectFields;
-  }
+      readonly mode: "flat";
+      readonly fields: ObjectFields;
+    }
   | {
-    readonly mode: "wrapped";
-    readonly wrapperKey: "spec" | "parent" | "changes";
-    readonly wrapperValidator: ValidatorJSON;
-    readonly fields: ObjectFields;
-    readonly hasId: boolean;
-  }
+      readonly mode: "wrapped";
+      readonly wrapperKey: "spec" | "parent" | "changes";
+      readonly wrapperValidator: ValidatorJSON;
+      readonly fields: ObjectFields;
+      readonly hasId: boolean;
+    }
   | {
-    readonly mode: "null-wrapper";
-    readonly wrapperKey: "parent";
-    readonly wrapperValidator: ValidatorJSON;
-    readonly fields: ObjectFields;
-    readonly hasId: false;
-  };
+      readonly mode: "null-wrapper";
+      readonly wrapperKey: "parent";
+      readonly wrapperValidator: ValidatorJSON;
+      readonly fields: ObjectFields;
+      readonly hasId: false;
+    };
 
 export interface ResolvedActionSchema {
   readonly connector: DiscoveredConnector;
@@ -329,7 +325,11 @@ const ID_FIELD: ObjectFields = { id: { fieldType: { type: "string" }, optional: 
  * The input of an action that takes one value named `wrapperKey`: that value's own fields when it is an object, so each
  * is a flag, and otherwise the value itself, any when the connector doesn't say.
  */
-function wrapperInputSchema({ wrapperKey, validator, hasId }: {
+function wrapperInputSchema({
+  wrapperKey,
+  validator,
+  hasId,
+}: {
   readonly wrapperKey: "spec" | "parent" | "changes";
   readonly validator: unknown;
   readonly hasId: boolean;
@@ -390,11 +390,7 @@ function findConnectionInCatalog(
 }
 
 /** `resource` as `connector` provides it for `provider`; none when it doesn't. */
-export function resourceTypeOf(
-  connector: DiscoveredConnector,
-  provider: string,
-  resource: string,
-): e.Option.Option<SerializedResourceType> {
+export function resourceTypeOf(connector: DiscoveredConnector, provider: string, resource: string): e.Option.Option<SerializedResourceType> {
   return e.pipe(
     e.Array.findFirst(connector.providers, (entry) => entry.provider === provider),
     e.Option.flatMap(({ resourceTypes }) => e.Array.findFirst(resourceTypes, (rt) => rt.name === resource)),
@@ -453,10 +449,12 @@ function connectorByDefault({ catalog, provider, resource }: ActionTarget): e.Re
   return e.Result.fail(`no connector on ${catalog.organization} provides ${provider}.${resource}${hint}`);
 }
 
-export function resolveActionSchema(input: ActionTarget & {
-  readonly action: string;
-  readonly maybeConnector: e.Option.Option<string>;
-}): e.Result.Result<ResolvedActionSchema, string> {
+export function resolveActionSchema(
+  input: ActionTarget & {
+    readonly action: string;
+    readonly maybeConnector: e.Option.Option<string>;
+  },
+): e.Result.Result<ResolvedActionSchema, string> {
   const { provider, resource, action, maybeConnector } = input;
   const chosen = e.Option.match(maybeConnector, {
     onNone: () => connectorByDefault(input),
@@ -502,11 +500,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Validates an already-parsed JSON value against a Convex `ValidatorJSON`. */
-export function validateValueAgainstValidator(
-  value: unknown,
-  validator: unknown,
-  fieldPath: string,
-): e.Result.Result<unknown, string> {
+export function validateValueAgainstValidator(value: unknown, validator: unknown, fieldPath: string): e.Result.Result<unknown, string> {
   if (!isValidatorJson(validator)) return e.Result.succeed(value);
   const accept = (accepted: boolean, expected: string): e.Result.Result<unknown, string> =>
     accepted ? e.Result.succeed(value) : e.Result.fail(`${fieldPath}: expected ${expected}`);
@@ -587,13 +581,9 @@ export function validateValueAgainstValidator(
 }
 
 /** Coerces a CLI string value according to a Convex `ValidatorJSON` schema. */
-export function coerceValueForValidator(
-  raw: string,
-  validator: unknown,
-  fieldPath: string,
-): e.Result.Result<unknown, string> {
+export function coerceValueForValidator(raw: string, validator: unknown, fieldPath: string): e.Result.Result<unknown, string> {
   if (!isValidatorJson(validator)) return e.Result.succeed(raw);
-  const coerceNull = () => raw.trim() === "null" ? e.Result.succeed(JSON_NULL) : e.Result.fail(`${fieldPath}: expected null, got "${raw}"`);
+  const coerceNull = () => (raw.trim() === "null" ? e.Result.succeed(JSON_NULL) : e.Result.fail(`${fieldPath}: expected null, got "${raw}"`));
   switch (validator.type) {
     case "string":
     case "id":
@@ -626,9 +616,7 @@ export function coerceValueForValidator(
       if (e.Option.isNone(maybeExpected)) return coerceNull();
       const expected = maybeExpected.value;
       if (typeof expected === "string") {
-        return raw === expected
-          ? e.Result.succeed(expected)
-          : e.Result.fail(`${fieldPath}: expected "${expected}", got "${raw}"`);
+        return raw === expected ? e.Result.succeed(expected) : e.Result.fail(`${fieldPath}: expected "${expected}", got "${raw}"`);
       }
       if (typeof expected === "number" || typeof expected === "boolean") {
         const type = typeof expected === "number" ? "number" : "boolean";
@@ -676,21 +664,29 @@ export function coerceValueForValidator(
 
 function unionPriority(validator: ValidatorJSON): number {
   switch (validator.type) {
-    case "literal": return 0;
-    case "null": return 1;
-    case "boolean": return 2;
+    case "literal":
+      return 0;
+    case "null":
+      return 1;
+    case "boolean":
+      return 2;
     case "number":
     case "bigint":
-    case "commitTs": return 3;
+    case "commitTs":
+      return 3;
     case "object":
     case "record":
-    case "array": return 4;
+    case "array":
+      return 4;
     case "string":
     case "id":
     case "bytes":
-    case "function": return 5;
-    case "union": return 6;
-    case "any": return 7;
+    case "function":
+      return 5;
+    case "union":
+      return 6;
+    case "any":
+      return 7;
   }
 }
 
@@ -825,14 +821,19 @@ interface FieldFlag {
 function fieldFlagOf(fields: ObjectFields, occurrence: ResolvedFlagOccurrence): e.Option.Option<FieldFlag> {
   const { name } = occurrence;
   const named = (fieldName: string, negated: boolean) => e.Option.map(e.Record.get(fields, fieldName), (field) => ({ fieldName, field, negated, occurrence }));
-  return e.Option.orElse(named(name, false), () => name.startsWith("no-")
-    ? e.Option.filter(named(name.slice("no-".length), true), ({ field }) => validatorAcceptsBoolean(field.fieldType))
-    : e.Option.none());
+  return e.Option.orElse(named(name, false), () =>
+    name.startsWith("no-") ? e.Option.filter(named(name.slice("no-".length), true), ({ field }) => validatorAcceptsBoolean(field.fieldType)) : e.Option.none(),
+  );
 }
 
 /** The value the flags naming one field give it: one flag's, or for an array field the values of several. */
 function valueOfFieldFlags(flags: e.Array.NonEmptyReadonlyArray<FieldFlag>): e.Result.Result<unknown, string> {
-  const { fieldName, field: { fieldType }, negated, occurrence: { maybeRawValue, fromFileOrStdin } } = flags[0];
+  const {
+    fieldName,
+    field: { fieldType },
+    negated,
+    occurrence: { maybeRawValue, fromFileOrStdin },
+  } = flags[0];
   const requiresValue = () => e.Result.fail(`--${fieldName} requires a value`);
 
   if (flags.length > 1) {
@@ -866,7 +867,7 @@ function mergeFieldsWithFlags(input: {
 }): e.Result.Result<Record<string, unknown>, string> {
   const { fields, base, flags } = input;
   const knownNames = Object.keys(fields);
-  const valid = (kind: "fields" | "flags") => knownNames.length > 0 ? `; valid ${kind}: ${knownNames.map((n) => `--${n}`).join(", ")}` : "";
+  const valid = (kind: "fields" | "flags") => (knownNames.length > 0 ? `; valid ${kind}: ${knownNames.map((n) => `--${n}`).join(", ")}` : "");
   const result: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(base)) {

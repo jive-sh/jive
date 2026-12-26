@@ -38,26 +38,33 @@ const fakeServer = JiveServerImpl.mockLayer({
   *checkInMachine(input: CheckIn) {
     received.push(input);
     if (answer === "refused") return yield* new JiveServerRefused({ call: "POST /computer-check-in", reason: "that session belongs to another device" });
-    if (answer === "unreachable") return yield* new JiveServerUnreachable({ call: "POST /computer-check-in", url: "https://jive.example", transportFailure: "TransportError" });
+    if (answer === "unreachable")
+      return yield* new JiveServerUnreachable({ call: "POST /computer-check-in", url: "https://jive.example", transportFailure: "TransportError" });
     if (answer === "defect") return yield* e.Effect.die(new Error("a bug"));
   },
 });
 
-const layer = () => e.pipe(
-  MachineCheckInImpl.Layer,
-  e.Layer.provideMerge(MachineIdentityImpl.Layer),
-  e.Layer.provideMerge(SessionImpl.Layer),
-  e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
-  e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
-  e.Layer.provideMerge(fakeServer),
-  e.Layer.provideMerge(platformWithHome(home)),
-  e.Layer.provideMerge(BunServices.layer),
-);
+const layer = () =>
+  e.pipe(
+    MachineCheckInImpl.Layer,
+    e.Layer.provideMerge(MachineIdentityImpl.Layer),
+    e.Layer.provideMerge(SessionImpl.Layer),
+    e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(fakeServer),
+    e.Layer.provideMerge(platformWithHome(home)),
+    e.Layer.provideMerge(BunServices.layer),
+  );
 
-const checkIn = async () => await e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () { return yield* (yield* modules.machineCheckIn).checkIn(); }),
-  e.Effect.provide(layer()),
-));
+const checkIn = async () =>
+  await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.machineCheckIn).checkIn();
+      }),
+      e.Effect.provide(layer()),
+    ),
+  );
 
 function storeSession(stored: object): void {
   mkdirSync(path.dirname(jiveHomePaths(home).sessionFile), { recursive: true });
@@ -83,7 +90,10 @@ describe("jive-daemon's check-in", () => {
     const message = `jive-device-check-in\n${machine.publicKey}\n${signedAt}\n${hash}\n${machine.keyStorage}\n${machine.osName}`;
     expect(checkInMessage({ ...machine, signedAt, sessionToken: SESSION })).toBe(message);
     const point = Buffer.from(machine.publicKey, "base64url");
-    const key = createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url") } });
+    const key = createPublicKey({
+      format: "jwk",
+      key: { kty: "EC", crv: "P-256", x: point.subarray(1, 33).toString("base64url"), y: point.subarray(33).toString("base64url") },
+    });
     expect(verify("sha256", Buffer.from(message), { key, dsaEncoding: "ieee-p1363" }, Buffer.from(signature, "base64url"))).toBe(true);
     expect(readFileSync(jiveHomePaths(home).sessionFile, "utf8")).toBe(before);
     // The same key the next time, so the server sees the same computer.
@@ -112,10 +122,14 @@ describe("jive-daemon's check-in", () => {
   test("a bug in one check-in does not end the watch", async () => {
     storeSession({ sessionToken: SESSION, expiresAt: 1 });
     answer = "defect";
-    const watching = e.Effect.runFork(e.pipe(
-      e.Effect.gen(function* () { return yield* (yield* modules.machineCheckIn).watch(); }),
-      e.Effect.provide(layer()),
-    ));
+    const watching = e.Effect.runFork(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.machineCheckIn).watch();
+        }),
+        e.Effect.provide(layer()),
+      ),
+    );
     for (let waited = 0; waited < 100 && received.length === 0; waited += 1) await Bun.sleep(50);
     await Bun.sleep(200);
     expect(e.Option.isNone(e.Option.fromUndefinedOr(watching.pollUnsafe()))).toBe(true);

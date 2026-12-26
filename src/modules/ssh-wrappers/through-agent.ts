@@ -6,16 +6,21 @@ import { jiveHomePaths } from "@/jive-home";
  */
 
 /** ssh's options that make it authenticate with the account key through the agent, and offer no other key. */
-export function sshArgumentsThroughAgent({ homeDirectory, publicKeyFile }: { readonly homeDirectory: string; readonly publicKeyFile: string }): ReadonlyArray<string> {
-  return [
-    "-o", `IdentityAgent=${jiveHomePaths(homeDirectory).agentSocket}`,
-    "-o", `IdentityFile=${publicKeyFile}`,
-    "-o", "IdentitiesOnly=yes",
-  ];
+export function sshArgumentsThroughAgent({
+  homeDirectory,
+  publicKeyFile,
+}: {
+  readonly homeDirectory: string;
+  readonly publicKeyFile: string;
+}): ReadonlyArray<string> {
+  return ["-o", `IdentityAgent=${jiveHomePaths(homeDirectory).agentSocket}`, "-o", `IdentityFile=${publicKeyFile}`, "-o", "IdentitiesOnly=yes"];
 }
 
 /** ssh-keygen's environment: `inherited`, with SSH_AUTH_SOCK naming the agent's socket. */
-export function sshKeygenEnvironmentThroughAgent({ inherited, homeDirectory }: {
+export function sshKeygenEnvironmentThroughAgent({
+  inherited,
+  homeDirectory,
+}: {
   readonly inherited: Readonly<Record<string, string>>;
   readonly homeDirectory: string;
 }): Record<string, string> {

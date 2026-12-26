@@ -24,31 +24,47 @@ const home = realpathSync(mkdtempSync(path.join(tmpdir(), "js-")));
 const { sessionFile } = jiveHomePaths(home);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const server: { account: () => e.Effect.Effect<e.Option.Option<SessionAccount>, JiveServerError>; readonly asked: Array<{ readonly sessionToken: string; readonly renew: boolean }> } = {
+const server: {
+  account: () => e.Effect.Effect<e.Option.Option<SessionAccount>, JiveServerError>;
+  readonly asked: Array<{ readonly sessionToken: string; readonly renew: boolean }>;
+} = {
   account: () => e.Effect.succeedNone,
   asked: [],
 };
 const layer = e.pipe(
   SessionImpl.Layer,
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
-  e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({ *idToken(audience) { return `id-token-for-${audience}`; } })),
-  e.Layer.provideMerge(JiveServerImpl.mockLayer({
-    *accountOf({ sessionToken }, { renew }) {
-      server.asked.push({ sessionToken, renew });
-      return yield* server.account();
-    },
-    *signInPipeline(idToken) { return { sessionToken: `session-for-${idToken}`, expiresAt: 9_000 }; },
-  })),
+  e.Layer.provideMerge(
+    GitHubActionsIdentityImpl.mockLayer({
+      *idToken(audience) {
+        return `id-token-for-${audience}`;
+      },
+    }),
+  ),
+  e.Layer.provideMerge(
+    JiveServerImpl.mockLayer({
+      *accountOf({ sessionToken }, { renew }) {
+        server.asked.push({ sessionToken, renew });
+        return yield* server.account();
+      },
+      *signInPipeline(idToken) {
+        return { sessionToken: `session-for-${idToken}`, expiresAt: 9_000 };
+      },
+    }),
+  ),
   e.Layer.provideMerge(platformWithHome(home)),
   e.Layer.provideMerge(BunServices.layer),
 );
-const use = <A, E>(ask: (session: ISession) => EffectGen<A, E>) => e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () {
-    const session = yield* modules.session;
-    return yield* e.Effect.result(e.Effect.gen(() => ask(session)));
-  }),
-  e.Effect.provide(layer),
-));
+const use = <A, E>(ask: (session: ISession) => EffectGen<A, E>) =>
+  e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const session = yield* modules.session;
+        return yield* e.Effect.result(e.Effect.gen(() => ask(session)));
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 
 const written = () => readFileSync(sessionFile, "utf8");
 const store = (text: string) => {
@@ -56,7 +72,8 @@ const store = (text: string) => {
   writeFileSync(sessionFile, text, { mode: 0o600 });
 };
 const confirms = (username: string) => () => e.Effect.succeedSome({ username, sessionExpiresAt: 5_000 });
-const unreachable = () => e.Effect.fail(new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" }));
+const unreachable = () =>
+  e.Effect.fail(new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" }));
 
 beforeEach(() => {
   rmSync(sessionFile, { force: true });
@@ -75,7 +92,9 @@ describe("what is written", () => {
   });
 
   test("a job's session, marked as a job's", async () => {
-    expect(await use((session) => session.signInAsPipeline())).toEqual(e.Result.succeed({ sessionToken: "session-for-id-token-for-https://api.jive.sh", expiresAt: 9_000 }));
+    expect(await use((session) => session.signInAsPipeline())).toEqual(
+      e.Result.succeed({ sessionToken: "session-for-id-token-for-https://api.jive.sh", expiresAt: 9_000 }),
+    );
     expect(written()).toBe('{"sessionToken":"session-for-id-token-for-https://api.jive.sh","expiresAt":9000,"pipeline":true}\n');
   });
 
@@ -83,7 +102,9 @@ describe("what is written", () => {
     store('{"sessionToken":"t","expiresAt":1}\n');
     server.account = confirms("ada");
     const session = { sessionToken: "t", expiresAt: 1 };
-    expect(await use((sessions) => sessions.checkWithServer(session, { renew: false }))).toEqual(e.Result.succeed(e.Option.some({ username: "ada", session: { sessionToken: "t", expiresAt: 5_000 } })));
+    expect(await use((sessions) => sessions.checkWithServer(session, { renew: false }))).toEqual(
+      e.Result.succeed(e.Option.some({ username: "ada", session: { sessionToken: "t", expiresAt: 5_000 } })),
+    );
     expect(written()).toBe('{"sessionToken":"t","expiresAt":5000,"username":"ada"}\n');
   });
 
@@ -135,13 +156,14 @@ describe("what is written", () => {
 
 describe("what is read", () => {
   const session = { sessionToken: "t", expiresAt: 1 };
-  const reads = () => use(function* (sessions) {
-    return {
-      current: e.Option.map(yield* sessions.current(), ({ sessionToken, expiresAt }) => ({ sessionToken, expiresAt })),
-      pipeline: e.Option.map(yield* sessions.currentPipeline(), ({ sessionToken, expiresAt }) => ({ sessionToken, expiresAt })),
-      lastIssued: yield* sessions.lastIssued(),
-    };
-  });
+  const reads = () =>
+    use(function* (sessions) {
+      return {
+        current: e.Option.map(yield* sessions.current(), ({ sessionToken, expiresAt }) => ({ sessionToken, expiresAt })),
+        pipeline: e.Option.map(yield* sessions.currentPipeline(), ({ sessionToken, expiresAt }) => ({ sessionToken, expiresAt })),
+        lastIssued: yield* sessions.lastIssued(),
+      };
+    });
   test.each([
     { file: '{"sessionToken":"t","expiresAt":1}', live: true, pipeline: false, issued: true },
     { file: '{"sessionToken":"t","expiresAt":1,"username":"ada"}\n', live: true, pipeline: false, issued: true },
@@ -155,7 +177,7 @@ describe("what is read", () => {
     { file: "not JSON", live: false, pipeline: false, issued: false },
   ])("$file", async ({ file, live, pipeline, issued }) => {
     store(file);
-    const when = (is: boolean) => is ? e.Option.some(session) : e.Option.none();
+    const when = (is: boolean) => (is ? e.Option.some(session) : e.Option.none());
     expect(await reads()).toEqual(e.Result.succeed({ current: when(live), pipeline: when(pipeline), lastIssued: when(issued) }));
   });
 
@@ -196,7 +218,11 @@ describe("who is signed in", () => {
       ['{"sessionToken":"t","expiresAt":1}', e.Option.none()],
     ] as const) {
       store(file);
-      expect(await whoIs(false)).toEqual(e.Result.succeed(SignedInAccount.Unconfirmed({ maybeUsername, session: { sessionToken: "t", expiresAt: 1 }, unreachableUrl: "https://api.jive.example" })));
+      expect(await whoIs(false)).toEqual(
+        e.Result.succeed(
+          SignedInAccount.Unconfirmed({ maybeUsername, session: { sessionToken: "t", expiresAt: 1 }, unreachableUrl: "https://api.jive.example" }),
+        ),
+      );
     }
   });
 

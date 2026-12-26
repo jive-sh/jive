@@ -54,8 +54,8 @@ const program = e.Effect.gen(function* () {
     const signedInAs = e.Option.match(maybeUsername, { onNone: () => "", onSome: (username) => `, signed in as ${username}` });
     const key = e.Option.getOrElse(maybeIdentityFile.value.maybeValue, () => "<key>");
     yield* e.Effect.logError(
-      `-i is not accepted. ${SSH_COMMAND_NAME} always logs in with ${keyDescription}, ${shown(publicKeyFile)}${signedInAs}. `
-      + `To log in with another key, use plain ssh -i ${key}. If you need -i with ${SSH_COMMAND_NAME}, tell us what for.`,
+      `-i is not accepted. ${SSH_COMMAND_NAME} always logs in with ${keyDescription}, ${shown(publicKeyFile)}${signedInAs}. ` +
+        `To log in with another key, use plain ssh -i ${key}. If you need -i with ${SSH_COMMAND_NAME}, tell us what for.`,
     );
     return REFUSED;
   }
@@ -88,7 +88,9 @@ const program = e.Effect.gen(function* () {
     const { keyword, argument } = sshConfigOption(written);
     switch (keyword.toLowerCase()) {
       case "identityagent":
-        yield* e.Effect.logWarning(`-o ${written} has no effect: ${SSH_COMMAND_NAME} passes IdentityAgent=${shown(agentSocket)} first, and ssh keeps the first value`);
+        yield* e.Effect.logWarning(
+          `-o ${written} has no effect: ${SSH_COMMAND_NAME} passes IdentityAgent=${shown(agentSocket)} first, and ssh keeps the first value`,
+        );
         break;
       case "identitiesonly":
         yield* e.Effect.logWarning(`-o ${written} has no effect: ${SSH_COMMAND_NAME} passes IdentitiesOnly=yes first, and ssh keeps the first value`);
@@ -104,14 +106,18 @@ const program = e.Effect.gen(function* () {
     }
   }
 
-  const ran = yield* e.Effect.result(e.Effect.gen(() => osPlatform.spawnProcess({
-    ...SPAWN_PROCESS_DEFAULTS,
-    command: "ssh",
-    args: [...sshArgumentsThroughAgent({ homeDirectory, publicKeyFile }), ...args],
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  })));
+  const ran = yield* e.Effect.result(
+    e.Effect.gen(() =>
+      osPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command: "ssh",
+        args: [...sshArgumentsThroughAgent({ homeDirectory, publicKeyFile }), ...args],
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      }),
+    ),
+  );
   if (e.Result.isFailure(ran)) {
     yield* e.Effect.logError(`could not run ssh: ${ran.failure}`);
     return REFUSED;
@@ -119,10 +125,12 @@ const program = e.Effect.gen(function* () {
   return ran.success.exitCode;
 });
 
-e.Effect.runPromise(e.pipe(
-  program,
-  e.Effect.provide(DaemonClientImpl.Layer),
-  e.Effect.provide(OSPlatformImpl.Layer),
-  e.Effect.provide(wrapperLogger(SSH_COMMAND_NAME)),
-  e.Effect.provide(BunServices.layer),
-)).then((exitCode) => process.exit(exitCode));
+e.Effect.runPromise(
+  e.pipe(
+    program,
+    e.Effect.provide(DaemonClientImpl.Layer),
+    e.Effect.provide(OSPlatformImpl.Layer),
+    e.Effect.provide(wrapperLogger(SSH_COMMAND_NAME)),
+    e.Effect.provide(BunServices.layer),
+  ),
+).then((exitCode) => process.exit(exitCode));

@@ -27,13 +27,10 @@ const isLive = ({ endedByServer }: typeof StoredSession.Type): boolean => e.Opti
 
 const sessionOf = ({ sessionToken, expiresAt }: Session): Session => ({ sessionToken, expiresAt });
 
-export class SessionImpl extends implementing(modules.session).uses(
-  modules.jiveServer,
-  modules.signInRoute,
-  modules.pipelineIdentity,
-  OSPlatform,
-  e.FileSystem.FileSystem,
-) implements ISession {
+export class SessionImpl
+  extends implementing(modules.session).uses(modules.jiveServer, modules.signInRoute, modules.pipelineIdentity, OSPlatform, e.FileSystem.FileSystem)
+  implements ISession
+{
   private readonly signingIn = e.Semaphore.makeUnsafe(1);
 
   *current(): EffectGen<e.Option.Option<Session>> {
@@ -41,7 +38,10 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *currentPipeline(): EffectGen<e.Option.Option<Session>> {
-    return e.Option.map(e.Option.filter(yield* this.stored(), (stored) => isLive(stored) && e.Option.isSome(stored.pipeline)), sessionOf);
+    return e.Option.map(
+      e.Option.filter(yield* this.stored(), (stored) => isLive(stored) && e.Option.isSome(stored.pipeline)),
+      sessionOf,
+    );
   }
 
   *signIn(): EffectGen<Session, SignInFailed> {
@@ -74,18 +74,29 @@ export class SessionImpl extends implementing(modules.session).uses(
   }
 
   *ensureSignedIn(): EffectGen<Session, SignInFailed> {
-    return yield* e.Semaphore.withPermits(this.signingIn, 1)(e.Effect.gen({ self: this }, function* () {
-      // Read inside the permit: a caller that waited behind a sign-in finds the session it stored.
-      const maybeSession = yield* this.current();
-      return e.Option.isSome(maybeSession) ? maybeSession.value : yield* this.signIn();
-    }));
+    return yield* e.Semaphore.withPermits(
+      this.signingIn,
+      1,
+    )(
+      e.Effect.gen({ self: this }, function* () {
+        // Read inside the permit: a caller that waited behind a sign-in finds the session it stored.
+        const maybeSession = yield* this.current();
+        return e.Option.isSome(maybeSession) ? maybeSession.value : yield* this.signIn();
+      }),
+    );
   }
 
-  *checkWithServer(session: Session, input: { readonly renew: boolean }): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError> {
+  *checkWithServer(
+    session: Session,
+    input: { readonly renew: boolean },
+  ): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError> {
     const maybeAccount = yield* this.dependencies.jiveServer.accountOf(session, input);
     // Another process may have signed in since `session` was read; its session is left alone.
     const isStored = e.Option.exists(yield* this.stored(), (stored) => stored.sessionToken === session.sessionToken);
-    const renewed = { sessionToken: session.sessionToken, expiresAt: e.Option.match(maybeAccount, { onNone: () => session.expiresAt, onSome: ({ sessionExpiresAt }) => sessionExpiresAt }) };
+    const renewed = {
+      sessionToken: session.sessionToken,
+      expiresAt: e.Option.match(maybeAccount, { onNone: () => session.expiresAt, onSome: ({ sessionExpiresAt }) => sessionExpiresAt }),
+    };
     const checked = e.Option.match(maybeAccount, {
       onNone: () => ({ ...UNMARKED, ...renewed, endedByServer: e.Option.some(true as const) }),
       onSome: ({ username }) => ({ ...UNMARKED, ...renewed, username: e.Option.some(username) }),
@@ -107,15 +118,21 @@ export class SessionImpl extends implementing(modules.session).uses(
     const session = sessionOf(stored);
     return yield* e.pipe(
       e.Effect.gen(() => this.checkWithServer(session, { renew: renew && e.Option.isNone(stored.pipeline) })),
-      e.Effect.map(e.Option.match({
-        onNone: () => SignedInAccount.SignedOut(),
-        onSome: (account) => SignedInAccount.Confirmed(account),
-      })),
-      e.Effect.catchTag("JiveServerUnreachable", ({ url }) => e.Effect.succeed(SignedInAccount.Unconfirmed({
-        maybeUsername: stored.username,
-        session,
-        unreachableUrl: url,
-      }))),
+      e.Effect.map(
+        e.Option.match({
+          onNone: () => SignedInAccount.SignedOut(),
+          onSome: (account) => SignedInAccount.Confirmed(account),
+        }),
+      ),
+      e.Effect.catchTag("JiveServerUnreachable", ({ url }) =>
+        e.Effect.succeed(
+          SignedInAccount.Unconfirmed({
+            maybeUsername: stored.username,
+            session,
+            unreachableUrl: url,
+          }),
+        ),
+      ),
     );
   }
 

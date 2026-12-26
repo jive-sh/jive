@@ -60,13 +60,13 @@ export class BadPreconditionsError extends e.Data.TaggedError("BadPreconditionsE
   public static fromNotInWorkspaceError(err: NotInWorkspaceError) {
     return new BadPreconditionsError({
       cause: `${err.path} is in no git repository, and a ${TOOL_NAME} workspace is the nearest git repository from where it runs`,
-      fix: `Run this inside the repository, or \`${TOOL_NAME} init\` to make this folder one`
+      fix: `Run this inside the repository, or \`${TOOL_NAME} init\` to make this folder one`,
     });
   }
   public static fromNotLoggedInError(err: NotLoggedInError) {
     return new BadPreconditionsError({
       cause: `You are not logged in${e.Option.match(err.maybeReason, { onNone: () => "", onSome: (reason) => ` (${reason})` })}`,
-      fix: `Run \`${TOOL_NAME} login\``
+      fix: `Run \`${TOOL_NAME} login\``,
     });
   }
   public static commandNotFound(command: string) {

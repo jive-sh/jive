@@ -18,7 +18,13 @@ import { ThroughDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 const layer = e.pipe(
   SessionImpl.Layer,
   e.Layer.provideMerge(ThroughDaemonSignInRouteImpl.Layer),
-  e.Layer.provideMerge(TerminalSignInPromptImpl.mockLayer({ *show(page) { yield* e.Effect.sync(() => console.log(`page ${page.loginUrl}`)); } })),
+  e.Layer.provideMerge(
+    TerminalSignInPromptImpl.mockLayer({
+      *show(page) {
+        yield* e.Effect.sync(() => console.log(`page ${page.loginUrl}`));
+      },
+    }),
+  ),
   e.Layer.provideMerge(DaemonClientImpl.Layer),
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
   e.Layer.provideMerge(JiveServerImpl.mockLayer({})),
@@ -26,8 +32,12 @@ const layer = e.pipe(
   e.Layer.provideMerge(BunServices.layer),
 );
 
-const session = await e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () { return yield* (yield* modules.session).signIn(); }),
-  e.Effect.provide(layer),
-));
+const session = await e.Effect.runPromise(
+  e.pipe(
+    e.Effect.gen(function* () {
+      return yield* (yield* modules.session).signIn();
+    }),
+    e.Effect.provide(layer),
+  ),
+);
 console.log(`signed in ${session.sessionToken}`);

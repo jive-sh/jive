@@ -44,45 +44,58 @@ const currentSession = (): e.Option.Option<Session> => e.Option.map(e.Array.head
 
 const layer = e.pipe(
   AccountKeyImpl.Layer,
-  e.Layer.provide(SessionImpl.mockLayer({
-    *current() { return currentSession(); },
-    *ensureSignedIn() { return e.Option.getOrThrow(currentSession()); },
-    *checkWithServer(session) {
-      world.asked.push(`does ${session.sessionToken} hold?`);
-      if (world.honours) return e.Option.some({ username: "ada", session });
-      world.sessions.shift();
-      return e.Option.none();
-    },
-  })),
-  e.Layer.provide(JiveServerImpl.mockLayer({
-    *sshPublicKey() { return publicKey; },
-    *gitIdentityOf() {
-      if (e.Option.isNone(world.maybeGitIdentity)) return yield* unreachable;
-      return world.maybeGitIdentity;
-    },
-    *signWithSshKey({ sessionToken }) {
-      world.asked.push(`sign as ${sessionToken}`);
-      return yield* world.sign();
-    },
-    *organizationSshPublicKey({ organization }) {
-      world.asked.push(`key of ${organization}`);
-      return e.Option.liftPredicate(world.organizationKey, (key) => key !== "");
-    },
-    *signWithOrganizationSshKey({ organization }) {
-      world.asked.push(`sign for ${organization}`);
-      return Uint8Array.of(1);
-    },
-  })),
+  e.Layer.provide(
+    SessionImpl.mockLayer({
+      *current() {
+        return currentSession();
+      },
+      *ensureSignedIn() {
+        return e.Option.getOrThrow(currentSession());
+      },
+      *checkWithServer(session) {
+        world.asked.push(`does ${session.sessionToken} hold?`);
+        if (world.honours) return e.Option.some({ username: "ada", session });
+        world.sessions.shift();
+        return e.Option.none();
+      },
+    }),
+  ),
+  e.Layer.provide(
+    JiveServerImpl.mockLayer({
+      *sshPublicKey() {
+        return publicKey;
+      },
+      *gitIdentityOf() {
+        if (e.Option.isNone(world.maybeGitIdentity)) return yield* unreachable;
+        return world.maybeGitIdentity;
+      },
+      *signWithSshKey({ sessionToken }) {
+        world.asked.push(`sign as ${sessionToken}`);
+        return yield* world.sign();
+      },
+      *organizationSshPublicKey({ organization }) {
+        world.asked.push(`key of ${organization}`);
+        return e.Option.liftPredicate(world.organizationKey, (key) => key !== "");
+      },
+      *signWithOrganizationSshKey({ organization }) {
+        world.asked.push(`sign for ${organization}`);
+        return Uint8Array.of(1);
+      },
+    }),
+  ),
   e.Layer.provideMerge(platformWithHome(home)),
   e.Layer.provideMerge(BunServices.layer),
 );
-const use = <A, E>(ask: (accountKey: IAccountKey) => EffectGen<A, E>) => e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () {
-    const accountKey = yield* modules.accountKey;
-    return yield* e.Effect.result(e.Effect.gen(() => ask(accountKey)));
-  }),
-  e.Effect.provide(layer),
-));
+const use = <A, E>(ask: (accountKey: IAccountKey) => EffectGen<A, E>) =>
+  e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const accountKey = yield* modules.accountKey;
+        return yield* e.Effect.result(e.Effect.gen(() => ask(accountKey)));
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 const data = Uint8Array.of(7);
 const refusedFor = (reason: string) => e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason }));
 

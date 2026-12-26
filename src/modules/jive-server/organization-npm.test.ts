@@ -19,27 +19,32 @@ async function provision({ isOld, maybeOrganization, recordedUrl }: Directory) {
   const { requests, layer } = fakeServers(({ body }) => {
     if (body["path"] === "organizationBuildPlan:authenticatedOrganization") {
       return isOld
-        ? Response.json({ status: "error", errorMessage: "Could not find public function for 'organizationBuildPlan:authenticatedOrganization'." }, { status: 400 })
+        ? Response.json(
+            { status: "error", errorMessage: "Could not find public function for 'organizationBuildPlan:authenticatedOrganization'." },
+            { status: 400 },
+          )
         : convexSuccess({ name: "acme", url: recordedUrl });
     }
     if (body["path"] === "organizationBuildPlan:authenticatedUrl") return convexSuccess(recordedUrl);
     return Response.json({ status: "ready", instanceId: "npm:@acme/example", instance: {} });
   });
-  const result = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).provisionOrganizationNpm({
-        packageName: "@acme/example",
-        maybeOrganization,
-        maybeRepositoryOwner: e.Option.some("Acme"),
-        *idToken(audience) {
-          audiences.push(audience);
-          return `signed-for-${audience}`;
-        },
-      });
-    }),
-    e.Effect.result,
-    e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
-  ));
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).provisionOrganizationNpm({
+          packageName: "@acme/example",
+          maybeOrganization,
+          maybeRepositoryOwner: e.Option.some("Acme"),
+          *idToken(audience) {
+            audiences.push(audience);
+            return `signed-for-${audience}`;
+          },
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+    ),
+  );
   return { result, audiences, requests };
 }
 
@@ -50,8 +55,10 @@ test("uses separate signed audiences for the directory and the organization's pr
   expect(requests).toMatchObject([
     { body: { path: "organizationBuildPlan:authenticatedOrganization", args: {} }, maybeAuthorization: e.Option.some("Bearer signed-for-https://api.jive.sh") },
     {
-      url: `https://acme-org.convex.site${npmPath}`, maybeAuthorization: e.Option.some("Bearer signed-for-jive-organization:acme"),
-      text: '{"packageName":"@acme/example"}', redirect: "error",
+      url: `https://acme-org.convex.site${npmPath}`,
+      maybeAuthorization: e.Option.some("Bearer signed-for-jive-organization:acme"),
+      text: '{"packageName":"@acme/example"}',
+      redirect: "error",
     },
   ]);
 });

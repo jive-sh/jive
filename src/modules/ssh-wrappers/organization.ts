@@ -15,9 +15,10 @@ export function namedOrganization(): e.Result.Result<e.Option.Option<string>, st
   );
   return e.Option.match(maybeOrganization, {
     onNone: () => e.Result.succeed(maybeOrganization),
-    onSome: (organization) => ORGANIZATION_SLUG.test(organization)
-      ? e.Result.succeed(maybeOrganization)
-      : e.Result.fail(`JIVE_SSH_ORGANIZATION (${organization}) is not a valid organization name`),
+    onSome: (organization) =>
+      ORGANIZATION_SLUG.test(organization)
+        ? e.Result.succeed(maybeOrganization)
+        : e.Result.fail(`JIVE_SSH_ORGANIZATION (${organization}) is not a valid organization name`),
   });
 }
 

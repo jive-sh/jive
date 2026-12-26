@@ -28,14 +28,21 @@ function choose(input: { readonly answers: ReadonlyArray<string>; readonly optio
     size: e.Effect.die("the prompt never watches the terminal's size"),
     readInput: e.Effect.die("the prompt reads lines only"),
     readLine: e.Effect.suspend(() => e.Effect.mapError(e.Effect.fromOption(e.Option.fromUndefinedOr(answers.shift())), () => new e.Terminal.QuitError())),
-    display: (text) => e.Effect.sync(() => { shown.push(text); }),
+    display: (text) =>
+      e.Effect.sync(() => {
+        shown.push(text);
+      }),
   });
-  return e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.prompt).choose({ question: "license:", options: input.options }); }),
-    e.Effect.result,
-    e.Effect.provide(TerminalPromptImpl.Layer),
-    e.Effect.provideService(e.Terminal.Terminal, terminal),
-  )).then((result) => ({ result, shown: shown.join("") }));
+  return e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.prompt).choose({ question: "license:", options: input.options });
+      }),
+      e.Effect.result,
+      e.Effect.provide(TerminalPromptImpl.Layer),
+      e.Effect.provideService(e.Terminal.Terminal, terminal),
+    ),
+  ).then((result) => ({ result, shown: shown.join("") }));
 }
 
 describe("choose", () => {

@@ -9,8 +9,7 @@ export const bytesToBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
-export const bytesToBase64Url = (bytes: Uint8Array): string =>
-  bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+export const bytesToBase64Url = (bytes: Uint8Array): string => bytesToBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 
 export const startsWith = (bytes: Uint8Array, byte: number): boolean => bytes.indexOf(byte) === 0;
 

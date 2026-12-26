@@ -5,15 +5,24 @@ import type { signInFunctions } from "jive-abstract-organization/app/connectors/
 import * as e from "effect";
 import { CreatedOrganizationValue } from "./contract";
 
-export const OrganizationServers = e.Schema.Array(e.Schema.Struct({
-  name: e.Schema.String, convexServer: e.Schema.OptionFromOptionalKey(CreatedOrganizationValue.fields.convexServer),
-}));
+export const OrganizationServers = e.Schema.Array(
+  e.Schema.Struct({
+    name: e.Schema.String,
+    convexServer: e.Schema.OptionFromOptionalKey(CreatedOrganizationValue.fields.convexServer),
+  }),
+);
 export const OrganizationAccess = e.Schema.Struct({ token: e.Schema.NonEmptyString, expiresAt: e.Schema.Finite });
 export const OrganizationRole = e.Schema.Struct({ role: e.Schema.Literals(["owner", "member"]) });
 
-export const RequiredResources = e.Schema.Array(e.Schema.Struct({
-  name: e.Schema.String, provider: e.Schema.String, type: e.Schema.String, label: e.Schema.String, chosen: e.Schema.Boolean,
-}));
+export const RequiredResources = e.Schema.Array(
+  e.Schema.Struct({
+    name: e.Schema.String,
+    provider: e.Schema.String,
+    type: e.Schema.String,
+    label: e.Schema.String,
+    chosen: e.Schema.Boolean,
+  }),
+);
 export type RequiredResource = FunctionReturnType<typeof api.organizations.requiredResources>[number];
 
 const Refusal = e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String });
@@ -27,31 +36,44 @@ export const ChosenResource = e.Schema.Union([
 const Grant = e.Schema.Struct({ provider: e.Schema.String, resourceType: e.Schema.String });
 export const ConnectorGroups = e.Schema.Struct({
   canConnect: e.Schema.Boolean,
-  categories: e.Schema.Array(e.Schema.Struct({
-    kind: e.Schema.String,
-    connectors: e.Schema.Array(e.Schema.Struct({
-      mount: e.Schema.NonEmptyString,
-      connectHosts: e.Schema.Array(e.Schema.String),
-      connect: e.Schema.OptionFromNullOr(e.Schema.Struct({ steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })) })),
-      offers: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
-      connections: e.Schema.Array(e.Schema.Struct({
-        connectionId: e.Schema.NonEmptyString,
-        enabled: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
-        // Earlier organization deployments reported enabled types in resources.
-        resources: e.Schema.OptionFromOptionalNullOr(e.Schema.Array(e.Schema.Union([Grant, e.Schema.Struct({ type: e.Schema.String })]))),
-      })),
-    })),
-  })),
+  categories: e.Schema.Array(
+    e.Schema.Struct({
+      kind: e.Schema.String,
+      connectors: e.Schema.Array(
+        e.Schema.Struct({
+          mount: e.Schema.NonEmptyString,
+          connectHosts: e.Schema.Array(e.Schema.String),
+          connect: e.Schema.OptionFromNullOr(e.Schema.Struct({ steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })) })),
+          offers: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
+          connections: e.Schema.Array(
+            e.Schema.Struct({
+              connectionId: e.Schema.NonEmptyString,
+              enabled: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
+              // Earlier organization deployments reported enabled types in resources.
+              resources: e.Schema.OptionFromOptionalNullOr(e.Schema.Array(e.Schema.Union([Grant, e.Schema.Struct({ type: e.Schema.String })]))),
+            }),
+          ),
+        }),
+      ),
+    }),
+  ),
 });
 export const RepositoryChoices = e.Schema.Union([
-  e.Schema.Struct({ status: e.Schema.Literal("listed"), repositories: e.Schema.Array(e.Schema.Struct({
-    id: e.Schema.NonEmptyString, name: e.Schema.NonEmptyString, defaultBranch: e.Schema.String,
-  })) }),
+  e.Schema.Struct({
+    status: e.Schema.Literal("listed"),
+    repositories: e.Schema.Array(
+      e.Schema.Struct({
+        id: e.Schema.NonEmptyString,
+        name: e.Schema.NonEmptyString,
+        defaultBranch: e.Schema.String,
+      }),
+    ),
+  }),
   Refusal,
 ]);
 
-type OrganizationConnectors = ApiFromModules<{ connectors:
-  Pick<ReturnType<typeof signInFunctions>, "groups"> & Pick<ReturnType<typeof requiredRepositoryFunctions>, "repositoryChoices">
+type OrganizationConnectors = ApiFromModules<{
+  connectors: Pick<ReturnType<typeof signInFunctions>, "groups"> & Pick<ReturnType<typeof requiredRepositoryFunctions>, "repositoryChoices">;
 }>["connectors"];
 
 /** The organization template exports these functions on its own deployment, outside the core server's generated api. */
@@ -76,29 +98,48 @@ export const mayCheckMissingGroups = ({ status, body }: { status: number; body: 
   status === 401 && e.Option.isSome(decodeNoMatchingProvider(body));
 
 const missingGroups = "Could not find public function for 'connectors:groups'.";
-const missingPath = e.Schema.decodeUnknownOption(e.Schema.Struct({
-  code: e.Schema.Literal("FunctionPathNotFound"), message: e.Schema.Literal(missingGroups),
-}), { onExcessProperty: "error" });
-const missingQuery = e.Schema.decodeUnknownOption(e.Schema.Struct({
-  status: e.Schema.Literal("error"),
-  errorMessage: e.Schema.String.check(e.Schema.isPattern(/^\[Request ID: [0-9a-f]{16}\] Server Error\nCould not find public function for 'connectors:groups'\.\n$/)),
-}), { onExcessProperty: "error" });
+const missingPath = e.Schema.decodeUnknownOption(
+  e.Schema.Struct({
+    code: e.Schema.Literal("FunctionPathNotFound"),
+    message: e.Schema.Literal(missingGroups),
+  }),
+  { onExcessProperty: "error" },
+);
+const missingQuery = e.Schema.decodeUnknownOption(
+  e.Schema.Struct({
+    status: e.Schema.Literal("error"),
+    errorMessage: e.Schema.String.check(
+      e.Schema.isPattern(/^\[Request ID: [0-9a-f]{16}\] Server Error\nCould not find public function for 'connectors:groups'\.\n$/),
+    ),
+  }),
+  { onExcessProperty: "error" },
+);
 export const groupsFunctionMissing = ({ status, body }: { status: number; body: unknown }): boolean =>
   (status === 404 && e.Option.isSome(missingPath(body))) || (status === 200 && e.Option.isSome(missingQuery(body)));
 
 /** The app lists a connector for this requirement only if it offers the type and supports the app's sign-in. */
-export function eligibleConnections({ groups, resource }: { readonly groups: typeof ConnectorGroups.Type; readonly resource: RequiredResource }): ReadonlySet<string> {
+export function eligibleConnections({
+  groups,
+  resource,
+}: {
+  readonly groups: typeof ConnectorGroups.Type;
+  readonly resource: RequiredResource;
+}): ReadonlySet<string> {
   const connections = new Set<string>();
   const provides = (grant: typeof Grant.Type) => grant.provider === resource.provider && grant.resourceType === resource.type;
   for (const category of groups.categories) {
     if (category.kind !== resource.provider) continue;
     for (const connector of category.connectors) {
-      const startsWithDeviceCode = e.Option.exists(connector.connect, ({ steps }) => e.Option.exists(e.Array.head(steps), ({ kind }) => kind === "device-code"));
+      const startsWithDeviceCode = e.Option.exists(connector.connect, ({ steps }) =>
+        e.Option.exists(e.Array.head(steps), ({ kind }) => kind === "device-code"),
+      );
       const offered = e.Option.exists(connector.offers, (offers) => offers.some(provides));
       if (!connector.connectHosts.includes("app") || !startsWithDeviceCode || !offered) continue;
       const prefix = `${connector.mount}:`;
       for (const account of connector.connections) {
-        const maybeEnabled = e.Option.orElse(account.enabled, () => e.Option.map(account.resources, (resources) => resources.filter((entry) => "provider" in entry)));
+        const maybeEnabled = e.Option.orElse(account.enabled, () =>
+          e.Option.map(account.resources, (resources) => resources.filter((entry) => "provider" in entry)),
+        );
         const enabled = e.Option.exists(maybeEnabled, (grants) => grants.some(provides));
         if (enabled && account.connectionId.startsWith(prefix) && account.connectionId.length > prefix.length) {
           connections.add(account.connectionId);

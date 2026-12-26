@@ -11,12 +11,10 @@ import { AccountKeyNotSaved, NoJiveSession, type AccountKey, type IAccountKey, t
 const OPENSSH_ED25519_PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+=* \S+$/;
 const ORGANIZATION_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
-export class AccountKeyImpl extends implementing(modules.accountKey).uses(
-  modules.session,
-  modules.jiveServer,
-  OSPlatform,
-  e.FileSystem.FileSystem,
-) implements IAccountKey {
+export class AccountKeyImpl
+  extends implementing(modules.accountKey).uses(modules.session, modules.jiveServer, OSPlatform, e.FileSystem.FileSystem)
+  implements IAccountKey
+{
   *ensure(): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved> {
     return (yield* this.loadKey(false)).key;
   }
@@ -139,7 +137,10 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
    * honours the session before the session is blamed; one it has ended is dropped, and `call` runs once more with
    * what `session` gives then. An unreachable server can't answer that question either, so it fails at once.
    */
-  private *withSession<A, E>({ session, call }: {
+  private *withSession<A, E>({
+    session,
+    call,
+  }: {
     readonly session: () => EffectGen<Session, E>;
     readonly call: (session: Session) => EffectGen<A, JiveServerError>;
   }): EffectGen<A, E | JiveServerError> {

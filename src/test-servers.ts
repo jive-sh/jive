@@ -18,20 +18,23 @@ const decodeBody = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.R
 /** A `fetch` that `answer` answers, recording each request, and the layer that gives it to jive's HTTP client. */
 export function fakeServers(answer: (request: FakeRequest) => Response | Promise<Response>) {
   const requests: Array<FakeRequest> = [];
-  const fetch: typeof globalThis.fetch = Object.assign(async (...[target, ...init]: Parameters<typeof globalThis.fetch>) => {
-    const sent = target instanceof Request ? new Request(target, ...init) : new Request(String(target), ...init);
-    const text = await sent.text();
-    const request: FakeRequest = {
-      method: sent.method,
-      url: sent.url,
-      maybeAuthorization: e.Option.fromNullOr(sent.headers.get("authorization")),
-      redirect: sent.redirect,
-      text,
-      body: decodeBody(text),
-    };
-    requests.push(request);
-    return answer(request);
-  }, { preconnect: globalThis.fetch.preconnect });
+  const fetch: typeof globalThis.fetch = Object.assign(
+    async (...[target, ...init]: Parameters<typeof globalThis.fetch>) => {
+      const sent = target instanceof Request ? new Request(target, ...init) : new Request(String(target), ...init);
+      const text = await sent.text();
+      const request: FakeRequest = {
+        method: sent.method,
+        url: sent.url,
+        maybeAuthorization: e.Option.fromNullOr(sent.headers.get("authorization")),
+        redirect: sent.redirect,
+        text,
+        body: decodeBody(text),
+      };
+      requests.push(request);
+      return answer(request);
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  );
   // The fetch goes along with the client: jive's own layers hold the same client, built once, which would keep the real one.
   return { requests, layer: e.pipe(FetchHttpClient.layer, e.Layer.provideMerge(e.Layer.succeed(FetchHttpClient.Fetch, fetch))) };
 }

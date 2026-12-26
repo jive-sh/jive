@@ -23,14 +23,18 @@ interface PackageNode {
   readonly maybeParentCandidate: Option.Option<string>;
 }
 
-const noteFor = (data: DesignData, name: string): Option.Option<PackageNote> =>
-  Arrays.findFirst(data.packages, (note) => note.name === name);
+const noteFor = (data: DesignData, name: string): Option.Option<PackageNote> => Arrays.findFirst(data.packages, (note) => note.name === name);
 
 const groupFor = (data: DesignData, name: string): string =>
   pipe(
     noteFor(data, name),
     Option.flatMap((note) => note.group),
-    Option.orElse(() => Option.map(Arrays.findFirst(data.groups, (group) => name.startsWith(group.namePrefix)), ({ label }) => label)),
+    Option.orElse(() =>
+      Option.map(
+        Arrays.findFirst(data.groups, (group) => name.startsWith(group.namePrefix)),
+        ({ label }) => label,
+      ),
+    ),
     Option.getOrElse(() => data.groupForOtherPackages.label),
   );
 
@@ -41,8 +45,7 @@ const groupFor = (data: DesignData, name: string): string =>
 const isShown = (data: DesignData, folder: PackageFolder): boolean =>
   Option.isSome(noteFor(data, folder.name)) ||
   data.groups.some((group) => folder.name.startsWith(group.namePrefix)) ||
-  (folder.contents._tag === "Manifest" &&
-    (folder.contents.hasJiveBlock || folder.contents.abstractDependencies.length > 0));
+  (folder.contents._tag === "Manifest" && (folder.contents.hasJiveBlock || folder.contents.abstractDependencies.length > 0));
 
 const generatedClientsOf = (folders: ReadonlyArray<PackageFolder>) =>
   folders.flatMap((folder) =>
@@ -54,11 +57,7 @@ const generatedClientsOf = (folders: ReadonlyArray<PackageFolder>) =>
 /** Every package name whose npm version the page shows. */
 export const packagesToLookUp = ({ data, folders }: DesignInputs): ReadonlyArray<string> => {
   const shown = folders.filter((folder) => isShown(data, folder));
-  return [
-    ...shown.map((folder) => folder.name),
-    ...generatedClientsOf(shown).map(({ client }) => client),
-    ...data.packagesToDelete.map((entry) => entry.name),
-  ];
+  return [...shown.map((folder) => folder.name), ...generatedClientsOf(shown).map(({ client }) => client), ...data.packagesToDelete.map((entry) => entry.name)];
 };
 
 function* mostSpecificAbstract(
@@ -68,7 +67,7 @@ function* mostSpecificAbstract(
   const abstractsOf = (name: string): ReadonlyArray<string> =>
     Option.match(Option.fromNullishOr(folderByName.get(name)), {
       onNone: () => [],
-      onSome: ({ contents }) => contents._tag === "Manifest" ? contents.abstractDependencies : [],
+      onSome: ({ contents }) => (contents._tag === "Manifest" ? contents.abstractDependencies : []),
     });
   const ancestorsOf = (name: string, seen: Set<string> = new Set()): Set<string> => {
     for (const parent of abstractsOf(name)) {
@@ -79,18 +78,12 @@ function* mostSpecificAbstract(
     return seen;
   };
   const direct = abstractsOf(folder.name);
-  const candidates = direct.filter(
-    (abstract) => !direct.some((other) => other !== abstract && ancestorsOf(other).has(abstract)),
-  );
+  const candidates = direct.filter((abstract) => !direct.some((other) => other !== abstract && ancestorsOf(other).has(abstract)));
   if (candidates.length > 1) return yield* new AmbiguousExtends({ packageName: folder.name, candidates });
   return Arrays.head(candidates);
 }
 
-const folderStatus = (
-  folder: PackageFolder,
-  maybeNote: Option.Option<PackageNote>,
-  maybePublishedVersion: Option.Option<string>,
-): PackageStatus => {
+const folderStatus = (folder: PackageFolder, maybeNote: Option.Option<PackageNote>, maybePublishedVersion: Option.Option<string>): PackageStatus => {
   const maybeBuilding = Option.flatMap(maybeNote, (note) => note.building);
   if (Option.isSome(maybeBuilding)) return PackageStatus.Building({ maybePublishedVersion, next: maybeBuilding.value });
   if (Option.isSome(maybePublishedVersion)) return PackageStatus.Published({ version: maybePublishedVersion.value });
@@ -164,9 +157,11 @@ export function* deriveDesignPage(
 
   /** Where the design data lists a package; after every listed one when it doesn't. */
   const listedPosition = ({ name }: PackageNode): number =>
-    Option.getOrElse(Arrays.findFirstIndex(data.packages, (note) => note.name === name), () => data.packages.length);
-  const displayOrder = (left: PackageNode, right: PackageNode) =>
-    listedPosition(left) - listedPosition(right) || left.name.localeCompare(right.name);
+    Option.getOrElse(
+      Arrays.findFirstIndex(data.packages, (note) => note.name === name),
+      () => data.packages.length,
+    );
+  const displayOrder = (left: PackageNode, right: PackageNode) => listedPosition(left) - listedPosition(right) || left.name.localeCompare(right.name);
   const groupByName = new Map(nodes.map((node) => [node.name, node.group]));
   const parentOf = (node: PackageNode): Option.Option<string> =>
     Option.filter(node.maybeParentCandidate, (parent) => Option.contains(Option.fromNullishOr(groupByName.get(parent)), node.group));

@@ -16,10 +16,12 @@ export const parseHelp = (output: string): Option.Option<ReadonlyArray<HelpListi
   if (!output.startsWith("Usage: ")) return Option.none();
   const start = lines.indexOf("Commands:");
   if (start === -1) return Option.some([]);
-  const maybeListings = lines.slice(start + 1).map((line): Option.Option<HelpListing> => Option.map(
-    Option.fromNullOr(COMMAND_LINE.exec(line)),
-    // A command with no description has no second group.
-    ([, name = "", ...descriptions]) => ({ name, maybeDescription: Option.flatMap(Array.head(descriptions), Option.fromUndefinedOr) }),
-  ));
+  const maybeListings = lines.slice(start + 1).map((line): Option.Option<HelpListing> =>
+    Option.map(
+      Option.fromNullOr(COMMAND_LINE.exec(line)),
+      // A command with no description has no second group.
+      ([, name = "", ...descriptions]) => ({ name, maybeDescription: Option.flatMap(Array.head(descriptions), Option.fromUndefinedOr) }),
+    ),
+  );
   return Option.some(Array.getSomes(Array.takeWhile(maybeListings, Option.isSome)));
 };

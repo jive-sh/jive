@@ -12,7 +12,7 @@ export interface ShellCommand {
 const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
 /** `word` as a shell needs it typed to receive it unchanged: as it is, or single-quoted with `'` written as `'\''`. */
-export const shellQuote = (word: string): string => SHELL_SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+export const shellQuote = (word: string): string => (SHELL_SAFE_WORD.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
 
 /**
  * The command as text a shell runs when pasted: one line when it has no option lines, otherwise one line per option with

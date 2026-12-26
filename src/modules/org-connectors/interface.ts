@@ -1,13 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { NotLoggedInError } from "@/errors";
-import type {
-  ConnectRequest,
-  ConnectResult,
-  DiscoveredCatalog,
-  OnRequest,
-  ResolvedConnection,
-} from "@/modules/jive-server/organization-connectors";
+import type { ConnectRequest, ConnectResult, DiscoveredCatalog, OnRequest, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
 
 /** An organization connector operation failed or was refused by the organization's server. */
 export class OrgConnectorFailed extends e.Data.TaggedError("OrgConnectorFailed")<{
@@ -41,8 +35,10 @@ export interface IOrgConnectors {
     readonly forgetUnreadable: boolean;
   }): EffectGen<{ readonly connectionId: string; readonly maybeRef: e.Option.Option<string> }, NotLoggedInError | OrgConnectorFailed>;
   /** Invokes a dynamic resource provider action on the organization's server (`connectors:on` or `/ci/connectors/on`). */
-  invoke(input: OnRequest & {
-    readonly organization: string;
-    readonly maybeWorkflow: e.Option.Option<string>;
-  }): EffectGen<{ readonly connection: ResolvedConnection; readonly result: unknown }, NotLoggedInError | OrgConnectorFailed>;
+  invoke(
+    input: OnRequest & {
+      readonly organization: string;
+      readonly maybeWorkflow: e.Option.Option<string>;
+    },
+  ): EffectGen<{ readonly connection: ResolvedConnection; readonly result: unknown }, NotLoggedInError | OrgConnectorFailed>;
 }

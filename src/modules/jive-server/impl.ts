@@ -62,12 +62,37 @@ import {
 } from "./organization-connectors";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import {
-  ChosenResource, ConnectorGroups, OrganizationAccess, OrganizationRole, OrganizationServers, RepositoryChoices, RequiredResources,
-  connectorGroups, eligibleConnections, groupsFunctionMissing, mayCheckMissingGroups, repositoryChoices,
+  ChosenResource,
+  ConnectorGroups,
+  OrganizationAccess,
+  OrganizationRole,
+  OrganizationServers,
+  RepositoryChoices,
+  RequiredResources,
+  connectorGroups,
+  eligibleConnections,
+  groupsFunctionMissing,
+  mayCheckMissingGroups,
+  repositoryChoices,
 } from "./organization-repository";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
-import { JIVE_API_AUDIENCE, JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type IJiveServer, type JiveServerError, type OpenedSignInRequest, type NamedPipeline, type NewOrganization, type Session, type SessionAccount, type SignInCaller } from "./interface";
+import {
+  JIVE_API_AUDIENCE,
+  JiveServerRefused,
+  JiveServerUnreachable,
+  ProvisionAnswer,
+  SignInClaim,
+  SystemConnection,
+  type IJiveServer,
+  type JiveServerError,
+  type OpenedSignInRequest,
+  type NamedPipeline,
+  type NewOrganization,
+  type Session,
+  type SessionAccount,
+  type SignInCaller,
+} from "./interface";
 
 /**
  * Calls the server through Convex's HTTP API (`POST <deployment>/api/<query|action>`) in `convex_encoded_json`, the
@@ -115,10 +140,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return [...new Set(directory.map((entry) => entry.name))].sort();
   }
 
-  *discoverOrganizationConnectors(input: {
-    readonly session: Session;
-    readonly organization: string;
-  }): EffectGen<DiscoverResult, JiveServerError> {
+  *discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
@@ -129,10 +151,12 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  *connectOrganizationConnector(input: ConnectRequest & {
-    readonly session: Session;
-    readonly organization: string;
-  }): EffectGen<ConnectResult, JiveServerError> {
+  *connectOrganizationConnector(
+    input: ConnectRequest & {
+      readonly session: Session;
+      readonly organization: string;
+    },
+  ): EffectGen<ConnectResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
@@ -176,11 +200,13 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  *invokeOrganizationConnector(input: OnRequest & {
-    readonly session: Session;
-    readonly organization: string;
-    readonly maybeWorkflow: e.Option.Option<string>;
-  }): EffectGen<OnResult, JiveServerError> {
+  *invokeOrganizationConnector(
+    input: OnRequest & {
+      readonly session: Session;
+      readonly organization: string;
+      readonly maybeWorkflow: e.Option.Option<string>;
+    },
+  ): EffectGen<OnResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
@@ -204,10 +230,12 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  *invokeOrganizationConnectorAsCi(input: OnRequest & {
-    readonly organization: string;
-    readonly idToken: (audience: string) => EffectGen<string, string>;
-  }): EffectGen<OnResult, JiveServerError> {
+  *invokeOrganizationConnectorAsCi(
+    input: OnRequest & {
+      readonly organization: string;
+      readonly idToken: (audience: string) => EffectGen<string, string>;
+    },
+  ): EffectGen<OnResult, JiveServerError> {
     return yield* this.callOrganizationCiHttp({
       organization: input.organization,
       idToken: input.idToken,
@@ -216,30 +244,41 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       value: OnResultValue,
     });
   }
-  *provisionOrganizationNpm({ packageName, maybeOrganization, maybeRepositoryOwner, idToken }: Parameters<IJiveServer["provisionOrganizationNpm"]>[0]): EffectGen<ProvisionAnswer, JiveServerError> {
+  *provisionOrganizationNpm({
+    packageName,
+    maybeOrganization,
+    maybeRepositoryOwner,
+    idToken,
+  }: Parameters<IJiveServer["provisionOrganizationNpm"]>[0]): EffectGen<ProvisionAnswer, JiveServerError> {
     const refused = (reason: string) => new JiveServerRefused({ call: NPM_PROVISION_PATH, reason });
-    const tokenFor = (audience: string) => e.pipe(e.Effect.gen(() => idToken(audience)), e.Effect.mapError(refused));
+    const tokenFor = (audience: string) =>
+      e.pipe(
+        e.Effect.gen(() => idToken(audience)),
+        e.Effect.mapError(refused),
+      );
     const directoryToken = yield* tokenFor(JIVE_API_AUDIENCE);
     const maybeBearer = e.Option.some(directoryToken);
-    const named = (name: string) => e.Effect.map(
-      e.Effect.gen(() => this.call("query", authenticatedUrl, { name }, e.Schema.OptionFromNullOr(e.Schema.NonEmptyString), maybeBearer)),
-      e.Option.map((url) => ({ name, url })),
-    );
+    const named = (name: string) =>
+      e.Effect.map(
+        e.Effect.gen(() => this.call("query", authenticatedUrl, { name }, e.Schema.OptionFromNullOr(e.Schema.NonEmptyString), maybeBearer)),
+        e.Option.map((url) => ({ name, url })),
+      );
     const maybeRecord = yield* e.Option.match(maybeOrganization, {
       onSome: named,
-      onNone: () => e.pipe(
-        e.Effect.gen(() => this.call("query", authenticatedOrganization, {}, OrganizationDirectoryValue, maybeBearer)),
-        e.Effect.catchTag("JiveServerRefused", (error) => {
-          // Older directories can resolve a name but cannot discover it from the repository alone.
-          if (!error.reason.includes("Could not find public function") || !error.reason.includes("organizationBuildPlan:authenticatedOrganization")) {
-            return e.Effect.fail(error);
-          }
-          return e.Option.match(maybeRepositoryOwner, {
-            onSome: (owner) => named(owner.toLowerCase()),
-            onNone: () => e.Effect.fail(refused("set JIVE_ORGANIZATION to the organization's name for this job")),
-          });
-        }),
-      ),
+      onNone: () =>
+        e.pipe(
+          e.Effect.gen(() => this.call("query", authenticatedOrganization, {}, OrganizationDirectoryValue, maybeBearer)),
+          e.Effect.catchTag("JiveServerRefused", (error) => {
+            // Older directories can resolve a name but cannot discover it from the repository alone.
+            if (!error.reason.includes("Could not find public function") || !error.reason.includes("organizationBuildPlan:authenticatedOrganization")) {
+              return e.Effect.fail(error);
+            }
+            return e.Option.match(maybeRepositoryOwner, {
+              onSome: (owner) => named(owner.toLowerCase()),
+              onNone: () => e.Effect.fail(refused("set JIVE_ORGANIZATION to the organization's name for this job")),
+            });
+          }),
+        ),
     });
     if (e.Option.isNone(maybeRecord)) return yield* refused("Jive has no organization deployment registered for this publishing job");
     const record = maybeRecord.value;
@@ -258,22 +297,34 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       HttpClientResponse.schemaJson(e.Schema.Struct({ body: ProvisionValue }))(response),
       e.Effect.mapError(() => refused(`the organization's npm provisioning route returned an unexpected answer (HTTP ${response.status})`)),
     );
-    if (response.status !== 200 && body.status !== "refused") return yield* refused(`the organization's npm provisioning route returned HTTP ${response.status}`);
+    if (response.status !== 200 && body.status !== "refused")
+      return yield* refused(`the organization's npm provisioning route returned HTTP ${response.status}`);
     return provisionAnswer(body);
   }
 
   *workerToken({ session, organization, purpose, sign }: Parameters<IJiveServer["workerToken"]>[0]) {
     const call = "/worker/token";
     const refused = () => new JiveServerRefused({ call, reason: "The organization could not grant worker access." });
-    const access = yield* this.call("action", makeFunctionReference<"action">("organizations:accessToken"), {
-      organization, sessionToken: session.sessionToken, deviceBound: true,
-    }, e.Schema.Struct({ workerDeployment: e.Schema.String, token: e.Schema.NonEmptyString, expiresAt: e.Schema.Number }));
+    const access = yield* this.call(
+      "action",
+      makeFunctionReference<"action">("organizations:accessToken"),
+      {
+        organization,
+        sessionToken: session.sessionToken,
+        deviceBound: true,
+      },
+      e.Schema.Struct({ workerDeployment: e.Schema.String, token: e.Schema.NonEmptyString, expiresAt: e.Schema.Number }),
+    );
     if (!/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(access.workerDeployment)) return yield* refused();
     const url = organizationActionsOrigin(access.workerDeployment) + call;
     const signedAt = Date.now();
     const tokenHash = new Bun.CryptoHasher("sha256").update(access.token).digest("hex");
     const signature = yield* sign(["jive-organization-worker", organization, purpose, signedAt, tokenHash].join("\n"));
-    const request = e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe({ purpose, signedAt, signature }), HttpClientRequest.bearerToken(access.token));
+    const request = e.pipe(
+      HttpClientRequest.post(url),
+      HttpClientRequest.bodyJsonUnsafe({ purpose, signedAt, signature }),
+      HttpClientRequest.bearerToken(access.token),
+    );
     const response = yield* e.pipe(
       this.getDependency(HttpClient.HttpClient).execute(request),
       e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
@@ -331,7 +382,9 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const client = this.getDependency(HttpClient.HttpClient);
     const { machine, signedAt, signature } = input;
     const answer = yield* e.pipe(
-      client.execute(e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe({ sessionToken: input.session.sessionToken, machine, signedAt, signature }))),
+      client.execute(
+        e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe({ sessionToken: input.session.sessionToken, machine, signedAt, signature })),
+      ),
       e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
       // A refusal answers 403 with its reason in the same shape, so the status is not checked here.
       e.Effect.flatMap(HttpClientResponse.schemaJson(e.Schema.Struct({ body: CheckInValue }))),
@@ -343,20 +396,33 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   *addSignInCaller({ request, caller }: { readonly request: OpenedSignInRequest; readonly caller: SignInCaller }): EffectGen<boolean, JiveServerError> {
-    const added = yield* this.call("action", api.signInRequests.addCaller, {
-      requestId: request.requestId,
-      claimSecret: request.claimSecret,
-      caller: signInCaller(caller),
-    }, AddCallerValue);
+    const added = yield* this.call(
+      "action",
+      api.signInRequests.addCaller,
+      {
+        requestId: request.requestId,
+        claimSecret: request.claimSecret,
+        caller: signInCaller(caller),
+      },
+      AddCallerValue,
+    );
     return added === "added";
   }
 
   *claimSignInRequest({ request, signature }: { readonly request: OpenedSignInRequest; readonly signature: string }): EffectGen<SignInClaim, JiveServerError> {
-    const claim = yield* this.call("action", api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret, signature }, ClaimValue);
+    const claim = yield* this.call(
+      "action",
+      api.signInRequests.claim,
+      { requestId: request.requestId, claimSecret: request.claimSecret, signature },
+      ClaimValue,
+    );
     switch (claim.status) {
-      case "pending": return SignInClaim.Pending();
-      case "gone": return SignInClaim.Gone();
-      case "approved": return SignInClaim.Approved({ session: { sessionToken: claim.sessionToken, expiresAt: claim.expiresAt } });
+      case "pending":
+        return SignInClaim.Pending();
+      case "gone":
+        return SignInClaim.Gone();
+      case "approved":
+        return SignInClaim.Approved({ session: { sessionToken: claim.sessionToken, expiresAt: claim.expiresAt } });
     }
   }
 
@@ -370,17 +436,18 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
   *accountOf(session: Session, { renew }: { readonly renew: boolean }): EffectGen<e.Option.Option<SessionAccount>, JiveServerError> {
     const args = { sessionToken: session.sessionToken };
-    const readAccount = () => renew
-      ? this.call("mutation", renewSession, args, AccountValue)
-      : this.call("query", api.accounts.me, args, AccountValue);
+    const readAccount = () => (renew ? this.call("mutation", renewSession, args, AccountValue) : this.call("query", api.accounts.me, args, AccountValue));
     return yield* e.Effect.timeoutOrElse(e.Effect.gen(readAccount), {
       // git and ssh wait on this answer before they sign, so a network that swallows the request counts as no network.
       duration: ACCOUNT_CHECK_TIMEOUT,
-      orElse: () => e.Effect.fail(new JiveServerUnreachable({
-        call: getFunctionName(renew ? renewSession : api.accounts.me),
-        url: convexUrl,
-        transportFailure: `no answer within ${e.Duration.format(ACCOUNT_CHECK_TIMEOUT)}`,
-      })),
+      orElse: () =>
+        e.Effect.fail(
+          new JiveServerUnreachable({
+            call: getFunctionName(renew ? renewSession : api.accounts.me),
+            url: convexUrl,
+            transportFailure: `no answer within ${e.Duration.format(ACCOUNT_CHECK_TIMEOUT)}`,
+          }),
+        ),
     });
   }
 
@@ -389,11 +456,14 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Effect.gen(() => this.call("query", accountGitIdentity, { sessionToken: session.sessionToken }, GitIdentityValue)),
       {
         duration: ACCOUNT_CHECK_TIMEOUT,
-        orElse: () => e.Effect.fail(new JiveServerUnreachable({
-          call: getFunctionName(accountGitIdentity),
-          url: convexUrl,
-          transportFailure: "no answer within " + e.Duration.format(ACCOUNT_CHECK_TIMEOUT),
-        })),
+        orElse: () =>
+          e.Effect.fail(
+            new JiveServerUnreachable({
+              call: getFunctionName(accountGitIdentity),
+              url: convexUrl,
+              transportFailure: "no answer within " + e.Duration.format(ACCOUNT_CHECK_TIMEOUT),
+            }),
+          ),
       },
     );
     return e.Option.flatMap(e.Option.all({ name: maybeName, email: maybeEmail }), (identity) => e.Result.getSuccess(parseGitIdentity(identity)));
@@ -472,10 +542,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return new Uint8Array(signature);
   }
 
-  *organizationSshPublicKey(input: {
-    readonly session: Session;
-    readonly organization: string;
-  }): EffectGen<e.Option.Option<string>, JiveServerError> {
+  *organizationSshPublicKey(input: { readonly session: Session; readonly organization: string }): EffectGen<e.Option.Option<string>, JiveServerError> {
     const maybeKey = yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
@@ -513,7 +580,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return answer.organizations;
   }
 
-  *connectSystem({ session, system, oneTimeCode }: {
+  *connectSystem({
+    session,
+    system,
+    oneTimeCode,
+  }: {
     readonly session: Session;
     readonly system: "github";
     readonly oneTimeCode: OneTimeCode;
@@ -521,12 +592,19 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const blob = JSON.stringify({ code: oneTimeCode.code, codeVerifier: oneTimeCode.codeVerifier, redirectUri: oneTimeCode.redirectUri });
     const answer = yield* this.call("action", connectGitHub, { sessionToken: session.sessionToken, system, blob }, ConnectValue);
     switch (answer.status) {
-      case "connected": return SystemConnection.Connected({ account: answer.account, maybePreviousNotEnded: answer.previousNotEnded });
-      case "refused": return SystemConnection.Refused({ reason: answer.reason });
+      case "connected":
+        return SystemConnection.Connected({ account: answer.account, maybePreviousNotEnded: answer.previousNotEnded });
+      case "refused":
+        return SystemConnection.Refused({ reason: answer.reason });
     }
   }
 
-  *provision({ session, kind, instance, maybePipeline }: {
+  *provision({
+    session,
+    kind,
+    instance,
+    maybePipeline,
+  }: {
     readonly session: Session;
     readonly kind: string;
     readonly instance: unknown;
@@ -548,12 +626,19 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   *createOrganization({ session, name, convexServer }: NewOrganization & { readonly session: Session }): EffectGen<{ readonly url: string }, JiveServerError> {
     const created = yield* this.call("action", api.organizations.create, { sessionToken: session.sessionToken, name, convexServer }, CreatedOrganizationValue);
     if (created.name !== name || created.convexServer.hosting !== convexServer.hosting) {
-      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.create), reason: "Jive did not confirm the requested organization and hosting." });
+      return yield* new JiveServerRefused({
+        call: getFunctionName(api.organizations.create),
+        reason: "Jive did not confirm the requested organization and hosting.",
+      });
     }
     return { url: created.convexServer.url };
   }
 
-  *chooseOrganizationRepository({ session, name, repository }: OrganizationRepositoryRequest & { readonly session: Session }): EffectGen<RepositorySelection, JiveServerError> {
+  *chooseOrganizationRepository({
+    session,
+    name,
+    repository,
+  }: OrganizationRepositoryRequest & { readonly session: Session }): EffectGen<RepositorySelection, JiveServerError> {
     const named = { name, sessionToken: session.sessionToken };
     const required = yield* this.call("query", api.organizations.requiredResources, named, RequiredResources);
     const pending = required.filter(({ chosen }) => !chosen);
@@ -569,26 +654,44 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
     // Resolve the deployment through Jive. An IPC caller cannot supply a destination for the organization's token.
     const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
-    const maybeServer = e.Option.filter(serverOf(directory, name), ({ hosting, url }) => hosting === "managed" && /^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(url));
+    const maybeServer = e.Option.filter(
+      serverOf(directory, name),
+      ({ hosting, url }) => hosting === "managed" && /^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(url),
+    );
     if (e.Option.isNone(maybeServer)) {
-      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: "Jive did not return a managed organization server address." });
+      return yield* new JiveServerRefused({
+        call: getFunctionName(api.organizations.list),
+        reason: "Jive did not return a managed organization server address.",
+      });
     }
     const { url } = maybeServer.value;
-    const { token, expiresAt } = yield* this.call("action", api.organizations.accessToken, { sessionToken: session.sessionToken, organization: name }, OrganizationAccess);
-    if (expiresAt <= Date.now()) return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.accessToken), reason: "The organization access token has expired." });
+    const { token, expiresAt } = yield* this.call(
+      "action",
+      api.organizations.accessToken,
+      { sessionToken: session.sessionToken, organization: name },
+      OrganizationAccess,
+    );
+    if (expiresAt <= Date.now())
+      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.accessToken), reason: "The organization access token has expired." });
     const maybeBearer = e.Option.some(token);
     const reply = yield* this.convexReply("query", connectorGroups, {}, maybeBearer, url);
-    const check = mayCheckMissingGroups(reply)
-      ? yield* this.convexReply("query", connectorGroups, {}, e.Option.none(), url)
-      : reply;
+    const check = mayCheckMissingGroups(reply) ? yield* this.convexReply("query", connectorGroups, {}, e.Option.none(), url) : reply;
     if (groupsFunctionMissing(check)) {
       // The unavailable groups query cannot check the caller's role. Ask core before offering the owner handoff.
       const { role } = yield* this.call("query", api.organizationMemberships.list, named, OrganizationRole);
-      if (role !== "owner") return yield* new JiveServerRefused({ call: getFunctionName(api.organizationMemberships.list), reason: "Only an organization owner can choose the infrastructure repository." });
+      if (role !== "owner")
+        return yield* new JiveServerRefused({
+          call: getFunctionName(api.organizationMemberships.list),
+          reason: "Only an organization owner can choose the infrastructure repository.",
+        });
       return { status: "needsChoice", reason: "The organization's connector is available after server setup finishes." };
     }
     const groups = yield* decodeConvexReply(reply, ConnectorGroups);
-    if (!groups.canConnect) return yield* new JiveServerRefused({ call: getFunctionName(connectorGroups), reason: "Only an organization owner can choose the infrastructure repository." });
+    if (!groups.canConnect)
+      return yield* new JiveServerRefused({
+        call: getFunctionName(connectorGroups),
+        reason: "Only an organization owner can choose the infrastructure repository.",
+      });
     const connections = eligibleConnections({ groups, resource });
     if (connections.size === 0) return { status: "needsChoice", reason: "No git host connection has repositories enabled for this organization." };
 
@@ -605,8 +708,14 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       }
     }
     if (e.Option.isNone(maybeChoice)) return { status: "needsChoice", reason: `No eligible connection lists ${requested}.` };
-    const answer = yield* this.call("action", api.organizations.chooseRequiredResource, { ...named, resource: resource.name, ...maybeChoice.value }, ChosenResource);
-    if (answer.status === "refused") return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.chooseRequiredResource), reason: answer.reason });
+    const answer = yield* this.call(
+      "action",
+      api.organizations.chooseRequiredResource,
+      { ...named, resource: resource.name, ...maybeChoice.value },
+      ChosenResource,
+    );
+    if (answer.status === "refused")
+      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.chooseRequiredResource), reason: answer.reason });
     const remaining = pending.filter((other) => other.name !== resource.name).map(({ label }) => label);
     return { ...answer, remaining: e.Option.liftPredicate(remaining, (names) => names.length > 0) };
   }
@@ -624,7 +733,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     readonly value: e.Schema.Codec<A, unknown>;
   }): EffectGen<A, JiveServerError> {
     const refused = (reason: string) => new JiveServerRefused({ call: input.path, reason });
-    const tokenFor = (audience: string) => e.pipe(e.Effect.gen(() => input.idToken(audience)), e.Effect.mapError(refused));
+    const tokenFor = (audience: string) =>
+      e.pipe(
+        e.Effect.gen(() => input.idToken(audience)),
+        e.Effect.mapError(refused),
+      );
     const directoryToken = yield* tokenFor(JIVE_API_AUDIENCE);
     const maybeRecordedUrl = yield* this.call(
       "query",
@@ -641,11 +754,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       catch: () => refused("the organization does not have a valid Convex HTTP Actions origin"),
     });
     const orgToken = yield* tokenFor(`jive-organization:${input.organization}`);
-    const request = e.pipe(
-      HttpClientRequest.post(url),
-      HttpClientRequest.bodyJsonUnsafe(input.body),
-      HttpClientRequest.bearerToken(orgToken),
-    );
+    const request = e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe(input.body), HttpClientRequest.bearerToken(orgToken));
     const response = yield* e.pipe(
       this.getDependency(HttpClient.HttpClient).execute(request),
       e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
@@ -675,7 +784,10 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
    * org-scoped bearer token (`organizations:accessToken`), reusing cached tokens until near expiry and clearing them
    * whenever the session token changes.
    */
-  private *resolveOrganizationAccess({ session, organization }: {
+  private *resolveOrganizationAccess({
+    session,
+    organization,
+  }: {
     readonly session: Session;
     readonly organization: string;
   }): EffectGen<{ readonly url: string; readonly token: string; readonly fromCache: boolean }, JiveServerError> {
@@ -692,13 +804,21 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
     const maybeUrl = e.Option.flatMap(serverOf(directory, organization), organizationDeploymentUrl);
     if (e.Option.isNone(maybeUrl)) {
-      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: `Jive has no valid server address for organization ${organization}.` });
+      return yield* new JiveServerRefused({
+        call: getFunctionName(api.organizations.list),
+        reason: `Jive has no valid server address for organization ${organization}.`,
+      });
     }
     const url = maybeUrl.value;
-    const { token, expiresAt } = yield* this.call("action", api.organizations.accessToken, {
-      sessionToken: session.sessionToken,
-      organization,
-    }, OrganizationAccess);
+    const { token, expiresAt } = yield* this.call(
+      "action",
+      api.organizations.accessToken,
+      {
+        sessionToken: session.sessionToken,
+        organization,
+      },
+      OrganizationAccess,
+    );
     if (expiresAt <= Date.now()) {
       return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.accessToken), reason: "The organization access token has expired." });
     }
@@ -725,7 +845,9 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       this.organizationAccessCache.delete(input.organization);
       if (first.fromCache) {
         const fresh = yield* this.resolveOrganizationAccess({ session: input.session, organization: input.organization });
-        const retry = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, input.args, input.value, e.Option.some(fresh.token), fresh.url)));
+        const retry = yield* e.Effect.result(
+          e.Effect.gen(() => this.call(input.kind, input.fn, input.args, input.value, e.Option.some(fresh.token), fresh.url)),
+        );
         if (e.Result.isSuccess(retry)) return retry.success;
         if (retry.failure._tag === "JiveServerRefused") this.organizationAccessCache.delete(input.organization);
         return yield* e.Effect.fail(retry.failure);
@@ -748,7 +870,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   private *convexReply<F extends FunctionReference<"query" | "action" | "mutation">>(
-    kind: F["_type"], fn: F, args: FunctionArgs<F>, maybeBearer: e.Option.Option<string>, url: string,
+    kind: F["_type"],
+    fn: F,
+    args: FunctionArgs<F>,
+    maybeBearer: e.Option.Option<string>,
+    url: string,
   ) {
     const client = this.getDependency(HttpClient.HttpClient);
     const path = getFunctionName(fn);
@@ -767,7 +893,12 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     );
     // A validation error, a connector's refusal, or even a malformed success may echo a submitted credential.
     // Reject it before any field is printed, used as a destination or passed to another server.
-    const credentials = e.Array.getSomes([field(args, "sessionToken"), e.Option.flatMap(field(args, "convexServer"), (server) => field(server, "adminKey")), field(args, "blob"), maybeBearer])
+    const credentials = e.Array.getSomes([
+      field(args, "sessionToken"),
+      e.Option.flatMap(field(args, "convexServer"), (server) => field(server, "adminKey")),
+      field(args, "blob"),
+      maybeBearer,
+    ])
       .filter(e.Predicate.isString)
       .filter((credential) => credential !== "");
     if (credentials.length > 0 && repeatsCredential(answer.body, credentials)) return yield* failure("The server returned a credential in its reply.");
@@ -776,7 +907,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 }
 
 /** The one value there is; none when there is no value, or more than one to choose from. */
-const onlyOne = <A>(values: ReadonlyArray<A>): e.Option.Option<A> => values.length === 1 ? e.Array.head(values) : e.Option.none();
+const onlyOne = <A>(values: ReadonlyArray<A>): e.Option.Option<A> => (values.length === 1 ? e.Array.head(values) : e.Option.none());
 
 /** The server the directory names for an organization it lists once. */
 const serverOf = (directory: typeof OrganizationServers.Type, organization: string) =>
@@ -786,7 +917,7 @@ const serverOf = (directory: typeof OrganizationServers.Type, organization: stri
 const encodeArguments = e.flow(convexToJson, e.Schema.decodeUnknownSync(e.Schema.Record(e.Schema.String, e.Schema.Unknown)));
 const decodeValue: (encoded: unknown) => unknown = e.flow(e.Schema.decodeUnknownSync(e.Schema.MutableJson), jsonToConvex);
 
-const field = (value: unknown, name: string): e.Option.Option<unknown> => e.Predicate.hasProperty(value, name) ? e.Option.some(value[name]) : e.Option.none();
+const field = (value: unknown, name: string): e.Option.Option<unknown> => (e.Predicate.hasProperty(value, name) ? e.Option.some(value[name]) : e.Option.none());
 
 function repeatsCredential(value: unknown, credentials: readonly string[]): boolean {
   if (typeof value === "string") return credentials.some((credential) => value.includes(credential));
@@ -798,7 +929,10 @@ function* decodeConvexReply<A>(
   value: e.Schema.Codec<A, unknown>,
 ): EffectGen<A, JiveServerRefused> {
   const failure = (reason: string) => new JiveServerRefused({ call: path, reason });
-  const answer = yield* e.pipe(e.Schema.decodeUnknownEffect(ConvexAnswer)(body), e.Effect.mapError(() => failure(`${url} answered in an unexpected shape`)));
+  const answer = yield* e.pipe(
+    e.Schema.decodeUnknownEffect(ConvexAnswer)(body),
+    e.Effect.mapError(() => failure(`${url} answered in an unexpected shape`)),
+  );
   if ("code" in answer) return yield* failure(`Convex returned HTTP ${status}: ${answer.message}`);
   if (answer.status === "error") return yield* failure(convexErrorReason(answer.errorData, answer.errorMessage));
   if (status !== 200) return yield* failure(`Convex returned HTTP ${status}.`);
@@ -807,27 +941,41 @@ function* decodeConvexReply<A>(
       try: () => decodeValue(answer.value),
       catch: () => failure(`${path} answered in an unexpected encoding`),
     }),
-    e.Effect.flatMap(e.flow(e.Schema.decodeUnknownEffect(value), e.Effect.mapError(() => failure(`${path} answered in an unexpected shape`)))),
+    e.Effect.flatMap(
+      e.flow(
+        e.Schema.decodeUnknownEffect(value),
+        e.Effect.mapError(() => failure(`${path} answered in an unexpected shape`)),
+      ),
+    ),
   );
 }
 
 /** The reason a function threw: its data when that is text, or the message in it. */
-const convexErrorReason = (maybeData: e.Option.Option<unknown>, fallback: string): string => e.pipe(
-  maybeData,
-  e.Option.flatMap((data) => typeof data === "string" ? e.Option.some(data) : field(data, "message")),
-  e.Option.filter(e.Predicate.isString),
-  e.Option.getOrElse(() => fallback),
-);
+const convexErrorReason = (maybeData: e.Option.Option<unknown>, fallback: string): string =>
+  e.pipe(
+    maybeData,
+    e.Option.flatMap((data) => (typeof data === "string" ? e.Option.some(data) : field(data, "message"))),
+    e.Option.filter(e.Predicate.isString),
+    e.Option.getOrElse(() => fallback),
+  );
 
 function provisionAnswer(answer: typeof ProvisionValue.Type): ProvisionAnswer {
   switch (answer.status) {
-    case "ready": return ProvisionAnswer.Ready({ instanceId: answer.instanceId, outputs: e.Option.getOrElse(answer.outputs, () => ({})) });
-    case "inProgress": return ProvisionAnswer.InProgress({ retryAfterSeconds: answer.retryAfterSeconds });
-    case "personNeeded": return ProvisionAnswer.PersonNeeded({ reason: answer.reason, url: answer.url });
-    case "passkeyApproval": return ProvisionAnswer.PasskeyApproval({
-      reason: answer.reason, url: answer.url, rpId: answer.rpId, maybePasskeyId: answer.passkeyId,
-    });
-    case "refused": return ProvisionAnswer.Refused({ reason: answer.reason });
+    case "ready":
+      return ProvisionAnswer.Ready({ instanceId: answer.instanceId, outputs: e.Option.getOrElse(answer.outputs, () => ({})) });
+    case "inProgress":
+      return ProvisionAnswer.InProgress({ retryAfterSeconds: answer.retryAfterSeconds });
+    case "personNeeded":
+      return ProvisionAnswer.PersonNeeded({ reason: answer.reason, url: answer.url });
+    case "passkeyApproval":
+      return ProvisionAnswer.PasskeyApproval({
+        reason: answer.reason,
+        url: answer.url,
+        rpId: answer.rpId,
+        maybePasskeyId: answer.passkeyId,
+      });
+    case "refused":
+      return ProvisionAnswer.Refused({ reason: answer.reason });
   }
 }
 

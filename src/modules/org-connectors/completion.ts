@@ -123,13 +123,23 @@ function connectorForCompletion(input: {
   readonly resource: string;
   readonly maybeExplicitConnector: e.Option.Option<string>;
 }): e.Option.Option<DiscoveredConnector> {
-  const { catalog: { connectors, defaults }, provider, resource, maybeExplicitConnector } = input;
+  const {
+    catalog: { connectors, defaults },
+    provider,
+    resource,
+    maybeExplicitConnector,
+  } = input;
   const provides = (connector: DiscoveredConnector) => e.Option.isSome(resourceTypeOf(connector, provider, resource));
   return e.pipe(
     maybeExplicitConnector,
-    e.Option.flatMap((named) => e.Array.findFirst(connectors, ({ connections }) => connections.some((conn) => conn.ref === named || conn.connectionId === named))),
-    e.Option.orElse(() => e.Option.flatMap(e.Record.get(defaults, provider), ({ connectionId }) =>
-      e.Array.findFirst(connectors, (connector) => connector.connections.some((conn) => conn.connectionId === connectionId) && provides(connector)))),
+    e.Option.flatMap((named) =>
+      e.Array.findFirst(connectors, ({ connections }) => connections.some((conn) => conn.ref === named || conn.connectionId === named)),
+    ),
+    e.Option.orElse(() =>
+      e.Option.flatMap(e.Record.get(defaults, provider), ({ connectionId }) =>
+        e.Array.findFirst(connectors, (connector) => connector.connections.some((conn) => conn.connectionId === connectionId) && provides(connector)),
+      ),
+    ),
     e.Option.orElse(() => e.Array.findFirst(connectors, (connector) => connector.connections.length > 0 && provides(connector))),
     e.Option.orElse(() => e.Array.findFirst(connectors, provides)),
   );
@@ -174,17 +184,21 @@ export function completeConnectWords(input: {
   if (e.Option.contains(maybeLast, "--resource")) {
     const offers = e.Option.match(maybeConnector, {
       onNone: () => [],
-      onSome: (connector) => connector.offers.length > 0
-        ? connector.offers.map((o) => `${o.provider}.${o.resourceType}`)
-        : connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`)),
+      onSome: (connector) =>
+        connector.offers.length > 0
+          ? connector.offers.map((o) => `${o.provider}.${o.resourceType}`)
+          : connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`)),
     });
     return [...new Set(offers)].sort();
   }
   if (e.Option.contains(maybeLast, "--input")) {
-    return e.Option.match(e.Option.flatMap(maybeConnector, ({ connect }) => connect), {
-      onNone: () => [],
-      onSome: ({ inputs }) => inputs.map((field) => `${field.name}=`).sort(),
-    });
+    return e.Option.match(
+      e.Option.flatMap(maybeConnector, ({ connect }) => connect),
+      {
+        onNone: () => [],
+        onSome: ({ inputs }) => inputs.map((field) => `${field.name}=`).sort(),
+      },
+    );
   }
   return ["--input", "--resource"];
 }

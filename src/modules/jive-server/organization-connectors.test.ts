@@ -43,9 +43,7 @@ const sampleCatalog = {
           ],
         },
       ],
-      offers: [
-        { provider: "observability", resourceType: "monitor", label: "Monitor", description: "Monitors", permissions: ["read", "write"] },
-      ],
+      offers: [{ provider: "observability", resourceType: "monitor", label: "Monitor", description: "Monitors", permissions: ["read", "write"] }],
       connections: [
         {
           ref: "maple.prod",
@@ -168,52 +166,61 @@ function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl
   return { requests, layer: e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer)) };
 }
 
-const connecting = (connector: string): ConnectRequest => ({ connector, maybeId: e.Option.none(), inputs: {}, requested: [], maybeBlob: e.Option.none(), reach: [] });
+const connecting = (connector: string): ConnectRequest => ({
+  connector,
+  maybeId: e.Option.none(),
+  inputs: {},
+  requested: [],
+  maybeBlob: e.Option.none(),
+  reach: [],
+});
 
 test("user session calls org Convex connectors:discover, connect, pollConnect, disconnect, and on with cached org bearer", async () => {
   const { requests, layer } = makeServerHarness();
   const session = { sessionToken: "user-session-secret", expiresAt: Date.now() + 3_600_000 };
 
-  const outcome = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      const server = yield* modules.jiveServer;
-      const orgs = yield* server.listOrganizations(session);
-      const discovered = yield* server.discoverOrganizationConnectors({ session, organization: "acme" });
-      const installing = yield* server.connectOrganizationConnector({ session, organization: "acme", ...connecting("sentry") });
-      const waiting = yield* server.connectOrganizationConnector({
-        session,
-        organization: "acme",
-        ...connecting("maple"),
-        maybeId: e.Option.some("prod"),
-        requested: [{ provider: "observability", resourceType: "monitor" }],
-      });
-      const polled = yield* server.pollOrganizationConnect({
-        session,
-        organization: "acme",
-        connector: "maple",
-        requestId: "req-1",
-        id: "prod",
-      });
-      const answered = yield* server.invokeOrganizationConnector({
-        session,
-        organization: "acme",
-        provider: "observability",
-        resource: "monitor",
-        action: "list",
-        maybeConnector: e.Option.none(),
-        maybeWorkflow: e.Option.none(),
-        args: { parent: { namespace: "prod" } },
-      });
-      const disconnected = yield* server.disconnectOrganizationConnector({
-        session,
-        organization: "acme",
-        connection: "maple.prod",
-        forgetUnreadable: false,
-      });
-      return { orgs, discovered, installing, waiting, polled, answered, disconnected };
-    }),
-    e.Effect.provide(layer),
-  ));
+  const outcome = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        const orgs = yield* server.listOrganizations(session);
+        const discovered = yield* server.discoverOrganizationConnectors({ session, organization: "acme" });
+        const installing = yield* server.connectOrganizationConnector({ session, organization: "acme", ...connecting("sentry") });
+        const waiting = yield* server.connectOrganizationConnector({
+          session,
+          organization: "acme",
+          ...connecting("maple"),
+          maybeId: e.Option.some("prod"),
+          requested: [{ provider: "observability", resourceType: "monitor" }],
+        });
+        const polled = yield* server.pollOrganizationConnect({
+          session,
+          organization: "acme",
+          connector: "maple",
+          requestId: "req-1",
+          id: "prod",
+        });
+        const answered = yield* server.invokeOrganizationConnector({
+          session,
+          organization: "acme",
+          provider: "observability",
+          resource: "monitor",
+          action: "list",
+          maybeConnector: e.Option.none(),
+          maybeWorkflow: e.Option.none(),
+          args: { parent: { namespace: "prod" } },
+        });
+        const disconnected = yield* server.disconnectOrganizationConnector({
+          session,
+          organization: "acme",
+          connection: "maple.prod",
+          forgetUnreadable: false,
+        });
+        return { orgs, discovered, installing, waiting, polled, answered, disconnected };
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 
   expect(outcome.orgs).toEqual(["acme", "zeta"]);
   expect(outcome.discovered.status).toBe("discovered");
@@ -244,36 +251,33 @@ test("CI OIDC path resolves org URL with api.jive.sh token and calls /ci/connect
   const { requests, layer } = makeServerHarness();
   const audiences: Array<string> = [];
 
-  const outcome = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      const server = yield* modules.jiveServer;
-      const idToken = function* (audience: string) {
-        audiences.push(audience);
-        return `oidc-jwt-for-${audience}`;
-      };
-      const discovered = yield* server.discoverOrganizationConnectorsAsCi({ organization: "acme", idToken });
-      const invoked = yield* server.invokeOrganizationConnectorAsCi({
-        organization: "acme",
-        idToken,
-        provider: "observability",
-        resource: "metric",
-        action: "ingestBatch",
-        maybeConnector: e.Option.some("maple.prod"),
-        args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
-      });
-      return { discovered, invoked };
-    }),
-    e.Effect.provide(layer),
-  ));
+  const outcome = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        const idToken = function* (audience: string) {
+          audiences.push(audience);
+          return `oidc-jwt-for-${audience}`;
+        };
+        const discovered = yield* server.discoverOrganizationConnectorsAsCi({ organization: "acme", idToken });
+        const invoked = yield* server.invokeOrganizationConnectorAsCi({
+          organization: "acme",
+          idToken,
+          provider: "observability",
+          resource: "metric",
+          action: "ingestBatch",
+          maybeConnector: e.Option.some("maple.prod"),
+          args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
+        });
+        return { discovered, invoked };
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 
   expect(outcome.discovered.status).toBe("discovered");
   expect(outcome.invoked).toMatchObject({ status: "answered", result: { status: "ingested", accepted: 3 } });
-  expect(audiences).toEqual([
-    "https://api.jive.sh",
-    "jive-organization:acme",
-    "https://api.jive.sh",
-    "jive-organization:acme",
-  ]);
+  expect(audiences).toEqual(["https://api.jive.sh", "jive-organization:acme", "https://api.jive.sh", "jive-organization:acme"]);
   const maybeAsJive = e.Option.some("Bearer oidc-jwt-for-https://api.jive.sh");
   const maybeAsOrganization = e.Option.some("Bearer oidc-jwt-for-jive-organization:acme");
   expect(requests.map(({ url, maybeAuthorization, redirect }) => ({ url, maybeAuthorization, redirect }))).toEqual([
@@ -298,31 +302,38 @@ test("CI OIDC path resolves org URL with api.jive.sh token and calls /ci/connect
 async function discoverAsJob(answers: typeof ANSWERS) {
   const audiences: Array<string> = [];
   const { layer } = makeServerHarness(answers);
-  const result = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi({
-        organization: "acme",
-        *idToken(audience) {
-          audiences.push(audience);
-          return `secret-jwt-${audience}`;
-        },
-      });
-    }),
-    e.Effect.result,
-    e.Effect.provide(layer),
-  ));
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi({
+          organization: "acme",
+          *idToken(audience) {
+            audiences.push(audience);
+            return `secret-jwt-${audience}`;
+          },
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(layer),
+    ),
+  );
   return { result, audiences };
 }
 
 test("CI OIDC path rejects echoed OIDC tokens and refuses invalid org origins before minting an org token", async () => {
   const echoed = await discoverAsJob({
     ...ANSWERS,
-    answerJob: ({ maybeAuthorization }) => Response.json({ status: "refused", reason: `bad token ${e.Option.getOrElse(maybeAuthorization, () => "")}` }, { status: 403 }),
+    answerJob: ({ maybeAuthorization }) =>
+      Response.json({ status: "refused", reason: `bad token ${e.Option.getOrElse(maybeAuthorization, () => "")}` }, { status: 403 }),
   });
-  expect(echoed.result).toEqual(e.Result.fail(expect.objectContaining({
-    _tag: "JiveServerRefused",
-    reason: "The server returned a credential in its reply.",
-  })));
+  expect(echoed.result).toEqual(
+    e.Result.fail(
+      expect.objectContaining({
+        _tag: "JiveServerRefused",
+        reason: "The server returned a credential in its reply.",
+      }),
+    ),
+  );
   expect(JSON.stringify(echoed.result)).not.toContain("secret-jwt");
 
   const unsafe = await discoverAsJob({ ...ANSWERS, authenticatedUrl: "https://evil.example.com/" });
@@ -332,7 +343,9 @@ test("CI OIDC path rejects echoed OIDC tokens and refuses invalid org origins be
 
 test("a job's answer counts with HTTP 200, a refusal with any status, and nothing else", async () => {
   const answering = (body: object, status: number) => discoverAsJob({ ...ANSWERS, answerJob: () => Response.json(body, { status }) });
-  expect((await answering({ status: "refused", reason: "Not this repository" }, 403)).result).toEqual(e.Result.succeed({ status: "refused", reason: "Not this repository" }));
+  expect((await answering({ status: "refused", reason: "Not this repository" }, 403)).result).toEqual(
+    e.Result.succeed({ status: "refused", reason: "Not this repository" }),
+  );
   expect(e.Result.isFailure((await answering(sampleCatalog, 500)).result)).toBe(true);
   expect(e.Result.isFailure((await answering({ note: "neither" }, 200)).result)).toBe(true);
 });
@@ -342,21 +355,27 @@ test("user connect rejects an echoed direct credential blob", async () => {
     ...ANSWERS,
     answerOrganizationCall: () => Response.json({ status: "error", errorMessage: "rejected blob super-secret-blob-value" }),
   });
-  const result = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).connectOrganizationConnector({
-        session: { sessionToken: "session-1", expiresAt: Date.now() + 3_600_000 },
-        organization: "acme",
-        ...connecting("maple"),
-        maybeBlob: e.Option.some("super-secret-blob-value"),
-      });
-    }),
-    e.Effect.result,
-    e.Effect.provide(layer),
-  ));
-  expect(result).toEqual(e.Result.fail(expect.objectContaining({
-    _tag: "JiveServerRefused",
-    reason: "The server returned a credential in its reply.",
-  })));
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).connectOrganizationConnector({
+          session: { sessionToken: "session-1", expiresAt: Date.now() + 3_600_000 },
+          organization: "acme",
+          ...connecting("maple"),
+          maybeBlob: e.Option.some("super-secret-blob-value"),
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(layer),
+    ),
+  );
+  expect(result).toEqual(
+    e.Result.fail(
+      expect.objectContaining({
+        _tag: "JiveServerRefused",
+        reason: "The server returned a credential in its reply.",
+      }),
+    ),
+  );
   expect(JSON.stringify(result)).not.toContain("super-secret-blob-value");
 });

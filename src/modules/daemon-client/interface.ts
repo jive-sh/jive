@@ -39,7 +39,11 @@ export interface IDaemonClient {
    * Asks the daemon to provision with this machine's session, a person's, for the pipeline named (`Provision`). The
    * session token never leaves the daemon. The answer's outputs may be secret: never logged.
    */
-  provision(input: { readonly kind: string; readonly instance: unknown; readonly pipeline: NamedPipeline }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  provision(input: {
+    readonly kind: string;
+    readonly instance: unknown;
+    readonly pipeline: NamedPipeline;
+  }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to create an organization with this machine's session (`CreateOrganization`), and answers with its
    * Convex server's address. The session token never leaves the daemon; the server's refusal is a `DaemonRefused`.

@@ -22,12 +22,16 @@ mkdirSync(scratchRoot, { recursive: true });
 const maybeTcti = e.Option.fromUndefinedOr(process.env["TPM2TOOLS_TCTI"]);
 const tpmReachable = process.platform === "linux" && e.Option.isSome(maybeTcti);
 const builtHelper = path.join(import.meta.dir, "..", "..", "..", "native", "bin", "jive-secure-enclave");
-const secureEnclaveReachable = process.platform === "darwin" && existsSync(builtHelper)
-  && Bun.spawnSync([builtHelper, "available"]).exitCode === 0;
+const secureEnclaveReachable = process.platform === "darwin" && existsSync(builtHelper) && Bun.spawnSync([builtHelper, "available"]).exitCode === 0;
 
 const verifies = async (input: { readonly publicKey: string; readonly signature: string; readonly message: string }) => {
   const key = await crypto.subtle.importKey("raw", Buffer.from(input.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-  return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, Buffer.from(input.signature, "base64url"), new TextEncoder().encode(input.message));
+  return await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    Buffer.from(input.signature, "base64url"),
+    new TextEncoder().encode(input.message),
+  );
 };
 
 const base64Url = (bytes: ArrayBuffer): string => Buffer.from(bytes).toString("base64url");
@@ -37,24 +41,22 @@ const KEPT = {
   publicKey: base64Url(await crypto.subtle.exportKey("raw", pair.publicKey)),
 };
 
-const identityIn = (home: string) => e.pipe(
-  MachineIdentityImpl.Layer,
-  e.Layer.provideMerge(platformWithHome(home)),
-  e.Layer.provideMerge(BunServices.layer),
-);
+const identityIn = (home: string) => e.pipe(MachineIdentityImpl.Layer, e.Layer.provideMerge(platformWithHome(home)), e.Layer.provideMerge(BunServices.layer));
 
 describe("the machine key", () => {
   test("with no Secure Enclave or TPM, is an owner-only file that signs", async () => {
     const home = mkdtempSync(path.join(scratchRoot, "file-"));
     delete process.env["TPM2TOOLS_TCTI"];
     try {
-      const { described, signature } = await e.Effect.runPromise(e.pipe(
-        e.Effect.gen(function* () {
-          const identity = yield* modules.machineIdentity;
-          return { described: yield* identity.describe(), signature: yield* identity.sign("jive-sign-in-open\ncheck") };
-        }),
-        e.Effect.provide(identityIn(home)),
-      ));
+      const { described, signature } = await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const identity = yield* modules.machineIdentity;
+            return { described: yield* identity.describe(), signature: yield* identity.sign("jive-sign-in-open\ncheck") };
+          }),
+          e.Effect.provide(identityIn(home)),
+        ),
+      );
       expect(described.keyStorage).toBe("file");
       expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-open\ncheck" })).toBe(true);
       const file = jiveHomePaths(home).machineKeyFile;
@@ -67,18 +69,23 @@ describe("the machine key", () => {
     }
   });
 
-  test.skipIf(tpmReachable || secureEnclaveReachable)("is made once, though two programs ask first at the same time, and is the same after a restart", async () => {
-    const home = mkdtempSync(path.join(scratchRoot, "once-"));
-    const describe = e.Effect.gen(function* () { return yield* (yield* modules.machineIdentity).describe(); });
-    const started = () => e.Effect.runPromise(e.pipe(e.Effect.all([describe, describe], { concurrency: 2 }), e.Effect.provide(identityIn(home))));
-    try {
-      const keys = [...await started(), ...await started()].map(({ publicKey }) => publicKey);
-      expect(keys).toHaveLength(4);
-      expect(new Set(keys).size).toBe(1);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
+  test.skipIf(tpmReachable || secureEnclaveReachable)(
+    "is made once, though two programs ask first at the same time, and is the same after a restart",
+    async () => {
+      const home = mkdtempSync(path.join(scratchRoot, "once-"));
+      const describe = e.Effect.gen(function* () {
+        return yield* (yield* modules.machineIdentity).describe();
+      });
+      const started = () => e.Effect.runPromise(e.pipe(e.Effect.all([describe, describe], { concurrency: 2 }), e.Effect.provide(identityIn(home))));
+      try {
+        const keys = [...(await started()), ...(await started())].map(({ publicKey }) => publicKey);
+        expect(keys).toHaveLength(4);
+        expect(new Set(keys).size).toBe(1);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
 
   test.skipIf(tpmReachable || secureEnclaveReachable)("a file 0.35.1 made is read, signs, and stays as it is", async () => {
     const home = mkdtempSync(path.join(scratchRoot, "kept-"));
@@ -88,13 +95,15 @@ describe("the machine key", () => {
     mkdirSync(path.dirname(machineKeyFile), { recursive: true });
     writeFileSync(machineKeyFile, kept, { mode: 0o600 });
     try {
-      const { described, signature } = await e.Effect.runPromise(e.pipe(
-        e.Effect.gen(function* () {
-          const identity = yield* modules.machineIdentity;
-          return { described: yield* identity.describe(), signature: yield* identity.sign("check") };
-        }),
-        e.Effect.provide(identityIn(home)),
-      ));
+      const { described, signature } = await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const identity = yield* modules.machineIdentity;
+            return { described: yield* identity.describe(), signature: yield* identity.sign("check") };
+          }),
+          e.Effect.provide(identityIn(home)),
+        ),
+      );
       expect(described.publicKey).toBe(KEPT.publicKey);
       expect(await verifies({ publicKey: KEPT.publicKey, signature, message: "check" })).toBe(true);
       expect(readFileSync(machineKeyFile, "utf8")).toBe(kept);
@@ -103,57 +112,79 @@ describe("the machine key", () => {
     }
   });
 
-  test.skipIf(!tpmReachable)("with a TPM, is made in it, read back and signs, and the machine identity chooses it", async () => {
-    const home = mkdtempSync(path.join(scratchRoot, "tpm-"));
-    try {
-      const { described, signature, again } = await e.Effect.runPromise(e.pipe(
-        e.Effect.gen(function* () {
-          const identity = yield* modules.machineIdentity;
-          const described = yield* identity.describe();
-          const signature = yield* identity.sign("jive-sign-in-claim\nrequest");
-          // A second store over the same blobs, as a restarted daemon would read them.
-          const store = new TpmKeyStore({ osPlatform: yield* OSPlatform, fs: yield* e.FileSystem.FileSystem }, jiveHomePaths(home).tpmKeyDirectory);
-          return { described, signature, again: yield* store.publicKey() };
-        }),
-        e.Effect.provide(identityIn(home)),
-      ));
-      expect(described.keyStorage).toBe("tpm");
-      expect(again).toBe(described.publicKey);
-      expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-claim\nrequest" })).toBe(true);
-      expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-claim\nanother" })).toBe(false);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  }, 60_000);
+  test.skipIf(!tpmReachable)(
+    "with a TPM, is made in it, read back and signs, and the machine identity chooses it",
+    async () => {
+      const home = mkdtempSync(path.join(scratchRoot, "tpm-"));
+      try {
+        const { described, signature, again } = await e.Effect.runPromise(
+          e.pipe(
+            e.Effect.gen(function* () {
+              const identity = yield* modules.machineIdentity;
+              const described = yield* identity.describe();
+              const signature = yield* identity.sign("jive-sign-in-claim\nrequest");
+              // A second store over the same blobs, as a restarted daemon would read them.
+              const store = new TpmKeyStore({ osPlatform: yield* OSPlatform, fs: yield* e.FileSystem.FileSystem }, jiveHomePaths(home).tpmKeyDirectory);
+              return { described, signature, again: yield* store.publicKey() };
+            }),
+            e.Effect.provide(identityIn(home)),
+          ),
+        );
+        expect(described.keyStorage).toBe("tpm");
+        expect(again).toBe(described.publicKey);
+        expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-claim\nrequest" })).toBe(true);
+        expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-claim\nanother" })).toBe(false);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
 
 describe("the Secure Enclave", () => {
-  test.skipIf(!secureEnclaveReachable)("runs the helper jive ships without its executable bit, as npm publishes it, from a copy, and keeps a key that signs", async () => {
-    const home = mkdtempSync(path.join(scratchRoot, "secure-enclave-"));
-    try {
-      const shipped = path.join(home, "shipped", "jive-secure-enclave");
-      mkdirSync(path.dirname(shipped), { recursive: true });
-      copyFileSync(builtHelper, shipped);
-      chmodSync(shipped, 0o644);
-      const paths = jiveHomePaths(home);
-      const { available, created, again, signature } = await e.Effect.runPromise(e.pipe(
-        e.Effect.gen(function* () {
-          const store = new SecureEnclaveKeyStore({ osPlatform: yield* OSPlatform, fs: yield* e.FileSystem.FileSystem }, paths.secureEnclaveKeyFile, shipped, paths.secureEnclaveHelper);
-          const available = yield* store.isAvailable();
-          const created = yield* store.create();
-          return { available, created, again: yield* store.publicKey(), signature: yield* store.sign(new TextEncoder().encode("jive-sign-in-claim\nrequest")) };
-        }),
-        e.Effect.provide(e.pipe(platformWithHome(home), e.Layer.provideMerge(BunServices.layer))),
-      ));
-      expect(available).toBe(true);
-      expect(statSync(paths.secureEnclaveHelper).mode & 0o777).toBe(0o700);
-      expect(statSync(paths.secureEnclaveKeyFile).mode & 0o777).toBe(0o600);
-      expect(again).toBe(created);
-      expect(await verifies({ publicKey: created, signature, message: "jive-sign-in-claim\nrequest" })).toBe(true);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  }, 60_000);
+  test.skipIf(!secureEnclaveReachable)(
+    "runs the helper jive ships without its executable bit, as npm publishes it, from a copy, and keeps a key that signs",
+    async () => {
+      const home = mkdtempSync(path.join(scratchRoot, "secure-enclave-"));
+      try {
+        const shipped = path.join(home, "shipped", "jive-secure-enclave");
+        mkdirSync(path.dirname(shipped), { recursive: true });
+        copyFileSync(builtHelper, shipped);
+        chmodSync(shipped, 0o644);
+        const paths = jiveHomePaths(home);
+        const { available, created, again, signature } = await e.Effect.runPromise(
+          e.pipe(
+            e.Effect.gen(function* () {
+              const store = new SecureEnclaveKeyStore(
+                { osPlatform: yield* OSPlatform, fs: yield* e.FileSystem.FileSystem },
+                paths.secureEnclaveKeyFile,
+                shipped,
+                paths.secureEnclaveHelper,
+              );
+              const available = yield* store.isAvailable();
+              const created = yield* store.create();
+              return {
+                available,
+                created,
+                again: yield* store.publicKey(),
+                signature: yield* store.sign(new TextEncoder().encode("jive-sign-in-claim\nrequest")),
+              };
+            }),
+            e.Effect.provide(e.pipe(platformWithHome(home), e.Layer.provideMerge(BunServices.layer))),
+          ),
+        );
+        expect(available).toBe(true);
+        expect(statSync(paths.secureEnclaveHelper).mode & 0o777).toBe(0o700);
+        expect(statSync(paths.secureEnclaveKeyFile).mode & 0o777).toBe(0o600);
+        expect(again).toBe(created);
+        expect(await verifies({ publicKey: created, signature, message: "jive-sign-in-claim\nrequest" })).toBe(true);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
 
 describe("rawSignatureOf", () => {

@@ -28,28 +28,42 @@ const LEGACY_DAEMON_EXIT_WAIT_MS = 10_000;
 
 standDownIfAnotherServes({ daemonName: DAEMON_NAME, pidFile: paths.daemonPidFile, served: paths.agentSocket });
 standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: paths.agentPidFile, served: paths.agentSocket, waitMs: LEGACY_DAEMON_EXIT_WAIT_MS });
-standDownIfStillServedAfter({ daemonName: "jive-extension-daemon", pidFile: paths.extensionDaemonPidFile, served: paths.daemonSocket, waitMs: LEGACY_DAEMON_EXIT_WAIT_MS });
+standDownIfStillServedAfter({
+  daemonName: "jive-extension-daemon",
+  pidFile: paths.extensionDaemonPidFile,
+  served: paths.daemonSocket,
+  waitMs: LEGACY_DAEMON_EXIT_WAIT_MS,
+});
 
 // Takes this daemon's registration away with it if this copy of jive is ever uninstalled.
 exitWhenUninstalled();
 
 holdPidFile(paths.daemonPidFile);
 
-BunRuntime.runMain(e.pipe(
-  e.Effect.gen(function* () {
-    const osPlatform = yield* OSPlatform;
-    const { os } = yield* osPlatform.getCurrentPlatform();
-    const legacyManifestDirs = legacyNativeMessagingDirs({ homeDirectory: yield* osPlatform.getHomeDirectory(), os });
-    yield* e.Effect.all([
-      serveSigningAgent(paths.agentSocket),
-      runExtensionDaemon({ paths, legacyManifestDirs }),
-      e.Effect.gen(function* () { return yield* (yield* modules.abstractReleases).watch(); }),
-      e.Effect.gen(function* () { return yield* (yield* modules.machineCheckIn).watch(); }),
-    ], { concurrency: "unbounded" });
-  }),
-  e.Effect.andThen(e.Effect.never),
-  e.Effect.scoped,
-  e.Effect.provide(DaemonLayer),
-  e.Effect.provide(OSPlatformImpl.Layer),
-  e.Effect.provide(BunServices.layer),
-));
+BunRuntime.runMain(
+  e.pipe(
+    e.Effect.gen(function* () {
+      const osPlatform = yield* OSPlatform;
+      const { os } = yield* osPlatform.getCurrentPlatform();
+      const legacyManifestDirs = legacyNativeMessagingDirs({ homeDirectory: yield* osPlatform.getHomeDirectory(), os });
+      yield* e.Effect.all(
+        [
+          serveSigningAgent(paths.agentSocket),
+          runExtensionDaemon({ paths, legacyManifestDirs }),
+          e.Effect.gen(function* () {
+            return yield* (yield* modules.abstractReleases).watch();
+          }),
+          e.Effect.gen(function* () {
+            return yield* (yield* modules.machineCheckIn).watch();
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+    }),
+    e.Effect.andThen(e.Effect.never),
+    e.Effect.scoped,
+    e.Effect.provide(DaemonLayer),
+    e.Effect.provide(OSPlatformImpl.Layer),
+    e.Effect.provide(BunServices.layer),
+  ),
+);

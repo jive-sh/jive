@@ -34,8 +34,6 @@ export const deriveCliSection = (input: {
       commands: input.commands.map(toRow),
       docs: input.notes.docs.map((path) => ({ path, maybeUrl: Option.fromNullishOr(input.existingDocUrls.get(path)) })),
     },
-    staleNotes: input.notes.stubs
-      .filter((stub) => !listed.has(stub))
-      .map((stub) => `jiveCli.stubs: "jive ${stub}" is not in the CLI's help: delete it`),
+    staleNotes: input.notes.stubs.filter((stub) => !listed.has(stub)).map((stub) => `jiveCli.stubs: "jive ${stub}" is not in the CLI's help: delete it`),
   };
 };

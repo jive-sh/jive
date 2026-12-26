@@ -5,14 +5,19 @@ import type { DaemonDidNotAnswer, DaemonNotRunning } from "@/modules/daemon-clie
 import { CreateCacheUnavailable, type ICreateCache, type PackageNotCreatable } from "./interface";
 import type { CreatablePackage, CreatablePackageVersion } from "./schema";
 
-const unavailable = (error: DaemonNotRunning | DaemonDidNotAnswer) => new CreateCacheUnavailable({
-  reason: error._tag === "DaemonNotRunning" ? `jive-daemon is not running (nothing listens on ${error.socketPath})` : `jive-daemon did not answer: ${error.detail}`,
-});
+const unavailable = (error: DaemonNotRunning | DaemonDidNotAnswer) =>
+  new CreateCacheUnavailable({
+    reason:
+      error._tag === "DaemonNotRunning" ? `jive-daemon is not running (nothing listens on ${error.socketPath})` : `jive-daemon did not answer: ${error.detail}`,
+  });
 
 /** The create cache as `jive create` reaches it: it asks `jive-daemon`, which holds the cache, on its socket. */
 export class ThroughDaemonCreateCacheImpl extends implementing(modules.createCache).uses(modules.daemonClient) implements ICreateCache {
   *listPackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, CreateCacheUnavailable> {
-    return yield* e.pipe(e.Effect.gen(() => this.dependencies.daemonClient.listCreatablePackages()), e.Effect.mapError(unavailable));
+    return yield* e.pipe(
+      e.Effect.gen(() => this.dependencies.daemonClient.listCreatablePackages()),
+      e.Effect.mapError(unavailable),
+    );
   }
 
   *getPackage({ name }: { readonly name: string }): EffectGen<CreatablePackage, CreateCacheUnavailable | PackageNotCreatable> {

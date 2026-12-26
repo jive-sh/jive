@@ -2,26 +2,45 @@ import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { modules } from "@/modules";
 import { accountKeyFailure } from "@/modules/account-key/interface";
-import { jiveServerFailure, JiveServerRefused, ProvisionAnswer, SystemConnection, type JiveServerError, type OpenedSignInRequest, type SignInCaller } from "@/modules/jive-server/interface";
+import {
+  jiveServerFailure,
+  JiveServerRefused,
+  ProvisionAnswer,
+  SystemConnection,
+  type JiveServerError,
+  type OpenedSignInRequest,
+  type SignInCaller,
+} from "@/modules/jive-server/interface";
 import { bytesToBase64, bytesToBase64Url, readBase64, readBase64Url } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { CheckInstalledPeer, IExtensionDaemon } from "./interface";
-import { programSignedMessage, PROTOCOL_VERSION, RequestEnvelope, type ConnectOutcome, type ProvisionOutcome, type DaemonRequest, type DaemonResponse, type ResponseEnvelope } from "./protocol";
+import {
+  programSignedMessage,
+  PROTOCOL_VERSION,
+  RequestEnvelope,
+  type ConnectOutcome,
+  type ProvisionOutcome,
+  type DaemonRequest,
+  type DaemonResponse,
+  type ResponseEnvelope,
+} from "./protocol";
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
 
-export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).uses(
-  modules.session,
-  modules.accountKey,
-  modules.machineSignIn,
-  modules.machineIdentity,
-  modules.npmCredentialPoster,
-  modules.jiveServer,
-  modules.createCache,
-) implements IExtensionDaemon {
-
+export class ExtensionDaemonImpl
+  extends implementing(modules.extensionDaemon).uses(
+    modules.session,
+    modules.accountKey,
+    modules.machineSignIn,
+    modules.machineIdentity,
+    modules.npmCredentialPoster,
+    modules.jiveServer,
+    modules.createCache,
+  )
+  implements IExtensionDaemon
+{
   *answerLine({ line, caller, isInstalled }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
     const maybeEnvelope = decodeRequestLine(line);
@@ -31,22 +50,35 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     const { requestId, protocolVersion, request } = maybeEnvelope.value;
     if (protocolVersion !== PROTOCOL_VERSION) {
       const older = protocolVersion < PROTOCOL_VERSION ? "the client" : "jive";
-      return { requestId, response: { _tag: "Failed", message: `the client speaks protocol ${protocolVersion} and jive-daemon ${PROTOCOL_VERSION}; upgrade ${older}` } };
+      return {
+        requestId,
+        response: { _tag: "Failed", message: `the client speaks protocol ${protocolVersion} and jive-daemon ${PROTOCOL_VERSION}; upgrade ${older}` },
+      };
     }
     return {
       requestId,
       response: yield* e.pipe(
         e.Effect.gen(() => this.answer({ request, caller, isInstalled })),
         // A defect answers this request only; the connection keeps answering the ones after it.
-        e.Effect.catchCause((cause) => e.pipe(
-          e.Effect.logError(`Could not answer ${request._tag}: ${e.Cause.pretty(cause)}`),
-          e.Effect.as<DaemonResponse>({ _tag: "Failed", message: `jive-daemon could not answer ${request._tag}` }),
-        )),
+        e.Effect.catchCause((cause) =>
+          e.pipe(
+            e.Effect.logError(`Could not answer ${request._tag}: ${e.Cause.pretty(cause)}`),
+            e.Effect.as<DaemonResponse>({ _tag: "Failed", message: `jive-daemon could not answer ${request._tag}` }),
+          ),
+        ),
       ),
     };
   }
 
-  private *answer({ request, caller, isInstalled }: { readonly request: DaemonRequest; readonly caller: SignInCaller; readonly isInstalled: CheckInstalledPeer }): EffectGen<DaemonResponse> {
+  private *answer({
+    request,
+    caller,
+    isInstalled,
+  }: {
+    readonly request: DaemonRequest;
+    readonly caller: SignInCaller;
+    readonly isInstalled: CheckInstalledPeer;
+  }): EffectGen<DaemonResponse> {
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
       case "GetWorkerToken": {
@@ -54,15 +86,21 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         const maybeSession = yield* session.current();
         if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "worker grants are unavailable" };
         const { jiveServer, machineIdentity: identity } = this.dependencies;
-        const grant = yield* e.Effect.result(e.Effect.gen(() => jiveServer.workerToken({
-          session: maybeSession.value, organization: request.organization, purpose: request.purpose,
-          *sign(message) {
-            return yield* e.pipe(
-              e.Effect.gen(() => identity.sign(message)),
-              e.Effect.mapError(() => new JiveServerRefused({ call: "/worker/token", reason: "This machine could not sign its worker request." })),
-            );
-          },
-        })));
+        const grant = yield* e.Effect.result(
+          e.Effect.gen(() =>
+            jiveServer.workerToken({
+              session: maybeSession.value,
+              organization: request.organization,
+              purpose: request.purpose,
+              *sign(message) {
+                return yield* e.pipe(
+                  e.Effect.gen(() => identity.sign(message)),
+                  e.Effect.mapError(() => new JiveServerRefused({ call: "/worker/token", reason: "This machine could not sign its worker request." })),
+                );
+              },
+            }),
+          ),
+        );
         if (e.Result.isFailure(grant)) return { _tag: "Refused", reason: "worker grants are unavailable" };
         return { _tag: "WorkerToken", organization: request.organization, purpose: request.purpose, ...grant.success };
       }
@@ -74,20 +112,30 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
           return { _tag: "Failed", message: `Jive's server could not check this machine's session: ${account.failure.reason}` };
         }
         return yield* SignedInAccount.$match(account.success, {
-          Confirmed: ({ username, session: confirmed }) => e.Effect.succeed<DaemonResponse>({
-            _tag: "SignedIn", username: e.Option.some(username), expiresAt: isoTime(confirmed.expiresAt), confirmedByServer: true, unreachableServerUrl: e.Option.none(),
-          }),
-          Unconfirmed: ({ maybeUsername, session: unconfirmed, unreachableUrl }) => e.Effect.succeed<DaemonResponse>({
-            _tag: "SignedIn",
-            username: maybeUsername,
-            expiresAt: isoTime(unconfirmed.expiresAt),
-            confirmedByServer: false,
-            unreachableServerUrl: e.Option.some(unreachableUrl),
-          }),
-          SignedOut: () => e.Effect.map(e.Effect.gen(() => machineSignIn.waiting()), e.Option.match({
-            onNone: (): DaemonResponse => ({ _tag: "SignedOut" }),
-            onSome: (waiting): DaemonResponse => signingIn(waiting),
-          })),
+          Confirmed: ({ username, session: confirmed }) =>
+            e.Effect.succeed<DaemonResponse>({
+              _tag: "SignedIn",
+              username: e.Option.some(username),
+              expiresAt: isoTime(confirmed.expiresAt),
+              confirmedByServer: true,
+              unreachableServerUrl: e.Option.none(),
+            }),
+          Unconfirmed: ({ maybeUsername, session: unconfirmed, unreachableUrl }) =>
+            e.Effect.succeed<DaemonResponse>({
+              _tag: "SignedIn",
+              username: maybeUsername,
+              expiresAt: isoTime(unconfirmed.expiresAt),
+              confirmedByServer: false,
+              unreachableServerUrl: e.Option.some(unreachableUrl),
+            }),
+          SignedOut: () =>
+            e.Effect.map(
+              e.Effect.gen(() => machineSignIn.waiting()),
+              e.Option.match({
+                onNone: (): DaemonResponse => ({ _tag: "SignedOut" }),
+                onSome: (waiting): DaemonResponse => signingIn(waiting),
+              }),
+            ),
         });
       }
       case "StartSignIn":
@@ -150,14 +198,19 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
         return yield* e.pipe(
           e.Effect.gen(() => this.dependencies.machineIdentity.describe()),
           e.Effect.map((machine): DaemonResponse => ({ _tag: "MachineDescribed", ...machine })),
-          e.Effect.catchTag("MachineKeyUnavailable", ({ detail }) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: `this machine's key: ${detail}` })),
+          e.Effect.catchTag("MachineKeyUnavailable", ({ detail }) =>
+            e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: `this machine's key: ${detail}` }),
+          ),
         );
       case "SignAsMachine": {
-        if (!isInstalled(request.program)) return { _tag: "Refused", reason: `jive-daemon signs as this machine for ${request.program} only when the installed ${request.program} daemon asks` };
+        if (!isInstalled(request.program))
+          return { _tag: "Refused", reason: `jive-daemon signs as this machine for ${request.program} only when the installed ${request.program} daemon asks` };
         return yield* e.pipe(
           e.Effect.gen(() => this.dependencies.machineIdentity.sign(programSignedMessage(request))),
           e.Effect.map((signature): DaemonResponse => ({ _tag: "MachineSigned", signature })),
-          e.Effect.catchTag("MachineKeyUnavailable", ({ detail }) => e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: `this machine's key: ${detail}` })),
+          e.Effect.catchTag("MachineKeyUnavailable", ({ detail }) =>
+            e.Effect.succeed<DaemonResponse>({ _tag: "Failed", message: `this machine's key: ${detail}` }),
+          ),
         );
       }
       case "ListCreatablePackages":
@@ -198,13 +251,17 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     if (challenge._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the challenge is not base64url" };
 
     if (request.kind === "create") {
-      const created = yield* e.Effect.result(e.Effect.gen(() => jiveServer.createOrganizationPasskey({
-        session: signingSession,
-        organization: request.organization,
-        rpId: request.rpId,
-        origin: request.origin,
-        challenge: request.challenge,
-      })));
+      const created = yield* e.Effect.result(
+        e.Effect.gen(() =>
+          jiveServer.createOrganizationPasskey({
+            session: signingSession,
+            organization: request.organization,
+            rpId: request.rpId,
+            origin: request.origin,
+            challenge: request.challenge,
+          }),
+        ),
+      );
       if (e.Result.isFailure(created)) return refused(created.failure, request.challenge);
       const credentialId = readBase64Url(created.success.credentialId);
       if (credentialId._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: "the passkey's credential id is not base64url" };
@@ -231,11 +288,15 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
       };
     }
 
-    const lookedUp = yield* e.Effect.result(e.Effect.gen(() => jiveServer.lookupOrganizationPasskey({
-      session: signingSession,
-      organization: request.organization,
-      rpId: request.rpId,
-    })));
+    const lookedUp = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        jiveServer.lookupOrganizationPasskey({
+          session: signingSession,
+          organization: request.organization,
+          rpId: request.rpId,
+        }),
+      ),
+    );
     if (e.Result.isFailure(lookedUp)) return refused(lookedUp.failure, request.challenge);
     if (e.Option.isNone(lookedUp.success)) {
       return { _tag: "SecurityKeyRefused", reason: `organization ${request.organization} has no passkey registered for ${request.rpId}` };
@@ -258,13 +319,17 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     if (built._tag === "Rejected") return { _tag: "SecurityKeyRefused", reason: built.reason };
     const ceremony = built.ceremony;
     if (ceremony._tag !== "get") return { _tag: "SecurityKeyRefused", reason: "unexpected WebAuthn ceremony type" };
-    const signed = yield* e.Effect.result(e.Effect.gen(() => jiveServer.signOrganizationPasskeyAssertion({
-      session: signingSession,
-      organization: request.organization,
-      rpId: request.rpId,
-      credentialId: passkey.credentialId,
-      signedBytes: ceremony.signedBytes,
-    })));
+    const signed = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        jiveServer.signOrganizationPasskeyAssertion({
+          session: signingSession,
+          organization: request.organization,
+          rpId: request.rpId,
+          credentialId: passkey.credentialId,
+          signedBytes: ceremony.signedBytes,
+        }),
+      ),
+    );
     if (e.Result.isFailure(signed)) return refused(signed.failure, request.challenge);
     return {
       _tag: "SecurityKeyAnswer",
@@ -294,29 +359,48 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
    * may carry a credential, so any program but the installed `jive` is refused before the session is read, including
    * a program whose executable can't be read.
    */
-  private *provision({ request, isInstalledJive }: { readonly request: Extract<DaemonRequest, { readonly _tag: "Provision" }>; readonly isInstalledJive: boolean }): EffectGen<ProvisionOutcome> {
+  private *provision({
+    request,
+    isInstalledJive,
+  }: {
+    readonly request: Extract<DaemonRequest, { readonly _tag: "Provision" }>;
+    readonly isInstalledJive: boolean;
+  }): EffectGen<ProvisionOutcome> {
     if (!isInstalledJive) {
-      return { _tag: "ProvisionRefused", reason: "jive-daemon provisions only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon" };
+      return {
+        _tag: "ProvisionRefused",
+        reason: "jive-daemon provisions only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon",
+      };
     }
     const maybeSession = yield* this.dependencies.session.current();
     if (e.Option.isNone(maybeSession)) return { _tag: "ProvisionRefused", reason: "this machine is not signed in to Jive; run `jive login` first" };
     return yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.jiveServer.provision({
-        session: maybeSession.value,
-        kind: request.kind,
-        instance: request.instance,
-        maybePipeline: e.Option.some({
-          repository: { owner: request.repositoryOwner, name: request.repositoryName },
-          maybeEnvironment: request.environment,
+      e.Effect.gen(() =>
+        this.dependencies.jiveServer.provision({
+          session: maybeSession.value,
+          kind: request.kind,
+          instance: request.instance,
+          maybePipeline: e.Option.some({
+            repository: { owner: request.repositoryOwner, name: request.repositoryName },
+            maybeEnvironment: request.environment,
+          }),
         }),
-      })),
-      e.Effect.map(ProvisionAnswer.$match({
-        Ready: ({ instanceId, outputs }): ProvisionOutcome => ({ _tag: "ProvisionReady", instanceId, outputs }),
-        InProgress: ({ retryAfterSeconds }): ProvisionOutcome => ({ _tag: "ProvisionInProgress", retryAfterSeconds }),
-        PersonNeeded: ({ reason, url }): ProvisionOutcome => ({ _tag: "ProvisionPersonNeeded", reason, url }),
-        PasskeyApproval: ({ reason, url, rpId, maybePasskeyId }): ProvisionOutcome => ({ _tag: "ProvisionPasskeyApproval", reason, url, rpId, passkeyId: maybePasskeyId }),
-        Refused: ({ reason }): ProvisionOutcome => ({ _tag: "ProvisionRefused", reason }),
-      })),
+      ),
+      e.Effect.map(
+        ProvisionAnswer.$match({
+          Ready: ({ instanceId, outputs }): ProvisionOutcome => ({ _tag: "ProvisionReady", instanceId, outputs }),
+          InProgress: ({ retryAfterSeconds }): ProvisionOutcome => ({ _tag: "ProvisionInProgress", retryAfterSeconds }),
+          PersonNeeded: ({ reason, url }): ProvisionOutcome => ({ _tag: "ProvisionPersonNeeded", reason, url }),
+          PasskeyApproval: ({ reason, url, rpId, maybePasskeyId }): ProvisionOutcome => ({
+            _tag: "ProvisionPasskeyApproval",
+            reason,
+            url,
+            rpId,
+            passkeyId: maybePasskeyId,
+          }),
+          Refused: ({ reason }): ProvisionOutcome => ({ _tag: "ProvisionRefused", reason }),
+        }),
+      ),
       e.Effect.catchTags({
         JiveServerUnreachable: (error) => e.Effect.succeed<ProvisionOutcome>({ _tag: "ProvisionRefused", reason: jiveServerFailure(error) }),
         JiveServerRefused: (error) => e.Effect.succeed<ProvisionOutcome>({ _tag: "ProvisionRefused", reason: jiveServerFailure(error) }),
@@ -330,14 +414,16 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     if (e.Option.isNone(maybeSession)) return { _tag: "SystemNotConnected", reason: "this machine is not signed in to Jive" };
     return yield* e.pipe(
       e.Effect.gen(() => this.dependencies.jiveServer.connectSystem({ session: maybeSession.value, system, oneTimeCode })),
-      e.Effect.map(SystemConnection.$match({
-        Connected: ({ account, maybePreviousNotEnded }): ConnectOutcome => ({
-          _tag: "SystemConnected",
-          account,
-          previousNotEnded: maybePreviousNotEnded,
+      e.Effect.map(
+        SystemConnection.$match({
+          Connected: ({ account, maybePreviousNotEnded }): ConnectOutcome => ({
+            _tag: "SystemConnected",
+            account,
+            previousNotEnded: maybePreviousNotEnded,
+          }),
+          Refused: ({ reason }): ConnectOutcome => ({ _tag: "SystemNotConnected", reason }),
         }),
-        Refused: ({ reason }): ConnectOutcome => ({ _tag: "SystemNotConnected", reason }),
-      })),
+      ),
       e.Effect.catchTags({
         JiveServerUnreachable: (error) => e.Effect.succeed<ConnectOutcome>({ _tag: "SystemNotConnected", reason: jiveServerFailure(error) }),
         JiveServerRefused: (error) => e.Effect.succeed<ConnectOutcome>({ _tag: "SystemNotConnected", reason: jiveServerFailure(error) }),
@@ -349,9 +435,18 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
    * Both creating an organization and choosing its deploy repository act as the person. Check the installed CLI's
    * socket peer before reading the saved session. The server decides which operations that person may perform.
    */
-  private *organizationRequest({ request, isInstalledJive }: { readonly request: Extract<DaemonRequest, { readonly _tag: "CreateOrganization" | "ChooseOrganizationRepository" }>; readonly isInstalledJive: boolean }): EffectGen<DaemonResponse> {
+  private *organizationRequest({
+    request,
+    isInstalledJive,
+  }: {
+    readonly request: Extract<DaemonRequest, { readonly _tag: "CreateOrganization" | "ChooseOrganizationRepository" }>;
+    readonly isInstalledJive: boolean;
+  }): EffectGen<DaemonResponse> {
     const refuse = (reason: string): DaemonResponse => ({ _tag: request._tag === "CreateOrganization" ? "OrganizationRefused" : "Refused", reason });
-    if (!isInstalledJive) return refuse("jive-daemon handles organization requests only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon");
+    if (!isInstalledJive)
+      return refuse(
+        "jive-daemon handles organization requests only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon",
+      );
     const maybeSession = yield* this.dependencies.session.current();
     if (e.Option.isNone(maybeSession)) return refuse("this machine is not signed in to Jive; run `jive login` first");
     const session = maybeSession.value;

@@ -14,19 +14,25 @@ async function create(input: {
   readonly maybeDaemonFails: e.Option.Option<DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
 }) {
   const asked: Array<NewOrganization> = [];
-  const outcome = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.organizations).create({ name: "acme", hosting: input.hosting }); }),
-    e.Effect.result,
-    e.Effect.provide(OrganizationsImpl.Layer),
-    e.Effect.provide(DaemonClientImpl.mockLayer({
-      *createOrganization(organization: NewOrganization) {
-        asked.push(organization);
-        if (e.Option.isSome(input.maybeDaemonFails)) return yield* input.maybeDaemonFails.value;
-        return { url: "https://acme.example" };
-      },
-    })),
-    e.Effect.provide(e.ConfigProvider.layer(e.ConfigProvider.fromEnv({ env: input.env }))),
-  ));
+  const outcome = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.organizations).create({ name: "acme", hosting: input.hosting });
+      }),
+      e.Effect.result,
+      e.Effect.provide(OrganizationsImpl.Layer),
+      e.Effect.provide(
+        DaemonClientImpl.mockLayer({
+          *createOrganization(organization: NewOrganization) {
+            asked.push(organization);
+            if (e.Option.isSome(input.maybeDaemonFails)) return yield* input.maybeDaemonFails.value;
+            return { url: "https://acme.example" };
+          },
+        }),
+      ),
+      e.Effect.provide(e.ConfigProvider.layer(e.ConfigProvider.fromEnv({ env: input.env }))),
+    ),
+  );
   return { asked, outcome: e.Result.mapError(outcome, ({ reason }) => reason) };
 }
 
@@ -57,9 +63,21 @@ test.each(missing)("a self-hosted one with $name is refused naming what to set, 
 });
 
 const failures = [
-  { name: "isn't running", fails: new DaemonNotRunning({ socketPath: "/jive.sock" }), reason: "jive-daemon, which holds your session, is not running (nothing listens on /jive.sock)" },
-  { name: "refuses", fails: new DaemonRefused({ message: "This account may not create an organization." }), reason: "This account may not create an organization." },
-  { name: "doesn't answer", fails: new DaemonDidNotAnswer({ detail: "no answer within 2m" }), reason: "jive-daemon did not answer (no answer within 2m), so whether acme was created is unknown" },
+  {
+    name: "isn't running",
+    fails: new DaemonNotRunning({ socketPath: "/jive.sock" }),
+    reason: "jive-daemon, which holds your session, is not running (nothing listens on /jive.sock)",
+  },
+  {
+    name: "refuses",
+    fails: new DaemonRefused({ message: "This account may not create an organization." }),
+    reason: "This account may not create an organization.",
+  },
+  {
+    name: "doesn't answer",
+    fails: new DaemonDidNotAnswer({ detail: "no answer within 2m" }),
+    reason: "jive-daemon did not answer (no answer within 2m), so whether acme was created is unknown",
+  },
 ];
 test.each(failures)("when the daemon $name, says so, quoting no key", async ({ fails, reason: expected }) => {
   const { outcome } = await create({ hosting: "selfHosted", env: selfHostedEnv, maybeDaemonFails: e.Option.some(fails) });

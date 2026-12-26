@@ -18,23 +18,11 @@ export const LookupPasskeyValue = e.Schema.OptionFromNullOr(OrganizationPasskey)
 export const ListPasskeysValue = e.Schema.Array(OrganizationPasskey);
 export const OrganizationSshPublicKeyValue = e.Schema.OptionFromNullOr(e.Schema.Struct({ publicKey: e.Schema.NonEmptyString }));
 
-export const createPasskey = makeFunctionReference<
-  "action",
-  { rpId: string; origin: string; challenge: string },
-  OrganizationPasskey
->("keys:createPasskey");
+export const createPasskey = makeFunctionReference<"action", { rpId: string; origin: string; challenge: string }, OrganizationPasskey>("keys:createPasskey");
 
-export const lookupPasskey = makeFunctionReference<
-  "query",
-  { rpId: string },
-  typeof LookupPasskeyValue.Encoded
->("keys:lookupPasskey");
+export const lookupPasskey = makeFunctionReference<"query", { rpId: string }, typeof LookupPasskeyValue.Encoded>("keys:lookupPasskey");
 
-export const listPasskeys = makeFunctionReference<
-  "query",
-  Record<string, never>,
-  Array<OrganizationPasskey>
->("keys:listPasskeys");
+export const listPasskeys = makeFunctionReference<"query", Record<string, never>, Array<OrganizationPasskey>>("keys:listPasskeys");
 
 export const signPasskeyAssertion = makeFunctionReference<
   "action",
@@ -42,17 +30,11 @@ export const signPasskeyAssertion = makeFunctionReference<
   { signature: ArrayBuffer }
 >("keys:signPasskeyAssertion");
 
-export const organizationSshPublicKey = makeFunctionReference<
-  "query",
-  Record<string, never>,
-  typeof OrganizationSshPublicKeyValue.Encoded
->("keys:sshPublicKey");
+export const organizationSshPublicKey = makeFunctionReference<"query", Record<string, never>, typeof OrganizationSshPublicKeyValue.Encoded>(
+  "keys:sshPublicKey",
+);
 
-export const signWithOrganizationSshKey = makeFunctionReference<
-  "action",
-  { data: ArrayBuffer },
-  { signature: ArrayBuffer }
->("keys:signWithSshKey");
+export const signWithOrganizationSshKey = makeFunctionReference<"action", { data: ArrayBuffer }, { signature: ArrayBuffer }>("keys:signWithSshKey");
 
 const MANAGED_DEPLOYMENT_URL = /^https:\/\/[a-z0-9-]+\.convex\.cloud$/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);

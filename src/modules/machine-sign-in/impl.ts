@@ -21,30 +21,36 @@ interface Attempt {
   readonly claiming: e.Fiber.Fiber<void>;
 }
 
-export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
-  modules.session,
-  modules.jiveServer,
-  modules.machineIdentity,
-) implements IMachineSignIn {
+export class MachineSignInImpl
+  extends implementing(modules.machineSignIn).uses(modules.session, modules.jiveServer, modules.machineIdentity)
+  implements IMachineSignIn
+{
   private readonly attempt = e.Ref.makeUnsafe(e.Option.none<Attempt>());
   /** One start, join or cancel at a time, so two programs asking at once share one request. */
   private readonly changing = e.Semaphore.makeUnsafe(1);
 
   *startOrJoin(caller: SignInCaller): EffectGen<OpenedSignInRequest, SignInFailed> {
-    return yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen({ self: this }, function* () {
-      const maybeWaiting = yield* this.underWay();
-      if (e.Option.isSome(maybeWaiting)) {
-        const { request } = maybeWaiting.value;
-        yield* e.Effect.log(`${caller.executableNames.join(" › ")} joined the sign-in waiting at ${request.loginUrl}`);
-        // The request stays usable if the server can't add the name: the person just sees fewer programs.
-        yield* e.pipe(
-          e.Effect.gen(() => this.dependencies.jiveServer.addSignInCaller({ request, caller })),
-          e.Effect.catch((error) => e.Effect.logWarning(`Jive did not add ${caller.executableNames.join(" › ")} to the sign-in: ${jiveServerFailure(error)}`)),
-        );
-        return request;
-      }
-      return yield* this.open(caller);
-    }));
+    return yield* e.Semaphore.withPermits(
+      this.changing,
+      1,
+    )(
+      e.Effect.gen({ self: this }, function* () {
+        const maybeWaiting = yield* this.underWay();
+        if (e.Option.isSome(maybeWaiting)) {
+          const { request } = maybeWaiting.value;
+          yield* e.Effect.log(`${caller.executableNames.join(" › ")} joined the sign-in waiting at ${request.loginUrl}`);
+          // The request stays usable if the server can't add the name: the person just sees fewer programs.
+          yield* e.pipe(
+            e.Effect.gen(() => this.dependencies.jiveServer.addSignInCaller({ request, caller })),
+            e.Effect.catch((error) =>
+              e.Effect.logWarning(`Jive did not add ${caller.executableNames.join(" › ")} to the sign-in: ${jiveServerFailure(error)}`),
+            ),
+          );
+          return request;
+        }
+        return yield* this.open(caller);
+      }),
+    );
   }
 
   *waiting(): EffectGen<e.Option.Option<OpenedSignInRequest>> {
@@ -58,12 +64,17 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
   }
 
   *cancel(): EffectGen<void> {
-    yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen({ self: this }, function* () {
-      const maybeAttempt = yield* e.Ref.getAndSet(this.attempt, e.Option.none());
-      if (e.Option.isNone(maybeAttempt)) return;
-      yield* e.Fiber.interrupt(maybeAttempt.value.claiming);
-      yield* e.Deferred.fail(maybeAttempt.value.ended, new SignInFailed({ reason: "the sign-in was cancelled" }));
-    }));
+    yield* e.Semaphore.withPermits(
+      this.changing,
+      1,
+    )(
+      e.Effect.gen({ self: this }, function* () {
+        const maybeAttempt = yield* e.Ref.getAndSet(this.attempt, e.Option.none());
+        if (e.Option.isNone(maybeAttempt)) return;
+        yield* e.Fiber.interrupt(maybeAttempt.value.claiming);
+        yield* e.Deferred.fail(maybeAttempt.value.ended, new SignInFailed({ reason: "the sign-in was cancelled" }));
+      }),
+    );
   }
 
   /** The attempt still waiting for the person: not ended and not expired. */
@@ -77,28 +88,45 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
   private *open(caller: SignInCaller): EffectGen<OpenedSignInRequest, SignInFailed> {
     const { session, jiveServer, machineIdentity } = this.dependencies;
     const keyFailure = (error: { readonly detail: string }) => new SignInFailed({ reason: `this machine's key: ${error.detail}` });
-    const machine = yield* e.pipe(e.Effect.gen(() => machineIdentity.describe()), e.Effect.mapError(keyFailure));
+    const machine = yield* e.pipe(
+      e.Effect.gen(() => machineIdentity.describe()),
+      e.Effect.mapError(keyFailure),
+    );
     const signedAt = Date.now();
-    const signature = yield* e.pipe(e.Effect.gen(() => machineIdentity.sign(openMessage({ publicKey: machine.publicKey, signedAt }))), e.Effect.mapError(keyFailure));
+    const signature = yield* e.pipe(
+      e.Effect.gen(() => machineIdentity.sign(openMessage({ publicKey: machine.publicKey, signedAt }))),
+      e.Effect.mapError(keyFailure),
+    );
     const request = yield* e.pipe(
       // The last session, even one the server has ended, tells it whose phones to ask.
       e.Effect.gen(function* () {
-        return yield* jiveServer.openMachineSignInRequest({ maybePreviousSession: yield* session.lastIssued(), machine, signedAt, signature, callers: [caller] });
+        return yield* jiveServer.openMachineSignInRequest({
+          maybePreviousSession: yield* session.lastIssued(),
+          machine,
+          signedAt,
+          signature,
+          callers: [caller],
+        });
       }),
       e.Effect.mapError((error) => new SignInFailed({ reason: `could not open a sign-in request: ${jiveServerFailure(error)}` })),
     );
-    const claimSignature = yield* e.pipe(e.Effect.gen(() => machineIdentity.sign(claimMessage(request.requestId))), e.Effect.mapError(keyFailure));
+    const claimSignature = yield* e.pipe(
+      e.Effect.gen(() => machineIdentity.sign(claimMessage(request.requestId))),
+      e.Effect.mapError(keyFailure),
+    );
     yield* e.Effect.log(`${caller.executableNames.join(" › ")} asked to sign in to Jive: ${request.loginUrl}`);
     const ended = yield* e.Deferred.make<Session, SignInFailed>();
-    const claiming = yield* e.Effect.forkDetach(e.pipe(
-      e.Effect.gen(() => this.claimWhenApproved({ request, signature: claimSignature })),
-      e.Effect.tap((claimed) => e.Effect.gen(() => session.adopt(claimed))),
-      e.Effect.tap(({ expiresAt }) => e.Effect.log(`Signed in to Jive until ${new Date(expiresAt).toISOString()}`)),
-      e.Effect.tapError(({ reason }) => e.Effect.logWarning(`The sign-in did not finish: ${reason}`)),
-      e.Effect.exit,
-      e.Effect.flatMap((exit) => e.Deferred.done(ended, exit)),
-      e.Effect.asVoid,
-    ));
+    const claiming = yield* e.Effect.forkDetach(
+      e.pipe(
+        e.Effect.gen(() => this.claimWhenApproved({ request, signature: claimSignature })),
+        e.Effect.tap((claimed) => e.Effect.gen(() => session.adopt(claimed))),
+        e.Effect.tap(({ expiresAt }) => e.Effect.log(`Signed in to Jive until ${new Date(expiresAt).toISOString()}`)),
+        e.Effect.tapError(({ reason }) => e.Effect.logWarning(`The sign-in did not finish: ${reason}`)),
+        e.Effect.exit,
+        e.Effect.flatMap((exit) => e.Deferred.done(ended, exit)),
+        e.Effect.asVoid,
+      ),
+    );
     yield* e.Ref.set(this.attempt, e.Option.some({ request, ended, claiming }));
     return request;
   }

@@ -47,7 +47,12 @@ export function holdPidFile(pidFile: string): void {
  * returns before that daemon has exited, so this one first waits up to `waitMs` for it to go. Standing down at once
  * would leave nothing serving the sockets until the next login: exiting zero is not restarted.
  */
-export function standDownIfStillServedAfter(input: { readonly daemonName: string; readonly pidFile: string; readonly served: string; readonly waitMs: number }): void {
+export function standDownIfStillServedAfter(input: {
+  readonly daemonName: string;
+  readonly pidFile: string;
+  readonly served: string;
+  readonly waitMs: number;
+}): void {
   const deadline = Date.now() + input.waitMs;
   while (e.Option.isSome(incumbentPid(input.pidFile)) && Date.now() < deadline) Bun.sleepSync(100);
   standDownIfAnotherServes(input);

@@ -13,9 +13,15 @@ import { SignInFailed, type ISignInRoute } from "./interface";
 export class ThroughDaemonSignInRouteImpl extends implementing(modules.signInRoute).uses(modules.daemonClient, modules.signInPrompt) implements ISignInRoute {
   *signIn(): EffectGen<void, SignInFailed> {
     const { daemonClient, signInPrompt } = this.dependencies;
-    const page = yield* e.pipe(e.Effect.gen(() => daemonClient.startSignIn()), e.Effect.catchTags(unreachableDaemon));
+    const page = yield* e.pipe(
+      e.Effect.gen(() => daemonClient.startSignIn()),
+      e.Effect.catchTags(unreachableDaemon),
+    );
     yield* signInPrompt.show(page);
-    yield* e.pipe(e.Effect.gen(() => daemonClient.awaitSignIn({ until: page.expiresAt })), e.Effect.catchTags(unreachableDaemon));
+    yield* e.pipe(
+      e.Effect.gen(() => daemonClient.awaitSignIn({ until: page.expiresAt })),
+      e.Effect.catchTags(unreachableDaemon),
+    );
   }
 }
 

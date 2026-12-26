@@ -49,21 +49,34 @@ beforeAll(() => {
   mkdirSync(remotes, { recursive: true });
   mkdirSync(home);
   const gitConfig = path.join(scratch, "gitconfig");
-  writeFileSync(gitConfig, [
-    // The acme repos only: longer than jive's own https://github.com/ rewrite to SSH, so git takes this one.
-    `[url "file://${remotes}/acme/"]`, `\tinsteadOf = https://github.com/acme/`, `\tinsteadOf = git@github.com:acme/`,
-    `[protocol "file"]`, `\tallow = always`,
-    `[user]`, `\tname = Jive Test`, `\temail = test@example.com`,
-    `[init]`, `\tdefaultBranch = main`,
-    `[commit]`, `\tgpgSign = false`,
-  ].join("\n"));
+  writeFileSync(
+    gitConfig,
+    [
+      // The acme repos only: longer than jive's own https://github.com/ rewrite to SSH, so git takes this one.
+      `[url "file://${remotes}/acme/"]`,
+      `\tinsteadOf = https://github.com/acme/`,
+      `\tinsteadOf = git@github.com:acme/`,
+      `[protocol "file"]`,
+      `\tallow = always`,
+      `[user]`,
+      `\tname = Jive Test`,
+      `\temail = test@example.com`,
+      `[init]`,
+      `\tdefaultBranch = main`,
+      `[commit]`,
+      `\tgpgSign = false`,
+    ].join("\n"),
+  );
   Object.assign(process.env, { GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", BUN_INSTALL: bunHome, HOME: home });
 
   // The repo `jive load acme widget` clones: no dependencies, so `bun install` stays offline, and a postinstall
   // script that marks the directory `bun install` ran in.
   const widgetSource = path.join(scratch, "widget-source");
   mkdirSync(widgetSource);
-  writeFileSync(path.join(widgetSource, "package.json"), JSON.stringify({ name: "@acme/widget", version: "0.0.0", scripts: { postinstall: "pwd > installed-here.txt" } }));
+  writeFileSync(
+    path.join(widgetSource, "package.json"),
+    JSON.stringify({ name: "@acme/widget", version: "0.0.0", scripts: { postinstall: "pwd > installed-here.txt" } }),
+  );
   mkdirSync(path.join(remotes, "acme"));
   // A submodule of the widget, so `load` has a nested one to fetch. Its https URL resolves to a local bare repo too.
   const gadgetSource = path.join(scratch, "gadget-source");
@@ -88,8 +101,7 @@ beforeAll(() => {
   sh(["git", "commit", "-qm", "workspace"], workspace);
 
   // Proof, before anything writes, that a clone of the GitHub URL jive uses resolves to the local bare repo.
-  expect(sh(["git", "ls-remote", "--get-url", "https://github.com/acme/widget.git"], workspace))
-    .toBe(`file://${remotes}/acme/widget.git`);
+  expect(sh(["git", "ls-remote", "--get-url", "https://github.com/acme/widget.git"], workspace)).toBe(`file://${remotes}/acme/widget.git`);
   process.chdir(workspace);
 });
 
@@ -117,10 +129,17 @@ const fakeAccountKey = (): AccountKey => {
 };
 
 /** The host as jive sees it, with its home in the scratch directory: Bun reads HOME once, at startup. */
-const scratchHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
-  const real = yield* OSPlatform;
-  return Object.assign(Object.create(real), { *getHomeDirectory() { return home; } });
-})).pipe(e.Layer.provide(OSPlatformImpl.Layer));
+const scratchHost = e.Layer.effect(
+  OSPlatform,
+  e.Effect.gen(function* () {
+    const real = yield* OSPlatform;
+    return Object.assign(Object.create(real), {
+      *getHomeDirectory() {
+        return home;
+      },
+    });
+  }),
+).pipe(e.Layer.provide(OSPlatformImpl.Layer));
 
 interface Outcome {
   readonly stdout: string;
@@ -154,33 +173,63 @@ async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: Readonl
   const stdout: Array<string> = [];
   const stderr: Array<string> = [];
   const logs: Array<string> = [];
-  const exit = await e.Effect.runPromise(e.pipe(
-    Cli.run(jive, { version: "0.0.0-test" }),
-    e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => {
-      logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
-    })])),
-    e.Effect.provide(prompt),
-    e.Effect.provide(fakeGitHub),
-    // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
-    e.Effect.provide(AccountKeyImpl.mockLayer({
-      *ensure() { return fakeAccountKey(); },
-      *forWorkspace() { return { key: fakeAccountKey(), maybeGitIdentity: maybeProfileIdentity }; },
-    })),
-    e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
-    e.Effect.provide(ModulesLayer),
-    e.Effect.provide(scratchHost),
-    e.Effect.provide(e.Stdio.layerTest({
-      args: e.Effect.succeed(args),
-      stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
-        stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-      })),
-      stderr: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
-        stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-      })),
-    })),
-    e.Effect.provide(BunServices.layer),
-    e.Effect.exit,
-  ));
+  const exit = await e.Effect.runPromise(
+    e.pipe(
+      Cli.run(jive, { version: "0.0.0-test" }),
+      e.Effect.provide(
+        e.Logger.layer([
+          e.Logger.make(({ message }) => {
+            logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+          }),
+        ]),
+      ),
+      e.Effect.provide(prompt),
+      e.Effect.provide(fakeGitHub),
+      // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
+      e.Effect.provide(
+        AccountKeyImpl.mockLayer({
+          *ensure() {
+            return fakeAccountKey();
+          },
+          *forWorkspace() {
+            return { key: fakeAccountKey(), maybeGitIdentity: maybeProfileIdentity };
+          },
+        }),
+      ),
+      e.Effect.provide(
+        ProvisioningImpl.mockLayer({
+          *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) {
+            provisioned.push(input);
+            return {
+              instanceId: "fake-instance",
+              outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {},
+            };
+          },
+        }),
+      ),
+      e.Effect.provide(ModulesLayer),
+      e.Effect.provide(scratchHost),
+      e.Effect.provide(
+        e.Stdio.layerTest({
+          args: e.Effect.succeed(args),
+          stdout: () =>
+            e.Sink.forEach((chunk: string | Uint8Array) =>
+              e.Effect.sync(() => {
+                stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+              }),
+            ),
+          stderr: () =>
+            e.Sink.forEach((chunk: string | Uint8Array) =>
+              e.Effect.sync(() => {
+                stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+              }),
+            ),
+        }),
+      ),
+      e.Effect.provide(BunServices.layer),
+      e.Effect.exit,
+    ),
+  );
   return { stdout: stdout.join(""), stderr: stderr.join(""), logs, exit };
 }
 
@@ -237,7 +286,11 @@ describe("jive in a workspace", () => {
     for (const { args, argument, reason } of [
       { args: ["on", "acme", "widget"], argument: "command", reason: "give the command to run after acme widget" },
       { args: ["provision"], argument: "kind and instance", reason: "give both, e.g. `jive provision connector-package-registry @scope/name`" },
-      { args: ["provision", "convex-deployment"], argument: "kind and instance", reason: "give both, e.g. `jive provision connector-package-registry @scope/name`" },
+      {
+        args: ["provision", "convex-deployment"],
+        argument: "kind and instance",
+        reason: "give both, e.g. `jive provision connector-package-registry @scope/name`",
+      },
     ]) {
       expect(errorOf((await runJive(args)).exit)).toEqual(new BadArgumentError({ argument, reason }));
     }
@@ -261,8 +314,13 @@ describe("jive in a workspace", () => {
 
   test("provision sends the kind and the instance --instance gives, the one package.json declares, or { name }", async () => {
     provisioned.length = 0;
-    expect((await runJive(["provision", "connector-package-registry", "@acme/widget", "--instance", '{"packageName":"@acme/widget"}'])).exit).toEqual(e.Exit.void);
-    writeFileSync(path.join(workspace, "package.json"), JSON.stringify({ jive: { resources: { "connector-package-registry": { "@acme/gadget": { packageName: "@acme/gadget" } } } } }));
+    expect((await runJive(["provision", "connector-package-registry", "@acme/widget", "--instance", '{"packageName":"@acme/widget"}'])).exit).toEqual(
+      e.Exit.void,
+    );
+    writeFileSync(
+      path.join(workspace, "package.json"),
+      JSON.stringify({ jive: { resources: { "connector-package-registry": { "@acme/gadget": { packageName: "@acme/gadget" } } } } }),
+    );
     expect((await runJive(["provision", "connector-package-registry", "@acme/gadget"])).exit).toEqual(e.Exit.void);
     expect((await runJive(["provision", "convex-deployment", "acme-app"])).exit).toEqual(e.Exit.void);
     writeFileSync(path.join(workspace, "package.json"), rootManifest);
@@ -276,12 +334,20 @@ describe("jive in a workspace", () => {
   test("provision sends the pipeline --repository and --environment name, and refuses a malformed or half-given one", async () => {
     provisioned.length = 0;
     expect((await runJive(["provision", "convex-deployment", "acme", "--repository", "acme/widget"])).exit).toEqual(e.Exit.void);
-    expect((await runJive(["provision", "connector-package-registry", "@acme/widget", "--repository", "acme/widget", "--environment", "latest", "--instance", "{}"])).exit).toEqual(e.Exit.void);
+    expect(
+      (await runJive(["provision", "connector-package-registry", "@acme/widget", "--repository", "acme/widget", "--environment", "latest", "--instance", "{}"]))
+        .exit,
+    ).toEqual(e.Exit.void);
     expect(provisioned.map(({ maybePipeline }) => maybePipeline)).toEqual([
       e.Option.some({ repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.none() }),
       e.Option.some({ repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.some("latest") }),
     ]);
-    for (const flags of [["--repository", "widget"], ["--repository", "acme/widget/x"], ["--repository", "/widget"], ["--environment", "latest"]]) {
+    for (const flags of [
+      ["--repository", "widget"],
+      ["--repository", "acme/widget/x"],
+      ["--repository", "/widget"],
+      ["--environment", "latest"],
+    ]) {
       expect(errorOf((await runJive(["provision", "convex-deployment", "acme", ...flags])).exit)).toBeInstanceOf(BadArgumentError);
     }
     expect(provisioned).toHaveLength(2);
@@ -291,13 +357,27 @@ describe("jive in a workspace", () => {
     writeFileSync(path.join(workspace, "package.json"), '{"jive":{"resources":{"kind":{"empty":null,"set":{"a":[null]}}}}}');
     provisioned.length = 0;
     try {
-      for (const [kind, name] of [["kind", "empty"], ["kind", "set"], ["kind", "other"], ["other", "empty"], ["toString", "name"], ["kind", "toString"]] as const) {
+      for (const [kind, name] of [
+        ["kind", "empty"],
+        ["kind", "set"],
+        ["kind", "other"],
+        ["other", "empty"],
+        ["toString", "name"],
+        ["kind", "toString"],
+      ] as const) {
         expect((await runJive(["provision", kind, name])).exit).toEqual(e.Exit.void);
       }
     } finally {
       writeFileSync(path.join(workspace, "package.json"), rootManifest);
     }
-    expect(provisioned.map(({ instance }) => JSON.stringify(instance))).toEqual(["null", '{"a":[null]}', '{"name":"other"}', '{"name":"empty"}', '{"name":"name"}', '{"name":"toString"}']);
+    expect(provisioned.map(({ instance }) => JSON.stringify(instance))).toEqual([
+      "null",
+      '{"a":[null]}',
+      '{"name":"other"}',
+      '{"name":"empty"}',
+      '{"name":"name"}',
+      '{"name":"toString"}',
+    ]);
   });
 
   test("provision prints only the outputs, as one JSON object, on stdout", async () => {
@@ -313,16 +393,17 @@ describe("jive in a workspace", () => {
     try {
       const error = errorOf((await runJive(["unload", "acme", "widget"])).exit);
       expect(error).toBeInstanceOf(BadPreconditionsError);
-      expect(error).toEqual(new BadPreconditionsError({
-        cause: `${scratch} is in no git repository, and a jive workspace is the nearest git repository from where it runs`,
-        fix: "Run this inside the repository, or `jive init` to make this folder one",
-      }));
+      expect(error).toEqual(
+        new BadPreconditionsError({
+          cause: `${scratch} is in no git repository, and a jive workspace is the nearest git repository from where it runs`,
+          fix: "Run this inside the repository, or `jive init` to make this folder one",
+        }),
+      );
     } finally {
       process.chdir(workspace);
     }
   });
 });
-
 
 /**
  * `jive load` and `jive init` in monorepos shaped like the two jive serves: open-empires (its submodules at
@@ -375,8 +456,7 @@ describe("jive in the nearest git repository", () => {
     if (e.Exit.isFailure(outcome.exit)) throw new Error(`jive failed: ${JSON.stringify(e.Cause.squash(outcome.exit.cause))}`);
     return outcome;
   };
-  const loaded = async (directory: string, repo: string, person = NOBODY) =>
-    succeeded(await runJiveIn(directory, ["load", "acme", repo], person));
+  const loaded = async (directory: string, repo: string, person = NOBODY) => succeeded(await runJiveIn(directory, ["load", "acme", repo], person));
 
   /** Whether every file `repository` tracks is as committed and nothing untracked appeared: `git status` shows nothing. */
   const status = (repository: string) => sh(["git", "status", "--porcelain", "--ignore-submodules=none"], repository);
@@ -444,7 +524,9 @@ describe("jive in the nearest git repository", () => {
     expect((await runJiveIn(below, ["--compgen", "on", "acme", ""])).stdout).toBe("inner\njive-abstract-library\n");
     // `on` and `unload` find the repo in the nearest repository too.
     expect((await runJiveIn(inner, ["on", "acme", "decomp-project-image", "--", "sh", "-c", "pwd > ran-here.txt"])).exit).toEqual(e.Exit.void);
-    expect(readFileSync(path.join(inner, "packages", "decomp-project-image", "ran-here.txt"), "utf8").trim()).toBe(path.join(inner, "packages", "decomp-project-image"));
+    expect(readFileSync(path.join(inner, "packages", "decomp-project-image", "ran-here.txt"), "utf8").trim()).toBe(
+      path.join(inner, "packages", "decomp-project-image"),
+    );
     expect((await runJiveIn(inner, ["unload", "acme", "decomp-project-image"])).exit).toEqual(e.Exit.void);
     expect(existsSync(path.join(inner, "packages", "decomp-project-image"))).toBe(false);
     expect(existsSync(path.join(outer, "packages", "jive-abstract-library"))).toBe(true);
@@ -457,11 +539,17 @@ describe("jive in the nearest git repository", () => {
     const { logs, stderr } = await loaded(folder, "decomp-project-image", person);
     const clone = path.join(folder, "decomp-project-image");
     // The first thing jive prints is the clone itself, as the shell command that does it from this folder.
-    expect(stderr).toStartWith(`${formatShellCommand({
-      program: "git",
-      optionLines: [["-c", `core.sshCommand=${gitConfigIn(clone, "core.sshCommand")}`], ["-c", "ssh.variant=ssh"], ["-c", "url.git@github.com:.insteadOf=https://github.com/"]],
-      arguments: ["clone", acme("decomp-project-image"), clone],
-    })}\n`);
+    expect(stderr).toStartWith(
+      `${formatShellCommand({
+        program: "git",
+        optionLines: [
+          ["-c", `core.sshCommand=${gitConfigIn(clone, "core.sshCommand")}`],
+          ["-c", "ssh.variant=ssh"],
+          ["-c", "url.git@github.com:.insteadOf=https://github.com/"],
+        ],
+        arguments: ["clone", acme("decomp-project-image"), clone],
+      })}\n`,
+    );
     expect(logs.join("\n")).not.toContain("Not in a workspace");
     expect(logs.join("\n") + stderr).not.toContain("Running");
     expect(sh(["git", "rev-parse", "--show-toplevel"], clone)).toBe(clone);
@@ -490,10 +578,14 @@ describe("jive in the nearest git repository", () => {
     const { logs } = succeeded(await runJiveIn(root, ["init"], person));
     expect(asked).toEqual([]);
     expect(logs).toContain(`Setting up the workspace at ${root}`);
-    expect(logs).toContain(`1 submodule URL moved to https; 1 submodule checked out; 2 repositories commit as ${persona.name} <${persona.email}>, sign with your Jive account key and fetch and push over SSH through jive's agent`);
+    expect(logs).toContain(
+      `1 submodule URL moved to https; 1 submodule checked out; 2 repositories commit as ${persona.name} <${persona.email}>, sign with your Jive account key and fetch and push over SSH through jive's agent`,
+    );
     // .gitmodules is the one file that changes, in the working tree only: its URL now https.
     expect(status(root)).toBe("M .gitmodules");
-    expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).toBe(gitmodules.replace("git@github.com:acme/aoe2-in-browser", "https://github.com/acme/aoe2-in-browser"));
+    expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).toBe(
+      gitmodules.replace("git@github.com:acme/aoe2-in-browser", "https://github.com/acme/aoe2-in-browser"),
+    );
     expect(sh(["git", "show", ":.gitmodules"], root)).toBe(gitmodules.trim());
     expect(existsSync(path.join(root, "package.json"))).toBe(false);
     expect(readFileSync(path.join(root, "packages", "aoe2-in-browser", "package.json"), "utf8")).toContain("@acme/aoe2-in-browser");
@@ -513,7 +605,9 @@ describe("jive in the nearest git repository", () => {
   test("init in a repository with no .gitmodules makes none, changing no file", async () => {
     const root = monorepo({ name: "no-gitmodules", submodules: [] });
     const { logs } = succeeded(await runJiveIn(root, ["init"]));
-    expect(logs).toContain(`0 submodule URLs moved to https; 0 submodules checked out; 1 repository commits as ${persona.name} <${persona.email}>, signs with your Jive account key and fetch and push over SSH through jive's agent`);
+    expect(logs).toContain(
+      `0 submodule URLs moved to https; 0 submodules checked out; 1 repository commits as ${persona.name} <${persona.email}>, signs with your Jive account key and fetch and push over SSH through jive's agent`,
+    );
     expect(existsSync(path.join(root, ".gitmodules"))).toBe(false);
     expect(status(root)).toBe("");
   }, 30_000);
@@ -577,7 +671,9 @@ describe("jive in the nearest git repository", () => {
   test("load with words other than an org and one repo is refused with load's help, saying when GitHub has no such org", async () => {
     const root = monorepo({ name: "wrong-words", submodules: [] });
     const refusal = async (args: ReadonlyArray<string>) => errorOf((await runJiveIn(root, args)).exit);
-    expect(await refusal(["load", "ozyman42/workspace"])).toEqual(new UsageError({ command: ["load"], problems: ["No access to an org named ozyman42/workspace"] }));
+    expect(await refusal(["load", "ozyman42/workspace"])).toEqual(
+      new UsageError({ command: ["load"], problems: ["No access to an org named ozyman42/workspace"] }),
+    );
     expect(await refusal(["load", "no-such-org"])).toEqual(new UsageError({ command: ["load"], problems: ["No access to an org named no-such-org"] }));
     expect(await refusal(["load", "acme"])).toEqual(new UsageError({ command: ["load"], problems: [] }));
     expect(await refusal(["load", "acme", "decomp-project-image", "extra"])).toEqual(new UsageError({ command: ["load"], problems: [] }));
@@ -587,10 +683,13 @@ describe("jive in the nearest git repository", () => {
   }, 30_000);
 
   test("in a monorepo shaped like open-empires, load puts the repo at packages/<package name>", async () => {
-    const root = monorepo({ name: "open-empires", submodules: [
-      { url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" },
-      { url: acme("open-empires-web"), path: "packages/open-empires-web" },
-    ] });
+    const root = monorepo({
+      name: "open-empires",
+      submodules: [
+        { url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" },
+        { url: acme("open-empires-web"), path: "packages/open-empires-web" },
+      ],
+    });
     await loaded(root, "decomp-project-image");
     expect(existsSync(path.join(root, "packages", "decomp-project-image", "package.json"))).toBe(true);
     expect(sh(["git", "config", "-f", ".gitmodules", "submodule.packages/decomp-project-image.url"], root)).toBe(acme("decomp-project-image"));
@@ -600,10 +699,13 @@ describe("jive in the nearest git repository", () => {
   }, 30_000);
 
   test("in a monorepo shaped like chaine, load puts a scoped package at packages/@scope/name, by its package name", async () => {
-    const root = monorepo({ name: "chaine", submodules: [
-      { url: acme("jive"), path: "packages/@jive-sh/jive" },
-      { url: acme("jive-abstract-library"), path: "packages/jive-abstract-library" },
-    ] });
+    const root = monorepo({
+      name: "chaine",
+      submodules: [
+        { url: acme("jive"), path: "packages/@jive-sh/jive" },
+        { url: acme("jive-abstract-library"), path: "packages/jive-abstract-library" },
+      ],
+    });
     await loaded(root, "server-repo");
     expect(packageJsonIn(path.join(root, "packages", "@jive-sh", "server"))).toMatchObject({ name: "@jive-sh/server" });
     expect(sh(["git", "config", "-f", ".gitmodules", "submodule.packages/@jive-sh/server.url"], root)).toBe(acme("server-repo"));
@@ -626,7 +728,11 @@ describe("jive in the nearest git repository", () => {
     expect(sh(["git", "diff", "--", ".gitmodules"], root)).toContain("+\turl = https://github.com/acme/edited-by-someone-else");
     // The index gained exactly the new entry and its gitlink.
     expect(sh(["git", "diff", "--cached", "--name-only"], root).split("\n")).toEqual([".gitmodules", "packages/decomp-project-image"]);
-    expect(sh(["git", "diff", "--cached", "--", ".gitmodules"], root).split("\n").filter(line => /^[+-][^+-]/.test(line))).toEqual([
+    expect(
+      sh(["git", "diff", "--cached", "--", ".gitmodules"], root)
+        .split("\n")
+        .filter((line) => /^[+-][^+-]/.test(line)),
+    ).toEqual([
       `+[submodule "packages/decomp-project-image"]`,
       "+\tpath = packages/decomp-project-image",
       "+\turl = https://github.com/acme/decomp-project-image",
@@ -678,7 +784,7 @@ describe("jive in the nearest git repository", () => {
       { name: "-Updated Profile", email: "zoe+updated@example.com" },
     ]) {
       const { logs } = succeeded(await runJiveIn(root, ["init"], { ...person, maybeProfileIdentity: e.Option.some(identity) }));
-      expect(logs.filter(line => line.includes("the Git identity from your Jive Account Profile"))).toHaveLength(1);
+      expect(logs.filter((line) => line.includes("the Git identity from your Jive Account Profile"))).toHaveLength(1);
       for (const repository of [root, submodule, managed]) {
         expect(gitConfigIn(repository, "user.name")).toBe(identity.name);
         expect(gitConfigIn(repository, "user.email")).toBe(identity.email);
@@ -734,10 +840,12 @@ describe("jive in the nearest git repository", () => {
   test("init with no git identity and no terminal to ask fails before changing anything, saying to run jive init in a terminal", async () => {
     const root = monorepoWith("none", { name: "no-identity-no-terminal", submodules: [] });
     const { exit } = await runJiveIn(root, ["init"], prompting({ terminal: false }).person);
-    expect(errorOf(exit)).toEqual(new BadPreconditionsError({
-      cause: `${root} has no git identity: its own git config sets no user.name and user.email, and there is no terminal to ask for one`,
-      fix: `Run \`jive init\` in ${root} in a terminal: it asks for the name and email this workspace's commits carry`,
-    }));
+    expect(errorOf(exit)).toEqual(
+      new BadPreconditionsError({
+        cause: `${root} has no git identity: its own git config sets no user.name and user.email, and there is no terminal to ask for one`,
+        fix: `Run \`jive init\` in ${root} in a terminal: it asks for the name and email this workspace's commits carry`,
+      }),
+    );
     expect(Bun.spawnSync(["git", "config", "--local", "--get", "gpg.format"], { cwd: root, env: currentEnvironment() }).exitCode).toBe(1);
   }, 30_000);
 
@@ -751,10 +859,12 @@ describe("jive in the nearest git repository", () => {
   test("load refuses in a workspace whose root has no git identity, saying to run jive init", async () => {
     const root = monorepoWith("none", { name: "load-no-identity", submodules: [] });
     const { exit } = await runJiveIn(root, ["load", "acme", "decomp-project-image"]);
-    expect(errorOf(exit)).toEqual(new BadPreconditionsError({
-      cause: `${root} has no git identity: its own git config sets no user.name and user.email`,
-      fix: `Run \`jive init\` in ${root} in a terminal: it asks for the name and email this workspace's commits carry`,
-    }));
+    expect(errorOf(exit)).toEqual(
+      new BadPreconditionsError({
+        cause: `${root} has no git identity: its own git config sets no user.name and user.email`,
+        fix: `Run \`jive init\` in ${root} in a terminal: it asks for the name and email this workspace's commits carry`,
+      }),
+    );
     expect(existsSync(path.join(root, "packages", "decomp-project-image"))).toBe(false);
   }, 30_000);
 
@@ -762,7 +872,8 @@ describe("jive in the nearest git repository", () => {
     const root = monorepo({ name: "misplaced", submodules: [] });
     sh(["git", "clone", "-q", acme("server-repo"), path.join(root, "packages", "server")], root);
     const error = errorOf((await runJiveIn(root, ["load", "acme", "server-repo"])).exit);
-    expect(error instanceof BadPreconditionsError && error.cause)
-      .toBe("acme/server-repo is at packages/server, but jive keeps the package @jive-sh/server at packages/@jive-sh/server");
+    expect(error instanceof BadPreconditionsError && error.cause).toBe(
+      "acme/server-repo is at packages/server, but jive keeps the package @jive-sh/server at packages/@jive-sh/server",
+    );
   }, 30_000);
 });

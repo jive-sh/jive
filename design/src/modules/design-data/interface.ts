@@ -24,9 +24,7 @@ export const PackageNote = Schema.Struct({
   purpose: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
   group: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
   building: Schema.OptionFromOptionalKey(Schema.NonEmptyString),
-  proposed: Schema.OptionFromOptionalKey(
-    Schema.Struct({ extends: Schema.OptionFromOptionalKey(Schema.NonEmptyString) }),
-  ),
+  proposed: Schema.OptionFromOptionalKey(Schema.Struct({ extends: Schema.OptionFromOptionalKey(Schema.NonEmptyString) })),
 });
 export type PackageNote = Schema.Schema.Type<typeof PackageNote>;
 

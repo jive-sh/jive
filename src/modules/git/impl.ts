@@ -33,18 +33,24 @@ interface SubmoduleEntry {
   readonly url: string;
 }
 
-export class GitImpl extends implementing(modules.git).uses(modules.toolState, modules.bun, modules.commandEcho, OSPlatform, e.FileSystem.FileSystem) implements IGit {
+export class GitImpl
+  extends implementing(modules.git).uses(modules.toolState, modules.bun, modules.commandEcho, OSPlatform, e.FileSystem.FileSystem)
+  implements IGit
+{
   *removeSubmodule(repoId: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
-    const { submoduleName, location: { relativePath } } = yield* this.loadedRepository(repoId);
+    const {
+      submoduleName,
+      location: { relativePath },
+    } = yield* this.loadedRepository(repoId);
     const workspaceRoot = yield* this.workspaceRoot();
     yield* this.git(["submodule", "deinit", "-f", relativePath], workspaceRoot);
     yield* this.git(["rm", "-f", relativePath], workspaceRoot);
     const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
     yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, "modules", submoduleName), { recursive: true, force: true }),
-      e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.fail(BadPreconditionsError.fromInternalError(
-        `Failed to remove the git directory of submodule ${relativePath}`, message,
-      ))),
+      e.Effect.catchTag("PlatformError", ({ message }) =>
+        e.Effect.fail(BadPreconditionsError.fromInternalError(`Failed to remove the git directory of submodule ${relativePath}`, message)),
+      ),
     );
   }
 
@@ -54,7 +60,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   }
 
   *localRepos(org: string): EffectGen<RepoIdentifier[], BadArgumentError | BadPreconditionsError> {
-    const repos = (yield* this.loadedRepositories()).map(({ repo }) => repo).filter(repo => repo.org === org);
+    const repos = (yield* this.loadedRepositories()).map(({ repo }) => repo).filter((repo) => repo.org === org);
     if (repos.length === 0) {
       return yield* new BadArgumentError({ argument: "org", reason: `Org @${org} does not exist in this workspace` });
     }
@@ -62,7 +68,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   }
 
   *loadedRepository(repo: RepoIdentifier): EffectGen<LoadedRepository, BadArgumentError | BadPreconditionsError> {
-    const maybeLoaded = e.Array.findFirst(yield* this.loadedRepositories(), loaded => loaded.repo.equals(repo));
+    const maybeLoaded = e.Array.findFirst(yield* this.loadedRepositories(), (loaded) => loaded.repo.equals(repo));
     if (e.Option.isNone(maybeLoaded)) {
       return yield* new BadArgumentError({ argument: "repo", reason: `There is no repo "${repo.toString()}" in this workspace` });
     }
@@ -83,15 +89,17 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     return yield* e.pipe(
       e.Effect.gen(() => this.placeAsSubmodule({ repo, workspaceRoot, gitDirectory, staging })),
       // The staging clone is gone on every path: moved into place, or removed here.
-      e.Effect.ensuring(e.pipe(
-        this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, LOAD_STAGING_DIRECTORY), { recursive: true, force: true }),
-        e.Effect.ignore,
-      )),
+      e.Effect.ensuring(
+        e.pipe(
+          this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, LOAD_STAGING_DIRECTORY), { recursive: true, force: true }),
+          e.Effect.ignore,
+        ),
+      ),
     );
   }
 
   *clone({ repo, directory }: { readonly repo: RepoIdentifier; readonly directory: string }): EffectGen<void, BadPreconditionsError> {
-    yield* this.git([...yield* this.fetchConfig(), "clone", githubHttpsUrl(repo), directory], path.dirname(directory));
+    yield* this.git([...(yield* this.fetchConfig()), "clone", githubHttpsUrl(repo), directory], path.dirname(directory));
   }
 
   *repositoryRoot(directory: string): EffectGen<string, BadPreconditionsError> {
@@ -113,29 +121,40 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   /** The workspace's submodules whose URL names a GitHub repo, from its root .gitmodules. */
   private *loadedRepositories(): EffectGen<ReadonlyArray<LoadedRepository>, BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
-    return (yield* this.submoduleEntries(workspaceRoot)).flatMap(({ name, path: relativePath, url }) => e.Option.toArray(e.Option.map(
-      repoOfGitHubRemote(url),
-      (repo): LoadedRepository => ({ repo, submoduleName: name, location: { relativePath, absolutePath: path.join(workspaceRoot, relativePath) } }),
-    )));
+    return (yield* this.submoduleEntries(workspaceRoot)).flatMap(({ name, path: relativePath, url }) =>
+      e.Option.toArray(
+        e.Option.map(repoOfGitHubRemote(url), (repo): LoadedRepository => ({
+          repo,
+          submoduleName: name,
+          location: { relativePath, absolutePath: path.join(workspaceRoot, relativePath) },
+        })),
+      ),
+    );
   }
 
   /**
    * Gets the repo to `packages/<its package name>` as a submodule: already there, adopted from a checkout already in
    * place, or cloned to `staging` first, since its package name decides where it goes.
    */
-  private *placeAsSubmodule({ repo, workspaceRoot, gitDirectory, staging }: {
+  private *placeAsSubmodule({
+    repo,
+    workspaceRoot,
+    gitDirectory,
+    staging,
+  }: {
     readonly repo: RepoIdentifier;
     readonly workspaceRoot: string;
     readonly gitDirectory: string;
     readonly staging: string;
   }): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
     const location = (relativePath: string) => ({ relativePath, absolutePath: path.join(workspaceRoot, relativePath) });
-    const maybeRegistered = e.Array.findFirst(yield* this.submoduleEntries(workspaceRoot), entry =>
-      e.Option.exists(repoOfGitHubRemote(entry.url), (named) => named.equals(repo)));
+    const maybeRegistered = e.Array.findFirst(yield* this.submoduleEntries(workspaceRoot), (entry) =>
+      e.Option.exists(repoOfGitHubRemote(entry.url), (named) => named.equals(repo)),
+    );
     if (e.Option.isSome(maybeRegistered) && (yield* this.isGitlink({ workspaceRoot, relativePath: maybeRegistered.value.path }))) {
       const registered = location(maybeRegistered.value.path);
       if (!(yield* this.pathExists(path.join(registered.absolutePath, ".git")))) {
-        yield* this.git([...yield* this.fetchConfig(), "submodule", "update", "--init", "--", registered.relativePath], workspaceRoot);
+        yield* this.git([...(yield* this.fetchConfig()), "submodule", "update", "--init", "--", registered.relativePath], workspaceRoot);
       }
       const packageName = yield* this.packageNameIn({ repo, directory: registered.absolutePath });
       yield* this.assertInPlace({ repo, packageName, relativePath: registered.relativePath });
@@ -154,10 +173,13 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     }
 
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const failToMove = (what: string) => ({ message }: { readonly message: string }) => BadPreconditionsError.fromInternalError(what, message);
+    const failToMove =
+      (what: string) =>
+      ({ message }: { readonly message: string }) =>
+        BadPreconditionsError.fromInternalError(what, message);
     yield* e.pipe(fs.remove(staging, { recursive: true, force: true }), e.Effect.mapError(failToMove(`Failed to clear ${staging}`)));
     yield* e.pipe(fs.makeDirectory(path.dirname(staging), { recursive: true }), e.Effect.mapError(failToMove(`Failed to create ${path.dirname(staging)}`)));
-    yield* this.git([...yield* this.fetchConfig(), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
+    yield* this.git([...(yield* this.fetchConfig()), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
     const packageName = yield* this.packageNameIn({ repo, directory: staging });
     const cloned = location(packageRelativePath(packageName));
     yield* logLoading({ repo, workspaceRoot, destination: cloned.absolutePath });
@@ -171,8 +193,14 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       }
       yield* e.pipe(fs.remove(cloned.absolutePath, { recursive: true }), e.Effect.mapError(failToMove(`Failed to remove the empty ${cloned.relativePath}`)));
     }
-    yield* e.pipe(fs.makeDirectory(path.dirname(cloned.absolutePath), { recursive: true }), e.Effect.mapError(failToMove(`Failed to create ${path.dirname(cloned.relativePath)}`)));
-    yield* e.pipe(fs.rename(staging, cloned.absolutePath), e.Effect.mapError(failToMove(`Failed to move the clone of ${repo.org}/${repo.repo} to ${cloned.relativePath}`)));
+    yield* e.pipe(
+      fs.makeDirectory(path.dirname(cloned.absolutePath), { recursive: true }),
+      e.Effect.mapError(failToMove(`Failed to create ${path.dirname(cloned.relativePath)}`)),
+    );
+    yield* e.pipe(
+      fs.rename(staging, cloned.absolutePath),
+      e.Effect.mapError(failToMove(`Failed to move the clone of ${repo.org}/${repo.repo} to ${cloned.relativePath}`)),
+    );
     yield* this.stageSubmodule({ repo, workspaceRoot, gitDirectory, relativePath: cloned.relativePath });
     return { packageName, location: cloned, outcome: LoadOutcome.Cloned() };
   }
@@ -189,7 +217,15 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     return maybeName.value;
   }
 
-  private *assertInPlace({ repo, packageName, relativePath }: { readonly repo: RepoIdentifier; readonly packageName: string; readonly relativePath: string }): EffectGen<void, BadPreconditionsError> {
+  private *assertInPlace({
+    repo,
+    packageName,
+    relativePath,
+  }: {
+    readonly repo: RepoIdentifier;
+    readonly packageName: string;
+    readonly relativePath: string;
+  }): EffectGen<void, BadPreconditionsError> {
     const expected = packageRelativePath(packageName);
     if (relativePath !== expected) {
       return yield* new BadPreconditionsError({
@@ -203,7 +239,13 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
    * A git checkout of `repo` at `packages/<name>` or `packages/@<scope>/<name>` that the workspace doesn't have as a
    * submodule yet, found by its remotes' URLs.
    */
-  private *uncommittedCheckoutOf({ repo, workspaceRoot }: { readonly repo: RepoIdentifier; readonly workspaceRoot: string }): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
+  private *uncommittedCheckoutOf({
+    repo,
+    workspaceRoot,
+  }: {
+    readonly repo: RepoIdentifier;
+    readonly workspaceRoot: string;
+  }): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
     const candidates: Array<string> = [];
     const packagesDirectory = path.join(workspaceRoot, PACKAGES_DIRECTORY);
     if (!(yield* this.isDirectory(packagesDirectory))) return e.Option.none();
@@ -220,10 +262,12 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       if (!(yield* this.pathExists(path.join(directory, ".git")))) continue;
       if (yield* this.isGitlink({ workspaceRoot, relativePath })) continue;
       const { stdout } = yield* this.gitAllowingFailure(["config", "--local", "--get-regexp", "^remote\\..*\\.url$"], directory);
-      const namesRepo = stdout.split("\n").some(line => e.Option.match(repoOfGitHubRemote(line.slice(line.indexOf(" ") + 1)), {
-        onNone: () => false,
-        onSome: (named) => named.equals(repo),
-      }));
+      const namesRepo = stdout.split("\n").some((line) =>
+        e.Option.match(repoOfGitHubRemote(line.slice(line.indexOf(" ") + 1)), {
+          onNone: () => false,
+          onSome: (named) => named.equals(repo),
+        }),
+      );
       if (namesRepo) return e.Option.some(relativePath);
     }
     return e.Option.none();
@@ -235,7 +279,12 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
    * gets the gitlink at the checkout's HEAD, the working tree's .gitmodules gets the entry too, the checkout's git
    * directory moves under the workspace's `.git/modules`, and the submodule is initialised in `.git/config`.
    */
-  private *stageSubmodule({ repo, workspaceRoot, gitDirectory, relativePath }: {
+  private *stageSubmodule({
+    repo,
+    workspaceRoot,
+    gitDirectory,
+    relativePath,
+  }: {
     readonly repo: RepoIdentifier;
     readonly workspaceRoot: string;
     readonly gitDirectory: string;
@@ -261,7 +310,12 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   }
 
   /** Stages the index's .gitmodules plus one entry, copied to `staged` to add it, so the working tree's copy stays out. */
-  private *stageGitmodulesEntry({ workspaceRoot, staged, relativePath, fields }: {
+  private *stageGitmodulesEntry({
+    workspaceRoot,
+    staged,
+    relativePath,
+    fields,
+  }: {
     readonly workspaceRoot: string;
     readonly staged: string;
     readonly relativePath: string;
@@ -279,24 +333,39 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     yield* this.git(["update-index", "--add", "--cacheinfo", `100644,${blob.trim()},.gitmodules`], workspaceRoot, "capture");
   }
 
-  private *isGitlink({ workspaceRoot, relativePath }: { readonly workspaceRoot: string; readonly relativePath: string }): EffectGen<boolean, BadPreconditionsError> {
+  private *isGitlink({
+    workspaceRoot,
+    relativePath,
+  }: {
+    readonly workspaceRoot: string;
+    readonly relativePath: string;
+  }): EffectGen<boolean, BadPreconditionsError> {
     const { stdout } = yield* this.git(["ls-files", "--stage", "--", relativePath], workspaceRoot, "capture");
-    return stdout.split("\n").some(line => line.startsWith(`${GITLINK_MODE} `) && line.endsWith(`\t${relativePath}`));
+    return stdout.split("\n").some((line) => line.startsWith(`${GITLINK_MODE} `) && line.endsWith(`\t${relativePath}`));
   }
 
   /** `repository`'s .gitmodules entries; none when it has no .gitmodules. */
   private *submoduleEntries(repository: string): EffectGen<ReadonlyArray<SubmoduleEntry>, BadPreconditionsError> {
     if (!(yield* this.pathExists(path.join(repository, ".gitmodules")))) return [];
     const { stdout } = yield* this.gitAllowingFailure(["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|url)$"], repository);
-    const fields = e.Array.getSomes(stdout.split("\n").map((line) => e.Option.map(
-      e.Option.fromNullOr(SUBMODULE_FIELD_LINE.exec(line.trim())),
-      ([, name = "", field = "", value = ""]) => ({ name, field, value }),
-    )));
-    return e.Array.getSomes([...new Set(fields.map(({ name }) => name))].map((name) => {
-      // The last value given counts, as it does for git.
-      const maybeField = (field: string) => e.Option.map(e.Array.findLast(fields, (one) => one.name === name && one.field === field), ({ value }) => value);
-      return e.Option.all({ name: e.Option.some(name), path: maybeField("path"), url: maybeField("url") });
-    }));
+    const fields = e.Array.getSomes(
+      stdout
+        .split("\n")
+        .map((line) =>
+          e.Option.map(e.Option.fromNullOr(SUBMODULE_FIELD_LINE.exec(line.trim())), ([, name = "", field = "", value = ""]) => ({ name, field, value })),
+        ),
+    );
+    return e.Array.getSomes(
+      [...new Set(fields.map(({ name }) => name))].map((name) => {
+        // The last value given counts, as it does for git.
+        const maybeField = (field: string) =>
+          e.Option.map(
+            e.Array.findLast(fields, (one) => one.name === name && one.field === field),
+            ({ value }) => value,
+          );
+        return e.Option.all({ name: e.Option.some(name), path: maybeField("path"), url: maybeField("url") });
+      }),
+    );
   }
 
   private *absoluteGitDirectory(repository: string): EffectGen<string, BadPreconditionsError> {
@@ -309,17 +378,25 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     const repositories = [root];
     for (const repository of repositories) {
       const { stdout: submodules } = yield* this.git(["submodule", "--quiet", "foreach", "pwd"], repository, "capture");
-      repositories.push(...submodules.split("\n").map(line => line.trim()).filter(Boolean));
+      repositories.push(
+        ...submodules
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+      );
       // A repository in the working tree that git doesn't track (cloned there, never added as a submodule) is listed
       // as an untracked directory: git stops at its .git.
       const { stdout: untracked } = yield* this.git(["ls-files", "--others", "--exclude-standard", "--directory"], repository, "capture");
-      for (const entry of untracked.split("\n").map(line => line.trim()).filter(line => line.endsWith("/"))) {
+      for (const entry of untracked
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.endsWith("/"))) {
         const directory = path.join(repository, entry);
         if (!(yield* this.pathExists(path.join(directory, ".git")))) continue;
         if (!includeUnconfiguredNested) {
           const { stdout } = yield* this.gitAllowingFailure(["config", "--local", "--get", "gpg.ssh.program"], directory);
           const program = path.basename(stdout.trim());
-          if (program !== SIGNING_COMMAND_NAME && program !== (SIGNING_COMMAND_NAME + ".exe")) continue;
+          if (program !== SIGNING_COMMAND_NAME && program !== SIGNING_COMMAND_NAME + ".exe") continue;
         }
         repositories.push(directory.replace(/\/$/, ""));
       }
@@ -344,8 +421,9 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   private *submoduleUrls(repository: string): EffectGen<ReadonlyArray<{ readonly key: string; readonly url: string }>, BadPreconditionsError> {
     if (!(yield* this.pathExists(path.join(repository, ".gitmodules")))) return [];
     const { stdout } = yield* this.gitAllowingFailure(["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.url$"], repository);
-    return e.Array.getSomes(stdout.split("\n").map((line) =>
-      e.Option.map(e.Option.fromNullOr(SUBMODULE_URL_LINE.exec(line.trim())), ([, key = "", url = ""]) => ({ key, url }))));
+    return e.Array.getSomes(
+      stdout.split("\n").map((line) => e.Option.map(e.Option.fromNullOr(SUBMODULE_URL_LINE.exec(line.trim())), ([, key = "", url = ""]) => ({ key, url }))),
+    );
   }
 
   /** Returns how many submodules it checked out. */
@@ -356,8 +434,9 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     for (let depth = 0; depth < MAX_SUBMODULE_DEPTH; depth += 1) {
       // Only submodules not checked out (status "-"): `submodule update` on one already checked out would move its HEAD.
       const { stdout } = yield* this.git(["submodule", "status", "--recursive"], root, "capture");
-      const missing = e.Array.getSomes(stdout.split("\n").map((line) =>
-        e.Option.map(e.Option.fromNullOr(MISSING_SUBMODULE_LINE.exec(line)), ([, relativePath = ""]) => relativePath)));
+      const missing = e.Array.getSomes(
+        stdout.split("\n").map((line) => e.Option.map(e.Option.fromNullOr(MISSING_SUBMODULE_LINE.exec(line)), ([, relativePath = ""]) => relativePath)),
+      );
       if (missing.length === 0) return checkedOut;
       checkedOut += missing.length;
       for (const relativePath of missing) {
@@ -369,7 +448,13 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     return yield* BadPreconditionsError.withoutFix(`Submodules under ${root} nest more than ${MAX_SUBMODULE_DEPTH} deep`);
   }
 
-  *configureRepository({ repository, settings }: { readonly repository: string; readonly settings: RepositorySettings }): EffectGen<void, BadPreconditionsError> {
+  *configureRepository({
+    repository,
+    settings,
+  }: {
+    readonly repository: string;
+    readonly settings: RepositorySettings;
+  }): EffectGen<void, BadPreconditionsError> {
     for (const [key, value] of Object.entries(yield* this.repositoryConfig(settings))) {
       const options = key === "user.name" || key === "user.email" ? ["--replace-all"] : [];
       yield* this.git(["config", "--local", ...options, "--", key, value], repository, "capture");
@@ -380,7 +465,10 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
    * Each pass moves every .gitmodules the previous one revealed to https and checks out the submodules it names (a
    * repository git doesn't track can hold submodules of its own), until a pass does neither.
    */
-  *checkOutSubmodulesOverHttps(root: string, scope: WorkspaceRepositoryScope): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError> {
+  *checkOutSubmodulesOverHttps(
+    root: string,
+    scope: WorkspaceRepositoryScope,
+  ): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError> {
     let rewritten = 0;
     let checkedOut = 0;
     for (let depth = 0; depth < MAX_SUBMODULE_DEPTH; depth += 1) {
@@ -418,7 +506,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
       "user.signingKey": accountKey.publicKeyFile,
       "commit.gpgSign": "true",
       "gpg.ssh.program": yield* this.installedCommand(SIGNING_COMMAND_NAME),
-      ...yield* this.sshConfig(),
+      ...(yield* this.sshConfig()),
       [`url.${GITHUB_SSH}.insteadOf`]: GITHUB_HTTPS,
     };
   }
@@ -427,7 +515,8 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   private *fetchConfig(): EffectGen<ReadonlyArray<string>> {
     return [
       ...Object.entries(yield* this.sshConfig()).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-      "-c", `url.${GITHUB_SSH}.insteadOf=${GITHUB_HTTPS}`,
+      "-c",
+      `url.${GITHUB_SSH}.insteadOf=${GITHUB_HTTPS}`,
     ];
   }
 
@@ -464,15 +553,17 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
     }
     const stdio = output === "inherit" ? "inherit" : "pipe";
     const result = yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
-        ...SPAWN_PROCESS_DEFAULTS,
-        command: "git",
-        args,
-        maybeCwd: e.Option.some(cwd),
-        stdout: stdio,
-        stderr: stdio,
-      })),
-      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run ${commandLine}`, message)),
+      e.Effect.gen(() =>
+        this.dependencies.OSPlatform.spawnProcess({
+          ...SPAWN_PROCESS_DEFAULTS,
+          command: "git",
+          args,
+          maybeCwd: e.Option.some(cwd),
+          stdout: stdio,
+          stderr: stdio,
+        }),
+      ),
+      e.Effect.mapError((message) => BadPreconditionsError.fromInternalError(`Failed to run ${commandLine}`, message)),
     );
     if (result.exitCode !== 0) {
       return yield* new BadPreconditionsError({
@@ -486,15 +577,17 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   /** For a git query whose nonzero exit means "nothing found" (`config --get` of an unset key): its output, empty then. */
   private *gitAllowingFailure(args: ReadonlyArray<string>, cwd: string): EffectGen<{ stdout: string }, BadPreconditionsError> {
     const result = yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
-        ...SPAWN_PROCESS_DEFAULTS,
-        command: "git",
-        args,
-        maybeCwd: e.Option.some(cwd),
-        stdout: "pipe",
-        stderr: "pipe",
-      })),
-      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run git ${args.join(" ")}`, message)),
+      e.Effect.gen(() =>
+        this.dependencies.OSPlatform.spawnProcess({
+          ...SPAWN_PROCESS_DEFAULTS,
+          command: "git",
+          args,
+          maybeCwd: e.Option.some(cwd),
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      ),
+      e.Effect.mapError((message) => BadPreconditionsError.fromInternalError(`Failed to run git ${args.join(" ")}`, message)),
     );
     return { stdout: result.exitCode === 0 ? result.stdout : "" };
   }
@@ -517,7 +610,7 @@ export class GitImpl extends implementing(modules.git).uses(modules.toolState, m
   private *isDirectory(targetPath: string): EffectGen<boolean> {
     return yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).stat(targetPath),
-      e.Effect.map(info => info.type === "Directory"),
+      e.Effect.map((info) => info.type === "Directory"),
       e.Effect.catchTag("PlatformError", () => e.Effect.succeed(false)),
     );
   }

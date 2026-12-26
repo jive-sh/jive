@@ -8,10 +8,7 @@ import * as e from "effect";
 /** One input `jive create` asks for: free text, or one of the options its create code computed when the version loaded. */
 export const CachedCreateInput = e.Schema.Struct({
   name: e.Schema.NonEmptyString,
-  input: e.Schema.Union([
-    e.Schema.TaggedStruct("FreeText", {}),
-    e.Schema.TaggedStruct("Choice", { options: e.Schema.Array(e.Schema.String) }),
-  ]),
+  input: e.Schema.Union([e.Schema.TaggedStruct("FreeText", {}), e.Schema.TaggedStruct("Choice", { options: e.Schema.Array(e.Schema.String) })]),
 });
 export type CachedCreateInput = typeof CachedCreateInput.Type;
 

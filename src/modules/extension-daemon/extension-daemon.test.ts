@@ -12,7 +12,18 @@ import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { JiveServerRefused, JiveServerUnreachable, ProvisionAnswer, SignInClaim, SystemConnection, type NamedPipeline, type NewOrganization, type OpenedSignInRequest, type Session, type SignInCaller } from "@/modules/jive-server/interface";
+import {
+  JiveServerRefused,
+  JiveServerUnreachable,
+  ProvisionAnswer,
+  SignInClaim,
+  SystemConnection,
+  type NamedPipeline,
+  type NewOrganization,
+  type OpenedSignInRequest,
+  type Session,
+  type SignInCaller,
+} from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
@@ -58,7 +69,12 @@ const only = <A>(items: ReadonlyArray<A>): A => {
 const server = {
   opened: list<OpenedSignInRequest>(),
   /** What each opened request named: the machine and the programs, and the signature over the open message. */
-  openedFor: list<{ readonly machine: MachineDescription; readonly callers: ReadonlyArray<SignInCaller>; readonly signedAt: number; readonly signature: string }>(),
+  openedFor: list<{
+    readonly machine: MachineDescription;
+    readonly callers: ReadonlyArray<SignInCaller>;
+    readonly signedAt: number;
+    readonly signature: string;
+  }>(),
   /** Programs that joined a request already waiting, by request. */
   joined: list<{ readonly requestId: string; readonly caller: SignInCaller }>(),
   /** The machine signature each claim carried. */
@@ -69,7 +85,12 @@ const server = {
   /** How long opening a request takes, so two sign-ins can overlap. */
   openDelayMs: 0,
   /** What `provision` was asked, and what it answers next. */
-  provisioned: list<{ readonly sessionToken: string; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }>(),
+  provisioned: list<{
+    readonly sessionToken: string;
+    readonly kind: string;
+    readonly instance: unknown;
+    readonly maybePipeline: e.Option.Option<NamedPipeline>;
+  }>(),
   provisionAnswer: e.identity<ProvisionAnswer>(ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } })),
   /** The organizations it was asked to create, and why it refuses the next, when it does. */
   organizationsAsked: list<NewOrganization & { readonly sessionToken: string }>(),
@@ -108,10 +129,16 @@ const signingSpki = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("
 
 const fakeServer = JiveServerImpl.mockLayer({
   *workerToken(input) {
-    if (input.session.sessionToken !== storedSessionToken() || !(yield* input.sign("fixture organization proof"))) throw new Error("fixture did not receive a machine-signed request");
+    if (input.session.sessionToken !== storedSessionToken() || !(yield* input.sign("fixture organization proof")))
+      throw new Error("fixture did not receive a machine-signed request");
     return { deployment: "https://fixture.convex.cloud", token: "fixture.worker.token", expiresAt: Date.now() + 180_000 };
   },
-  *openMachineSignInRequest(input: { readonly machine: MachineDescription; readonly callers: ReadonlyArray<SignInCaller>; readonly signedAt: number; readonly signature: string }) {
+  *openMachineSignInRequest(input: {
+    readonly machine: MachineDescription;
+    readonly callers: ReadonlyArray<SignInCaller>;
+    readonly signedAt: number;
+    readonly signature: string;
+  }) {
     if (server.refuseToOpen) return yield* new JiveServerRefused({ call: "POST /sign-in-requests", reason: "the test's server refused" });
     server.openedFor.push({ machine: input.machine, callers: input.callers, signedAt: input.signedAt, signature: input.signature });
     yield* e.Effect.sleep(server.openDelayMs);
@@ -140,11 +167,22 @@ const fakeServer = JiveServerImpl.mockLayer({
   },
   *accountOf(session, { renew }) {
     if (renew) server.explicitRenewals.push(session.sessionToken);
-    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
+    if (!server.reachable)
+      return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
     return live ? e.Option.some({ username: "tester", sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
   },
-  *provision({ session, kind, instance, maybePipeline }: { readonly session: Session; readonly kind: string; readonly instance: unknown; readonly maybePipeline: e.Option.Option<NamedPipeline> }) {
+  *provision({
+    session,
+    kind,
+    instance,
+    maybePipeline,
+  }: {
+    readonly session: Session;
+    readonly kind: string;
+    readonly instance: unknown;
+    readonly maybePipeline: e.Option.Option<NamedPipeline>;
+  }) {
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "provision", url: "https://api.jive.example", transportFailure: "TransportError" });
     server.provisioned.push({ sessionToken: session.sessionToken, kind, instance, maybePipeline });
     return server.provisionAnswer;
@@ -153,14 +191,17 @@ const fakeServer = JiveServerImpl.mockLayer({
     return ["acme", "acme-labs"];
   },
   *connectSystem({ session, oneTimeCode }: { readonly session: Session; readonly oneTimeCode: unknown }) {
-    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "connections:connect", url: "https://api.jive.example", transportFailure: "TransportError" });
+    if (!server.reachable)
+      return yield* new JiveServerUnreachable({ call: "connections:connect", url: "https://api.jive.example", transportFailure: "TransportError" });
     server.connected.push({ sessionToken: session.sessionToken, oneTimeCode });
     return server.connection;
   },
   *createOrganization({ session, name, convexServer }: NewOrganization & { readonly session: Session }) {
-    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "organizations:create", url: "https://api.jive.example", transportFailure: "TransportError" });
+    if (!server.reachable)
+      return yield* new JiveServerUnreachable({ call: "organizations:create", url: "https://api.jive.example", transportFailure: "TransportError" });
     server.organizationsAsked.push({ sessionToken: session.sessionToken, name, convexServer });
-    if (e.Option.isSome(server.maybeOrganizationRefusal)) return yield* new JiveServerRefused({ call: "organizations:create", reason: server.maybeOrganizationRefusal.value });
+    if (e.Option.isSome(server.maybeOrganizationRefusal))
+      return yield* new JiveServerRefused({ call: "organizations:create", reason: server.maybeOrganizationRefusal.value });
     return { url: convexServer.hosting === "managed" ? "https://acme.convex.example" : convexServer.url };
   },
   *chooseOrganizationRepository({ session, ...request }: OrganizationRepositoryRequest & { readonly session: Session }) {
@@ -176,7 +217,12 @@ const fakeServer = JiveServerImpl.mockLayer({
   *lookupOrganizationPasskey(input: { readonly organization: string; readonly rpId: string }) {
     return e.Option.fromUndefinedOr(server.registeredPasskeys.get(`${input.organization}:${input.rpId}`));
   },
-  *signOrganizationPasskeyAssertion(input: { readonly organization: string; readonly rpId: string; readonly credentialId: string; readonly signedBytes: Uint8Array }) {
+  *signOrganizationPasskeyAssertion(input: {
+    readonly organization: string;
+    readonly rpId: string;
+    readonly credentialId: string;
+    readonly signedBytes: Uint8Array;
+  }) {
     const signedBytes = Uint8Array.from(input.signedBytes);
     server.signed.push({ organization: input.organization, rpId: input.rpId, credentialId: input.credentialId, signedBytes });
     const signature = yield* e.Effect.tryPromise({
@@ -194,7 +240,9 @@ const fakeServer = JiveServerImpl.mockLayer({
 });
 
 const recordingPoster = NpmCredentialPosterNotDecidedImpl.mockLayer({
-  *unavailableBecause() { return e.Option.none(); },
+  *unavailableBecause() {
+    return e.Option.none();
+  },
   *postNpmCredential({ session, credential }: { session: Session; credential: NpmCredential }) {
     server.posted.push({ sessionToken: session.sessionToken, credential });
   },
@@ -204,46 +252,52 @@ const recordingPoster = NpmCredentialPosterNotDecidedImpl.mockLayer({
 const licensed: CreatablePackage = {
   name: "jive-abstract-licensed",
   version: "1.1.0",
-  inputs: [{ name: "packageName", input: { _tag: "FreeText" } }, { name: "license", input: { _tag: "Choice", options: ["MIT", "ISC"] } }],
-  hasCreateCode: true, otherPublisher: e.Option.none(),
+  inputs: [
+    { name: "packageName", input: { _tag: "FreeText" } },
+    { name: "license", input: { _tag: "Choice", options: ["MIT", "ISC"] } },
+  ],
+  hasCreateCode: true,
+  otherPublisher: e.Option.none(),
 };
 const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
-  *listPackages() { return [{ name: licensed.name, version: licensed.version }]; },
+  *listPackages() {
+    return [{ name: licensed.name, version: licensed.version }];
+  },
   *getPackage({ name }: { readonly name: string }) {
     if (name !== licensed.name) return yield* new PackageNotCreatable({ name, reason: `npm has no package named ${name}` });
     return licensed;
   },
 });
 
-const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) => e.pipe(
-  ExtensionDaemonImpl.Layer,
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
-  e.Layer.provideMerge(heldCreateCache),
-  e.Layer.provideMerge(poster),
-  e.Layer.provideMerge(MachineSignInImpl.Layer),
-  e.Layer.provideMerge(MachineIdentityImpl.Layer),
-  e.Layer.provideMerge(SessionImpl.Layer),
-  e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
-  e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
-  e.Layer.provideMerge(fakeServer),
-  // Bun reads HOME once at startup, so the scratch home reaches the modules through the platform they ask.
-  e.Layer.provideMerge(platformWithHome(scratch)),
-  e.Layer.provideMerge(BunServices.layer),
-);
+const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) =>
+  e.pipe(
+    ExtensionDaemonImpl.Layer,
+    e.Layer.provideMerge(AccountKeyImpl.Layer),
+    e.Layer.provideMerge(heldCreateCache),
+    e.Layer.provideMerge(poster),
+    e.Layer.provideMerge(MachineSignInImpl.Layer),
+    e.Layer.provideMerge(MachineIdentityImpl.Layer),
+    e.Layer.provideMerge(SessionImpl.Layer),
+    e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(fakeServer),
+    // Bun reads HOME once at startup, so the scratch home reaches the modules through the platform they ask.
+    e.Layer.provideMerge(platformWithHome(scratch)),
+    e.Layer.provideMerge(BunServices.layer),
+  );
 
 /** Starts the daemon in this process; the returned function stops it, as a restart or a stopped daemon would. */
-const startDaemon = () => startServing(runExtensionDaemon({ paths, legacyManifestDirs: [manifestDir] }, (fd, command) => {
-  commandChecks++;
-  // This test process stands in for the installed jive, unless a test says otherwise.
-  return command === "jive" ? e.Option.getOrElse(peer.maybeIsJive, () => peerIsInstalledJive(fd)) : peerIsInstalledSkillSync(fd);
-}));
+const startDaemon = () =>
+  startServing(
+    runExtensionDaemon({ paths, legacyManifestDirs: [manifestDir] }, (fd, command) => {
+      commandChecks++;
+      // This test process stands in for the installed jive, unless a test says otherwise.
+      return command === "jive" ? e.Option.getOrElse(peer.maybeIsJive, () => peerIsInstalledJive(fd)) : peerIsInstalledSkillSync(fd);
+    }),
+  );
 async function startServing(serving: ReturnType<typeof runExtensionDaemon>): Promise<() => Promise<void>> {
   const scope = await e.Effect.runPromise(e.Scope.make());
-  await e.Effect.runPromise(e.pipe(
-    serving,
-    e.Scope.provide(scope),
-    e.Effect.provide(daemonLayer(recordingPoster)),
-  ));
+  await e.Effect.runPromise(e.pipe(serving, e.Scope.provide(scope), e.Effect.provide(daemonLayer(recordingPoster))));
   return () => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
 }
 
@@ -253,7 +307,9 @@ interface WireRequest {
   readonly [field: string]: unknown;
 }
 type WireResponse = Readonly<Record<string, unknown>>;
-const decodeResponse = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Struct({ requestId: e.Schema.String, response: e.Schema.Record(e.Schema.String, e.Schema.Unknown) })));
+const decodeResponse = e.Schema.decodeUnknownSync(
+  e.Schema.fromJsonString(e.Schema.Struct({ requestId: e.Schema.String, response: e.Schema.Record(e.Schema.String, e.Schema.Unknown) })),
+);
 
 interface SocketClient {
   request(request: WireRequest): Promise<WireResponse>;
@@ -285,33 +341,37 @@ function connectSocket(): SocketClient {
     for (const pending of waiting.values()) pending.reject(cause);
     waiting.clear();
   });
-  const requestAt = (protocolVersion: number, request: WireRequest) => new Promise<WireResponse>((resolve, reject) => {
-    next += 1;
-    const requestId = `r${next}`;
-    waiting.set(requestId, { resolve, reject });
-    socket.write(`${JSON.stringify({ protocolVersion, requestId, request })}\n`);
-  });
+  const requestAt = (protocolVersion: number, request: WireRequest) =>
+    new Promise<WireResponse>((resolve, reject) => {
+      next += 1;
+      const requestId = `r${next}`;
+      waiting.set(requestId, { resolve, reject });
+      socket.write(`${JSON.stringify({ protocolVersion, requestId, request })}\n`);
+    });
   return {
     request: (request) => requestAt(PROTOCOL_VERSION, request),
     requestAt,
-    close: () => { socket.destroy(); },
+    close: () => {
+      socket.destroy();
+    },
   };
 }
 
 /** One request sent on the daemon's socket itself, as a program on this machine sends what the native host doesn't relay. */
-const onSocket = (request: WireRequest) => new Promise<WireResponse>((resolve, reject) => {
-  const socket = createConnection(paths.daemonSocket);
-  let received = "";
-  socket.setEncoding("utf8");
-  socket.on("error", reject);
-  socket.on("connect", () => socket.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "s", request })}\n`));
-  socket.on("data", (chunk: string) => {
-    received += chunk;
-    if (!received.includes("\n")) return;
-    socket.destroy();
-    resolve(decodeResponse(received).response);
+const onSocket = (request: WireRequest) =>
+  new Promise<WireResponse>((resolve, reject) => {
+    const socket = createConnection(paths.daemonSocket);
+    let received = "";
+    socket.setEncoding("utf8");
+    socket.on("error", reject);
+    socket.on("connect", () => socket.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "s", request })}\n`));
+    socket.on("data", (chunk: string) => {
+      received += chunk;
+      if (!received.includes("\n")) return;
+      socket.destroy();
+      resolve(decodeResponse(received).response);
+    });
   });
-});
 
 async function waitFor<A>(input: { readonly probe: () => Promise<e.Option.Option<A>>; readonly what: string }): Promise<A> {
   const until = Date.now() + 15_000;
@@ -380,15 +440,14 @@ describe("legacy native-messaging manifest cleanup and socket permissions", () =
       const staleChromium = path.join(chromiumDir, LEGACY_NATIVE_HOST_MANIFEST_FILENAME);
       const unrelated = path.join(chromeDir, "com.example.other.json");
       const staleLauncher = path.join(cleanupPaths.jiveHome, "jive-native-host-from-source");
-      writeFileSync(staleChrome, "{\"name\":\"sh.jive.daemon\"}\n");
-      writeFileSync(staleChromium, "{\"name\":\"sh.jive.daemon\"}\n");
-      writeFileSync(unrelated, "{\"name\":\"com.example.other\"}\n");
+      writeFileSync(staleChrome, '{"name":"sh.jive.daemon"}\n');
+      writeFileSync(staleChromium, '{"name":"sh.jive.daemon"}\n');
+      writeFileSync(unrelated, '{"name":"com.example.other"}\n');
       writeFileSync(staleLauncher, "#!/bin/sh\n");
 
-      const removed = await e.Effect.runPromise(e.pipe(
-        cleanupLegacyNativeHostFiles({ paths: cleanupPaths, manifestDirs: [chromeDir, chromiumDir, absentDir] }),
-        e.Effect.provide(BunServices.layer),
-      ));
+      const removed = await e.Effect.runPromise(
+        e.pipe(cleanupLegacyNativeHostFiles({ paths: cleanupPaths, manifestDirs: [chromeDir, chromiumDir, absentDir] }), e.Effect.provide(BunServices.layer)),
+      );
       expect(removed).toEqual([staleChrome, staleChromium, staleLauncher]);
       expect(existsSync(staleChrome)).toBe(false);
       expect(existsSync(staleChromium)).toBe(false);
@@ -397,10 +456,9 @@ describe("legacy native-messaging manifest cleanup and socket permissions", () =
       expect(existsSync(absentDir)).toBe(false);
 
       // Re-running when absent is a safe no-op.
-      const secondRun = await e.Effect.runPromise(e.pipe(
-        cleanupLegacyNativeHostFiles({ paths: cleanupPaths, manifestDirs: [chromeDir, chromiumDir, absentDir] }),
-        e.Effect.provide(BunServices.layer),
-      ));
+      const secondRun = await e.Effect.runPromise(
+        e.pipe(cleanupLegacyNativeHostFiles({ paths: cleanupPaths, manifestDirs: [chromeDir, chromiumDir, absentDir] }), e.Effect.provide(BunServices.layer)),
+      );
       expect(secondRun).toEqual([]);
       expect(existsSync(absentDir)).toBe(false);
     } finally {
@@ -416,11 +474,13 @@ describe("legacy native-messaging manifest cleanup and socket permissions", () =
     mkdirSync(path.join(faultyManifestDir, LEGACY_NATIVE_HOST_MANIFEST_FILENAME), { recursive: true });
     const scope = await e.Effect.runPromise(e.Scope.make());
     try {
-      await e.Effect.runPromise(e.pipe(
-        runExtensionDaemon({ paths: faultyPaths, legacyManifestDirs: [faultyManifestDir] }),
-        e.Scope.provide(scope),
-        e.Effect.provide(daemonLayer(recordingPoster)),
-      ));
+      await e.Effect.runPromise(
+        e.pipe(
+          runExtensionDaemon({ paths: faultyPaths, legacyManifestDirs: [faultyManifestDir] }),
+          e.Scope.provide(scope),
+          e.Effect.provide(daemonLayer(recordingPoster)),
+        ),
+      );
       expect(statSync(faultyPaths.daemonSocket).mode & 0o777).toBe(0o600);
     } finally {
       await e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
@@ -456,10 +516,20 @@ describe("signing in", () => {
     expect(openedFor.machine.keyStorage).toBe("file");
     expect(JSON.parse(readFileSync(paths.machineKeyFile, "utf8"))).toMatchObject({ publicKey: openedFor.machine.publicKey });
     expect(statSync(paths.machineKeyFile).mode & 0o777).toBe(0o600);
-    const publicKey = await crypto.subtle.importKey("raw", Buffer.from(openedFor.machine.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const verifies = (signature: string, message: string) => crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, Buffer.from(signature, "base64url"), new TextEncoder().encode(message));
+    const publicKey = await crypto.subtle.importKey(
+      "raw",
+      Buffer.from(openedFor.machine.publicKey, "base64url"),
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    const verifies = (signature: string, message: string) =>
+      crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, Buffer.from(signature, "base64url"), new TextEncoder().encode(message));
     expect(await verifies(openedFor.signature, `jive-sign-in-open\n${openedFor.machine.publicKey}\n${openedFor.signedAt}`)).toBe(true);
-    const claim = await waitFor({ probe: async () => e.Array.findFirst(server.claimSignatures, ({ requestId }) => requestId === opened.requestId), what: "the daemon's first claim" });
+    const claim = await waitFor({
+      probe: async () => e.Array.findFirst(server.claimSignatures, ({ requestId }) => requestId === opened.requestId),
+      what: "the daemon's first claim",
+    });
     expect(await verifies(claim.signature, `jive-sign-in-claim\n${opened.requestId}`)).toBe(true);
     expect(JSON.stringify(response).includes(opened.claimSecret)).toBe(false);
     expect(await client.request({ _tag: "GetSession" })).toMatchObject({ _tag: "SigningIn", loginUrl: opened.loginUrl });
@@ -510,7 +580,10 @@ describe("signing in", () => {
     server.honoured.add("jive_session_from_jive_login");
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_from_jive_login", expiresAt: Date.now() - 1000 })}\n`, { mode: 0o600 });
     expect(await client.request({ _tag: "GetSession" })).toEqual({
-      _tag: "SignedIn", username: "tester", expiresAt: new Date(server.sessionEndsAt).toISOString(), confirmedByServer: true,
+      _tag: "SignedIn",
+      username: "tester",
+      expiresAt: new Date(server.sessionEndsAt).toISOString(),
+      confirmedByServer: true,
     });
     expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ expiresAt: server.sessionEndsAt, username: "tester" });
   });
@@ -550,23 +623,34 @@ describe("two programs signing in at once", () => {
     const openedBefore = server.opened.length;
     const checksBefore = commandChecks;
     const joinedBefore = server.joined.length;
-    const start = () => Bun.spawn([process.execPath, SIGN_IN_FIXTURE, "synthetic-credential"], { argv0: "synthetic-launch-name", env: { ...currentEnvironment(), HOME: scratch }, stdout: "pipe", stderr: "pipe" });
+    const start = () =>
+      Bun.spawn([process.execPath, SIGN_IN_FIXTURE, "synthetic-credential"], {
+        argv0: "synthetic-launch-name",
+        env: { ...currentEnvironment(), HOME: scratch },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
     const programs = [start(), start()];
     const request = await waitFor({
-      probe: async () => server.opened.length === openedBefore + 1 && server.joined.length === joinedBefore + 1 ? e.Array.last(server.opened) : e.Option.none(),
+      probe: async () =>
+        server.opened.length === openedBefore + 1 && server.joined.length === joinedBefore + 1 ? e.Array.last(server.opened) : e.Option.none(),
       what: "one request, with the second program joined to it",
     });
     server.approved.add(request.requestId);
-    const finished = await Promise.all(programs.map(async (child) => ({
-      exitCode: await child.exited,
-      stdout: await new Response(child.stdout).text(),
-      stderr: await new Response(child.stderr).text(),
-    })));
-    expect(finished).toEqual([0, 1].map(() => ({
-      exitCode: 0,
-      stdout: `page ${request.loginUrl}\nsigned in jive_session_${request.requestId}\n`,
-      stderr: "",
-    })));
+    const finished = await Promise.all(
+      programs.map(async (child) => ({
+        exitCode: await child.exited,
+        stdout: await new Response(child.stdout).text(),
+        stderr: await new Response(child.stderr).text(),
+      })),
+    );
+    expect(finished).toEqual(
+      [0, 1].map(() => ({
+        exitCode: 0,
+        stdout: `page ${request.loginUrl}\nsigned in jive_session_${request.requestId}\n`,
+        stderr: "",
+      })),
+    );
     expect(server.opened.length).toBe(openedBefore + 1);
     expect(commandChecks).toBe(checksBefore);
     expect(last(server.joined).requestId).toBe(request.requestId);
@@ -583,35 +667,58 @@ describe("two programs signing in at once", () => {
 
 test("a missing or changed socket peer cannot gain privileges, even during a command check", () => {
   let identity = "connected";
-  const check = connectionCheck(() => identity, () => true);
+  const check = connectionCheck(
+    () => identity,
+    () => true,
+  );
   expect(check("jive")).toBe(true);
   identity = "replaced";
   expect(check("jive")).toBe(false);
-  const changesDuringCheck = connectionCheck(() => identity, () => {
-    identity = "replaced again";
-    return true;
-  });
+  const changesDuringCheck = connectionCheck(
+    () => identity,
+    () => {
+      identity = "replaced again";
+      return true;
+    },
+  );
   expect(changesDuringCheck("skill-sync")).toBe(false);
-  const unavailable = connectionCheck(() => { throw new Error("exited"); }, () => true);
+  const unavailable = connectionCheck(
+    () => {
+      throw new Error("exited");
+    },
+    () => true,
+  );
   expect(unavailable("jive")).toBe(false);
 });
 
 describe("provisioning as the person", () => {
-  const request = { _tag: "Provision", kind: "convex-deployment", instance: { name: "acme" }, repositoryOwner: "acme", repositoryName: "acme-organization", environment: "latest" } as const;
+  const request = {
+    _tag: "Provision",
+    kind: "convex-deployment",
+    instance: { name: "acme" },
+    repositoryOwner: "acme",
+    repositoryName: "acme-organization",
+    environment: "latest",
+  } as const;
   const named: NamedPipeline = { repository: { owner: "acme", name: "acme-organization" }, maybeEnvironment: e.Option.some("latest") };
   /** `jive provision`'s client, over the daemon's real socket: this test process is the program on its other end. */
-  const ask = () => e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.daemonClient).provision({ kind: request.kind, instance: request.instance, pipeline: named });
-    }),
-    e.Effect.provide(DaemonClientImpl.Layer),
-    e.Effect.provide(platformWithHome(scratch)),
-  ));
+  const ask = () =>
+    e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.daemonClient).provision({ kind: request.kind, instance: request.instance, pipeline: named });
+        }),
+        e.Effect.provide(DaemonClientImpl.Layer),
+        e.Effect.provide(platformWithHome(scratch)),
+      ),
+    );
 
   test("a program on this machine provisions with the stored session for the pipeline it names, and the token stays in the daemon", async () => {
     const answer = await ask();
     expect(answer).toEqual(ProvisionAnswer.Ready({ instanceId: "org", outputs: { deployKey: "prod:secret|key" } }));
-    expect(server.provisioned).toEqual([{ sessionToken: storedSessionToken(), kind: "convex-deployment", instance: { name: "acme" }, maybePipeline: e.Option.some(named) }]);
+    expect(server.provisioned).toEqual([
+      { sessionToken: storedSessionToken(), kind: "convex-deployment", instance: { name: "acme" }, maybePipeline: e.Option.some(named) },
+    ]);
     expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
   });
 
@@ -631,7 +738,13 @@ describe("provisioning as the person", () => {
   });
 
   test("the server's other answers and an unreachable server come back as they are", async () => {
-    for (const answer of [ProvisionAnswer.Refused({ reason: "not yours" }), ProvisionAnswer.InProgress({ retryAfterSeconds: 3 }), ProvisionAnswer.PersonNeeded({ reason: "npm asks", url: "https://npm.example" }), ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://npm.example", rpId: "www.npmjs.com", maybePasskeyId: e.Option.some("org-passkey") }), ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://npm.example", rpId: "www.npmjs.com", maybePasskeyId: e.Option.none() })]) {
+    for (const answer of [
+      ProvisionAnswer.Refused({ reason: "not yours" }),
+      ProvisionAnswer.InProgress({ retryAfterSeconds: 3 }),
+      ProvisionAnswer.PersonNeeded({ reason: "npm asks", url: "https://npm.example" }),
+      ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://npm.example", rpId: "www.npmjs.com", maybePasskeyId: e.Option.some("org-passkey") }),
+      ProvisionAnswer.PasskeyApproval({ reason: "npm asks", url: "https://npm.example", rpId: "www.npmjs.com", maybePasskeyId: e.Option.none() }),
+    ]) {
       server.provisionAnswer = answer;
       expect(await ask()).toEqual(answer);
     }
@@ -643,12 +756,18 @@ describe("provisioning as the person", () => {
   test("any program but the installed jive is refused before the server is asked, whatever its programs are called", async () => {
     const asked = server.provisioned.length;
     for (const programs of [["zsh", "jive"], ["zsh", "jive-ssh"], ["an unidentified program"], []]) {
-      const answer = await e.Effect.runPromise(e.pipe(
-        e.Effect.gen(function* () {
-          return yield* (yield* modules.extensionDaemon).answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request }), caller: { executableNames: programs }, isInstalled: () => false });
-        }),
-        e.Effect.provide(daemonLayer(recordingPoster)),
-      ));
+      const answer = await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            return yield* (yield* modules.extensionDaemon).answerLine({
+              line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request }),
+              caller: { executableNames: programs },
+              isInstalled: () => false,
+            });
+          }),
+          e.Effect.provide(daemonLayer(recordingPoster)),
+        ),
+      );
       expect(answer.response).toMatchObject({ _tag: "ProvisionRefused", reason: expect.stringContaining("only for the jive installed beside it") });
     }
     expect(server.provisioned.length).toBe(asked);
@@ -682,20 +801,32 @@ describe("creating an organization as the person", () => {
   const selfHosted: NewOrganization = { name: "acme", convexServer: { hosting: "selfHosted", url: "http://127.0.0.1:3210", adminKey: "acme|admin-secret" } };
   const managed: NewOrganization = { name: "acme", convexServer: { hosting: "managed" } };
   /** `jive create`'s client, over the daemon's real socket: this test process is the program on its other end. */
-  const ask = (organization: NewOrganization) => e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.daemonClient).createOrganization(organization); }),
-    e.Effect.result,
-    e.Effect.provide(DaemonClientImpl.Layer),
-    e.Effect.provide(platformWithHome(scratch)),
-  ));
+  const ask = (organization: NewOrganization) =>
+    e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.daemonClient).createOrganization(organization);
+        }),
+        e.Effect.result,
+        e.Effect.provide(DaemonClientImpl.Layer),
+        e.Effect.provide(platformWithHome(scratch)),
+      ),
+    );
   const refusal = (reason: unknown) => e.Result.fail(expect.objectContaining({ _tag: "DaemonRefused", message: reason }));
 
   test("only the installed CLI can choose a repository through the daemon's saved session", async () => {
     const input = { name: "acme", repository: { owner: "another-owner", name: "infra" } };
-    const choose = () => e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () { return yield* (yield* modules.daemonClient).chooseOrganizationRepository(input); }),
-      e.Effect.result, e.Effect.provide(DaemonClientImpl.Layer), e.Effect.provide(platformWithHome(scratch)),
-    ));
+    const choose = () =>
+      e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            return yield* (yield* modules.daemonClient).chooseOrganizationRepository(input);
+          }),
+          e.Effect.result,
+          e.Effect.provide(DaemonClientImpl.Layer),
+          e.Effect.provide(platformWithHome(scratch)),
+        ),
+      );
     const before = server.repositoriesAsked.length;
     peer.maybeIsJive = e.Option.none();
     try {
@@ -756,16 +887,23 @@ describe("creating an organization as the person", () => {
 });
 
 test("only the installed skill-sync daemon receives a worker grant, even when the caller is installed jive", async () => {
-  const ask = (isInstalledSkillSync: boolean) => e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.extensionDaemon).answerLine({
-        line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "worker", request: { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" } }),
-        caller: { executableNames: ["skill-sync-daemon"] },
-        isInstalled: (command) => command === "jive" || isInstalledSkillSync,
-      });
-    }),
-    e.Effect.provide(daemonLayer(recordingPoster)),
-  ));
+  const ask = (isInstalledSkillSync: boolean) =>
+    e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.extensionDaemon).answerLine({
+            line: JSON.stringify({
+              protocolVersion: PROTOCOL_VERSION,
+              requestId: "worker",
+              request: { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" },
+            }),
+            caller: { executableNames: ["skill-sync-daemon"] },
+            isInstalled: (command) => command === "jive" || isInstalledSkillSync,
+          });
+        }),
+        e.Effect.provide(daemonLayer(recordingPoster)),
+      ),
+    );
   expect((await ask(false)).response).toMatchObject({ _tag: "Refused" });
   const answer = await ask(true);
   expect(answer.response).toMatchObject({ _tag: "WorkerToken", organization: "jive-sh", purpose: "work", token: "fixture.worker.token" });
@@ -773,22 +911,26 @@ test("only the installed skill-sync daemon receives a worker grant, even when th
 });
 
 describe("signing as this machine for skill-sync", () => {
-  const ask = (request: DaemonRequest, isInstalledSkillSync: boolean) => e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.extensionDaemon).answerLine({
-        line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "machine", request }),
-        caller: { executableNames: ["skill-sync-daemon"] },
-        isInstalled: (command) => command === "jive" || (command === "skill-sync" && isInstalledSkillSync),
-      });
-    }),
-    e.Effect.provide(daemonLayer(recordingPoster)),
-  ));
-  const verifies = async (input: { readonly publicKey: string; readonly signature: string; readonly message: string }) => crypto.subtle.verify(
-    { name: "ECDSA", hash: "SHA-256" },
-    await crypto.subtle.importKey("raw", Buffer.from(input.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]),
-    Buffer.from(input.signature, "base64url"),
-    new TextEncoder().encode(input.message),
-  );
+  const ask = (request: DaemonRequest, isInstalledSkillSync: boolean) =>
+    e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.extensionDaemon).answerLine({
+            line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "machine", request }),
+            caller: { executableNames: ["skill-sync-daemon"] },
+            isInstalled: (command) => command === "jive" || (command === "skill-sync" && isInstalledSkillSync),
+          });
+        }),
+        e.Effect.provide(daemonLayer(recordingPoster)),
+      ),
+    );
+  const verifies = async (input: { readonly publicKey: string; readonly signature: string; readonly message: string }) =>
+    crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      await crypto.subtle.importKey("raw", Buffer.from(input.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]),
+      Buffer.from(input.signature, "base64url"),
+      new TextEncoder().encode(input.message),
+    );
 
   const publicKeyOf = async (isInstalledSkillSync: boolean): Promise<string> => {
     const { response } = await ask({ _tag: "DescribeMachine" }, isInstalledSkillSync);
@@ -799,10 +941,14 @@ describe("signing as this machine for skill-sync", () => {
   test("any program gets the machine's public key, the one Jive's own sign-in names", async () => {
     const publicKey = await publicKeyOf(false);
     expect(Buffer.from(publicKey, "base64url")).toHaveLength(65);
-    const own = await e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () { return yield* (yield* modules.machineIdentity).describe(); }),
-      e.Effect.provide(daemonLayer(recordingPoster)),
-    ));
+    const own = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.machineIdentity).describe();
+        }),
+        e.Effect.provide(daemonLayer(recordingPoster)),
+      ),
+    );
     expect(publicKey).toBe(own.publicKey);
   });
 
@@ -810,7 +956,9 @@ describe("signing as this machine for skill-sync", () => {
     const publicKey = await publicKeyOf(true);
     const { response } = await ask({ _tag: "SignAsMachine", program: "skill-sync", message: "skill-sync-session\nchallenge" }, true);
     if (response._tag !== "MachineSigned") throw new Error(`SignAsMachine answered ${JSON.stringify(response)}`);
-    expect(await verifies({ publicKey, signature: response.signature, message: "jive-program-signature\nskill-sync\nskill-sync-session\nchallenge" })).toBe(true);
+    expect(await verifies({ publicKey, signature: response.signature, message: "jive-program-signature\nskill-sync\nskill-sync-session\nchallenge" })).toBe(
+      true,
+    );
     expect(await verifies({ publicKey, signature: response.signature, message: "skill-sync-session\nchallenge" })).toBe(false);
   });
 
@@ -832,13 +980,19 @@ describe("the npm credential", () => {
   });
 
   test("is not ready while which Jive service takes it is undecided, the poster jive ships", async () => {
-    const answer = await e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () {
-        const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { _tag: "GetNpmConnectionReadiness" } }), caller: TEST_CALLER, isInstalled: () => false });
-      }),
-      e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
-    ));
+    const answer = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const daemon = yield* modules.extensionDaemon;
+          return yield* daemon.answerLine({
+            line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { _tag: "GetNpmConnectionReadiness" } }),
+            caller: TEST_CALLER,
+            isInstalled: () => false,
+          });
+        }),
+        e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
+      ),
+    );
     expect(answer.response).toMatchObject({ _tag: "NotReady", reason: expect.stringContaining("still being decided") });
   });
 });
@@ -875,13 +1029,19 @@ describe("connecting a system", () => {
   ])("refuses $name, and the server isn't asked", async ({ oneTimeCode }) => {
     const before = server.connected.length;
     // Asked of the daemon itself: it answers an unreadable request with no id, which a caller waiting on its own never gets.
-    const answer = await e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () {
-        const daemon = yield* modules.extensionDaemon;
-        return yield* daemon.answerLine({ line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { ...request, oneTimeCode } }), caller: TEST_CALLER, isInstalled: () => false });
-      }),
-      e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
-    ));
+    const answer = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const daemon = yield* modules.extensionDaemon;
+          return yield* daemon.answerLine({
+            line: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, requestId: "r", request: { ...request, oneTimeCode } }),
+            caller: TEST_CALLER,
+            isInstalled: () => false,
+          });
+        }),
+        e.Effect.provide(daemonLayer(NpmCredentialPosterNotDecidedImpl.Layer)),
+      ),
+    );
     expect(answer.response._tag).toBe("Failed");
     expect(JSON.stringify(answer)).not.toContain("gho_token");
     expect(server.connected.length).toBe(before);
@@ -897,11 +1057,16 @@ describe("connecting a system", () => {
 
 describe("the create cache", () => {
   /** Asks the daemon on its socket the way `jive create` does, through jive's own daemon client. */
-  const ask = <A, E>(question: (client: IDaemonClient) => EffectGen<A, E>) => e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* question(yield* modules.daemonClient); }),
-    e.Effect.result,
-    e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
-  ));
+  const ask = <A, E>(question: (client: IDaemonClient) => EffectGen<A, E>) =>
+    e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* question(yield* modules.daemonClient);
+        }),
+        e.Effect.result,
+        e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
+      ),
+    );
 
   test("lists the packages jive create can use, on the socket", async () => {
     expect(await ask((client) => client.listCreatablePackages())).toEqual(e.Result.succeed([{ name: "jive-abstract-licensed", version: "1.1.0" }]));
@@ -912,8 +1077,9 @@ describe("the create cache", () => {
   });
 
   test("answers a name that is no package jive create can use with why, on the socket", async () => {
-    expect(await ask((client) => client.getCreatablePackage({ name: "jive-abstract-missing" })))
-      .toEqual(e.Result.fail(new PackageNotCreatable({ name: "jive-abstract-missing", reason: "npm has no package named jive-abstract-missing" })));
+    expect(await ask((client) => client.getCreatablePackage({ name: "jive-abstract-missing" }))).toEqual(
+      e.Result.fail(new PackageNotCreatable({ name: "jive-abstract-missing", reason: "npm has no package named jive-abstract-missing" })),
+    );
   });
 });
 
@@ -1041,20 +1207,22 @@ describe("the organization passkey and SSH key", () => {
 
   test("automated browser processes can call AnswerSecurityKey directly over the daemon socket via DaemonClient", async () => {
     remember();
-    const response = await e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () {
-        return yield* (yield* modules.daemonClient).answerSecurityKey({
-          kind: "get",
-          organization,
-          challenge: bytesToBase64Url(challenge),
-          rpId,
-          origin,
-          crossOrigin: false,
-          allowCredentials: e.Option.some([orgCredentialIdUrl]),
-        });
-      }),
-      e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
-    ));
+    const response = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.daemonClient).answerSecurityKey({
+            kind: "get",
+            organization,
+            challenge: bytesToBase64Url(challenge),
+            rpId,
+            origin,
+            crossOrigin: false,
+            allowCredentials: e.Option.some([orgCredentialIdUrl]),
+          });
+        }),
+        e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
+      ),
+    );
     expect(response._tag).toBe("SecurityKeyAnswer");
   });
 
@@ -1062,12 +1230,14 @@ describe("the organization passkey and SSH key", () => {
     remember();
     const orgPub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockOrgSshPublicKey123456789012345678901234 jive.sh";
     server.orgSshPublicKeys.set("acme", orgPub);
-    const fetched = await e.Effect.runPromise(e.pipe(
-      e.Effect.gen(function* () {
-        return yield* (yield* modules.daemonClient).getOrganizationSshPublicKey({ organization: "acme" });
-      }),
-      e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
-    ));
+    const fetched = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.daemonClient).getOrganizationSshPublicKey({ organization: "acme" });
+        }),
+        e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
+      ),
+    );
     expect(fetched).toEqual({
       organization: "acme",
       publicKey: orgPub,
@@ -1088,8 +1258,7 @@ describe("refusals", () => {
     expect(server.cacheClears).toBeGreaterThan(clearsBefore);
     expect(existsSync(paths.sessionFile)).toBe(false);
     expect(await client.request({ _tag: "GetNpmConnectionReadiness" })).toMatchObject({ _tag: "NotReady" });
-    expect(await client.request({ _tag: "PostNpmCredential", credential: { npmUser: "u", token: "t" } }))
-      .toMatchObject({ _tag: "Refused" });
+    expect(await client.request({ _tag: "PostNpmCredential", credential: { npmUser: "u", token: "t" } })).toMatchObject({ _tag: "Refused" });
   });
 
   test("a second daemon stands down while the pidfile names a live one, and leaves its socket", { timeout: 30_000 }, async () => {
@@ -1116,7 +1285,7 @@ describe("refusals", () => {
     const childPaths = jiveHomePaths(home);
     try {
       await waitFor({
-        probe: async () => existsSync(childPaths.agentSocket) && existsSync(childPaths.daemonSocket) ? e.Option.some("both") : e.Option.none(),
+        probe: async () => (existsSync(childPaths.agentSocket) && existsSync(childPaths.daemonSocket) ? e.Option.some("both") : e.Option.none()),
         what: "jive-daemon to serve both sockets",
       });
       expect(existsSync(childPaths.daemonPidFile)).toBe(true);

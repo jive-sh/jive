@@ -20,7 +20,10 @@ Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
 
 const replacements = { "example-widget": "packageName", Widgets: "title" };
 const sample = [
-  { path: "package.json", contents: `${e.Formatter.formatJson({ name: "example-widget", devDependencies: { "jive-abstract-widget": "0.0.1" } }, { space: 2 })}\n` },
+  {
+    path: "package.json",
+    contents: `${e.Formatter.formatJson({ name: "example-widget", devDependencies: { "jive-abstract-widget": "0.0.1" } }, { space: 2 })}\n`,
+  },
   { path: "README.md", contents: "# Widgets\n\nexample-widget keeps <% as it is.\n" },
   { path: "src/example-widget.ts", contents: 'export const name = "example-widget";\n' },
 ];
@@ -51,7 +54,10 @@ async function jive(input: { readonly args: ReadonlyArray<string>; readonly stdi
 const read = (relativePath: string) => readFileSync(path.join(workspace, relativePath), "utf8");
 
 test("writes the package at packages/<its name>, its inputs given as flags, pinned to the abstract's version", async () => {
-  const { exitCode, stdout } = await jive({ args: ["create", "widget", "--packageName", "gear", "--title=Gears & Co", "--repository", "acme/gears"], stdin: "" });
+  const { exitCode, stdout } = await jive({
+    args: ["create", "widget", "--packageName", "gear", "--title=Gears & Co", "--repository", "acme/gears"],
+    stdin: "",
+  });
   expect(exitCode).toBe(0);
   expect(stdout).toContain("Creating from jive-abstract-widget 2.0.0, the workspace's build at packages/jive-abstract-widget/dist/base");
   expect(JSON.parse(read("packages/gear/package.json"))).toEqual({ name: "gear", devDependencies: { "jive-abstract-widget": "2.0.0" } });
@@ -59,10 +65,13 @@ test("writes the package at packages/<its name>, its inputs given as flags, pinn
   expect(read("packages/gear/src/gear.ts")).toBe('export const name = "gear";\n');
 });
 
-test("refuses, writing nothing, an input that would put a \"/\" in a file name", async () => {
-  const { exitCode, stderr } = await jive({ args: ["create", "widget", "--packageName", "@acme/gear", "--title", "Gears", "--repository", "acme/gear"], stdin: "" });
+test('refuses, writing nothing, an input that would put a "/" in a file name', async () => {
+  const { exitCode, stderr } = await jive({
+    args: ["create", "widget", "--packageName", "@acme/gear", "--title", "Gears", "--repository", "acme/gear"],
+    stdin: "",
+  });
   expect(exitCode).toBe(1);
-  expect(stderr).toContain("src/{packageName}.ts.ejs renders to the name \"@acme/gear.ts\", which is not one file or folder name");
+  expect(stderr).toContain('src/{packageName}.ts.ejs renders to the name "@acme/gear.ts", which is not one file or folder name');
   expect(existsSync(path.join(workspace, "packages/@acme"))).toBe(false);
 });
 
@@ -76,18 +85,30 @@ test("asks on the terminal for each input not given as a flag", async () => {
 });
 
 test("refuses a flag the template does not ask for, writing nothing", async () => {
-  const { exitCode, stderr } = await jive({ args: ["create", "widget", "--packageName", "cog", "--title", "Cogs", "--colour", "red", "--repository", "acme/cogs"], stdin: "" });
-  expect({ exitCode, stderr }).toEqual({ exitCode: 1, stderr: "ERROR: Invalid --colour: jive-abstract-widget asks for --packageName, --title, and jive for --repository\n" });
+  const { exitCode, stderr } = await jive({
+    args: ["create", "widget", "--packageName", "cog", "--title", "Cogs", "--colour", "red", "--repository", "acme/cogs"],
+    stdin: "",
+  });
+  expect({ exitCode, stderr }).toEqual({
+    exitCode: 1,
+    stderr: "ERROR: Invalid --colour: jive-abstract-widget asks for --packageName, --title, and jive for --repository\n",
+  });
   expect(existsSync(path.join(workspace, "packages/cog"))).toBe(false);
 });
 
 test("refuses to write over a package already there", async () => {
-  const { exitCode, stderr } = await jive({ args: ["create", "widget", "--packageName", "jive-abstract-widget", "--title", "x", "--repository", "acme/x"], stdin: "" });
+  const { exitCode, stderr } = await jive({
+    args: ["create", "widget", "--packageName", "jive-abstract-widget", "--title", "x", "--repository", "acme/x"],
+    stdin: "",
+  });
   expect(exitCode).toBe(1);
   expect(stderr).toContain("packages/jive-abstract-widget already exists");
 });
 
 test("names the abstract it could not get", async () => {
   const { exitCode, stderr } = await jive({ args: ["create", "Widget"], stdin: "" });
-  expect({ exitCode, stderr }).toEqual({ exitCode: 1, stderr: 'ERROR: Invalid kind: "Widget": each word of a kind is lowercase letters and digits; a hyphen separates words, so give them as separate words\n' });
+  expect({ exitCode, stderr }).toEqual({
+    exitCode: 1,
+    stderr: 'ERROR: Invalid kind: "Widget": each word of a kind is lowercase letters and digits; a hyphen separates words, so give them as separate words\n',
+  });
 });

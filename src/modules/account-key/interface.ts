@@ -50,7 +50,10 @@ export interface IAccountKey {
   /** Signs in when needed, fetches the account key's public half from the server (`ssh:publicKey`), and keeps it on this machine. */
   ensure(): EffectGen<AccountKey, SignInFailed | JiveServerError | AccountKeyNotSaved>;
   /** Get the key and the optional Git profile with the same account session. */
-  forWorkspace(): EffectGen<{ readonly key: AccountKey; readonly maybeGitIdentity: e.Option.Option<GitIdentity> }, SignInFailed | JiveServerError | AccountKeyNotSaved>;
+  forWorkspace(): EffectGen<
+    { readonly key: AccountKey; readonly maybeGitIdentity: e.Option.Option<GitIdentity> },
+    SignInFailed | JiveServerError | AccountKeyNotSaved
+  >;
   /** The public key this machine kept, without reaching the server. */
   cached(): EffectGen<e.Option.Option<AccountKey>>;
   /**

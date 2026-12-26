@@ -11,12 +11,15 @@ const program = path.join(scratch, "ask.ts");
 
 beforeAll(() => {
   const root = path.resolve(import.meta.dir, "../..");
-  writeFileSync(program, [
-    `import * as e from ${JSON.stringify(Bun.resolveSync("effect", root))};`,
-    `import { StandardOutputImpl } from ${JSON.stringify(path.join(import.meta.dir, "impl.ts"))};`,
-    `import { modules } from ${JSON.stringify(path.join(root, "modules/index.ts"))};`,
-    "console.error(await e.Effect.runPromise(e.pipe(e.Effect.gen(function* () { return yield* (yield* modules.standardOutput).isPipe(); }), e.Effect.provide(StandardOutputImpl.Layer))));",
-  ].join("\n"));
+  writeFileSync(
+    program,
+    [
+      `import * as e from ${JSON.stringify(Bun.resolveSync("effect", root))};`,
+      `import { StandardOutputImpl } from ${JSON.stringify(path.join(import.meta.dir, "impl.ts"))};`,
+      `import { modules } from ${JSON.stringify(path.join(root, "modules/index.ts"))};`,
+      "console.error(await e.Effect.runPromise(e.pipe(e.Effect.gen(function* () { return yield* (yield* modules.standardOutput).isPipe(); }), e.Effect.provide(StandardOutputImpl.Layer))));",
+    ].join("\n"),
+  );
 });
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -33,6 +36,6 @@ test("a pipe to another program is one; a file, /dev/null, a closed output and a
   expect(await answerIn('"$1" "$2" 2> "$3" > "$3.log"')).toBe("false");
   expect(await answerIn('"$1" "$2" 2> "$3" > /dev/null')).toBe("false");
   if (e.Option.isSome(e.Option.fromNullOr(Bun.which("script"))) && process.platform === "linux") {
-    expect(await answerIn('script -qec "\'$1\' \'$2\' 2> \'$3\'" /dev/null')).toBe("false");
+    expect(await answerIn("script -qec \"'$1' '$2' 2> '$3'\" /dev/null")).toBe("false");
   }
 }, 60_000);

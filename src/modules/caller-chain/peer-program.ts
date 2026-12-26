@@ -33,20 +33,20 @@ export function fileIdentity(file: string): FileIdentity {
  * which command the process is; a program elsewhere that calls itself `jive` is another file.
  */
 export const isInstalledJive = (input: { readonly peer: PeerProgram; readonly jive: FileIdentity }): boolean =>
-  input.peer.executable.device === input.jive.device
-  && input.peer.executable.inode === input.jive.inode
-  && path.basename(input.peer.argument0) === TOOL_NAME;
+  input.peer.executable.device === input.jive.device && input.peer.executable.inode === input.jive.inode && path.basename(input.peer.argument0) === TOOL_NAME;
 
 const SKILL_SYNC_DAEMON = "skill-sync-daemon";
 const SKILL_SYNC_MANAGED_WORKER = "skill-sync-managed-worker";
 
-export const isInstalledSkillSync = ({ peer, executable, command }: {
-  readonly peer: PeerProgram; readonly executable: FileIdentity;
+export const isInstalledSkillSync = ({
+  peer,
+  executable,
+  command,
+}: {
+  readonly peer: PeerProgram;
+  readonly executable: FileIdentity;
   readonly command: typeof SKILL_SYNC_DAEMON | typeof SKILL_SYNC_MANAGED_WORKER;
-}): boolean =>
-  peer.executable.device === executable.device
-  && peer.executable.inode === executable.inode
-  && path.basename(peer.argument0) === command;
+}): boolean => peer.executable.device === executable.device && peer.executable.inode === executable.inode && path.basename(peer.argument0) === command;
 
 /** Both daemons must come from the same package installation scope. */
 export function peerIsInstalledSkillSync(fd: unknown): boolean {
@@ -117,12 +117,15 @@ const KERN_PROCARGS2 = 49;
 const MAX_PATH_BYTES = 4 * 1024;
 const MAX_ARGUMENT_BYTES = 1024 * 1024;
 
-const macOSLibrary = once(() => dlopen("libSystem.B.dylib", {
-  // The fifth is a pointer to a new value; nothing is set here, so it is always the null pointer, 0.
-  sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u64], returns: FFIType.int },
-  proc_pidpath: { args: [FFIType.int, FFIType.ptr, FFIType.u32], returns: FFIType.int },
-  proc_pidinfo: { args: [FFIType.int, FFIType.int, FFIType.u64, FFIType.ptr, FFIType.int], returns: FFIType.int },
-}).symbols);
+const macOSLibrary = once(
+  () =>
+    dlopen("libSystem.B.dylib", {
+      // The fifth is a pointer to a new value; nothing is set here, so it is always the null pointer, 0.
+      sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u64], returns: FFIType.int },
+      proc_pidpath: { args: [FFIType.int, FFIType.ptr, FFIType.u32], returns: FFIType.int },
+      proc_pidinfo: { args: [FFIType.int, FFIType.int, FFIType.u64, FFIType.ptr, FFIType.int], returns: FFIType.int },
+    }).symbols,
+);
 
 /**
  * When a process started and where its stack begins, from `/proc/<pid>/stat`; none when it doesn't say, as for another

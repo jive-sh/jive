@@ -26,11 +26,11 @@ const fakeNpmRegistry: INpmRegistry = {
   },
 };
 
-const cliCommand = (
-  words: ReadonlyArray<string>,
-  maybeDescription: Option.Option<string>,
-  subcommands: ReadonlyArray<CliCommand> = [],
-): CliCommand => ({ words, maybeDescription, subcommands });
+const cliCommand = (words: ReadonlyArray<string>, maybeDescription: Option.Option<string>, subcommands: ReadonlyArray<CliCommand> = []): CliCommand => ({
+  words,
+  maybeDescription,
+  subcommands,
+});
 
 const fakeJiveCli: IJiveCli = {
   *commands() {
@@ -44,14 +44,7 @@ const fakeJiveCli: IJiveCli = {
 
 const layer = pipe(
   DesignPageGeneratorLive,
-  Layer.provideMerge(
-    Layer.mergeAll(
-      DesignDataFileLive,
-      PackageFoldersLive,
-      Layer.succeed(NpmRegistry, fakeNpmRegistry),
-      Layer.succeed(JiveCli, fakeJiveCli),
-    ),
-  ),
+  Layer.provideMerge(Layer.mergeAll(DesignDataFileLive, PackageFoldersLive, Layer.succeed(NpmRegistry, fakeNpmRegistry), Layer.succeed(JiveCli, fakeJiveCli))),
   Layer.provideMerge(BunServices.layer),
 );
 
@@ -63,9 +56,11 @@ function test(name: string, body: () => Effect.fn.Return<void, unknown, DesignPa
 
 /** Each row as "name | badge | text", the way it reads on the page. */
 const rowsOf = (html: string) =>
-  [...html.matchAll(/<div class="row"><span class="name[^"]*">(.*?)<\/span>(?:<span><span class="b [a-z]+">(.*?)<\/span><\/span>|<span><\/span>)<span[^>]*>(.*?)<\/span><\/div>/g)].map(
-    ([, name = "", badge = "", text = ""]) => `${name} | ${badge} | ${text}`,
-  );
+  [
+    ...html.matchAll(
+      /<div class="row"><span class="name[^"]*">(.*?)<\/span>(?:<span><span class="b [a-z]+">(.*?)<\/span><\/span>|<span><\/span>)<span[^>]*>(.*?)<\/span><\/div>/g,
+    ),
+  ].map(([, name = "", badge = "", text = ""]) => `${name} | ${badge} | ${text}`);
 
 function* fixtureInputs() {
   const path = yield* Path.Path;
@@ -116,12 +111,8 @@ test("derives the tree, statuses and npm versions from the fixture packages", fu
 test("rejects design data that names a group that does not exist", function* () {
   const path = yield* Path.Path;
   const designDataFile = yield* DesignDataFile;
-  const result = yield* Effect.result(
-    Effect.gen(() => designDataFile.load(path.join(import.meta.dir, "fixture", "design-unknown-group.json"))),
-  );
-  expect(Result.isFailure(result) && result.failure.reason).toBe(
-    `x names group "missing", which is neither in groups nor groupForOtherPackages`,
-  );
+  const result = yield* Effect.result(Effect.gen(() => designDataFile.load(path.join(import.meta.dir, "fixture", "design-unknown-group.json"))));
+  expect(Result.isFailure(result) && result.failure.reason).toBe(`x names group "missing", which is neither in groups nor groupForOtherPackages`);
 });
 
 buntest("fails when a package extends two abstracts and neither extends the other", async () => {
@@ -155,7 +146,13 @@ buntest("fails when a package extends two abstracts and neither extends the othe
 
 buntest("a package goes to the group the design data names for it, whatever its name starts with", async () => {
   const group = (label: string, namePrefix: string) => ({ label, namePrefix, description: Option.none() });
-  const note = (name: string, maybeGroup: Option.Option<string>) => ({ name, group: maybeGroup, purpose: Option.none(), building: Option.none(), proposed: Option.none() });
+  const note = (name: string, maybeGroup: Option.Option<string>) => ({
+    name,
+    group: maybeGroup,
+    purpose: Option.none(),
+    building: Option.none(),
+    proposed: Option.none(),
+  });
   const { page } = await Effect.runPromise(
     Effect.gen(() =>
       deriveDesignPage({

@@ -57,33 +57,36 @@ export enum Module {
   toolState = "toolState",
 }
 
-export const modules = interfaces<Module, {
-  [Module.abstractCreateCode]: IAbstractCreateCode;
-  [Module.abstractReleases]: IAbstractReleases;
-  [Module.abstracts]: IAbstracts;
-  [Module.accountKey]: IAccountKey;
-  [Module.browser]: IBrowser;
-  [Module.bun]: IBun;
-  [Module.commandEcho]: ICommandEcho;
-  [Module.createCache]: ICreateCache;
-  [Module.daemonClient]: IDaemonClient;
-  [Module.extensionDaemon]: IExtensionDaemon;
-  [Module.git]: IGit;
-  [Module.github]: IGitHub;
-  [Module.jiveServer]: IJiveServer;
-  [Module.machineCheckIn]: IMachineCheckIn;
-  [Module.machineIdentity]: IMachineIdentity;
-  [Module.machineSignIn]: IMachineSignIn;
-  [Module.npmCredentialPoster]: INpmCredentialPoster;
-  [Module.orgConnectors]: IOrgConnectors;
-  [Module.organizations]: IOrganizations;
-  [Module.pipelineIdentity]: IPipelineIdentity;
-  [Module.prompt]: IPrompt;
-  [Module.provisioning]: IProvisioning;
-  [Module.session]: ISession;
-  [Module.signInPrompt]: ISignInPrompt;
-  [Module.signInRoute]: ISignInRoute;
-  [Module.signingAgent]: ISigningAgent;
-  [Module.standardOutput]: IStandardOutput;
-  [Module.toolState]: IToolState;
-}>(Module);
+export const modules = interfaces<
+  Module,
+  {
+    [Module.abstractCreateCode]: IAbstractCreateCode;
+    [Module.abstractReleases]: IAbstractReleases;
+    [Module.abstracts]: IAbstracts;
+    [Module.accountKey]: IAccountKey;
+    [Module.browser]: IBrowser;
+    [Module.bun]: IBun;
+    [Module.commandEcho]: ICommandEcho;
+    [Module.createCache]: ICreateCache;
+    [Module.daemonClient]: IDaemonClient;
+    [Module.extensionDaemon]: IExtensionDaemon;
+    [Module.git]: IGit;
+    [Module.github]: IGitHub;
+    [Module.jiveServer]: IJiveServer;
+    [Module.machineCheckIn]: IMachineCheckIn;
+    [Module.machineIdentity]: IMachineIdentity;
+    [Module.machineSignIn]: IMachineSignIn;
+    [Module.npmCredentialPoster]: INpmCredentialPoster;
+    [Module.orgConnectors]: IOrgConnectors;
+    [Module.organizations]: IOrganizations;
+    [Module.pipelineIdentity]: IPipelineIdentity;
+    [Module.prompt]: IPrompt;
+    [Module.provisioning]: IProvisioning;
+    [Module.session]: ISession;
+    [Module.signInPrompt]: ISignInPrompt;
+    [Module.signInRoute]: ISignInRoute;
+    [Module.signingAgent]: ISigningAgent;
+    [Module.standardOutput]: IStandardOutput;
+    [Module.toolState]: IToolState;
+  }
+>(Module);

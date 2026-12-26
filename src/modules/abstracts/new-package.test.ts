@@ -21,22 +21,25 @@ describe("abstractNameForKind", () => {
     const result = abstractNameForKind(kindWords);
     expect(e.Result.isFailure(result) && result.failure).toContain(message);
   });
-
 });
 
 describe("parseCreateArguments", () => {
   test("takes the words before the first flag as the kind, and each --input value or --input=value after it", () => {
-    expect(parseCreateArguments(["agentic", "workflow", "--packageName", "my-flow", "--description=a b=c"])).toEqual(e.Result.succeed({
-      kindWords: ["agentic", "workflow"],
-      flags: { packageName: "my-flow", description: "a b=c" },
-    }));
+    expect(parseCreateArguments(["agentic", "workflow", "--packageName", "my-flow", "--description=a b=c"])).toEqual(
+      e.Result.succeed({
+        kindWords: ["agentic", "workflow"],
+        flags: { packageName: "my-flow", description: "a b=c" },
+      }),
+    );
   });
 
   test("takes whatever follows an --input as its value: another flag, nothing after its =, or several lines", () => {
-    expect(parseCreateArguments(["library", "--a", "--b", "--c=", "--d=one\ntwo=three"])).toEqual(e.Result.succeed({
-      kindWords: ["library"],
-      flags: { a: "--b", c: "", d: "one\ntwo=three" },
-    }));
+    expect(parseCreateArguments(["library", "--a", "--b", "--c=", "--d=one\ntwo=three"])).toEqual(
+      e.Result.succeed({
+        kindWords: ["library"],
+        flags: { a: "--b", c: "", d: "one\ntwo=three" },
+      }),
+    );
   });
 
   test("takes no flags as asking for every input", () => {
@@ -95,7 +98,13 @@ test("pinAbstractDependency writes package.json with two spaces, keeping its key
   const written = pinAbstractDependency({
     abstractName: "jive-abstract-library",
     version: "0.15.0",
-    files: [{ path: "package.json", contents: '{"private":true,"dependencies":["jive-abstract-library"],"jive":{"provisionWithJive":null,"daemons":[]},"devDependencies":{"b":"1","jive-abstract-library":"0.14.1","a":"2"},"name":"my-lib"}' }],
+    files: [
+      {
+        path: "package.json",
+        contents:
+          '{"private":true,"dependencies":["jive-abstract-library"],"jive":{"provisionWithJive":null,"daemons":[]},"devDependencies":{"b":"1","jive-abstract-library":"0.14.1","a":"2"},"name":"my-lib"}',
+      },
+    ],
   }).map(({ contents }) => contents);
   expect(written.join()).toBe(`{
   "private": true,
@@ -149,6 +158,8 @@ describe("checkChoiceValue", () => {
     { name: "an option written in another case", value: "mit" },
     { name: "an option's number", value: "1" },
   ])("refuses $name, naming the options", ({ value }) => {
-    expect(checkChoiceValue({ options: ["MIT", "Apache-2.0"], value })).toEqual(e.Result.fail(`${JSON.stringify(value)} is not one of its options: MIT, Apache-2.0`));
+    expect(checkChoiceValue({ options: ["MIT", "Apache-2.0"], value })).toEqual(
+      e.Result.fail(`${JSON.stringify(value)} is not one of its options: MIT, Apache-2.0`),
+    );
   });
 });

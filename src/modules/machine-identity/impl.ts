@@ -34,13 +34,18 @@ export class MachineIdentityImpl extends implementing(modules.machineIdentity).u
   }
 
   private *key(): EffectGen<{ readonly store: MachineKeyStore; readonly publicKey: string }, MachineKeyUnavailable> {
-    return yield* e.Semaphore.withPermits(this.choosing, 1)(e.Effect.gen({ self: this }, function* () {
-      const maybeChosen = yield* e.Ref.get(this.chosen);
-      if (e.Option.isSome(maybeChosen)) return maybeChosen.value;
-      const chosen = yield* this.choose();
-      yield* e.Ref.set(this.chosen, e.Option.some(chosen));
-      return chosen;
-    }));
+    return yield* e.Semaphore.withPermits(
+      this.choosing,
+      1,
+    )(
+      e.Effect.gen({ self: this }, function* () {
+        const maybeChosen = yield* e.Ref.get(this.chosen);
+        if (e.Option.isSome(maybeChosen)) return maybeChosen.value;
+        const chosen = yield* this.choose();
+        yield* e.Ref.set(this.chosen, e.Option.some(chosen));
+        return chosen;
+      }),
+    );
   }
 
   private *choose(): EffectGen<{ readonly store: MachineKeyStore; readonly publicKey: string }, MachineKeyUnavailable> {
@@ -69,14 +74,18 @@ export class MachineIdentityImpl extends implementing(modules.machineIdentity).u
   /** macOS's Computer Name (`scutil --get ComputerName`), which is what a person calls the Mac; elsewhere the host name. */
   private *osName(): EffectGen<string> {
     if (process.platform === "darwin") {
-      const named = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
-        ...SPAWN_PROCESS_DEFAULTS,
-        command: "/usr/sbin/scutil",
-        args: ["--get", "ComputerName"],
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      })));
+      const named = yield* e.Effect.result(
+        e.Effect.gen(() =>
+          this.dependencies.OSPlatform.spawnProcess({
+            ...SPAWN_PROCESS_DEFAULTS,
+            command: "/usr/sbin/scutil",
+            args: ["--get", "ComputerName"],
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          }),
+        ),
+      );
       if (e.Result.isSuccess(named) && named.success.exitCode === 0 && named.success.stdout.trim() !== "") return named.success.stdout.trim();
     }
     return hostname();

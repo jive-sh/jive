@@ -38,11 +38,7 @@ import { ToolStateImpl } from "./tool-state/impl";
  */
 
 /** What the session signs in through: the server, and in a CI/CD job the job's identity. */
-const serverLayer = e.pipe(
-  GitHubActionsIdentityImpl.Layer,
-  e.Layer.provideMerge(JiveServerImpl.Layer),
-  e.Layer.provideMerge(FetchHttpClient.layer),
-);
+const serverLayer = e.pipe(GitHubActionsIdentityImpl.Layer, e.Layer.provideMerge(JiveServerImpl.Layer), e.Layer.provideMerge(FetchHttpClient.layer));
 
 export const ModulesLayer = e.pipe(
   AbstractsImpl.Layer,

@@ -28,12 +28,18 @@ export class TerminalPromptImpl extends implementing(modules.prompt).uses(e.Term
   }
 
   private *display(text: string): EffectGen<void, NoTerminalToAsk> {
-    yield* e.pipe(this.getDependency(e.Terminal.Terminal).display(text), e.Effect.mapError(() => new NoTerminalToAsk()));
+    yield* e.pipe(
+      this.getDependency(e.Terminal.Terminal).display(text),
+      e.Effect.mapError(() => new NoTerminalToAsk()),
+    );
   }
 
   /** The line typed, trimmed; a closed input (Ctrl-D) or Ctrl-C answers with nothing. */
   private *readAnswer(): EffectGen<string> {
-    const answer = yield* e.pipe(this.getDependency(e.Terminal.Terminal).readLine, e.Effect.catchTag("QuitError", () => e.Effect.succeed("")));
+    const answer = yield* e.pipe(
+      this.getDependency(e.Terminal.Terminal).readLine,
+      e.Effect.catchTag("QuitError", () => e.Effect.succeed("")),
+    );
     return answer.trim();
   }
 }

@@ -35,12 +35,17 @@ afterAll(() => {
   listener.stop(true);
   rmSync(home, { recursive: true, force: true });
 });
-beforeEach(() => { daemon.asked = ""; });
+beforeEach(() => {
+  daemon.asked = "";
+});
 
 const asks = (request: string) => `{"protocolVersion":1,"requestId":"1","request":{"_tag":"${request}"}}\n`;
 async function run(entrypoint: string, ...args: ReadonlyArray<string>) {
   const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "entrypoints", entrypoint), ...args], {
-    env: { ...currentEnvironment(), HOME: home }, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+    env: { ...currentEnvironment(), HOME: home },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
   });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { exitCode, stdout, stderr };
@@ -49,8 +54,14 @@ const end = '"expiresAt":"2100-01-01T00:00:00.000Z"';
 
 test.each([
   { answer: `{"_tag":"SignedIn","username":"ada",${end},"confirmedByServer":true}`, stdout: "ada\n" },
-  { answer: `{"_tag":"SignedIn","username":"ada",${end},"confirmedByServer":false,"unreachableServerUrl":"https://api.jive.example"}`, stdout: "ada (not confirmed: can't reach Jive's server)\n" },
-  { answer: `{"_tag":"SignedIn",${end},"confirmedByServer":false,"unreachableServerUrl":"https://api.jive.example"}`, stdout: "an account whose name this machine has not saved yet (not confirmed: can't reach Jive's server)\n" },
+  {
+    answer: `{"_tag":"SignedIn","username":"ada",${end},"confirmedByServer":false,"unreachableServerUrl":"https://api.jive.example"}`,
+    stdout: "ada (not confirmed: can't reach Jive's server)\n",
+  },
+  {
+    answer: `{"_tag":"SignedIn",${end},"confirmedByServer":false,"unreachableServerUrl":"https://api.jive.example"}`,
+    stdout: "an account whose name this machine has not saved yet (not confirmed: can't reach Jive's server)\n",
+  },
 ])("whoami, renewing the session, told $answer", async ({ answer, stdout }) => {
   daemon.answer = answer;
   expect(await run("jive.ts", "whoami")).toEqual({ exitCode: 0, stdout, stderr: "" });
@@ -78,11 +89,15 @@ test.each([
   { phones: "", approvalDevices: 0 },
 ])("a sign-in says how many phones were asked: $approvalDevices", async ({ phones, approvalDevices }) => {
   daemon.answer = `{"_tag":"SigningIn","loginUrl":"https://jive.sh/login?request=r1",${end}${phones}}`;
-  const page = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.daemonClient).startSignIn(); }),
-    e.Effect.provide(DaemonClientImpl.Layer),
-    e.Effect.provide(platformWithHome(home)),
-  ));
+  const page = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.daemonClient).startSignIn();
+      }),
+      e.Effect.provide(DaemonClientImpl.Layer),
+      e.Effect.provide(platformWithHome(home)),
+    ),
+  );
   expect(page).toEqual({ loginUrl: "https://jive.sh/login?request=r1", approvalDevices, expiresAt: 4_102_444_800_000 });
   expect(daemon.asked).toBe(asks("StartSignIn"));
 });

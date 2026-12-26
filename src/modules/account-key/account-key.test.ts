@@ -27,11 +27,11 @@ const calls = { personalSign: 0, orgSign: e.Array.empty<string>() };
 
 const fakeServer = JiveServerImpl.mockLayer({
   *accountOf(session: Session) {
-    return session.sessionToken === "live-session"
-      ? e.Option.some({ username: "tester", sessionExpiresAt: Date.now() + 3_600_000 })
-      : e.Option.none();
+    return session.sessionToken === "live-session" ? e.Option.some({ username: "tester", sessionExpiresAt: Date.now() + 3_600_000 }) : e.Option.none();
   },
-  *sshPublicKey() { return personal.publicKeyLine; },
+  *sshPublicKey() {
+    return personal.publicKeyLine;
+  },
   *signWithSshKey(_session: Session, data: Uint8Array) {
     calls.personalSign += 1;
     return yield* personal.sign(data);
@@ -66,7 +66,10 @@ const signRequestMessage = (keyBlob: Uint8Array, data: Uint8Array): Uint8Array =
     13, // SSH_AGENTC_SIGN_REQUEST
     ...sshString(keyBlob),
     ...sshString(data),
-    0, 0, 0, 0, // flags
+    0,
+    0,
+    0,
+    0, // flags
   ]);
   return payload;
 };
@@ -75,24 +78,26 @@ test("personal account SSH key and organization SSH keys coexist cleanly and dis
   mkdirSync(path.dirname(paths.sessionFile), { recursive: true });
   writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "live-session", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
 
-  const outcome = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      const accountKey = yield* modules.accountKey;
-      const agent = yield* modules.signingAgent;
-      const ensuredPersonal = yield* accountKey.ensure();
-      const ensuredOrg = yield* accountKey.ensureOrganization("acme");
-      const missingOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("missing")));
-      const invalidOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("../account")));
-      const cachedOrgs = yield* accountKey.cachedOrganizations();
+  const outcome = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const accountKey = yield* modules.accountKey;
+        const agent = yield* modules.signingAgent;
+        const ensuredPersonal = yield* accountKey.ensure();
+        const ensuredOrg = yield* accountKey.ensureOrganization("acme");
+        const missingOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("missing")));
+        const invalidOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("../account")));
+        const cachedOrgs = yield* accountKey.cachedOrganizations();
 
-      const data = new TextEncoder().encode("sign-me");
-      const personalAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(ensuredPersonal.publicKey).keyBlob, data));
-      const orgAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(ensuredOrg.publicKey).keyBlob, data));
-      const unknownAnswer = yield* agent.answer(signRequestMessage(new Uint8Array([1, 2, 3]), data));
-      return { ensuredPersonal, ensuredOrg, missingOrg, invalidOrg, cachedOrgs, personalAnswer, orgAnswer, unknownAnswer };
-    }),
-    e.Effect.provide(layer),
-  ));
+        const data = new TextEncoder().encode("sign-me");
+        const personalAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(ensuredPersonal.publicKey).keyBlob, data));
+        const orgAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(ensuredOrg.publicKey).keyBlob, data));
+        const unknownAnswer = yield* agent.answer(signRequestMessage(new Uint8Array([1, 2, 3]), data));
+        return { ensuredPersonal, ensuredOrg, missingOrg, invalidOrg, cachedOrgs, personalAnswer, orgAnswer, unknownAnswer };
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 
   expect(outcome.ensuredPersonal.publicKey).toBe(personal.publicKeyLine);
   expect(outcome.ensuredOrg).toEqual({
@@ -102,8 +107,12 @@ test("personal account SSH key and organization SSH keys coexist cleanly and dis
   });
   expect(readFileSync(outcome.ensuredOrg.publicKeyFile, "utf8").trim()).toBe(org.publicKeyLine);
   expect(outcome.cachedOrgs).toEqual([outcome.ensuredOrg]);
-  expect(outcome.missingOrg).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: expect.stringContaining("no SSH key initialized") })));
-  expect(outcome.invalidOrg).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: expect.stringContaining("invalid organization name") })));
+  expect(outcome.missingOrg).toEqual(
+    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: expect.stringContaining("no SSH key initialized") })),
+  );
+  expect(outcome.invalidOrg).toEqual(
+    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: expect.stringContaining("invalid organization name") })),
+  );
 
   // SSH_AGENT_SIGN_RESPONSE = 14, SSH_AGENT_FAILURE = 5
   expect([outcome.personalAnswer, outcome.orgAnswer, outcome.unknownAnswer].map((answer) => [...answer.subarray(0, 1)])).toEqual([[14], [14], [5]]);

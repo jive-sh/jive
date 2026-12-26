@@ -30,7 +30,10 @@ export function daemonProblem(error: DaemonNotRunning | DaemonDidNotAnswer | Dae
     case "DaemonNotRunning":
       // Installing registers the daemon and starts it, and it starts again at each login; `jive upgrade` reinstalls with
       // the package manager that installed jive and runs the new installer (jive-abstract-library's installed-package).
-      return { cause: "jive's daemon is not running", fix: `run \`${TOOL_NAME} daemons\` to see why; \`${TOOL_NAME} upgrade\` registers and starts it again, and so does logging in again` };
+      return {
+        cause: "jive's daemon is not running",
+        fix: `run \`${TOOL_NAME} daemons\` to see why; \`${TOOL_NAME} upgrade\` registers and starts it again, and so does logging in again`,
+      };
     case "DaemonDidNotAnswer":
       return { cause: `jive's daemon did not answer (${error.detail})`, fix: `run \`${TOOL_NAME} daemons\` to find its log` };
     case "DaemonRefused":

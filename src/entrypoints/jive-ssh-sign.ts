@@ -50,24 +50,30 @@ const program = e.Effect.gen(function* () {
     }
   }
   const homeDirectory = yield* osPlatform.getHomeDirectory();
-  const ran = yield* e.Effect.result(e.Effect.gen(() => osPlatform.spawnProcess({
-    ...SPAWN_PROCESS_DEFAULTS,
-    command: "ssh-keygen",
-    args,
-    maybeEnv: e.Option.some(sshKeygenEnvironmentThroughAgent({ inherited: currentEnvironment(), homeDirectory })),
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  })));
+  const ran = yield* e.Effect.result(
+    e.Effect.gen(() =>
+      osPlatform.spawnProcess({
+        ...SPAWN_PROCESS_DEFAULTS,
+        command: "ssh-keygen",
+        args,
+        maybeEnv: e.Option.some(sshKeygenEnvironmentThroughAgent({ inherited: currentEnvironment(), homeDirectory })),
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      }),
+    ),
+  );
   if (e.Result.isSuccess(ran)) return ran.success.exitCode;
   yield* e.Effect.logError(`could not run ssh-keygen: ${ran.failure}`);
   return REFUSED;
 });
 
-e.Effect.runPromise(e.pipe(
-  program,
-  e.Effect.provide(DaemonClientImpl.Layer),
-  e.Effect.provide(OSPlatformImpl.Layer),
-  e.Effect.provide(wrapperLogger(SIGNING_COMMAND_NAME)),
-  e.Effect.provide(BunServices.layer),
-)).then((exitCode) => process.exit(exitCode));
+e.Effect.runPromise(
+  e.pipe(
+    program,
+    e.Effect.provide(DaemonClientImpl.Layer),
+    e.Effect.provide(OSPlatformImpl.Layer),
+    e.Effect.provide(wrapperLogger(SIGNING_COMMAND_NAME)),
+    e.Effect.provide(BunServices.layer),
+  ),
+).then((exitCode) => process.exit(exitCode));

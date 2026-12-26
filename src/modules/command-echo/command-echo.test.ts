@@ -23,11 +23,30 @@ const cloneText = [
 
 test.each([
   { name: "a command with -c options, one line each, the subcommand last", command: clone, text: cloneText },
-  { name: "a path with @, which a shell passes as it is, bare", command: { program: "git", optionLines: [["-c", "core.sshCommand=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh"]], arguments: ["fetch"] }, text: "git \\\n  -c core.sshCommand=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh \\\n  fetch" },
-  { name: "a command with no options, on one line", command: { program: "git", optionLines: [], arguments: ["submodule", "deinit", "-f", "packages/@acme/widget"] }, text: "git submodule deinit -f packages/@acme/widget" },
+  {
+    name: "a path with @, which a shell passes as it is, bare",
+    command: {
+      program: "git",
+      optionLines: [["-c", "core.sshCommand=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh"]],
+      arguments: ["fetch"],
+    },
+    text: "git \\\n  -c core.sshCommand=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh \\\n  fetch",
+  },
+  {
+    name: "a command with no options, on one line",
+    command: { program: "git", optionLines: [], arguments: ["submodule", "deinit", "-f", "packages/@acme/widget"] },
+    text: "git submodule deinit -f packages/@acme/widget",
+  },
   {
     name: "words a shell would split or expand, single-quoted",
-    command: { program: "git", optionLines: [["-c", "core.sshCommand='/Users/a b/jive-ssh'"], ["-C", "/Users/a b/repo"]], arguments: ["clone", "https://github.com/o/r", "", "it's"] },
+    command: {
+      program: "git",
+      optionLines: [
+        ["-c", "core.sshCommand='/Users/a b/jive-ssh'"],
+        ["-C", "/Users/a b/repo"],
+      ],
+      arguments: ["clone", "https://github.com/o/r", "", "it's"],
+    },
     text: "git \\\n  -c 'core.sshCommand='\\''/Users/a b/jive-ssh'\\''' \\\n  -C '/Users/a b/repo' \\\n  clone https://github.com/o/r '' 'it'\\''s'",
   },
 ])("formats $name", ({ command, text }) => {
@@ -35,7 +54,11 @@ test.each([
 });
 
 test("the quoted text is what a shell hands the program, word for word", () => {
-  const command: ShellCommand = { program: "printf", optionLines: [["%s|", "core.sshCommand='/Users/a b/jive-ssh'"]], arguments: ["", "it's", "$HOME", "a\\b"] };
+  const command: ShellCommand = {
+    program: "printf",
+    optionLines: [["%s|", "core.sshCommand='/Users/a b/jive-ssh'"]],
+    arguments: ["", "it's", "$HOME", "a\\b"],
+  };
   const run = Bun.spawnSync(["sh", "-c", formatShellCommand(command)], { stdout: "pipe" });
   expect(run.stdout.toString()).toBe("core.sshCommand='/Users/a b/jive-ssh'||it's|$HOME|a\\b|");
 });
@@ -51,16 +74,25 @@ afterEach(() => setNoColor(maybeOriginalNoColor));
 async function echoed({ terminal, maybeNoColor }: { readonly terminal: boolean; readonly maybeNoColor: e.Option.Option<string> }) {
   setNoColor(maybeNoColor);
   const stderr: Array<string> = [];
-  await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { yield* (yield* modules.commandEcho).show(clone); }),
-    e.Effect.provide(CommandEchoImpl.Layer),
-    e.Effect.provide(e.Stdio.layerTest({
-      stderrIsTerminal: e.Effect.succeed(terminal),
-      stderr: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
-        stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-      })),
-    })),
-  ));
+  await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        yield* (yield* modules.commandEcho).show(clone);
+      }),
+      e.Effect.provide(CommandEchoImpl.Layer),
+      e.Effect.provide(
+        e.Stdio.layerTest({
+          stderrIsTerminal: e.Effect.succeed(terminal),
+          stderr: () =>
+            e.Sink.forEach((chunk: string | Uint8Array) =>
+              e.Effect.sync(() => {
+                stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+              }),
+            ),
+        }),
+      ),
+    ),
+  );
   return stderr.join("");
 }
 

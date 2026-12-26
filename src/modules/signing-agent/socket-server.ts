@@ -48,10 +48,11 @@ export const serveSigningAgent = (socketPath: string): e.Effect.Effect<void, str
         },
         catch: (cause) => `could not listen on ${socketPath}: ${String(cause)}`,
       }),
-      (listener) => e.Effect.sync(() => {
-        listener.stop(true);
-        rmSync(socketPath, { force: true });
-      }),
+      (listener) =>
+        e.Effect.sync(() => {
+          listener.stop(true);
+          rmSync(socketPath, { force: true });
+        }),
     );
     yield* e.Effect.log(`Listening on ${socketPath}`);
   });

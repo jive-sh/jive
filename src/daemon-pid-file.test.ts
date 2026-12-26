@@ -51,12 +51,17 @@ describe("it goes on", () => {
   });
   test("when it names the daemon itself", async () => {
     const file = JSON.stringify(pidFile(""));
-    expect(await run(`require("node:fs").writeFileSync(${file}, String(process.pid));\npid.standDownIfAnotherServes({ daemonName: "a-daemon", pidFile: ${file}, served: "/the.sock" });`)).toMatchObject(goesOn);
+    expect(
+      await run(
+        `require("node:fs").writeFileSync(${file}, String(process.pid));\npid.standDownIfAnotherServes({ daemonName: "a-daemon", pidFile: ${file}, served: "/the.sock" });`,
+      ),
+    ).toMatchObject(goesOn);
   });
 });
 
 describe("a daemon an older jive ran", () => {
-  const afterWaiting = (file: string, waitMs: number) => run(`pid.standDownIfStillServedAfter({ daemonName: "an-older-daemon", pidFile: ${JSON.stringify(file)}, served: "/the.sock", waitMs: ${waitMs} });`);
+  const afterWaiting = (file: string, waitMs: number) =>
+    run(`pid.standDownIfStillServedAfter({ daemonName: "an-older-daemon", pidFile: ${JSON.stringify(file)}, served: "/the.sock", waitMs: ${waitMs} });`);
 
   test("is waited for, and once it has exited this one goes on", async () => {
     const older = Bun.spawn([process.execPath, "-e", "await Bun.sleep(700)"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
@@ -72,7 +77,9 @@ describe("a daemon an older jive ran", () => {
 describe("the pidfile a daemon holds", () => {
   test("names it while it runs, in a folder only its owner opens, and is gone when it exits", async () => {
     const file = path.join(scratch, "held", "a.pid");
-    const { stdout } = await run(`pid.holdPidFile(${JSON.stringify(file)});\nconsole.log(require("node:fs").readFileSync(${JSON.stringify(file)}, "utf8") === String(process.pid));`);
+    const { stdout } = await run(
+      `pid.holdPidFile(${JSON.stringify(file)});\nconsole.log(require("node:fs").readFileSync(${JSON.stringify(file)}, "utf8") === String(process.pid));`,
+    );
     expect(stdout).toBe("true\nafter");
     expect(existsSync(file)).toBe(false);
     expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
@@ -84,6 +91,10 @@ describe("the pidfile a daemon holds", () => {
   });
   test("may be gone already", async () => {
     const file = path.join(scratch, "held", "c.pid");
-    expect(await run(`pid.holdPidFile(${JSON.stringify(file)});\nrequire("node:fs").rmSync(${JSON.stringify(file)});`)).toMatchObject({ exitCode: 0, stdout: "after", stderr: "" });
+    expect(await run(`pid.holdPidFile(${JSON.stringify(file)});\nrequire("node:fs").rmSync(${JSON.stringify(file)});`)).toMatchObject({
+      exitCode: 0,
+      stdout: "after",
+      stderr: "",
+    });
   });
 });

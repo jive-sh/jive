@@ -7,7 +7,10 @@ const read = e.Schema.decodeUnknownSync(CreatablePackage);
 const licensed = read({
   name: "jive-abstract-agentic-workflow",
   version: "1.0.0",
-  inputs: [{ name: "packageName", input: { _tag: "FreeText" } }, { name: "license", input: { _tag: "Choice", options: ["MIT", "ISC"] } }],
+  inputs: [
+    { name: "packageName", input: { _tag: "FreeText" } },
+    { name: "license", input: { _tag: "Choice", options: ["MIT", "ISC"] } },
+  ],
   hasCreateCode: true,
 });
 const strangers = read({ name: "jive-abstract-library", version: "2.0.0", inputs: [], hasCreateCode: true, otherPublisher: "mallory" });
@@ -16,10 +19,18 @@ describe("createPosition", () => {
   test.each([
     { name: "words", typed: ["agentic"], current: "", position: { _tag: "Kind", kindWords: ["agentic"] } },
     { name: "a flag being typed", typed: ["agentic"], current: "--", position: { _tag: "Inputs", kindWords: ["agentic"], flagWords: [] } },
-    { name: "a flag given", typed: ["agentic", "--license", "MIT"], current: "", position: { _tag: "Inputs", kindWords: ["agentic"], flagWords: ["--license", "MIT"] } },
-  ] satisfies ReadonlyArray<{ name: string; typed: ReadonlyArray<string>; current: string; position: CreatePosition }>)("$name", ({ typed, current, position }) => {
-    expect(createPosition({ typed, current })).toEqual(position);
-  });
+    {
+      name: "a flag given",
+      typed: ["agentic", "--license", "MIT"],
+      current: "",
+      position: { _tag: "Inputs", kindWords: ["agentic"], flagWords: ["--license", "MIT"] },
+    },
+  ] satisfies ReadonlyArray<{ name: string; typed: ReadonlyArray<string>; current: string; position: CreatePosition }>)(
+    "$name",
+    ({ typed, current, position }) => {
+      expect(createPosition({ typed, current })).toEqual(position);
+    },
+  );
 });
 
 test.each([
@@ -44,6 +55,8 @@ test.each([
 });
 
 test("a package's line names its inputs, and who published it when that isn't Jive", () => {
-  expect(listingLine(licensed)).toBe("agentic workflow (jive-abstract-agentic-workflow 1.0.0): --packageName <text> --license <MIT|ISC> --repository <owner>/<name>");
+  expect(listingLine(licensed)).toBe(
+    "agentic workflow (jive-abstract-agentic-workflow 1.0.0): --packageName <text> --license <MIT|ISC> --repository <owner>/<name>",
+  );
   expect(listingLine(strangers)).toBe("library (jive-abstract-library 2.0.0, published by npm account mallory, not Jive's): --repository <owner>/<name>");
 });

@@ -19,14 +19,17 @@ interface Request {
 /** One ask of the server, over whichever session this process provisions with. */
 type Ask = e.Effect.Effect<ProvisionAnswer, ProvisionFailed>;
 
-export class ProvisioningImpl extends implementing(modules.provisioning).uses(
-  modules.session,
-  modules.jiveServer,
-  modules.daemonClient,
-  modules.standardOutput,
-  modules.pipelineIdentity,
-  OSPlatform,
-) implements IProvisioning {
+export class ProvisioningImpl
+  extends implementing(modules.provisioning).uses(
+    modules.session,
+    modules.jiveServer,
+    modules.daemonClient,
+    modules.standardOutput,
+    modules.pipelineIdentity,
+    OSPlatform,
+  )
+  implements IProvisioning
+{
   *ensure(request: Request): EffectGen<{ readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> }, ProvisionFailed> {
     const { kind } = request;
     const ask = yield* this.route(request);
@@ -73,8 +76,17 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
       const maybeOrganization = yield* os.readEnv("JIVE_ORGANIZATION");
       const maybeRepositoryOwner = yield* os.readEnv("GITHUB_REPOSITORY_OWNER");
       return e.pipe(
-        e.Effect.gen(() => jiveServer.provisionOrganizationNpm({ packageName, maybeOrganization, maybeRepositoryOwner, idToken: (audience) => pipelineIdentity.idToken(audience) })),
-        e.Effect.mapError((error) => new ProvisionFailed({ reason: `could not provision ${packageName} on the organization's server: ${jiveServerFailure(error)}` })),
+        e.Effect.gen(() =>
+          jiveServer.provisionOrganizationNpm({
+            packageName,
+            maybeOrganization,
+            maybeRepositoryOwner,
+            idToken: (audience) => pipelineIdentity.idToken(audience),
+          }),
+        ),
+        e.Effect.mapError(
+          (error) => new ProvisionFailed({ reason: `could not provision ${packageName} on the organization's server: ${jiveServerFailure(error)}` }),
+        ),
       );
     }
     const maybeSession = yield* sessions.currentPipeline();
@@ -94,7 +106,8 @@ export class ProvisioningImpl extends implementing(modules.provisioning).uses(
     }
     if (!(yield* standardOutput.isPipe())) {
       return yield* new ProvisionFailed({
-        reason: "what it prints may be a credential, so for a person it goes only to a pipe, never to a terminal or a file: pipe it to the program that uses it",
+        reason:
+          "what it prints may be a credential, so for a person it goes only to a pipe, never to a terminal or a file: pipe it to the program that uses it",
       });
     }
     const pipeline = maybePipeline.value;

@@ -6,7 +6,14 @@ import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import type { OrganizationSshKey } from "@/modules/account-key/interface";
-import { PROTOCOL_VERSION, ResponseEnvelope, encodeRequestLine, type DaemonRequest, type DaemonResponse, type SessionStatus } from "@/modules/extension-daemon/protocol";
+import {
+  PROTOCOL_VERSION,
+  ResponseEnvelope,
+  encodeRequestLine,
+  type DaemonRequest,
+  type DaemonResponse,
+  type SessionStatus,
+} from "@/modules/extension-daemon/protocol";
 import { SignInFailed, type SignInPage } from "@/modules/session/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import { ProvisionAnswer, type NamedPipeline, type NewOrganization } from "@/modules/jive-server/interface";
@@ -38,7 +45,9 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     return yield* this.sessionStatus({ _tag: "WhoAmI" });
   }
 
-  private *sessionStatus(request: Extract<DaemonRequest, { readonly _tag: "GetSession" | "WhoAmI" }>): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+  private *sessionStatus(
+    request: Extract<DaemonRequest, { readonly _tag: "GetSession" | "WhoAmI" }>,
+  ): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
     const response = yield* this.ask(request);
     switch (response._tag) {
       case "SignedOut":
@@ -56,7 +65,11 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     const response = yield* this.ask({ _tag: "StartSignIn" });
     switch (response._tag) {
       case "SigningIn":
-        return { loginUrl: response.loginUrl, approvalDevices: e.Option.getOrElse(response.approvalDevices, () => 0), expiresAt: Date.parse(response.expiresAt) };
+        return {
+          loginUrl: response.loginUrl,
+          approvalDevices: e.Option.getOrElse(response.approvalDevices, () => 0),
+          expiresAt: Date.parse(response.expiresAt),
+        };
       case "SignInFailed":
         return yield* new SignInFailed({ reason: response.reason });
       case "Failed":
@@ -80,11 +93,30 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
-  *provision({ kind, instance, pipeline }: { readonly kind: string; readonly instance: unknown; readonly pipeline: NamedPipeline }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const { repository: { owner, name }, maybeEnvironment } = pipeline;
-    const response = yield* this.ask({
-      _tag: "Provision", kind, instance, repositoryOwner: owner, repositoryName: name, environment: maybeEnvironment,
-    }, PROVISION_TIMEOUT);
+  *provision({
+    kind,
+    instance,
+    pipeline,
+  }: {
+    readonly kind: string;
+    readonly instance: unknown;
+    readonly pipeline: NamedPipeline;
+  }): EffectGen<ProvisionAnswer, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+    const {
+      repository: { owner, name },
+      maybeEnvironment,
+    } = pipeline;
+    const response = yield* this.ask(
+      {
+        _tag: "Provision",
+        kind,
+        instance,
+        repositoryOwner: owner,
+        repositoryName: name,
+        environment: maybeEnvironment,
+      },
+      PROVISION_TIMEOUT,
+    );
     switch (response._tag) {
       case "ProvisionReady":
         return ProvisionAnswer.Ready({ instanceId: response.instanceId, outputs: response.outputs });
@@ -120,10 +152,14 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   *chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
     const response = yield* this.ask({ _tag: "ChooseOrganizationRepository", ...input }, PROVISION_TIMEOUT);
     switch (response._tag) {
-      case "OrganizationRepositorySelection": return response.selection;
-      case "Refused": return yield* new DaemonRefused({ message: response.reason });
-      case "Failed": return yield* new DaemonRefused({ message: response.message });
-      default: return yield* new DaemonDidNotAnswer({ detail: `it answered ChooseOrganizationRepository with ${response._tag}` });
+      case "OrganizationRepositorySelection":
+        return response.selection;
+      case "Refused":
+        return yield* new DaemonRefused({ message: response.reason });
+      case "Failed":
+        return yield* new DaemonRefused({ message: response.message });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered ChooseOrganizationRepository with ${response._tag}` });
     }
   }
 
@@ -148,7 +184,11 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
-  *getOrganizationSshPublicKey({ organization }: { readonly organization: string }): EffectGen<OrganizationSshKey, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
+  *getOrganizationSshPublicKey({
+    organization,
+  }: {
+    readonly organization: string;
+  }): EffectGen<OrganizationSshKey, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
     const response = yield* this.ask({ _tag: "GetOrganizationSshPublicKey", organization });
     switch (response._tag) {
       case "OrganizationSshPublicKey":
@@ -199,9 +239,13 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         socket.on("error", (cause: NodeJS.ErrnoException) => {
           const maybeCode = e.Option.fromUndefinedOr(cause.code);
           const nothingListens = e.Option.exists(maybeCode, (code) => code === "ENOENT" || code === "ECONNREFUSED");
-          resume(e.Effect.fail(!connected && nothingListens
-            ? new DaemonNotRunning({ socketPath: daemonSocket })
-            : new DaemonDidNotAnswer({ detail: e.Option.getOrElse(maybeCode, () => cause.message) })));
+          resume(
+            e.Effect.fail(
+              !connected && nothingListens
+                ? new DaemonNotRunning({ socketPath: daemonSocket })
+                : new DaemonDidNotAnswer({ detail: e.Option.getOrElse(maybeCode, () => cause.message) }),
+            ),
+          );
         });
         // After an answer or an error this changes nothing: only the first resume counts.
         socket.on("close", () => resume(e.Effect.fail(new DaemonDidNotAnswer({ detail: "it closed the connection without answering" }))));

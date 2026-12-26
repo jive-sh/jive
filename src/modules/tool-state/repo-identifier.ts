@@ -1,7 +1,7 @@
 export class RepoIdentifier {
   public constructor(
     public readonly org: string,
-    public readonly repo: string
+    public readonly repo: string,
   ) {}
   public packageName() {
     return `${this.orgName()}/${this.repo}`;

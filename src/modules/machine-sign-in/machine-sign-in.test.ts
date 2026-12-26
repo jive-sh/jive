@@ -31,54 +31,86 @@ beforeEach(() => {
 
 const layer = e.pipe(
   MachineSignInImpl.Layer,
-  e.Layer.provide(SessionImpl.mockLayer({
-    *lastIssued() { return e.Option.some({ sessionToken: "session-before", expiresAt: 1 }); },
-    *current() { return e.Option.none(); },
-    *adopt(session) { server.adopted.push(session); },
-  })),
-  e.Layer.provide(MachineIdentityImpl.mockLayer({
-    *describe() { return machine; },
-    *sign(message) { return `signed<${message}>`; },
-  })),
-  e.Layer.provide(JiveServerImpl.mockLayer({
-    *openMachineSignInRequest(input) {
-      if (server.refusal !== "") return yield* new JiveServerRefused({ call: "POST /sign-in-requests", reason: server.refusal });
-      server.opened.push(input);
-      const requestId = `r${server.opened.length}`;
-      return { requestId, claimSecret: "secret", loginUrl: `https://jive.sh/login?request=${requestId}`, expiresAt: Date.now() + server.lastsMs, approvalDevices: 0 };
-    },
-    *addSignInCaller({ request, caller }) {
-      server.joined.push({ requestId: request.requestId, caller });
-      return yield* new JiveServerRefused({ call: "signInRequests:addCaller", reason: "not now" });
-    },
-    *claimSignInRequest({ request, signature }) {
-      server.claimed.push({ requestId: request.requestId, signature });
-      return server.claims();
-    },
-  })),
+  e.Layer.provide(
+    SessionImpl.mockLayer({
+      *lastIssued() {
+        return e.Option.some({ sessionToken: "session-before", expiresAt: 1 });
+      },
+      *current() {
+        return e.Option.none();
+      },
+      *adopt(session) {
+        server.adopted.push(session);
+      },
+    }),
+  ),
+  e.Layer.provide(
+    MachineIdentityImpl.mockLayer({
+      *describe() {
+        return machine;
+      },
+      *sign(message) {
+        return `signed<${message}>`;
+      },
+    }),
+  ),
+  e.Layer.provide(
+    JiveServerImpl.mockLayer({
+      *openMachineSignInRequest(input) {
+        if (server.refusal !== "") return yield* new JiveServerRefused({ call: "POST /sign-in-requests", reason: server.refusal });
+        server.opened.push(input);
+        const requestId = `r${server.opened.length}`;
+        return {
+          requestId,
+          claimSecret: "secret",
+          loginUrl: `https://jive.sh/login?request=${requestId}`,
+          expiresAt: Date.now() + server.lastsMs,
+          approvalDevices: 0,
+        };
+      },
+      *addSignInCaller({ request, caller }) {
+        server.joined.push({ requestId: request.requestId, caller });
+        return yield* new JiveServerRefused({ call: "signInRequests:addCaller", reason: "not now" });
+      },
+      *claimSignInRequest({ request, signature }) {
+        server.claimed.push({ requestId: request.requestId, signature });
+        return server.claims();
+      },
+    }),
+  ),
 );
 /** What `use` gives with a sign-in module of its own. */
-const withSignIn = <A, E>(use: (signIn: IMachineSignIn) => EffectGen<A, E>) => e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () {
-    const signIn = yield* modules.machineSignIn;
-    const outcome = yield* e.Effect.result(e.Effect.gen(() => use(signIn)));
-    // A sign-in left waiting would go on claiming while the next test runs.
-    yield* signIn.cancel();
-    return outcome;
-  }),
-  e.Effect.provide(layer),
-));
+const withSignIn = <A, E>(use: (signIn: IMachineSignIn) => EffectGen<A, E>) =>
+  e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const signIn = yield* modules.machineSignIn;
+        const outcome = yield* e.Effect.result(e.Effect.gen(() => use(signIn)));
+        // A sign-in left waiting would go on claiming while the next test runs.
+        yield* signIn.cancel();
+        return outcome;
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 const jive = { executableNames: ["zsh", "jive"] };
 const git = { executableNames: ["zsh", "git"] };
 const idOf = ({ requestId }: OpenedSignInRequest): string => requestId;
 const failsWith = (reason: string) => e.Result.fail(new SignInFailed({ reason }));
 
 test("a request names the machine and the session before it, both signed for by the machine's key", async () => {
-  await withSignIn(function* (signIn) { yield* signIn.startOrJoin(jive); });
-  expect(server.opened).toEqual([expect.objectContaining({
-    machine, callers: [jive], signedAt: expect.any(Number), signature: expect.stringMatching(/^signed<jive-sign-in-open\nmachine-key\n\d{13}>$/),
-    maybePreviousSession: e.Option.some({ sessionToken: "session-before", expiresAt: 1 }),
-  })]);
+  await withSignIn(function* (signIn) {
+    yield* signIn.startOrJoin(jive);
+  });
+  expect(server.opened).toEqual([
+    expect.objectContaining({
+      machine,
+      callers: [jive],
+      signedAt: expect.any(Number),
+      signature: expect.stringMatching(/^signed<jive-sign-in-open\nmachine-key\n\d{13}>$/),
+      maybePreviousSession: e.Option.some({ sessionToken: "session-before", expiresAt: 1 }),
+    }),
+  ]);
 });
 
 test("a program that asks while one waits joins it, though the server can't add its name", async () => {
@@ -102,7 +134,7 @@ test("one that expired is waited for by nobody, and the next program opens anoth
 });
 
 test("an approved one is claimed with the machine's key, stored, and over", { timeout: 20_000 }, async () => {
-  server.claims = () => server.claimed.length < 2 ? SignInClaim.Pending() : SignInClaim.Approved({ session: approved });
+  server.claims = () => (server.claimed.length < 2 ? SignInClaim.Pending() : SignInClaim.Approved({ session: approved }));
   const ended = await withSignIn(function* (signIn) {
     yield* signIn.startOrJoin(jive);
     const session = yield* signIn.awaitEnd();

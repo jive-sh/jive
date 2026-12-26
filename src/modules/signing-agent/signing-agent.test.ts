@@ -80,7 +80,9 @@ const fakeServer = JiveServerImpl.mockLayer({
     server.liveTokens.add("jive_pipeline_session");
     return { sessionToken: "jive_pipeline_session", expiresAt: Date.now() + 3_600_000 };
   },
-  *sshPublicKey() { return publicKeyLine; },
+  *sshPublicKey() {
+    return publicKeyLine;
+  },
   *signWithSshKey(session: Session, data: Uint8Array) {
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "ssh:sign", url: "https://api.jive.example", transportFailure: "TransportError" });
     if (!server.liveTokens.has(session.sessionToken)) {
@@ -93,7 +95,8 @@ const fakeServer = JiveServerImpl.mockLayer({
     return organization === "acme" ? e.Option.some(orgPublicKeyLine) : e.Option.none();
   },
   *signWithOrganizationSshKey({ session, organization, data }: { readonly session: Session; readonly organization: string; readonly data: Uint8Array }) {
-    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "keys:signWithSshKey", url: "https://acme.convex.example", transportFailure: "TransportError" });
+    if (!server.reachable)
+      return yield* new JiveServerUnreachable({ call: "keys:signWithSshKey", url: "https://acme.convex.example", transportFailure: "TransportError" });
     if (!server.liveTokens.has(session.sessionToken)) {
       return yield* new JiveServerRefused({ call: "keys:signWithSshKey", reason: "The session token opens no live session." });
     }
@@ -111,7 +114,6 @@ const fakeJobIdentity = GitHubActionsIdentityImpl.mockLayer({
     return "github-id-token";
   },
 });
-
 
 const agentLayer = e.pipe(
   SigningAgentImpl.Layer,
@@ -262,21 +264,47 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
   const hostKey = path.join(sshdDir, "host_key");
   expect(Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", hostKey]).exitCode).toBe(0);
   writeFileSync(path.join(sshdDir, "authorized_keys"), `${publicKeyLine}\n`);
-  writeFileSync(path.join(sshdDir, "sshd_config"), [
-    `Port ${port}`, "ListenAddress 127.0.0.1", `HostKey ${hostKey}`,
-    `AuthorizedKeysFile ${path.join(sshdDir, "authorized_keys")}`, `PidFile ${path.join(sshdDir, "sshd.pid")}`,
-    "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitUserRC no", "",
-  ].join("\n"));
+  writeFileSync(
+    path.join(sshdDir, "sshd_config"),
+    [
+      `Port ${port}`,
+      "ListenAddress 127.0.0.1",
+      `HostKey ${hostKey}`,
+      `AuthorizedKeysFile ${path.join(sshdDir, "authorized_keys")}`,
+      `PidFile ${path.join(sshdDir, "sshd.pid")}`,
+      "StrictModes no",
+      "UsePAM no",
+      "PasswordAuthentication no",
+      "KbdInteractiveAuthentication no",
+      "PermitUserRC no",
+      "",
+    ].join("\n"),
+  );
   const sshdLog = path.join(sshdDir, "sshd.log");
   expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", sshdLog]).exitCode).toBe(0);
   const sshdPid = await waitForPidFile({ ...PID_FILE_WAIT, pidFile: path.join(sshdDir, "sshd.pid") });
   try {
     // The README's command, with absolute paths for the scratch home, and no ~/.ssh read on either side.
     const loggedIn = await run([
-      "ssh", "-F", "/dev/null",
-      "-o", `IdentityAgent=${paths.agentSocket}`, "-o", `IdentityFile=${paths.accountPublicKeyFile}`, "-o", "IdentitiesOnly=yes",
-      "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-      "-p", String(port), `${userInfo().username}@127.0.0.1`, "echo signed-in-through-jive",
+      "ssh",
+      "-F",
+      "/dev/null",
+      "-o",
+      `IdentityAgent=${paths.agentSocket}`,
+      "-o",
+      `IdentityFile=${paths.accountPublicKeyFile}`,
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-p",
+      String(port),
+      `${userInfo().username}@127.0.0.1`,
+      "echo signed-in-through-jive",
     ]);
     expect(loggedIn.stderr).not.toContain("Permission denied");
     expect(loggedIn.stdout.trim()).toBe("signed-in-through-jive");
@@ -298,10 +326,14 @@ test("refuses to sign for a key it does not hold", async () => {
 });
 
 test("a CI/CD job signs in by exchanging its ID token for Jive's audience, and the pipeline session is stored", async () => {
-  const session = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.session).signInAsPipeline(); }),
-    e.Effect.provide(agentLayer),
-  ));
+  const session = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.session).signInAsPipeline();
+      }),
+      e.Effect.provide(agentLayer),
+    ),
+  );
   expect(server.idTokenAudiences).toEqual(["https://api.jive.sh"]);
   expect(server.pipelineIdTokens).toEqual(["github-id-token"]);
   expect(session.sessionToken).toBe("jive_pipeline_session");
@@ -310,15 +342,24 @@ test("a CI/CD job signs in by exchanging its ID token for Jive's audience, and t
 });
 
 test("the stored session is a CI/CD job's only when the job signed in, never when a person's was stored", async () => {
-  const currentPipeline = () => e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.session).currentPipeline(); }),
-    e.Effect.provide(agentLayer),
-  ));
+  const currentPipeline = () =>
+    e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          return yield* (yield* modules.session).currentPipeline();
+        }),
+        e.Effect.provide(agentLayer),
+      ),
+    );
   expect(e.Option.map(await currentPipeline(), ({ sessionToken }) => sessionToken)).toEqual(e.Option.some("jive_pipeline_session"));
-  await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* (yield* modules.session).adopt({ sessionToken: "jive_persons_session", expiresAt: Date.now() + 1000 }); }),
-    e.Effect.provide(agentLayer),
-  ));
+  await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.session).adopt({ sessionToken: "jive_persons_session", expiresAt: Date.now() + 1000 });
+      }),
+      e.Effect.provide(agentLayer),
+    ),
+  );
   expect(await currentPipeline()).toEqual(e.Option.none());
 });
 
@@ -337,14 +378,16 @@ test("a sign-in after the server ended the stored session names that session, so
   writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_ended_session", expiresAt: Date.now() - 1000 })}\n`);
   expect(await signRefused()).toContain("agent refused operation");
   server.maybePreviousSessionTokens.length = 0;
-  const session = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      const machineSignIn = yield* modules.machineSignIn;
-      yield* machineSignIn.startOrJoin({ executableNames: ["jive"] });
-      return yield* machineSignIn.awaitEnd();
-    }),
-    e.Effect.provide(agentLayer),
-  ));
+  const session = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const machineSignIn = yield* modules.machineSignIn;
+        yield* machineSignIn.startOrJoin({ executableNames: ["jive"] });
+        return yield* machineSignIn.awaitEnd();
+      }),
+      e.Effect.provide(agentLayer),
+    ),
+  );
   expect(server.maybePreviousSessionTokens).toEqual([e.Option.some("jive_ended_session")]);
   expect(storedSession()).toMatchObject({ sessionToken: session.sessionToken });
   await signAndVerify();
@@ -352,12 +395,14 @@ test("a sign-in after the server ended the stored session names that session, so
 });
 
 test("organization SSH keys coexist with the personal account key and route signatures to the org server", async () => {
-  const cached = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.accountKey).ensureOrganization("acme");
-    }),
-    e.Effect.provide(agentLayer),
-  ));
+  const cached = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.accountKey).ensureOrganization("acme");
+      }),
+      e.Effect.provide(agentLayer),
+    ),
+  );
   expect(cached.publicKey).toBe(orgPublicKeyLine);
   expect(cached.publicKeyFile).toBe(path.join(paths.organizationPublicKeyDirectory, "acme.pub"));
 

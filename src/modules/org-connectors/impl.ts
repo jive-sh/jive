@@ -10,18 +10,14 @@ import { OrgConnectorFailed, type IOrgConnectors } from "./interface";
 const ACTIONS_ID_TOKEN_REQUEST_URL = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const ACTIONS_ID_TOKEN_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
 
-type CallerMode =
-  | { readonly _tag: "User"; readonly session: Session }
-  | { readonly _tag: "Ci" };
+type CallerMode = { readonly _tag: "User"; readonly session: Session } | { readonly _tag: "Ci" };
 
 const failed = (reason: string) => new OrgConnectorFailed({ reason, maybeFix: e.Option.none() });
 
-export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
-  modules.session,
-  modules.jiveServer,
-  modules.pipelineIdentity,
-  OSPlatform,
-) implements IOrgConnectors {
+export class OrgConnectorsImpl
+  extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, modules.pipelineIdentity, OSPlatform)
+  implements IOrgConnectors
+{
   *listOrganizations(): EffectGen<ReadonlyArray<string>, OrgConnectorFailed> {
     const maybeMode = yield* this.callerMode();
     if (e.Option.isNone(maybeMode) || maybeMode.value._tag !== "User") return [];
@@ -35,9 +31,10 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
   *discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {
     const mode = yield* this.requireCallerMode();
     const { jiveServer } = this.dependencies;
-    const reply = mode._tag === "Ci"
-      ? yield* this.callAsJob((idToken) => jiveServer.discoverOrganizationConnectorsAsCi({ organization, idToken }))
-      : yield* this.callAsUser(mode.session, (session) => jiveServer.discoverOrganizationConnectors({ session, organization }));
+    const reply =
+      mode._tag === "Ci"
+        ? yield* this.callAsJob((idToken) => jiveServer.discoverOrganizationConnectorsAsCi({ organization, idToken }))
+        : yield* this.callAsUser(mode.session, (session) => jiveServer.discoverOrganizationConnectors({ session, organization }));
     if (reply.status === "refused") return yield* failed(reply.reason);
     return reply;
   }
@@ -52,18 +49,25 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     return yield* this.callAsUser(session, (liveSession) => this.dependencies.jiveServer.pollOrganizationConnect({ ...input, session: liveSession }));
   }
 
-  *disconnect(input: Parameters<IOrgConnectors["disconnect"]>[0]): EffectGen<{ readonly connectionId: string; readonly maybeRef: e.Option.Option<string> }, NotLoggedInError | OrgConnectorFailed> {
+  *disconnect(
+    input: Parameters<IOrgConnectors["disconnect"]>[0],
+  ): EffectGen<{ readonly connectionId: string; readonly maybeRef: e.Option.Option<string> }, NotLoggedInError | OrgConnectorFailed> {
     const session = yield* this.requireOwnerSession("Disconnecting connectors");
-    const reply = yield* this.callAsUser(session, (liveSession) => this.dependencies.jiveServer.disconnectOrganizationConnector({ ...input, session: liveSession }));
+    const reply = yield* this.callAsUser(session, (liveSession) =>
+      this.dependencies.jiveServer.disconnectOrganizationConnector({ ...input, session: liveSession }),
+    );
     if (reply.status === "refused") return yield* failed(reply.reason);
     return { connectionId: reply.connectionId, maybeRef: reply.ref };
   }
 
-  *invoke(input: Parameters<IOrgConnectors["invoke"]>[0]): EffectGen<{ readonly connection: ResolvedConnection; readonly result: unknown }, NotLoggedInError | OrgConnectorFailed> {
+  *invoke(
+    input: Parameters<IOrgConnectors["invoke"]>[0],
+  ): EffectGen<{ readonly connection: ResolvedConnection; readonly result: unknown }, NotLoggedInError | OrgConnectorFailed> {
     const mode = yield* this.requireCallerMode();
-    const reply = mode._tag === "Ci"
-      ? yield* this.invokeAsJob(input)
-      : yield* this.callAsUser(mode.session, (liveSession) => this.dependencies.jiveServer.invokeOrganizationConnector({ ...input, session: liveSession }));
+    const reply =
+      mode._tag === "Ci"
+        ? yield* this.invokeAsJob(input)
+        : yield* this.callAsUser(mode.session, (liveSession) => this.dependencies.jiveServer.invokeOrganizationConnector({ ...input, session: liveSession }));
     if (reply.status === "refused") return yield* failed(reply.reason);
     return { connection: reply.connection, result: reply.result };
   }

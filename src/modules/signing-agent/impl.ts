@@ -17,10 +17,7 @@ export class SigningAgentImpl extends implementing(modules.signingAgent).uses(mo
     const orgIdentities = orgKeys.map((key) => ({ organization: key.organization, identity: parsePublicKeyLine(key.publicKey) }));
 
     if (request._tag === "RequestIdentities") {
-      const identities = [
-        ...e.Option.toArray(maybePersonalIdentity),
-        ...orgIdentities.map(({ identity }) => identity),
-      ];
+      const identities = [...e.Option.toArray(maybePersonalIdentity), ...orgIdentities.map(({ identity }) => identity)];
       if (identities.length === 0) {
         yield* e.Effect.logWarning("No account public key on this machine yet; run `jive login` to fetch it");
       }

@@ -55,42 +55,59 @@ beforeEach(() => {
   writePackage("peer", { version: "1.0.0", main: "index.js" });
   writePackage("twin", { version: "1.0.0", main: "index.js" }, { folder: "twin-a" });
   writePackage("twin", { version: "1.0.0", main: "index.js" }, { folder: "twin-b" });
-  writePackage("app", {
-    version: "0.0.0",
-    dependencies: { "@acme/source": "1.0.0", built: "^1.0.0", stale: "1.0.0", unbuilt: "1.0.0", twin: "1.0.0", "not-in-workspace": "1.0.0" },
-    peerDependencies: { peer: "^1.0.0" },
-  }, { installed: ["@acme/source", "built", "stale", "unbuilt", "twin", "not-in-workspace"] });
-  writePackage("pinned-locally", { version: "0.0.0", devDependencies: { "@acme/source": "link:@acme/source", built: "1.0.0" } }, { installed: ["@acme/source", "built"] });
+  writePackage(
+    "app",
+    {
+      version: "0.0.0",
+      dependencies: { "@acme/source": "1.0.0", built: "^1.0.0", stale: "1.0.0", unbuilt: "1.0.0", twin: "1.0.0", "not-in-workspace": "1.0.0" },
+      peerDependencies: { peer: "^1.0.0" },
+    },
+    { installed: ["@acme/source", "built", "stale", "unbuilt", "twin", "not-in-workspace"] },
+  );
+  writePackage(
+    "pinned-locally",
+    { version: "0.0.0", devDependencies: { "@acme/source": "link:@acme/source", built: "1.0.0" } },
+    { installed: ["@acme/source", "built"] },
+  );
 });
 
 const repositories = () => ["@acme/source", "built", "stale", "unbuilt", "peer", "twin-a", "twin-b", "app", "pinned-locally"].map(directory);
 
 /** The host as the bun module sees it, except that a process it starts is recorded and exits 0. */
-const recordingHost = e.Layer.effect(OSPlatform, e.Effect.gen(function* () {
-  const real = yield* OSPlatform;
-  return Object.assign(Object.create(real), {
-    *spawnProcess(input: SpawnProcessInput) {
-      spawned.push({ command: input.command, args: input.args, maybeCwd: input.maybeCwd });
-      return { exitCode: 0, stdout: "", stderr: "" };
-    },
-  });
-})).pipe(e.Layer.provide(OSPlatformImpl.Layer));
+const recordingHost = e.Layer.effect(
+  OSPlatform,
+  e.Effect.gen(function* () {
+    const real = yield* OSPlatform;
+    return Object.assign(Object.create(real), {
+      *spawnProcess(input: SpawnProcessInput) {
+        spawned.push({ command: input.command, args: input.args, maybeCwd: input.maybeCwd });
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+  }),
+).pipe(e.Layer.provide(OSPlatformImpl.Layer));
 
 function run<A>(use: (bun: IBun) => EffectGen<A, unknown>): Promise<A> {
-  return e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () { return yield* use(yield* modules.bun); }),
-    e.Effect.provide(BunImpl.Layer),
-    e.Effect.provide(CommandEchoImpl.Layer),
-    e.Effect.provide(recordingHost),
-    e.Effect.provide(BunServices.layer),
-  ));
+  return e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* use(yield* modules.bun);
+      }),
+      e.Effect.provide(BunImpl.Layer),
+      e.Effect.provide(CommandEchoImpl.Layer),
+      e.Effect.provide(recordingHost),
+      e.Effect.provide(BunServices.layer),
+    ),
+  );
 }
 
-const linkAll = (scope: LinkScope = LinkScope.Workspace()) => run(bun => bun.linkWorkspace({ repositories: repositories(), scope }));
+const linkAll = (scope: LinkScope = LinkScope.Workspace()) => run((bun) => bun.linkWorkspace({ repositories: repositories(), scope }));
 const linkOf = (links: ReadonlyArray<WorkspaceLink>, dependent: string, dependency: string) =>
-  links.filter(link => link.dependent === dependent && link.dependency === dependency);
+  links.filter((link) => link.dependent === dependent && link.dependency === dependency);
 const resultOf = (links: ReadonlyArray<WorkspaceLink>, dependent: string, dependency: string): string =>
-  linkOf(links, dependent, dependency).map(({ result }) => result._tag).join();
+  linkOf(links, dependent, dependency)
+    .map(({ result }) => result._tag)
+    .join();
 const pointsAt = (dependent: string, dependency: string) =>
   lstatSync(installedIn(dependent, dependency)).isSymbolicLink() ? realpathSync(installedIn(dependent, dependency)) : "registry copy";
 
@@ -108,7 +125,9 @@ describe("linking the workspace's packages", () => {
 
   test("the checkout wins over a pin it doesn't meet, and the link says so", async () => {
     const links = await linkAll();
-    expect(linkOf(links, "app", "@acme/source")).toMatchObject([{ specifier: "1.0.0", maybeCheckoutVersion: e.Option.some("2.0.0"), specifierSatisfied: false }]);
+    expect(linkOf(links, "app", "@acme/source")).toMatchObject([
+      { specifier: "1.0.0", maybeCheckoutVersion: e.Option.some("2.0.0"), specifierSatisfied: false },
+    ]);
     expect(linkOf(links, "app", "built")).toMatchObject([{ specifierSatisfied: true }]);
   });
 
@@ -126,7 +145,7 @@ describe("linking the workspace's packages", () => {
   });
 
   test("no package.json changes, nothing runs, and linking again changes nothing", async () => {
-    const manifests = () => repositories().map(repository => readFileSync(path.join(repository, "package.json"), "utf8"));
+    const manifests = () => repositories().map((repository) => readFileSync(path.join(repository, "package.json"), "utf8"));
     const before = manifests();
     const first = await linkAll();
     const second = await linkAll();
@@ -144,7 +163,7 @@ describe("linking the workspace's packages", () => {
     writeBuild("build-unversioned", { name: "build-unversioned" });
     const names = ["unversioned", "unversioned-stale", "build-unversioned"];
     writePackage("app", { dependencies: Object.fromEntries(names.map((name) => [name, "*"])) }, { installed: names });
-    const links = await run(bun => bun.linkWorkspace({ repositories: [...names, "app"].map(directory), scope: LinkScope.Workspace() }));
+    const links = await run((bun) => bun.linkWorkspace({ repositories: [...names, "app"].map(directory), scope: LinkScope.Workspace() }));
     expect(links.map(({ dependency, specifierSatisfied, result }) => `${dependency}: ${result._tag}, ${specifierSatisfied}`)).toEqual([
       "unversioned: Linked, false",
       "unversioned-stale: StaleBuild, false",
@@ -156,22 +175,25 @@ describe("linking the workspace's packages", () => {
     writePackage("renamed", { version: "1.0.0" });
     writeBuild("renamed", { name: "its-old-name", version: "1.0.0" });
     writePackage("app", { dependencies: { renamed: "1.0.0" } }, { installed: ["renamed"] });
-    const links = await run(bun => bun.linkWorkspace({ repositories: ["renamed", "app"].map(directory), scope: LinkScope.Workspace() }));
+    const links = await run((bun) => bun.linkWorkspace({ repositories: ["renamed", "app"].map(directory), scope: LinkScope.Workspace() }));
     expect(links.map(({ result }) => result._tag)).toEqual(["NotBuilt"]);
   });
 
   test("a scope links into and out of one package", async () => {
     const touching = await linkAll(LinkScope.Touching({ directory: directory("built") }));
-    expect(touching.map(link => `${link.dependency} into ${link.dependent}`).sort()).toEqual(["built into app", "built into pinned-locally"]);
+    expect(touching.map((link) => `${link.dependency} into ${link.dependent}`).sort()).toEqual(["built into app", "built into pinned-locally"]);
   });
 
   test("unlinking a package removes every link into it and reinstalls each package that had one", async () => {
     await linkAll();
-    const reinstalled = await run(bun => bun.unlinkPackage({ repositories: repositories(), packageDirectory: directory("built") }));
+    const reinstalled = await run((bun) => bun.unlinkPackage({ repositories: repositories(), packageDirectory: directory("built") }));
     expect([...reinstalled].sort()).toEqual(["app", "pinned-locally"]);
     expect(existsSync(installedIn("app", "built"))).toBe(false);
     expect(pointsAt("app", "@acme/source")).toBe(directory("@acme/source"));
     const install = (name: string) => ({ command: "bun", args: ["install"], maybeCwd: e.Option.some(directory(name)) });
-    expect(e.Array.sortWith(spawned, ({ maybeCwd }) => e.Option.getOrElse(maybeCwd, () => ""), e.Order.String)).toEqual([install("app"), install("pinned-locally")]);
+    expect(e.Array.sortWith(spawned, ({ maybeCwd }) => e.Option.getOrElse(maybeCwd, () => ""), e.Order.String)).toEqual([
+      install("app"),
+      install("pinned-locally"),
+    ]);
   });
 });

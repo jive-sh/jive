@@ -46,24 +46,15 @@ class DesignPageGeneratorImpl implements IDesignPageGenerator {
       notes: data.jiveCli,
       source: `bun ${input.jiveCliEntrypoint} --help`,
       commands: yield* this.jiveCli.commands({ entrypoint: input.jiveCliEntrypoint, cwd: input.repoRoot }),
-      existingDocUrls: new Map(
-        Array.getSomes(
-          yield* Effect.forEach(data.jiveCli.docs, (doc) => Effect.gen(() => this.existingDocUrl(input.repoRoot, doc))),
-        ),
-      ),
+      existingDocUrls: new Map(Array.getSomes(yield* Effect.forEach(data.jiveCli.docs, (doc) => Effect.gen(() => this.existingDocUrl(input.repoRoot, doc))))),
     });
     return { html: renderDesignPage({ ...page, cli: cli.section }), staleNotes: [...staleNotes, ...cli.staleNotes] };
   }
 
   /** The doc's file:// URL, when it exists. */
-  private *existingDocUrl(
-    repoRoot: string,
-    doc: string,
-  ): Effect.fn.Return<Option.Option<readonly [string, string]>, PlatformError.PlatformError> {
+  private *existingDocUrl(repoRoot: string, doc: string): Effect.fn.Return<Option.Option<readonly [string, string]>, PlatformError.PlatformError> {
     const absolutePath = this.path.join(repoRoot, doc);
-    return (yield* this.fileSystem.exists(absolutePath))
-      ? Option.some([doc, pathToFileURL(absolutePath).href] as const)
-      : Option.none();
+    return (yield* this.fileSystem.exists(absolutePath)) ? Option.some([doc, pathToFileURL(absolutePath).href] as const) : Option.none();
   }
 }
 

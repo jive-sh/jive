@@ -31,40 +31,81 @@ beforeEach(() => {
 });
 
 function git(directory: string, ...args: ReadonlyArray<string>): string {
-  const { exitCode, stdout, stderr } = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args], { cwd: directory, env: currentEnvironment(), stdout: "pipe", stderr: "pipe" });
+  const { exitCode, stdout, stderr } = Bun.spawnSync(
+    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args],
+    { cwd: directory, env: currentEnvironment(), stdout: "pipe", stderr: "pipe" },
+  );
   if (exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${stderr.toString()}`);
   return stdout.toString().trim();
 }
 
 const echoed = e.Array.empty<ShellCommand>();
 const ran = e.Array.empty<{ readonly args: ReadonlyArray<string>; readonly directory: string }>();
-const layerOn = (platform: ReturnType<typeof OSPlatformImpl.mockLayer>) => e.pipe(
-  GitImpl.Layer,
-  e.Layer.provide(ToolStateImpl.mockLayer({ *assertInWorkspace() { return { workspaceRoot: root }; } })),
-  e.Layer.provide(BunImpl.mockLayer({})),
-  e.Layer.provide(CommandEchoImpl.mockLayer({ *show(command) { echoed.push(command); } })),
-  e.Layer.provide(platform),
-  e.Layer.provide(BunServices.layer),
+const layerOn = (platform: ReturnType<typeof OSPlatformImpl.mockLayer>) =>
+  e.pipe(
+    GitImpl.Layer,
+    e.Layer.provide(
+      ToolStateImpl.mockLayer({
+        *assertInWorkspace() {
+          return { workspaceRoot: root };
+        },
+      }),
+    ),
+    e.Layer.provide(BunImpl.mockLayer({})),
+    e.Layer.provide(
+      CommandEchoImpl.mockLayer({
+        *show(command) {
+          echoed.push(command);
+        },
+      }),
+    ),
+    e.Layer.provide(platform),
+    e.Layer.provide(BunServices.layer),
+  );
+const host = e.Effect.runSync(
+  e.pipe(
+    e.Effect.gen(function* () {
+      return yield* OSPlatform;
+    }),
+    e.Effect.provide(OSPlatformImpl.Layer),
+  ),
 );
-const host = e.Effect.runSync(e.pipe(e.Effect.gen(function* () { return yield* OSPlatform; }), e.Effect.provide(OSPlatformImpl.Layer)));
 const installed = {
-  *getCurrentDirectory() { return root; },
-  *getExecutablePath() { return "/opt/a b/bin/jive"; },
+  *getCurrentDirectory() {
+    return root;
+  },
+  *getExecutablePath() {
+    return "/opt/a b/bin/jive";
+  },
 };
 /** Git as it is. */
-const real = layerOn(OSPlatformImpl.mockLayer({ ...installed, *spawnProcess(input) { return yield* host.spawnProcess(input); } }));
+const real = layerOn(
+  OSPlatformImpl.mockLayer({
+    ...installed,
+    *spawnProcess(input) {
+      return yield* host.spawnProcess(input);
+    },
+  }),
+);
 /** Git that runs nothing: each command is recorded, and answers with nothing. */
-const recorded = layerOn(OSPlatformImpl.mockLayer({
-  ...installed,
-  *spawnProcess({ args, maybeCwd }) {
-    ran.push({ args, directory: e.Option.getOrElse(maybeCwd, () => "none") });
-    return { exitCode: 0, stdout: "", stderr: "" };
-  },
-}));
-const use = <A, E>(ask: (git: IGit) => EffectGen<A, E>, layer = real) => e.Effect.runPromise(e.pipe(
-  e.Effect.gen(function* () { return yield* ask(yield* modules.git); }),
-  e.Effect.provide(layer),
-));
+const recorded = layerOn(
+  OSPlatformImpl.mockLayer({
+    ...installed,
+    *spawnProcess({ args, maybeCwd }) {
+      ran.push({ args, directory: e.Option.getOrElse(maybeCwd, () => "none") });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+  }),
+);
+const use = <A, E>(ask: (git: IGit) => EffectGen<A, E>, layer = real) =>
+  e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* ask(yield* modules.git);
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
 
 const GITMODULES = `[submodule "packages/@acme/widget"]
 	path = packages/@acme/widget
@@ -107,11 +148,15 @@ describe("the workspace's .gitmodules", () => {
 
   test("names one that isn't checked out, which nothing can be done in yet", async () => {
     writeFileSync(path.join(root, ".gitmodules"), GITMODULES);
-    const outcome = await use(function* (git) { return yield* e.Effect.flip(e.Effect.gen(() => git.loadedRepository(new RepoIdentifier("acme", "widget")))); });
-    expect(outcome).toEqual(new BadPreconditionsError({
-      cause: "@acme/widget is a submodule at packages/@acme/widget, but it isn't checked out",
-      fix: "Run `jive init`, which checks out every submodule",
-    }));
+    const outcome = await use(function* (git) {
+      return yield* e.Effect.flip(e.Effect.gen(() => git.loadedRepository(new RepoIdentifier("acme", "widget"))));
+    });
+    expect(outcome).toEqual(
+      new BadPreconditionsError({
+        cause: "@acme/widget is a submodule at packages/@acme/widget, but it isn't checked out",
+        fix: "Run `jive init`, which checks out every submodule",
+      }),
+    );
   });
 
   test("that isn't there names none", async () => {
@@ -122,9 +167,12 @@ describe("the workspace's .gitmodules", () => {
   test("has its GitHub URLs moved to https, and nothing else changed", async () => {
     writeFileSync(path.join(root, ".gitmodules"), GITMODULES);
     expect(await use((git) => git.useHttpsSubmoduleUrls(root))).toBe(2);
-    expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).toBe(GITMODULES
-      .replace("git@github.com:zoo/other.git", "https://github.com/zoo/other")
-      .replace("ssh://git@github.com/acme/ssh/", "https://github.com/acme/ssh"));
+    expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).toBe(
+      GITMODULES.replace("git@github.com:zoo/other.git", "https://github.com/zoo/other").replace(
+        "ssh://git@github.com/acme/ssh/",
+        "https://github.com/acme/ssh",
+      ),
+    );
     expect(await use((git) => git.useHttpsSubmoduleUrls(root))).toBe(0);
   });
 });
@@ -147,11 +195,22 @@ describe("the repositories in a workspace", () => {
     mkdirSync(path.join(root, "plain"));
     writeFileSync(path.join(root, "plain/file"), "");
     const within = (all: ReadonlyArray<string>) => all.map((directory) => path.relative(root, directory));
-    expect(within(await use((git) => git.repositoriesUnder(root, { includeUnconfiguredNested: true })))).toEqual(["", "packages/sub", "loose", "packages/sub/deep", "loose/deeper"]);
+    expect(within(await use((git) => git.repositoriesUnder(root, { includeUnconfiguredNested: true })))).toEqual([
+      "",
+      "packages/sub",
+      "loose",
+      "packages/sub/deep",
+      "loose/deeper",
+    ]);
     // One jive hasn't set up, and so what is inside it, is left alone.
     expect(within(await use((git) => git.repositoriesUnder(root, { includeUnconfiguredNested: false })))).toEqual(["", "packages/sub"]);
     git(path.join(root, "loose"), "config", "--local", "gpg.ssh.program", "/opt/bin/jive-ssh-sign");
-    expect(within(await use((git) => git.repositoriesUnder(root, { includeUnconfiguredNested: false })))).toEqual(["", "packages/sub", "loose", "loose/deeper"]);
+    expect(within(await use((git) => git.repositoriesUnder(root, { includeUnconfiguredNested: false })))).toEqual([
+      "",
+      "packages/sub",
+      "loose",
+      "loose/deeper",
+    ]);
   });
 
   test("have every submodule that is missing checked out, and those that are there left as they are", async () => {
@@ -181,7 +240,9 @@ test("a clone goes over jive's SSH, and is echoed with its settings on lines of 
   const settings = ["core.sshCommand='/opt/a b/bin/jive-ssh'", "ssh.variant=ssh", "url.git@github.com:.insteadOf=https://github.com/"];
   const words = ["clone", "https://github.com/acme/widget", path.join(scratch, "elsewhere", "widget")];
   expect(ran).toEqual([{ args: [...settings.flatMap((setting) => ["-c", setting]), ...words], directory: path.join(scratch, "elsewhere") }]);
-  expect(echoed).toEqual([{ program: "git", optionLines: [["-C", path.join(scratch, "elsewhere")], ...settings.map((setting) => ["-c", setting])], arguments: words }]);
+  expect(echoed).toEqual([
+    { program: "git", optionLines: [["-C", path.join(scratch, "elsewhere")], ...settings.map((setting) => ["-c", setting])], arguments: words },
+  ]);
 });
 
 test.each([

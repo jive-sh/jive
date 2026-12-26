@@ -4,8 +4,15 @@ import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
 import type { api } from "@jive-sh/server-client";
 import {
-  ChosenResource, ConnectorGroups, OrganizationAccess, OrganizationRole, OrganizationServers, RepositoryChoices,
-  RequiredResources, connectorGroups, repositoryChoices,
+  ChosenResource,
+  ConnectorGroups,
+  OrganizationAccess,
+  OrganizationRole,
+  OrganizationServers,
+  RepositoryChoices,
+  RequiredResources,
+  connectorGroups,
+  repositoryChoices,
 } from "./organization-repository";
 import {
   AccountValue,
@@ -70,7 +77,7 @@ const contract: {
 /** A value as Convex writes it in an answer. */
 const written = e.flow(convexToJson, e.Schema.encodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown)));
 /** What `schema` reads from an answer's text. */
-const read = <S extends e.Schema.Codec<unknown, unknown>>(schema: S): (text: string) => S["Type"] =>
+const read = <S extends e.Schema.Codec<unknown, unknown>>(schema: S): ((text: string) => S["Type"]) =>
   e.flow(e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.MutableJson)), jsonToConvex, e.Schema.decodeUnknownSync(schema));
 
 test("GitHub readiness lists organization names and sign-in returns one account", () => {
@@ -103,5 +110,7 @@ test("organization key decoders round-trip through convex_encoded_json", () => {
   expect(read(LookupPasskeyValue)(written(passkey))).toEqual(e.Option.some(passkey));
   expect(read(ListPasskeysValue)(written([passkey]))).toEqual([passkey]);
   expect(read(OrganizationSshPublicKeyValue)("null")).toEqual(e.Option.none());
-  expect(read(OrganizationSshPublicKeyValue)(written({ publicKey: "ssh-ed25519 AAAA jive.sh" }))).toEqual(e.Option.some({ publicKey: "ssh-ed25519 AAAA jive.sh" }));
+  expect(read(OrganizationSshPublicKeyValue)(written({ publicKey: "ssh-ed25519 AAAA jive.sh" }))).toEqual(
+    e.Option.some({ publicKey: "ssh-ed25519 AAAA jive.sh" }),
+  );
 });

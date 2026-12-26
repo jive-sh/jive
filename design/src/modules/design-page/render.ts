@@ -53,8 +53,7 @@ const rowText = (packageRow: PackageRow): string => {
   const maybeOnNpm = Option.map(packageRow.status.maybePublishedVersion, (version) => `${version} on npm`);
   const maybeLead = Option.match(packageRow.maybePurpose, {
     onNone: () => maybeOnNpm,
-    onSome: (purpose) =>
-      Option.some(Option.match(maybeOnNpm, { onNone: () => purpose, onSome: (npm) => `${purpose} (${npm})` })),
+    onSome: (purpose) => Option.some(Option.match(maybeOnNpm, { onNone: () => purpose, onSome: (npm) => `${purpose} (${npm})` })),
   });
   return [...Option.toArray(maybeLead), `Next: ${packageRow.status.next}`].map((sentence) => `${sentence}.`).join(" ");
 };
@@ -80,17 +79,13 @@ const groupRows = (group: GroupSection): string =>
 const decisionText = (decision: OpenDecision): string =>
   [
     ...Option.toArray(Option.map(decision.text, escapeHtml)),
-    ...Option.getOrElse(decision.options, () => []).map(
-      (option, index) => `<b>${String.fromCharCode(97 + index)}.</b> ${escapeHtml(option)}`,
-    ),
+    ...Option.getOrElse(decision.options, () => []).map((option, index) => `<b>${String.fromCharCode(97 + index)}.</b> ${escapeHtml(option)}`),
   ].join(" ");
 
 const decisionRows = (decisions: ReadonlyArray<OpenDecision>): string =>
   decisions.length === 0
     ? row("None open", "<span></span>", "")
-    : decisions
-        .map((decision, index) => row(`${index + 1}. ${escapeHtml(decision.title)}`, badge("prop", "open"), decisionText(decision)))
-        .join("\n");
+    : decisions.map((decision, index) => row(`${index + 1}. ${escapeHtml(decision.title)}`, badge("prop", "open"), decisionText(decision))).join("\n");
 
 /** "Throwaway test. Left: npm 0.0.2, folder packages/@ozyman42/hi." */
 const deleteText = (entry: PackageToDeleteRow): string => {
@@ -121,11 +116,7 @@ const cliTreeRows = (rows: ReadonlyArray<CliCommandRow>, indent: string): Readon
   rows.flatMap((cliRow, index) => {
     const isLast = index === rows.length - 1;
     return [
-      row(
-        `${indent}${isLast ? "└─ " : "├─ "}${escapeHtml(cliRow.command)}`,
-        cliBadge(cliRow),
-        escapeHtml(Option.getOrElse(cliRow.maybeDescription, () => "")),
-      ),
+      row(`${indent}${isLast ? "└─ " : "├─ "}${escapeHtml(cliRow.command)}`, cliBadge(cliRow), escapeHtml(Option.getOrElse(cliRow.maybeDescription, () => ""))),
       ...cliTreeRows(cliRow.children, `${indent}${isLast ? "   " : "│  "}`),
     ];
   });

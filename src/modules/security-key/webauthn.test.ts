@@ -27,7 +27,7 @@ const readClientData = (bytes: Uint8Array) => decodeClientData(new TextDecoder()
 
 const readText = (bytes: Uint8Array, offset: number): { readonly value: string; readonly offset: number } => {
   const initial = byteAt(bytes, offset);
-  if ((initial >> 5) !== 3) throw new Error("expected a text string");
+  if (initial >> 5 !== 3) throw new Error("expected a text string");
   const length = initial & 31;
   const start = offset + 1;
   return { value: new TextDecoder().decode(bytes.subarray(start, start + length)), offset: start + length };
@@ -35,7 +35,7 @@ const readText = (bytes: Uint8Array, offset: number): { readonly value: string; 
 
 const readBstr = (bytes: Uint8Array, offset: number): { readonly value: Uint8Array; readonly offset: number } => {
   const initial = byteAt(bytes, offset);
-  if ((initial >> 5) !== 2) throw new Error("expected a byte string");
+  if (initial >> 5 !== 2) throw new Error("expected a byte string");
   const additional = initial & 31;
   const length = additional < 24 ? additional : byteAt(bytes, offset + 1);
   const start = additional < 24 ? offset + 1 : offset + 2;

@@ -1,12 +1,6 @@
 import { Array as Arrays, Effect, FileSystem, Layer, Option, Path, Schema, SchemaIssue, pipe } from "effect";
 import type { PlatformError } from "effect";
-import {
-  FolderContents,
-  PackageFolders,
-  PackageManifestInvalid,
-  type IPackageFolders,
-  type PackageFolder,
-} from "./interface";
+import { FolderContents, PackageFolders, PackageManifestInvalid, type IPackageFolders, type PackageFolder } from "./interface";
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
@@ -19,9 +13,7 @@ const Manifest = Schema.Struct({
   peerDependencies: Dependencies,
   jive: Schema.OptionFromOptionalKey(
     Schema.Struct({
-      "backend-convex": Schema.OptionFromOptionalKey(
-        Schema.Struct({ clientPackageName: Schema.OptionFromOptionalKey(Schema.NonEmptyString) }),
-      ),
+      "backend-convex": Schema.OptionFromOptionalKey(Schema.Struct({ clientPackageName: Schema.OptionFromOptionalKey(Schema.NonEmptyString) })),
     }),
   ),
 });
@@ -36,9 +28,7 @@ class PackageFoldersImpl implements IPackageFolders {
     private readonly path: Path.Path,
   ) {}
 
-  *list(
-    packagesRoot: string,
-  ): Effect.fn.Return<ReadonlyArray<PackageFolder>, PackageManifestInvalid | PlatformError.PlatformError> {
+  *list(packagesRoot: string): Effect.fn.Return<ReadonlyArray<PackageFolder>, PackageManifestInvalid | PlatformError.PlatformError> {
     const folderPaths: Array<string> = [];
     for (const entry of yield* this.childDirectories(packagesRoot)) {
       if (entry.startsWith("@")) {
@@ -66,18 +56,13 @@ class PackageFoldersImpl implements IPackageFolders {
     return directories;
   }
 
-  private *readFolder(
-    folder: string,
-    folderPath: string,
-  ): Effect.fn.Return<PackageFolder, PackageManifestInvalid | PlatformError.PlatformError> {
+  private *readFolder(folder: string, folderPath: string): Effect.fn.Return<PackageFolder, PackageManifestInvalid | PlatformError.PlatformError> {
     const manifestPath = this.path.join(folder, "package.json");
     if (yield* this.fileSystem.exists(manifestPath)) {
       const manifest = yield* pipe(
         this.fileSystem.readFileString(manifestPath),
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Manifest))),
-        Effect.catchTag("SchemaError", (error) =>
-          Effect.fail(new PackageManifestInvalid({ path: manifestPath, reason: formatIssue(error.issue) })),
-        ),
+        Effect.catchTag("SchemaError", (error) => Effect.fail(new PackageManifestInvalid({ path: manifestPath, reason: formatIssue(error.issue) }))),
       );
       const dependencyNames = new Set(
         Arrays.getSomes([manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]).flatMap((dependencies) => Object.keys(dependencies)),
@@ -87,9 +72,7 @@ class PackageFoldersImpl implements IPackageFolders {
         path: folderPath,
         contents: FolderContents.Manifest({
           hasJiveBlock: Option.isSome(manifest.jive),
-          abstractDependencies: [...dependencyNames]
-            .filter((name) => name.startsWith(ABSTRACT_PREFIX) && name !== manifest.name)
-            .toSorted(),
+          abstractDependencies: [...dependencyNames].filter((name) => name.startsWith(ABSTRACT_PREFIX) && name !== manifest.name).toSorted(),
           maybeGeneratedClientName: pipe(
             manifest.jive,
             Option.flatMap((jive) => jive["backend-convex"]),
@@ -102,12 +85,7 @@ class PackageFoldersImpl implements IPackageFolders {
     return {
       name: folderPath,
       path: folderPath,
-      contents:
-        files.length === 0
-          ? FolderContents.Empty()
-          : files.every((file) => file.endsWith(".md"))
-            ? FolderContents.DocsOnly()
-            : FolderContents.Stub(),
+      contents: files.length === 0 ? FolderContents.Empty() : files.every((file) => file.endsWith(".md")) ? FolderContents.DocsOnly() : FolderContents.Stub(),
     };
   }
 

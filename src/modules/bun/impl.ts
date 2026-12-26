@@ -12,17 +12,19 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependenc
 const LOCAL_SPECIFIER = /^(link|file|workspace|portal):/;
 
 const Dependencies = e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String));
-const PackageManifest = e.Schema.fromJsonString(e.Schema.Struct({
-  name: e.Schema.OptionFromOptionalKey(e.Schema.String),
-  version: e.Schema.OptionFromOptionalKey(e.Schema.String),
-  main: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
-  module: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
-  exports: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
-  dependencies: Dependencies,
-  devDependencies: Dependencies,
-  optionalDependencies: Dependencies,
-  peerDependencies: Dependencies,
-}));
+const PackageManifest = e.Schema.fromJsonString(
+  e.Schema.Struct({
+    name: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    version: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    main: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+    module: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+    exports: e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+    dependencies: Dependencies,
+    devDependencies: Dependencies,
+    optionalDependencies: Dependencies,
+    peerDependencies: Dependencies,
+  }),
+);
 type PackageManifest = typeof PackageManifest.Type;
 
 interface WorkspacePackage {
@@ -39,16 +41,28 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     yield* this.bunIn(directory, packageName, ["install"]);
   }
 
-  *installPublishedDependencies({ directory, packageName }: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError> {
+  *installPublishedDependencies({
+    directory,
+    packageName,
+  }: {
+    readonly directory: string;
+    readonly packageName: string;
+  }): EffectGen<void, BadPreconditionsError> {
     yield* this.bunIn(directory, packageName, ["install", "--production", "--ignore-scripts"]);
   }
 
   *packageName(directory: string): EffectGen<e.Option.Option<string>> {
     const maybeManifest = yield* this.readManifest(directory);
-    return e.Option.flatMap(maybeManifest, manifest => manifest.name);
+    return e.Option.flatMap(maybeManifest, (manifest) => manifest.name);
   }
 
-  *linkWorkspace({ repositories, scope }: { readonly repositories: ReadonlyArray<string>; readonly scope: LinkScope }): EffectGen<ReadonlyArray<WorkspaceLink>, BadPreconditionsError> {
+  *linkWorkspace({
+    repositories,
+    scope,
+  }: {
+    readonly repositories: ReadonlyArray<string>;
+    readonly scope: LinkScope;
+  }): EffectGen<ReadonlyArray<WorkspaceLink>, BadPreconditionsError> {
     const packages = yield* this.workspacePackages(repositories);
     const maybeScopeDirectory = scope._tag === "Workspace" ? e.Option.none<string>() : e.Option.some(yield* this.realPath(scope.directory));
     const byName = Map.groupBy(packages, ({ name }) => name);
@@ -56,8 +70,11 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     for (const dependent of packages) {
       for (const [dependencyName, specifier] of dependenciesOf(dependent.manifest)) {
         const candidates = e.Option.getOrElse(e.Option.fromUndefinedOr(byName.get(dependencyName)), (): ReadonlyArray<WorkspacePackage> => []);
-        const maybeDependency = e.Option.filter(e.Array.head(candidates), ({ realDirectory }) =>
-          dependencyName !== dependent.name && inScope({ scope, maybeScopeDirectory, dependent: dependent.realDirectory, dependency: realDirectory }));
+        const maybeDependency = e.Option.filter(
+          e.Array.head(candidates),
+          ({ realDirectory }) =>
+            dependencyName !== dependent.name && inScope({ scope, maybeScopeDirectory, dependent: dependent.realDirectory, dependency: realDirectory }),
+        );
         if (e.Option.isNone(maybeDependency)) continue;
         const dependency = maybeDependency.value;
         links.push({
@@ -66,20 +83,27 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
           specifier,
           maybeCheckoutVersion: dependency.maybeVersion,
           specifierSatisfied: e.Option.exists(dependency.maybeVersion, (version) => Bun.semver.satisfies(version, specifier)),
-          result: candidates.length > 1
-            ? LinkResult.SameName({ directories: candidates.map(candidate => candidate.directory) })
-            : yield* this.link({ dependent, dependency, specifier }),
+          result:
+            candidates.length > 1
+              ? LinkResult.SameName({ directories: candidates.map((candidate) => candidate.directory) })
+              : yield* this.link({ dependent, dependency, specifier }),
         });
       }
     }
     return links;
   }
 
-  *unlinkPackage({ repositories, packageDirectory }: { readonly repositories: ReadonlyArray<string>; readonly packageDirectory: string }): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
+  *unlinkPackage({
+    repositories,
+    packageDirectory,
+  }: {
+    readonly repositories: ReadonlyArray<string>;
+    readonly packageDirectory: string;
+  }): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
     if (!(yield* this.pathExistsWithoutFollowing(packageDirectory))) return [];
     const packages = yield* this.workspacePackages(repositories);
     const removedRealPath = yield* this.realPath(packageDirectory);
-    const maybeRemoved = e.Array.findFirst(packages, workspacePackage => workspacePackage.realDirectory === removedRealPath);
+    const maybeRemoved = e.Array.findFirst(packages, (workspacePackage) => workspacePackage.realDirectory === removedRealPath);
     if (e.Option.isNone(maybeRemoved)) return [];
     const removed = maybeRemoved.value;
     const reinstalled: Array<string> = [];
@@ -97,7 +121,15 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
   }
 
   /** Points the dependent's `node_modules/<dependency>` at the dependency's checkout, unless something stops it. */
-  private *link({ dependent, dependency, specifier }: { readonly dependent: WorkspacePackage; readonly dependency: WorkspacePackage; readonly specifier: string }): EffectGen<LinkResult, BadPreconditionsError> {
+  private *link({
+    dependent,
+    dependency,
+    specifier,
+  }: {
+    readonly dependent: WorkspacePackage;
+    readonly dependency: WorkspacePackage;
+    readonly specifier: string;
+  }): EffectGen<LinkResult, BadPreconditionsError> {
     if (LOCAL_SPECIFIER.test(specifier)) return LinkResult.LocalSpecifier();
     const linkPath = nodeModulesEntry(dependent.directory, dependency.name);
     if (!(yield* this.pathExistsWithoutFollowing(linkPath))) return LinkResult.NotInstalled();
@@ -155,7 +187,13 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
   private *readManifest(directory: string): EffectGen<e.Option.Option<PackageManifest>> {
     const file = path.join(directory, "package.json");
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    if (!(yield* e.pipe(fs.exists(file), e.Effect.catchTag("PlatformError", () => e.Effect.succeed(false))))) return e.Option.none();
+    if (
+      !(yield* e.pipe(
+        fs.exists(file),
+        e.Effect.catchTag("PlatformError", () => e.Effect.succeed(false)),
+      ))
+    )
+      return e.Option.none();
     return yield* e.pipe(
       fs.readFileString(file),
       e.Effect.flatMap(e.Schema.decodeUnknownEffect(PackageManifest)),
@@ -173,15 +211,17 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const elsewhere = directory !== (yield* this.dependencies.OSPlatform.getCurrentDirectory());
     yield* this.dependencies.commandEcho.show({ program: "bun", optionLines: [], arguments: elsewhere ? [...args, "--cwd", directory] : args });
     const { exitCode } = yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.OSPlatform.spawnProcess({
-        ...SPAWN_PROCESS_DEFAULTS,
-        command: "bun",
-        args,
-        maybeCwd: e.Option.some(directory),
-        stdout: "inherit",
-        stderr: "inherit",
-      })),
-      e.Effect.mapError(message => BadPreconditionsError.fromInternalError(`Failed to run ${commandLine}`, message)),
+      e.Effect.gen(() =>
+        this.dependencies.OSPlatform.spawnProcess({
+          ...SPAWN_PROCESS_DEFAULTS,
+          command: "bun",
+          args,
+          maybeCwd: e.Option.some(directory),
+          stdout: "inherit",
+          stderr: "inherit",
+        }),
+      ),
+      e.Effect.mapError((message) => BadPreconditionsError.fromInternalError(`Failed to run ${commandLine}`, message)),
     );
     if (exitCode !== 0) {
       return yield* new BadPreconditionsError({
@@ -202,7 +242,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
   private *isSymlink(target: string): EffectGen<boolean> {
     return yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).lstat(target),
-      e.Effect.map(info => info.type === "SymbolicLink"),
+      e.Effect.map((info) => info.type === "SymbolicLink"),
       e.Effect.catchTag("PlatformError", () => e.Effect.succeed(false)),
     );
   }
@@ -233,11 +273,24 @@ function dependenciesOf(manifest: PackageManifest): ReadonlyMap<string, string> 
   return dependencies;
 }
 
-function inScope({ scope, maybeScopeDirectory, dependent, dependency }: { readonly scope: LinkScope; readonly maybeScopeDirectory: e.Option.Option<string>; readonly dependent: string; readonly dependency: string }): boolean {
-  return e.pipe(scope, LinkScope.$match({
-    Workspace: () => true,
-    Touching: () => e.Option.contains(maybeScopeDirectory, dependent) || e.Option.contains(maybeScopeDirectory, dependency),
-  }));
+function inScope({
+  scope,
+  maybeScopeDirectory,
+  dependent,
+  dependency,
+}: {
+  readonly scope: LinkScope;
+  readonly maybeScopeDirectory: e.Option.Option<string>;
+  readonly dependent: string;
+  readonly dependency: string;
+}): boolean {
+  return e.pipe(
+    scope,
+    LinkScope.$match({
+      Workspace: () => true,
+      Touching: () => e.Option.contains(maybeScopeDirectory, dependent) || e.Option.contains(maybeScopeDirectory, dependency),
+    }),
+  );
 }
 
 function nodeModulesEntry(directory: string, packageName: string): string {

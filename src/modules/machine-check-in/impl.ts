@@ -26,11 +26,10 @@ export const checkInMessage = (input: {
   return `jive-device-check-in\n${input.publicKey}\n${input.signedAt}\n${sessionTokenHash}\n${input.keyStorage}\n${input.osName}`;
 };
 
-export class MachineCheckInImpl extends implementing(modules.machineCheckIn).uses(
-  modules.session,
-  modules.jiveServer,
-  modules.machineIdentity,
-) implements IMachineCheckIn {
+export class MachineCheckInImpl
+  extends implementing(modules.machineCheckIn).uses(modules.session, modules.jiveServer, modules.machineIdentity)
+  implements IMachineCheckIn
+{
   /** How the last one ended, so the log says a state once instead of every few minutes. */
   private readonly last = e.Ref.makeUnsafe("");
 
@@ -42,16 +41,20 @@ export class MachineCheckInImpl extends implementing(modules.machineCheckIn).use
       return "notSignedIn";
     }
     const { sessionToken } = maybeSession.value;
-    const outcome = yield* e.Effect.result(e.Effect.gen(function* () {
-      const machine = yield* machineIdentity.describe();
-      const signedAt = Date.now();
-      const signature = yield* machineIdentity.sign(checkInMessage({ ...machine, signedAt, sessionToken }));
-      yield* jiveServer.checkInMachine({ session: maybeSession.value, machine, signedAt, signature });
-      return machine.osName;
-    }));
+    const outcome = yield* e.Effect.result(
+      e.Effect.gen(function* () {
+        const machine = yield* machineIdentity.describe();
+        const signedAt = Date.now();
+        const signature = yield* machineIdentity.sign(checkInMessage({ ...machine, signedAt, sessionToken }));
+        yield* jiveServer.checkInMachine({ session: maybeSession.value, machine, signedAt, signature });
+        return machine.osName;
+      }),
+    );
     if (e.Result.isFailure(outcome)) {
       const failure = outcome.failure;
-      yield* this.say(`This computer could not be named among the account's linked devices: ${failure._tag === "MachineKeyUnavailable" ? failure.detail : jiveServerFailure(failure)}`);
+      yield* this.say(
+        `This computer could not be named among the account's linked devices: ${failure._tag === "MachineKeyUnavailable" ? failure.detail : jiveServerFailure(failure)}`,
+      );
       return "failed";
     }
     yield* this.say(`This computer is among the account's linked devices as ${outcome.success}`);
