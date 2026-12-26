@@ -2,8 +2,7 @@ import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
@@ -21,10 +20,10 @@ import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { SessionImpl } from "@/modules/session/impl";
 import { SignedInAccount } from "@/modules/session/interface";
 import { SigningAgentImpl } from "@/modules/signing-agent/impl";
-import { sshString } from "@/modules/signing-agent/protocol";
 import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 import { jive } from "@/program";
 import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
+import { makeSshKey } from "@/test-ssh-key";
 
 /**
  * The cutover from ozy to jive, on a scratch copy of a workspace shaped like Alex's: a root repository whose submodule
@@ -45,28 +44,23 @@ const remotes = path.join(scratch, "remotes");
 const checkout = path.join(scratch, "chaine");
 const sshdDir = path.join(scratch, "sshd");
 const paths = jiveHomePaths(home);
-const originalEnv = { ...process.env };
+const originalEnv = currentEnvironment();
 const originalDirectory = process.cwd();
 const user = userInfo().username;
 
-const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-const encoder = new TextEncoder();
-const keyBlob = new Uint8Array([
-  ...sshString(encoder.encode("ssh-ed25519")),
-  ...sshString(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url")),
-]);
-const publicKeyLine = `ssh-ed25519 ${Buffer.from(keyBlob).toString("base64")} tester@jive.sh`;
+const accountKey = await makeSshKey("tester@jive.sh");
+const { publicKeyLine } = accountKey;
 
 function sh(command: ReadonlyArray<string>, cwd: string): string {
-  const result = Bun.spawnSync([...command], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync([...command], { cwd, env: currentEnvironment(), stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) throw new Error(`${command.join(" ")} failed: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
 }
 
 /** Async: the signing agent answering these commands runs on this process's event loop. */
-async function run(command: ReadonlyArray<string>, cwd: string, stdin?: string, env: Record<string, string> = {}) {
+async function run(command: ReadonlyArray<string>, cwd: string, stdin = "", env: Record<string, string> = {}) {
   const child = Bun.spawn([...command], {
-    cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
+    cwd, env: { ...currentEnvironment(), ...env }, stdout: "pipe", stderr: "pipe", stdin: new Blob([stdin]),
   });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { exitCode, stdout: stdout.trim(), stderr };
@@ -94,7 +88,7 @@ const fakeServer = JiveServerImpl.mockLayer({
     return yield* new JiveServerUnreachable({ call: "accounts:gitIdentity", url: "https://example.invalid", transportFailure: "offline" });
   },
   *signWithSshKey(_session: Session, data: Uint8Array) {
-    return new Uint8Array([...sshString(encoder.encode("ssh-ed25519")), ...sshString(sign(null, data, privateKey))]);
+    return yield* accountKey.sign(data);
   },
 });
 const session = { sessionToken: "jive_session", expiresAt: Date.now() + 3_600_000 };
@@ -252,8 +246,8 @@ afterAll(async () => {
     process.chdir(originalDirectory);
     for (const name of Object.keys(process.env)) {
       if (!(name in originalEnv)) delete process.env[name];
-      else process.env[name] = originalEnv[name];
     }
+    Object.assign(process.env, originalEnv);
     rmSync(scratch, { recursive: true, force: true });
   }
 });
@@ -284,10 +278,10 @@ test("jive init moves every .gitmodules to https, checks out the nested submodul
     expect(gitConfigIn(repository, "core.sshCommand")).toBe(path.join(installedBin, "jive-ssh"));
     expect(gitConfigIn(repository, "ssh.variant")).toBe("ssh");
     expect(gitConfigIn(repository, "url.git@github.com:.insteadOf")).toBe("https://github.com/");
-    expect(Bun.spawnSync(["git", "config", "--local", "--get", "remote.origin.pushurl"], { cwd: repository, env: process.env }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "config", "--local", "--get", "remote.origin.pushurl"], { cwd: repository, env: currentEnvironment() }).exitCode).toBe(1);
   }
   // With only the repository's own config, the https URL resolves to GitHub over SSH.
-  const resolved = Bun.spawnSync(["git", "ls-remote", "--get-url", "origin"], { cwd: gadget(), env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+  const resolved = Bun.spawnSync(["git", "ls-remote", "--get-url", "origin"], { cwd: gadget(), env: { ...currentEnvironment(), GIT_CONFIG_GLOBAL: "/dev/null" } });
   expect(resolved.stdout.toString().trim()).toBe("git@github.com:acme/gadget");
 }, 60_000);
 
@@ -304,7 +298,7 @@ test("a commit in the nested submodule is signed through jive, ssh-keygen -Y ver
   // Over SSH to the sshd, through the agent: the sshd's host key is new to this machine, so it is accepted, keeping the
   // command jive configured.
   const sshCommand = `${gitConfigIn(gadget(), "core.sshCommand")} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null`;
-  const overSsh = (args: ReadonlyArray<string>) => run(["git", "-c", `core.sshCommand=${sshCommand}`, ...args], gadget(), undefined, { GIT_CONFIG_GLOBAL: sshGitConfig });
+  const overSsh = (args: ReadonlyArray<string>) => run(["git", "-c", `core.sshCommand=${sshCommand}`, ...args], gadget(), "", { GIT_CONFIG_GLOBAL: sshGitConfig });
   const listed = await overSsh(["ls-remote", "origin"]);
   expect(listed.exitCode).toBe(0);
   expect(listed.stdout).toContain("refs/heads/main");
@@ -323,7 +317,7 @@ test("on a machine with no global git identity, a fresh folder goes through jive
   mkdirSync(fresh);
   const noIdentity = path.join(scratch, "gitconfig-without-identity");
   writeFileSync(noIdentity, "[init]\n\tdefaultBranch = main\n");
-  const globalConfig = process.env["GIT_CONFIG_GLOBAL"];
+  const globalConfig = e.Option.getOrThrow(e.Record.get(currentEnvironment(), "GIT_CONFIG_GLOBAL"));
   process.env["GIT_CONFIG_GLOBAL"] = noIdentity;
   try {
     // Proof first that git has no identity here: a commit without jive fails as it did on Alex's laptop.
@@ -331,7 +325,7 @@ test("on a machine with no global git identity, a fresh folder goes through jive
     mkdirSync(bare);
     sh(["git", "init", "-q"], bare);
     // git words it by platform: "Author identity unknown" on macOS, "empty ident name" on GitHub's Linux runners.
-    const withoutJive = await run(["git", "commit", "--allow-empty", "-m", "x"], bare, undefined, { GIT_AUTHOR_NAME: "", GIT_COMMITTER_NAME: "", EMAIL: "" });
+    const withoutJive = await run(["git", "commit", "--allow-empty", "-m", "x"], bare, "", { GIT_AUTHOR_NAME: "", GIT_COMMITTER_NAME: "", EMAIL: "" });
     expect(withoutJive.exitCode).not.toBe(0);
     expect(withoutJive.stderr).toMatch(/Author identity unknown|empty ident name/);
 
@@ -375,9 +369,9 @@ test("the handed-over repository check finds every repository on jive, and the r
     expect(gitConfigIn(repository, "gpg.ssh.program")).toBe(ozyKeygen);
     expect(gitConfigIn(repository, "user.signingkey")).toBe(ozyKey);
     expect(gitConfigIn(repository, "remote.origin.url")).toBe(`git@github.com:acme/${name}.git`);
-    expect(Bun.spawnSync(["git", "config", "--local", "--get", "core.sshCommand"], { cwd: repository, env: process.env }).exitCode).toBe(1);
-    expect(Bun.spawnSync(["git", "config", "--local", "--get", "ssh.variant"], { cwd: repository, env: process.env }).exitCode).toBe(1);
-    expect(Bun.spawnSync(["git", "config", "--local", "--get", "url.git@github.com:.insteadOf"], { cwd: repository, env: process.env }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "config", "--local", "--get", "core.sshCommand"], { cwd: repository, env: currentEnvironment() }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "config", "--local", "--get", "ssh.variant"], { cwd: repository, env: currentEnvironment() }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "config", "--local", "--get", "url.git@github.com:.insteadOf"], { cwd: repository, env: currentEnvironment() }).exitCode).toBe(1);
   }
   expect(readFileSync(path.join(checkout, ".gitmodules"), "utf8")).toContain("url = git@github.com:acme/widget.git");
 }, 60_000);

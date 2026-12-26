@@ -16,7 +16,5 @@ export const githubHttpsUrl = (repo: RepoIdentifier): string => `${GITHUB_HTTPS}
 const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+)\/([^/]+?)(?:\.git)?\/?$/;
 
 /** The GitHub repo a remote URL names; none for any other host. */
-export const repoOfGitHubRemote = (url: string): e.Option.Option<RepoIdentifier> => {
-  const match = GITHUB_REMOTE.exec(url.trim());
-  return match === null ? e.Option.none() : e.Option.some(new RepoIdentifier(match[1]!, match[2]!));
-};
+export const repoOfGitHubRemote = (url: string): e.Option.Option<RepoIdentifier> =>
+  e.Option.map(e.Option.fromNullOr(GITHUB_REMOTE.exec(url.trim())), ([, org = "", repo = ""]) => new RepoIdentifier(org, repo));

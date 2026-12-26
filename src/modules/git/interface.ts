@@ -39,7 +39,7 @@ export interface LoadedSubmodule {
 
 export interface WorkspaceRepositoryScope {
   /** Include stand-alone repositories discovered inside the workspace before Jive has configured them. */
-  readonly includeUnconfiguredNested?: boolean;
+  readonly includeUnconfiguredNested: boolean;
 }
 
 export interface IGit {
@@ -66,7 +66,7 @@ export interface IGit {
   /** Makes `directory` a new git repository whose first branch is `main` (`git init -b main`). */
   createRepository(directory: string): EffectGen<void, BadPreconditionsError>;
   /** `root`, every submodule checked out under it, and every repository inside it that git doesn't track, at any depth. */
-  repositoriesUnder(root: string, scope?: WorkspaceRepositoryScope): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
+  repositoriesUnder(root: string, scope: WorkspaceRepositoryScope): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
   /**
    * Rewrites every GitHub URL in the .gitmodules `repository` has to `https://github.com/<owner>/<repo>`, in the
    * working tree only; a repository with no .gitmodules gets none. Returns how many URLs it rewrote.
@@ -77,7 +77,7 @@ export interface IGit {
    * every submodule not yet checked out, at any depth, fetching over SSH through `jive-ssh`. A submodule already checked
    * out keeps its HEAD and working tree. Returns how many URLs it rewrote and how many submodules it checked out.
    */
-  checkOutSubmodulesOverHttps(root: string, scope?: WorkspaceRepositoryScope): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
+  checkOutSubmodulesOverHttps(root: string, scope: WorkspaceRepositoryScope): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
   /**
    * Sets exactly what jive needs in `repository`: commits made as the workspace's git identity and signed with the
    * account key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed over SSH through `jive-ssh`.

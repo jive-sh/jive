@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -32,13 +32,15 @@ const workspace = path.join(scratch, "workspace");
 const bunHome = path.join(scratch, "bun-home");
 const home = path.join(scratch, "home");
 const originalDirectory = process.cwd();
-const originalEnv = { ...process.env };
+const originalEnv = currentEnvironment();
+const packageJsonIn = (directory: string) => decodePackageJson(readFileSync(path.join(directory, "package.json"), "utf8"));
+const decodePackageJson = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.Unknown)));
 /** The workspace root's package.json; nothing in it says it is the workspace, which is the git repository itself. */
 const rootManifest = `${JSON.stringify({ private: true })}\n`;
 
 function sh(command: ReadonlyArray<string>, cwd: string): string {
   // Bun.spawnSync without env passes the environment the test started with, not the scratch git config.
-  const result = Bun.spawnSync([...command], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
+  const result = Bun.spawnSync([...command], { cwd, env: currentEnvironment(), stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) throw new Error(`${command.join(" ")} failed: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
 }
@@ -94,9 +96,9 @@ beforeAll(() => {
 afterAll(() => {
   process.chdir(originalDirectory);
   for (const name of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "BUN_INSTALL", "HOME"]) {
-    if (originalEnv[name] === undefined) delete process.env[name];
-    else process.env[name] = originalEnv[name];
+    delete process.env[name];
   }
+  Object.assign(process.env, originalEnv);
   rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -138,14 +140,17 @@ const fakeGitHub = GitHubImpl.mockLayer({
 });
 
 /** Runs jive in this process on `args`, the way the entrypoint does, with sign-in replaced by the fake user. */
-const runJive = (args: ReadonlyArray<string>): Promise<Outcome> => runJiveWithPrompt({ args, prompt: e.Layer.empty });
+const runJive = (args: ReadonlyArray<string>): Promise<Outcome> => runJiveAs(NOBODY, args);
 
-/** `runJive`, with `prompt` answering every question jive asks in place of the terminal. */
-async function runJiveWithPrompt({ args, prompt, profileIdentity }: {
-  readonly args: ReadonlyArray<string>;
+interface Person {
+  /** What answers every question jive asks, in place of the terminal. */
   readonly prompt: e.Layer.Layer<never> | ReturnType<typeof TerminalPromptImpl.mockLayer>;
-  readonly profileIdentity?: GitIdentity | undefined;
-}): Promise<Outcome> {
+  /** The Git identity in the person's account profile. */
+  readonly maybeProfileIdentity: e.Option.Option<GitIdentity>;
+}
+const NOBODY: Person = { prompt: e.Layer.empty, maybeProfileIdentity: e.Option.none() };
+
+async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: ReadonlyArray<string>): Promise<Outcome> {
   const stdout: Array<string> = [];
   const stderr: Array<string> = [];
   const logs: Array<string> = [];
@@ -159,7 +164,7 @@ async function runJiveWithPrompt({ args, prompt, profileIdentity }: {
     // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
     e.Effect.provide(AccountKeyImpl.mockLayer({
       *ensure() { return fakeAccountKey(); },
-      *forWorkspace() { return { key: fakeAccountKey(), maybeGitIdentity: e.Option.fromUndefinedOr(profileIdentity) }; },
+      *forWorkspace() { return { key: fakeAccountKey(), maybeGitIdentity: maybeProfileIdentity }; },
     })),
     e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
     e.Effect.provide(ModulesLayer),
@@ -181,7 +186,7 @@ async function runJiveWithPrompt({ args, prompt, profileIdentity }: {
 
 const provisioned: Array<{ kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }> = [];
 
-const errorOf = (exit: e.Exit.Exit<void, unknown>) => e.Option.getOrUndefined(e.Exit.findErrorOption(exit));
+const errorOf = (exit: e.Exit.Exit<void, unknown>): unknown => e.Option.getOrThrow(e.Exit.findErrorOption(exit));
 const widget = () => path.join(workspace, "packages", "@acme", "widget");
 const gitConfigIn = (directory: string, key: string) => sh(["git", "config", "--local", "--get", key], directory);
 
@@ -193,7 +198,7 @@ describe("jive in a workspace", () => {
     expect(stderr.split("\n")).toContain(`bun install --cwd ${widget()}`);
     expect(logs).toContain(`Loading acme/widget into ${widget()}, in the workspace at ${workspace}`);
 
-    expect(JSON.parse(readFileSync(path.join(widget(), "package.json"), "utf8")).name).toBe("@acme/widget");
+    expect(packageJsonIn(widget())).toMatchObject({ name: "@acme/widget" });
     expect(readFileSync(path.join(workspace, ".gitmodules"), "utf8")).toContain("url = https://github.com/acme/widget\n");
     expect(gitConfigIn(widget(), "url.git@github.com:.insteadOf")).toBe("https://github.com/");
     expect(gitConfigIn(widget(), "gpg.format")).toBe("ssh");
@@ -226,6 +231,16 @@ describe("jive in a workspace", () => {
 
     const failing = errorOf((await runJive(["on", "acme", "widget", "--", "sh", "-c", "exit 3"])).exit);
     expect(failing instanceof Cli.CliError && failing.exitCode).toBe(3);
+  });
+
+  test("on and provision with words missing say which", async () => {
+    for (const { args, argument, reason } of [
+      { args: ["on", "acme", "widget"], argument: "command", reason: "give the command to run after acme widget" },
+      { args: ["provision"], argument: "kind and instance", reason: "give both, e.g. `jive provision connector-package-registry @scope/name`" },
+      { args: ["provision", "convex-deployment"], argument: "kind and instance", reason: "give both, e.g. `jive provision connector-package-registry @scope/name`" },
+    ]) {
+      expect(errorOf((await runJive(args)).exit)).toEqual(new BadArgumentError({ argument, reason }));
+    }
   });
 
   test("on refuses a command that is not installed, and a repo that is not loaded", async () => {
@@ -272,6 +287,19 @@ describe("jive in a workspace", () => {
     expect(provisioned).toHaveLength(2);
   });
 
+  test("provision sends an instance package.json declares as null, and { name } for a kind or a name it doesn't declare", async () => {
+    writeFileSync(path.join(workspace, "package.json"), '{"jive":{"resources":{"kind":{"empty":null,"set":{"a":[null]}}}}}');
+    provisioned.length = 0;
+    try {
+      for (const [kind, name] of [["kind", "empty"], ["kind", "set"], ["kind", "other"], ["other", "empty"], ["toString", "name"], ["kind", "toString"]] as const) {
+        expect((await runJive(["provision", kind, name])).exit).toEqual(e.Exit.void);
+      }
+    } finally {
+      writeFileSync(path.join(workspace, "package.json"), rootManifest);
+    }
+    expect(provisioned.map(({ instance }) => JSON.stringify(instance))).toEqual(["null", '{"a":[null]}', '{"name":"other"}', '{"name":"empty"}', '{"name":"name"}', '{"name":"toString"}']);
+  });
+
   test("provision prints only the outputs, as one JSON object, on stdout", async () => {
     const convexDeployment = await runJive(["provision", "convex-deployment", "acme-app"]);
     expect(convexDeployment.exit).toEqual(e.Exit.void);
@@ -316,11 +344,12 @@ describe("jive in the nearest git repository", () => {
   }
 
   /** A monorepo with the given submodules committed, and `persona` as its root's git identity unless `identity` is "none". */
-  function monorepo({ name, submodules, identity = "persona" }: {
+  interface Monorepo {
     readonly name: string;
     readonly submodules: ReadonlyArray<{ readonly url: string; readonly path: string }>;
-    readonly identity?: "persona" | "none";
-  }): string {
+  }
+  const monorepo = (repository: Monorepo): string => monorepoWith("persona", repository);
+  function monorepoWith(identity: "persona" | "none", { name, submodules }: Monorepo): string {
     const root = path.join(scratch, "monorepos", name);
     mkdirSync(root, { recursive: true });
     writeFileSync(path.join(root, "README.md"), `${name}\n`);
@@ -333,15 +362,10 @@ describe("jive in the nearest git repository", () => {
   }
   const acme = (repo: string) => `https://github.com/acme/${repo}`;
 
-  async function runJiveIn(
-    directory: string,
-    args: ReadonlyArray<string>,
-    prompt: Parameters<typeof runJiveWithPrompt>[0]["prompt"] = e.Layer.empty,
-    profileIdentity?: GitIdentity,
-  ): Promise<Outcome> {
+  async function runJiveIn(directory: string, args: ReadonlyArray<string>, person = NOBODY): Promise<Outcome> {
     process.chdir(directory);
     try {
-      return await runJiveWithPrompt({ args, prompt, profileIdentity });
+      return await runJiveAs(person, args);
     } finally {
       process.chdir(workspace);
     }
@@ -351,17 +375,17 @@ describe("jive in the nearest git repository", () => {
     if (e.Exit.isFailure(outcome.exit)) throw new Error(`jive failed: ${JSON.stringify(e.Cause.squash(outcome.exit.cause))}`);
     return outcome;
   };
-  const loaded = async (directory: string, repo: string, prompt?: Parameters<typeof runJiveWithPrompt>[0]["prompt"]) =>
-    succeeded(await runJiveIn(directory, ["load", "acme", repo], prompt));
+  const loaded = async (directory: string, repo: string, person = NOBODY) =>
+    succeeded(await runJiveIn(directory, ["load", "acme", repo], person));
 
   /** Whether every file `repository` tracks is as committed and nothing untracked appeared: `git status` shows nothing. */
   const status = (repository: string) => sh(["git", "status", "--porcelain", "--ignore-submodules=none"], repository);
 
   /**
-   * A prompt that records each question and answers it, as a person at a terminal would; or, with `terminal: false`,
-   * one that fails every question as jive's real prompt does when its input is not a terminal.
+   * A person at a terminal, who answers each question with `identity`; or, with `terminal: false`, nobody there, so that
+   * every question fails as jive's real prompt does when its input is not a terminal. Records each question.
    */
-  function prompting({ terminal, identity = typed }: { readonly terminal: boolean; readonly identity?: { readonly name: string; readonly email: string } }) {
+  function prompting({ terminal }: { readonly terminal: boolean }, identity: GitIdentity = TYPED) {
     const asked: Array<string> = [];
     const prompt = TerminalPromptImpl.mockLayer({
       *ask(question: string) {
@@ -370,9 +394,9 @@ describe("jive in the nearest git repository", () => {
         return question === "Name:" ? identity.name : identity.email;
       },
     });
-    return { asked, prompt };
+    return { asked, person: { ...NOBODY, prompt } };
   }
-  const typed = { name: "  Łukasz O'Brien-Müller ", email: " lukasz@example.com " };
+  const TYPED = { name: "  Łukasz O'Brien-Müller ", email: " lukasz@example.com " };
 
   beforeAll(() => {
     publish({ repo: "aoe2-in-browser", packageName: "@acme/aoe2-in-browser" });
@@ -394,7 +418,7 @@ describe("jive in the nearest git repository", () => {
 
     const fromInner = await loaded(inner, "decomp-project-image");
     expect(fromInner.logs).toContain(`Loading acme/decomp-project-image into ${inner}/packages/decomp-project-image, in the workspace at ${inner}`);
-    expect(JSON.parse(readFileSync(path.join(inner, "packages", "decomp-project-image", "package.json"), "utf8")).name).toBe("decomp-project-image");
+    expect(packageJsonIn(path.join(inner, "packages", "decomp-project-image"))).toMatchObject({ name: "decomp-project-image" });
     expect(sh(["git", "ls-files", "--stage", "--", "packages/decomp-project-image"], inner)).toStartWith("160000 ");
     expect(sh(["git", "config", "-f", ".gitmodules", "submodule.packages/decomp-project-image.url"], inner)).toBe(acme("decomp-project-image"));
     // The outer repository gains nothing of it: its .gitmodules and index are as committed, apart from the submodule's new commit state.
@@ -429,8 +453,8 @@ describe("jive in the nearest git repository", () => {
   test("load in no repository clones into ./<repo>, its echoed git clone showing where, and runs jive init there", async () => {
     const folder = path.join(scratch, "no-repository");
     mkdirSync(folder);
-    const { asked, prompt } = prompting({ terminal: true });
-    const { logs, stderr } = await loaded(folder, "decomp-project-image", prompt);
+    const { asked, person } = prompting({ terminal: true });
+    const { logs, stderr } = await loaded(folder, "decomp-project-image", person);
     const clone = path.join(folder, "decomp-project-image");
     // The first thing jive prints is the clone itself, as the shell command that does it from this folder.
     expect(stderr).toStartWith(`${formatShellCommand({
@@ -460,10 +484,10 @@ describe("jive in the nearest git repository", () => {
     sh(["git", "commit", "-qm", "submodule"], root);
     sh(["git", "submodule", "deinit", "-q", "--all"], root);
     const gitmodules = readFileSync(path.join(root, ".gitmodules"), "utf8");
-    const { asked, prompt } = prompting({ terminal: false });
+    const { asked, person } = prompting({ terminal: false });
 
     expect(gitmodules).toContain("url = git@github.com:acme/aoe2-in-browser\n");
-    const { logs } = succeeded(await runJiveIn(root, ["init"], prompt));
+    const { logs } = succeeded(await runJiveIn(root, ["init"], person));
     expect(asked).toEqual([]);
     expect(logs).toContain(`Setting up the workspace at ${root}`);
     expect(logs).toContain(`1 submodule URL moved to https; 1 submodule checked out; 2 repositories commit as ${persona.name} <${persona.email}>, sign with your Jive account key and fetch and push over SSH through jive's agent`);
@@ -527,13 +551,13 @@ describe("jive in the nearest git repository", () => {
       setWorkspaceIdentity(inner);
       const below = path.join(outer, "docs");
       mkdirSync(below);
-      const { asked, prompt } = prompting({ terminal });
-      expect(succeeded(await runJiveIn(below, ["init"], prompt)).logs).toContain(`Setting up the workspace at ${outer}`);
+      const { asked, person } = prompting({ terminal });
+      expect(succeeded(await runJiveIn(below, ["init"], person)).logs).toContain(`Setting up the workspace at ${outer}`);
       expect(existsSync(path.join(below, ".git"))).toBe(false);
       expect(gitConfigIn(outer, "gpg.format")).toBe("ssh");
       const insideInner = path.join(inner, "notes");
       mkdirSync(insideInner);
-      expect(succeeded(await runJiveIn(insideInner, ["init"], prompt)).logs).toContain(`Setting up the workspace at ${inner}`);
+      expect(succeeded(await runJiveIn(insideInner, ["init"], person)).logs).toContain(`Setting up the workspace at ${inner}`);
       expect(existsSync(path.join(insideInner, ".git"))).toBe(false);
       expect(asked).toEqual([]);
       expect(status(outer)).toBe("");
@@ -543,8 +567,8 @@ describe("jive in the nearest git repository", () => {
   test("load in a repository asks nothing, with or without a terminal", async () => {
     for (const terminal of [true, false]) {
       const root = monorepo({ name: `load-asks-nothing-${terminal}`, submodules: [] });
-      const { asked, prompt } = prompting({ terminal });
-      await loaded(root, "server-repo", prompt);
+      const { asked, person } = prompting({ terminal });
+      await loaded(root, "server-repo", person);
       expect(asked).toEqual([]);
       expect(gitConfigIn(path.join(root, "packages", "@jive-sh", "server"), "commit.gpgSign")).toBe("true");
     }
@@ -581,7 +605,7 @@ describe("jive in the nearest git repository", () => {
       { url: acme("jive-abstract-library"), path: "packages/jive-abstract-library" },
     ] });
     await loaded(root, "server-repo");
-    expect(JSON.parse(readFileSync(path.join(root, "packages", "@jive-sh", "server", "package.json"), "utf8")).name).toBe("@jive-sh/server");
+    expect(packageJsonIn(path.join(root, "packages", "@jive-sh", "server"))).toMatchObject({ name: "@jive-sh/server" });
     expect(sh(["git", "config", "-f", ".gitmodules", "submodule.packages/@jive-sh/server.url"], root)).toBe(acme("server-repo"));
     // The clone that told jive the package name is gone from the git directory.
     expect(existsSync(path.join(root, ".git", "jive-load"))).toBe(false);
@@ -622,7 +646,7 @@ describe("jive in the nearest git repository", () => {
     await loaded(root, "decomp-project-image");
 
     expect(readFileSync(path.join(checkout, "work-in-progress.txt"), "utf8")).toBe("not committed\n");
-    expect(JSON.parse(readFileSync(path.join(checkout, "package.json"), "utf8")).version).toBe("0.0.1");
+    expect(packageJsonIn(checkout)).toMatchObject({ version: "0.0.1" });
     expect(sh(["git", "ls-files", "--stage", "--", "packages/decomp-project-image"], root)).toStartWith(`160000 ${head} `);
     // Its git directory moved under the monorepo's, as for every submodule `git submodule add` clones.
     expect(readFileSync(path.join(checkout, ".git"), "utf8").trim()).toBe("gitdir: ../../.git/modules/packages/decomp-project-image");
@@ -643,17 +667,17 @@ describe("jive in the nearest git repository", () => {
     sh(["git", "config", "--local", "gpg.ssh.program", "/older/jive/bin/jive-ssh-sign"], managed);
     sh(["git", "config", "--local", "--add", "user.name", "A second old name"], root);
     const unrelatedConfig = readFileSync(path.join(unrelated, ".git", "config"), "utf8");
-    const globalConfigPath = process.env["GIT_CONFIG_GLOBAL"]!;
+    const globalConfigPath = path.join(scratch, "gitconfig");
     const globalConfig = readFileSync(globalConfigPath, "utf8");
     const head = sh(["git", "rev-parse", "HEAD"], root);
     const submoduleHead = sh(["git", "rev-parse", "HEAD"], submodule);
-    const { asked, prompt } = prompting({ terminal: false });
+    const { asked, person } = prompting({ terminal: false });
 
     for (const identity of [
       { name: "Zoë Profile", email: "zoe+first@example.com" },
       { name: "-Updated Profile", email: "zoe+updated@example.com" },
     ]) {
-      const { logs } = succeeded(await runJiveIn(root, ["init"], prompt, identity));
+      const { logs } = succeeded(await runJiveIn(root, ["init"], { ...person, maybeProfileIdentity: e.Option.some(identity) }));
       expect(logs.filter(line => line.includes("the Git identity from your Jive Account Profile"))).toHaveLength(1);
       for (const repository of [root, submodule, managed]) {
         expect(gitConfigIn(repository, "user.name")).toBe(identity.name);
@@ -673,8 +697,8 @@ describe("jive in the nearest git repository", () => {
     const root = path.join(scratch, "monorepos", "profile-new");
     mkdirSync(root, { recursive: true });
     const identity = { name: "Git Profile", email: "profile@example.com" };
-    const { asked, prompt } = prompting({ terminal: false });
-    succeeded(await runJiveIn(root, ["init"], prompt, identity));
+    const { asked, person } = prompting({ terminal: false });
+    succeeded(await runJiveIn(root, ["init"], { ...person, maybeProfileIdentity: e.Option.some(identity) }));
     expect(asked).toEqual([]);
     expect(gitConfigIn(root, "user.name")).toBe(identity.name);
     expect(gitConfigIn(root, "user.email")).toBe(identity.email);
@@ -683,8 +707,8 @@ describe("jive in the nearest git repository", () => {
   test("init in a folder in no repository makes it a repository on main, asks for its git identity and configures it, writing no file", async () => {
     const folder = path.join(scratch, "monorepos", "fresh");
     mkdirSync(folder, { recursive: true });
-    const { asked, prompt } = prompting({ terminal: true });
-    succeeded(await runJiveIn(folder, ["init"], prompt));
+    const { asked, person } = prompting({ terminal: true });
+    succeeded(await runJiveIn(folder, ["init"], person));
     expect(asked).toEqual(["Name:", "Email:"]);
     expect(gitConfigIn(folder, "user.name")).toBe("Łukasz O'Brien-Müller");
     expect(gitConfigIn(folder, "user.email")).toBe("lukasz@example.com");
@@ -696,9 +720,9 @@ describe("jive in the nearest git repository", () => {
   }, 30_000);
 
   test("init in a repository with no git identity asks for one and writes it into the root and every submodule", async () => {
-    const root = monorepo({ name: "no-identity", submodules: [{ url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" }], identity: "none" });
-    const { asked, prompt } = prompting({ terminal: true });
-    succeeded(await runJiveIn(root, ["init"], prompt));
+    const root = monorepoWith("none", { name: "no-identity", submodules: [{ url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" }] });
+    const { asked, person } = prompting({ terminal: true });
+    succeeded(await runJiveIn(root, ["init"], person));
     expect(asked).toEqual(["Name:", "Email:"]);
     for (const repository of [root, path.join(root, "packages", "aoe2-in-browser")]) {
       expect(gitConfigIn(repository, "user.name")).toBe("Łukasz O'Brien-Müller");
@@ -708,24 +732,24 @@ describe("jive in the nearest git repository", () => {
   }, 30_000);
 
   test("init with no git identity and no terminal to ask fails before changing anything, saying to run jive init in a terminal", async () => {
-    const root = monorepo({ name: "no-identity-no-terminal", submodules: [], identity: "none" });
-    const { exit } = await runJiveIn(root, ["init"], prompting({ terminal: false }).prompt);
+    const root = monorepoWith("none", { name: "no-identity-no-terminal", submodules: [] });
+    const { exit } = await runJiveIn(root, ["init"], prompting({ terminal: false }).person);
     expect(errorOf(exit)).toEqual(new BadPreconditionsError({
       cause: `${root} has no git identity: its own git config sets no user.name and user.email, and there is no terminal to ask for one`,
       fix: `Run \`jive init\` in ${root} in a terminal: it asks for the name and email this workspace's commits carry`,
     }));
-    expect(Bun.spawnSync(["git", "config", "--local", "--get", "gpg.format"], { cwd: root, env: process.env }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "config", "--local", "--get", "gpg.format"], { cwd: root, env: currentEnvironment() }).exitCode).toBe(1);
   }, 30_000);
 
   test("init refuses a name or email git couldn't put in a commit, changing nothing", async () => {
-    const root = monorepo({ name: "bad-identity", submodules: [], identity: "none" });
-    const { exit } = await runJiveIn(root, ["init"], prompting({ terminal: true, identity: { name: "Zoë", email: "not an email" } }).prompt);
+    const root = monorepoWith("none", { name: "bad-identity", submodules: [] });
+    const { exit } = await runJiveIn(root, ["init"], prompting({ terminal: true }, { name: "Zoë", email: "not an email" }).person);
     expect(errorOf(exit)).toEqual(new BadArgumentError({ argument: "git identity", reason: "a git email has an @ and holds no spaces, <, > or line break" }));
-    expect(Bun.spawnSync(["git", "config", "--local", "--get", "user.name"], { cwd: root, env: process.env }).exitCode).toBe(1);
+    expect(Bun.spawnSync(["git", "config", "--local", "--get", "user.name"], { cwd: root, env: currentEnvironment() }).exitCode).toBe(1);
   }, 30_000);
 
   test("load refuses in a workspace whose root has no git identity, saying to run jive init", async () => {
-    const root = monorepo({ name: "load-no-identity", submodules: [], identity: "none" });
+    const root = monorepoWith("none", { name: "load-no-identity", submodules: [] });
     const { exit } = await runJiveIn(root, ["load", "acme", "decomp-project-image"]);
     expect(errorOf(exit)).toEqual(new BadPreconditionsError({
       cause: `${root} has no git identity: its own git config sets no user.name and user.email`,

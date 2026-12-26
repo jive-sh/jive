@@ -62,21 +62,22 @@ export const jive = Cli.make(TOOL_NAME, {
       description: `add the GitHub repo <repo> of ${org}: \`${TOOL_NAME} load ${org} <repo>\``,
       flags: {},
       *run({ args }) {
-        const [repo, ...extra] = args;
-        if (repo === undefined || extra.length > 0) {
+        const maybeRepo = e.Option.filter(e.Array.head(args), () => args.length === 1);
+        if (e.Option.isNone(maybeRepo)) {
           const github = yield* modules.github;
           const orgAnswer = yield* e.Effect.result(e.Effect.gen(() => github.accountExists(org)));
           // GitHub not answering leaves it unknown, so only its definite "no such account" is said.
           const githubHasNoSuchOrg = e.Result.isSuccess(orgAnswer) && !orgAnswer.success;
           return yield* new UsageError({ command: ["load"], problems: githubHasNoSuchOrg ? [`No access to an org named ${org}`] : [] });
         }
+        const repo = maybeRepo.value;
         const chosenRepo = new RepoIdentifier(org, repo);
         const currentDirectory = yield* (yield* OSPlatform).getCurrentDirectory();
         if (e.Option.isNone(yield* (yield* modules.toolState).findWorkspaceRoot(currentDirectory))) {
           const destination = path.join(currentDirectory, repo);
           // The echoed `git clone` shows where it goes.
           yield* (yield* modules.git).clone({ repo: chosenRepo, directory: destination });
-          return yield* initialize({ directory: destination, maybeGitIdentity: e.Option.none() });
+          return yield* initialize({ directory: destination, maybeGitIdentity: e.Option.none(), useAccountGitIdentity: false });
         }
         // The identity and the sign-in come before anything is written, so either failing leaves the workspace as it was.
         const gitIdentity = yield* workspaceGitIdentity();
@@ -95,7 +96,7 @@ export const jive = Cli.make(TOOL_NAME, {
         const bun = yield* modules.bun;
         yield* bun.install({ directory: location.absolutePath, packageName });
         yield* logLinks({ workspaceRoot, links: yield* bun.linkWorkspace({ repositories, scope: LinkScope.Touching({ directory: location.absolutePath }) }) });
-        yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity) });
+        yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity), useAccountGitIdentity: false });
       },
     }),
   }),
@@ -218,12 +219,12 @@ export const jive = Cli.make(TOOL_NAME, {
     description: `run a command in ${repo.packageName()}'s directory; put -- before the command's own flags`,
     flags: {},
     *run({ args }) {
-      const [command, ...commandArgs] = args;
-      if (command === undefined) {
+      const maybeCommand = e.Array.head(args);
+      if (e.Option.isNone(maybeCommand)) {
         return yield* new BadArgumentError({ argument: "command", reason: `give the command to run after ${repo.org} ${repo.repo}` });
       }
       const { location: { absolutePath } } = yield* (yield* modules.git).loadedRepository(repo);
-      yield* runInThisTerminal({ command, args: commandArgs, cwd: absolutePath });
+      yield* runInThisTerminal({ command: maybeCommand.value, args: args.slice(1), cwd: absolutePath });
     },
   }))),
 
@@ -293,10 +294,12 @@ export const jive = Cli.make(TOOL_NAME, {
       environment: Cli.flag.string({ description: "the GitHub Actions environment that pipeline deploys from, for a kind that needs one, such as connector-package-registry; left out in a deploy job" }),
       instance: Cli.flag.string({ description: "the instance as JSON, in place of the one ./package.json declares under jive.resources.<kind>.<name>, or { \"name\": <name> } when it declares none" }),
     },
-    *run({ args: [kind, name], flags }) {
-      if (kind === undefined || name === undefined) {
+    *run({ args, flags }) {
+      const maybeNamed = e.Option.all({ kind: e.Array.get(args, 0), name: e.Array.get(args, 1) });
+      if (e.Option.isNone(maybeNamed)) {
         return yield* new BadArgumentError({ argument: "kind and instance", reason: `give both, e.g. \`${TOOL_NAME} provision connector-package-registry @scope/name\`` });
       }
+      const { kind, name } = maybeNamed.value;
       const maybePipeline = yield* namedPipeline(flags);
       const instance = yield* e.Option.match(flags.instance, {
         onSome: (json) => parseInstance(json),
@@ -558,8 +561,7 @@ const namedPipeline = (flags: { readonly repository: e.Option.Option<string>; re
       ? e.Effect.fail(new BadArgumentError({ argument: "--environment", reason: "goes with --repository <owner>/<name>, the repository whose pipeline it is" }))
       : e.Effect.succeed(e.Option.none());
   }
-  const environment = flags.environment;
-  return e.Effect.map(repositoryArgument(flags.repository.value), (repository) => e.Option.some({ repository, maybeEnvironment: environment }));
+  return e.Effect.map(repositoryArgument(flags.repository.value), (repository) => e.Option.some({ repository, maybeEnvironment: flags.environment }));
 };
 
 const decodeJson = e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(e.Schema.Unknown));
@@ -581,8 +583,11 @@ const declaredInstance = (kind: string, name: string): e.Effect.Effect<unknown, 
     if (e.Result.isFailure(contents)) return named;
     const declared = yield* e.Effect.result(e.Schema.decodeUnknownEffect(DeclaredResources)(contents.success));
     if (e.Result.isFailure(declared)) return named;
-    const instance = declared.success.jive.resources[kind]?.[name];
-    return instance === undefined ? named : instance;
+    return e.pipe(
+      e.Record.get(declared.success.jive.resources, kind),
+      e.Option.flatMap(e.Record.get(name)),
+      e.Option.getOrElse((): unknown => named),
+    );
   });
 
 /** Runs an `orgConnectors` call, translating `OrgConnectorFailed` into `BadPreconditionsError` while preserving `NotLoggedInError`. */
@@ -735,8 +740,8 @@ const createSource = ({ abstractName, workspaceRoot }: { readonly abstractName: 
       yield* e.Effect.logWarning(`Not using jive-daemon's create cache: ${fromCache.failure.reason}. Loading ${abstractName} from npm here instead`);
       // With no daemon to say who published it, npm is asked here, before the package is downloaded.
       const release = yield* e.Effect.mapError(e.Effect.gen(() => abstracts.release({ name: abstractName, maybeVersion: e.Option.none() })), ({ reason }) => cannotCreate(reason));
-      const jives = yield* e.Effect.mapError(e.Effect.gen(() => abstracts.jivesPublisher()), ({ reason }) => cannotCreate(reason));
-      const maybeOther = otherPublisher({ release, jives });
+      const maybeJives = yield* e.Effect.mapError(e.Effect.gen(() => abstracts.jivesPublisher()), ({ reason }) => cannotCreate(reason));
+      const maybeOther = otherPublisher({ release, jives: maybeJives });
       if (e.Option.isSome(maybeOther)) yield* otherPublisherNotice({ name: abstractName, version: release.version, publisher: maybeOther.value });
       return yield* loadedHere(yield* published(e.Option.some(release.version)));
     }
@@ -832,35 +837,41 @@ function workspaceGitIdentityOrAsk(root: string) {
  * are the .gitmodules already there, whose GitHub URLs it moves to https (Alex, 2026-11-25: "init only if .gitmodules
  * already exists").
  */
-function initialize({ directory, maybeGitIdentity, useAccountGitIdentity = false }: {
+function initialize({ directory, maybeGitIdentity, useAccountGitIdentity }: {
   readonly directory: string;
   readonly maybeGitIdentity: e.Option.Option<GitIdentity>;
-  readonly useAccountGitIdentity?: boolean;
+  readonly useAccountGitIdentity: boolean;
 }) {
   return e.Effect.gen(function* () {
     const git = yield* modules.git;
     const maybeRoot = yield* (yield* modules.toolState).findWorkspaceRoot(directory);
     const root = e.Option.isSome(maybeRoot) ? maybeRoot.value : directory;
     const accountKeys = yield* modules.accountKey;
-    const profile = useAccountGitIdentity ? yield* e.Effect.result(e.Effect.gen(() => accountKeys.forWorkspace())) : undefined;
-    const profileIdentity = profile !== undefined && e.Result.isSuccess(profile) ? profile.success.maybeGitIdentity : e.Option.none<GitIdentity>();
-    const selectedIdentity = e.Option.orElse(profileIdentity, () => maybeGitIdentity);
-    const gitIdentity = e.Option.isSome(selectedIdentity) ? selectedIdentity.value : yield* workspaceGitIdentityOrAsk(root);
-    const key = profile === undefined
-      ? yield* accountKey()
-      : (yield* e.pipe(e.Effect.fromResult(profile), e.Effect.mapError(accountKeyError))).key;
+    const maybeProfile = useAccountGitIdentity
+      ? e.Option.some(yield* e.Effect.result(e.Effect.gen(() => accountKeys.forWorkspace())))
+      : e.Option.none();
+    const maybeProfileIdentity = e.pipe(
+      maybeProfile,
+      e.Option.flatMap(e.Result.getSuccess),
+      e.Option.flatMap((profile) => profile.maybeGitIdentity),
+    );
+    const maybeSelectedIdentity = e.Option.orElse(maybeProfileIdentity, () => maybeGitIdentity);
+    const gitIdentity = e.Option.isSome(maybeSelectedIdentity) ? maybeSelectedIdentity.value : yield* workspaceGitIdentityOrAsk(root);
+    const key = e.Option.isSome(maybeProfile)
+      ? (yield* e.pipe(e.Effect.fromResult(maybeProfile.value), e.Effect.mapError(accountKeyError))).key
+      : yield* accountKey();
     if (e.Option.isNone(maybeRoot)) {
       yield* git.createRepository(directory);
       yield* e.Effect.log(`Made ${directory} a git repository on branch main`);
     }
     yield* e.Effect.log(`Setting up the workspace at ${root}`);
-    const scope = { includeUnconfiguredNested: e.Option.isNone(profileIdentity) };
+    const scope = { includeUnconfiguredNested: e.Option.isNone(maybeProfileIdentity) };
     const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps(root, scope);
     const repositories = yield* git.repositoriesUnder(root, scope);
     for (const repository of repositories) {
       yield* git.configureRepository({ repository, settings: { accountKey: key, gitIdentity } });
     }
-    const identityDescription = e.Option.isSome(profileIdentity)
+    const identityDescription = e.Option.isSome(maybeProfileIdentity)
       ? "the Git identity from your Jive Account Profile"
       : `${gitIdentity.name} <${gitIdentity.email}>`;
     yield* e.Effect.log(`${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${identityDescription}, sign${repositories.length === 1 ? "s" : ""} with your Jive account key and fetch and push over SSH through jive's agent`);
@@ -893,7 +904,7 @@ function accountKey() {
 function runInThisTerminal({ command, args, cwd }: {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
-  readonly cwd?: string;
+  readonly cwd: string;
 }) {
   return e.Effect.gen(function* () {
     const osPlatform = yield* OSPlatform;
@@ -905,7 +916,7 @@ function runInThisTerminal({ command, args, cwd }: {
         ...SPAWN_PROCESS_DEFAULTS,
         command,
         args,
-        maybeCwd: e.Option.fromUndefinedOr(cwd),
+        maybeCwd: e.Option.some(cwd),
         stdin: "inherit",
         stdout: "inherit",
         stderr: "inherit",
@@ -925,7 +936,7 @@ function workspaceRepositories() {
       e.Effect.gen(function* () { return yield* (yield* modules.toolState).assertInWorkspace(); }),
       e.Effect.mapError(BadPreconditionsError.fromNotInWorkspaceError),
     );
-    return { workspaceRoot, repositories: yield* (yield* modules.git).repositoriesUnder(workspaceRoot) };
+    return { workspaceRoot, repositories: yield* (yield* modules.git).repositoriesUnder(workspaceRoot, { includeUnconfiguredNested: true }) };
   });
 }
 
