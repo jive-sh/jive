@@ -58,7 +58,7 @@ export type SerializedObjectField = typeof SerializedObjectField.Type;
 export const SerializedOperation = e.Schema.Struct({
   name: e.Schema.String,
   requires: e.Schema.String,
-  authorizeAt: e.Schema.optionalKey(e.Schema.Literal("createdIn")),
+  authorizeAt: e.Schema.OptionFromOptionalKey(e.Schema.Literal("createdIn")),
   idArguments: e.Schema.Array(SerializedIdArgument),
   args: e.Schema.Record(e.Schema.String, SerializedObjectField),
   returns: e.Schema.Unknown,
@@ -82,7 +82,7 @@ export const SerializedResourceType = e.Schema.Struct({
   resource: e.Schema.Unknown,
   changes: e.Schema.Unknown,
   parent: e.Schema.Unknown,
-  idParts: e.Schema.optionalKey(e.Schema.Array(e.Schema.String)),
+  idParts: e.Schema.OptionFromOptionalKey(e.Schema.Array(e.Schema.String)),
   operations: e.Schema.Array(SerializedOperation),
 });
 export type SerializedResourceType = typeof SerializedResourceType.Type;
@@ -100,7 +100,7 @@ export const DiscoveredConnection = e.Schema.Struct({
   mount: e.Schema.String,
   connectionId: e.Schema.String,
   account: e.Schema.Struct({ id: e.Schema.String, name: e.Schema.String }),
-  expiresAt: e.Schema.NullOr(e.Schema.Number),
+  expiresAt: e.Schema.OptionFromNullOr(e.Schema.Number),
   enabled: e.Schema.Array(RequestedResource),
 });
 export type DiscoveredConnection = typeof DiscoveredConnection.Type;
@@ -109,7 +109,7 @@ export const DiscoveredConnector = e.Schema.Struct({
   connector: e.Schema.String,
   mount: e.Schema.String,
   name: e.Schema.String,
-  connect: e.Schema.NullOr(ConnectDeclaration),
+  connect: e.Schema.OptionFromNullOr(ConnectDeclaration),
   schemaAvailable: e.Schema.Boolean,
   providers: e.Schema.Array(ConnectorProviderSchema),
   offers: e.Schema.Array(ConnectorOffer),
@@ -132,7 +132,7 @@ export const DiscoveredBinding = e.Schema.Struct({
   scopeKind: e.Schema.Literals(["repository", "workflow"]),
   scopeId: e.Schema.String,
   provider: e.Schema.String,
-  resource: e.Schema.optionalKey(e.Schema.String),
+  resource: e.Schema.OptionFromOptionalKey(e.Schema.String),
   ref: e.Schema.String,
   connectionId: e.Schema.String,
 });
@@ -159,7 +159,7 @@ export type DiscoverResult = typeof DiscoverResultValue.Type;
 export const DeviceStepValue = e.Schema.Struct({
   kind: e.Schema.Literal("device-code"),
   verificationUrl: e.Schema.String,
-  verificationUrlComplete: e.Schema.optionalKey(e.Schema.String),
+  verificationUrlComplete: e.Schema.OptionFromOptionalKey(e.Schema.String),
   userCode: e.Schema.String,
   expiresAt: e.Schema.Number,
   pollAfterMs: e.Schema.Number,
@@ -206,7 +206,7 @@ export const DisconnectResultValue = e.Schema.Union([
   e.Schema.Struct({
     status: e.Schema.Literal("disconnected"),
     connectionId: e.Schema.String,
-    ref: e.Schema.optionalKey(e.Schema.String),
+    ref: e.Schema.OptionFromOptionalKey(e.Schema.String),
   }),
   RefusedValue,
 ]);
@@ -231,7 +231,7 @@ export const OnResultValue = e.Schema.Union([
   e.Schema.Struct({
     status: e.Schema.Literal("refused"),
     reason: e.Schema.String,
-    connection: e.Schema.optionalKey(ResolvedConnectionValue),
+    connection: e.Schema.OptionFromOptionalKey(ResolvedConnectionValue),
   }),
 ]);
 export type OnResult = typeof OnResultValue.Type;
@@ -242,48 +242,78 @@ export const connectorsDiscover = makeFunctionReference<
   DiscoverResult
 >("connectors:discover");
 
-export const connectorsConnect = makeFunctionReference<
-  "action",
-  {
-    connector: string;
-    id?: string;
-    inputs?: Record<string, string>;
-    requested?: Array<{ provider: string; resourceType: string }>;
-    blob?: string;
-    reach?: Array<string>;
-  },
-  ConnectResult
->("connectors:connect");
+const ConnectArguments = e.Schema.Struct({
+  connector: e.Schema.String,
+  id: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  inputs: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
+  requested: e.Schema.OptionFromOptionalKey(e.Schema.Array(RequestedResource)),
+  blob: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  reach: e.Schema.OptionFromOptionalKey(e.Schema.Array(e.Schema.String)),
+});
+const encodeConnectArguments = e.Schema.encodeSync(ConnectArguments);
+
+export const connectorsConnect = makeFunctionReference<"action", typeof ConnectArguments.Encoded, ConnectResult>("connectors:connect");
+
+/** What connecting an account takes, besides who asks it of which organization. */
+export interface ConnectRequest {
+  readonly connector: string;
+  readonly maybeId: e.Option.Option<string>;
+  readonly inputs: Readonly<Record<string, string>>;
+  readonly requested: ReadonlyArray<RequestedResource>;
+  /** A credential to connect with at once. Never logged. */
+  readonly maybeBlob: e.Option.Option<string>;
+  readonly reach: ReadonlyArray<string>;
+}
+
+/** `connectors:connect`'s arguments: what the request leaves empty is left out. */
+export const connectArguments = ({ connector, maybeId, inputs, requested, maybeBlob, reach }: ConnectRequest) => encodeConnectArguments({
+  connector,
+  id: maybeId,
+  inputs: e.Option.liftPredicate(inputs, (given) => Object.keys(given).length > 0),
+  requested: e.Option.liftPredicate(requested, (given) => given.length > 0),
+  blob: maybeBlob,
+  reach: e.Option.liftPredicate(reach, (given) => given.length > 0),
+});
 
 export const connectorsPollConnect = makeFunctionReference<
   "action",
-  {
-    connector: string;
-    requestId: string;
-    id?: string;
-  },
+  { connector: string; requestId: string; id: string },
   ConnectResult
 >("connectors:pollConnect");
 
-export const connectorsDisconnect = makeFunctionReference<
-  "action",
-  {
-    connection?: string;
-    connectionId?: string;
-    forgetUnreadable?: boolean;
-  },
-  DisconnectResult
->("connectors:disconnect");
+const DisconnectArguments = e.Schema.Struct({
+  connection: e.Schema.String,
+  forgetUnreadable: e.Schema.OptionFromOptionalKey(e.Schema.Literal(true)),
+});
+const encodeDisconnectArguments = e.Schema.encodeSync(DisconnectArguments);
 
-export const connectorsOn = makeFunctionReference<
-  "action",
-  {
-    provider: string;
-    resource: string;
-    action: string;
-    connector?: string;
-    workflow?: string;
-    args?: unknown;
-  },
-  OnResult
->("connectors:on");
+export const connectorsDisconnect = makeFunctionReference<"action", typeof DisconnectArguments.Encoded, DisconnectResult>("connectors:disconnect");
+
+/** `connectors:disconnect`'s arguments, which name `forgetUnreadable` only when it is asked for. */
+export const disconnectArguments = ({ connection, forgetUnreadable }: { readonly connection: string; readonly forgetUnreadable: boolean }) =>
+  encodeDisconnectArguments({ connection, forgetUnreadable: forgetUnreadable ? e.Option.some(true) : e.Option.none() });
+
+/** An action on a resource, and the connection it goes through when the organization isn't to choose. */
+export interface OnRequest {
+  readonly provider: string;
+  readonly resource: string;
+  readonly action: string;
+  readonly maybeConnector: e.Option.Option<string>;
+  readonly args: unknown;
+}
+
+const OnArguments = e.Schema.Struct({
+  provider: e.Schema.String,
+  resource: e.Schema.String,
+  action: e.Schema.String,
+  connector: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  workflow: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  args: e.Schema.Unknown,
+});
+const encodeOnArguments = e.Schema.encodeSync(OnArguments);
+
+export const connectorsOn = makeFunctionReference<"action", typeof OnArguments.Encoded, OnResult>("connectors:on");
+
+/** `connectors:on`'s arguments, and the body of `CI_CONNECTORS_ON_PATH`, which takes no workflow. */
+export const onArguments = ({ maybeConnector, maybeWorkflow, ...request }: OnRequest & { readonly maybeWorkflow: e.Option.Option<string> }) =>
+  encodeOnArguments({ ...request, connector: maybeConnector, workflow: maybeWorkflow });

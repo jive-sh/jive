@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/errors";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
-import type { ConnectResult, DiscoveredCatalog, DisconnectResult, OnResult } from "@/modules/jive-server/organization-connectors";
+import type { ConnectResult, DiscoveredCatalog, DisconnectResult, OnResult, SerializedResourceType } from "@/modules/jive-server/organization-connectors";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
@@ -25,6 +25,9 @@ import {
   resolveDisconnectTarget,
 } from "./schema-args";
 
+/** What most resource types leave out. */
+const RESOURCE_TYPE: Pick<SerializedResourceType, "idParts"> = { idParts: e.Option.none() };
+
 const catalog: DiscoveredCatalog = {
   status: "discovered",
   organization: "jive-sh",
@@ -34,16 +37,17 @@ const catalog: DiscoveredCatalog = {
       connector: "maple",
       mount: "maple",
       name: "Maple",
-      connect: {
+      connect: e.Option.some({
         inputs: [{ name: "region", input: { _tag: "Choice", options: ["us", "eu"] } }],
         steps: [{ kind: "device-code" }],
-      },
+      }),
       schemaAvailable: true,
       providers: [
         {
           provider: "observability",
           resourceTypes: [
             {
+              ...RESOURCE_TYPE,
               name: "monitor",
               module: "monitors",
               label: "Monitor",
@@ -81,6 +85,7 @@ const catalog: DiscoveredCatalog = {
               operations: [],
             },
             {
+              ...RESOURCE_TYPE,
               name: "metric",
               module: "metrics",
               label: "Metric",
@@ -95,7 +100,7 @@ const catalog: DiscoveredCatalog = {
                 {
                   name: "ingestBatch",
                   requires: "write",
-                  authorizeAt: "createdIn",
+                  authorizeAt: e.Option.some("createdIn"),
                   idArguments: [],
                   args: {
                     samples: {
@@ -132,7 +137,7 @@ const catalog: DiscoveredCatalog = {
           mount: "maple",
           connectionId: "maple:c1",
           account: { id: "m-1", name: "Maple Prod" },
-          expiresAt: null,
+          expiresAt: e.Option.none(),
           enabled: [
             { provider: "observability", resourceType: "monitor" },
             { provider: "observability", resourceType: "metric" },
@@ -145,7 +150,7 @@ const catalog: DiscoveredCatalog = {
           mount: "maple",
           connectionId: "maple:c2",
           account: { id: "m-2", name: "Maple Staging" },
-          expiresAt: null,
+          expiresAt: e.Option.none(),
           enabled: [{ provider: "observability", resourceType: "monitor" }],
         },
       ],
@@ -154,13 +159,14 @@ const catalog: DiscoveredCatalog = {
       connector: "datadog",
       mount: "datadog",
       name: "Datadog",
-      connect: null,
+      connect: e.Option.none(),
       schemaAvailable: true,
       providers: [
         {
           provider: "observability",
           resourceTypes: [
             {
+              ...RESOURCE_TYPE,
               name: "monitor",
               module: "monitors",
               label: "Monitor",
@@ -185,7 +191,7 @@ const catalog: DiscoveredCatalog = {
           mount: "datadog",
           connectionId: "datadog:d1",
           account: { id: "d-1", name: "Datadog Staging" },
-          expiresAt: null,
+          expiresAt: e.Option.none(),
           enabled: [{ provider: "observability", resourceType: "monitor" }],
         },
       ],
@@ -194,13 +200,14 @@ const catalog: DiscoveredCatalog = {
       connector: "github",
       mount: "github",
       name: "GitHub",
-      connect: { inputs: [], steps: [{ kind: "device-code" }] },
+      connect: e.Option.some({ inputs: [], steps: [{ kind: "device-code" }] }),
       schemaAvailable: true,
       providers: [
         {
           provider: "git-host",
           resourceTypes: [
             {
+              ...RESOURCE_TYPE,
               name: "repository",
               module: "repositories",
               label: "Repository",
@@ -225,7 +232,7 @@ const catalog: DiscoveredCatalog = {
           mount: "github",
           connectionId: "github:g1",
           account: { id: "g-1", name: "jive-sh" },
-          expiresAt: null,
+          expiresAt: e.Option.none(),
           enabled: [{ provider: "git-host", resourceType: "repository" }],
         },
       ],
@@ -256,7 +263,7 @@ const catalog: DiscoveredCatalog = {
       scopeKind: "workflow",
       scopeId: "deploy",
       provider: "git-host",
-      resource: "repository",
+      resource: e.Option.some("repository"),
       ref: "github.default",
       connectionId: "github:g1",
     },
@@ -268,12 +275,13 @@ describe("pure org connector parsing and schema coercion", () => {
     expect(parseConnectArgs(["maple", "prod", "--input", "region=us", "--resource", "observability.monitor", "--resource=observability.metric"]))
       .toEqual(e.Result.succeed({
         connector: "maple",
-        id: "prod",
+        maybeId: e.Option.some("prod"),
         inputs: { region: "us" },
         requested: [
           { provider: "observability", resourceType: "monitor" },
           { provider: "observability", resourceType: "metric" },
         ],
+        maybeBlob: e.Option.none(),
         reach: [],
       }));
     expect(e.Result.isFailure(parseConnectArgs([]))).toBe(true);
@@ -301,10 +309,10 @@ describe("pure org connector parsing and schema coercion", () => {
     expect(e.Result.isSuccess(parsed)).toBe(true);
     if (e.Result.isSuccess(parsed)) {
       expect(parsed.success.flags).toEqual([
-        { name: "namespace", rawValue: "prod" },
-        { name: "name", rawValue: "lat" },
-        { name: "threshold", rawValue: "-5.5" },
-        { name: "enabled", rawValue: undefined },
+        { name: "namespace", maybeRawValue: e.Option.some("prod") },
+        { name: "name", maybeRawValue: e.Option.some("lat") },
+        { name: "threshold", maybeRawValue: e.Option.some("-5.5") },
+        { name: "enabled", maybeRawValue: e.Option.none() },
       ]);
     }
     expect(e.Result.isFailure(parseOnRawArgs(["observability.monitor", "get", "--id", "1", "--connection", "maple:c1"]))).toBe(true);
@@ -316,7 +324,7 @@ describe("pure org connector parsing and schema coercion", () => {
       maybeConnector: e.Option.none(),
       maybeWorkflow: e.Option.none(),
       maybeInput: e.Option.none(),
-      flags: [{ name: "id", rawValue: "acme/app#1" }],
+      flags: [{ name: "id", maybeRawValue: e.Option.some("acme/app#1") }],
     }));
   });
 
@@ -339,14 +347,14 @@ describe("pure org connector parsing and schema coercion", () => {
     if (e.Result.isSuccess(createSchema)) {
       const built = buildOnPayload({
         actionSchema: createSchema.success.input,
-        baseInput: e.Option.none(),
+        maybeBaseInput: e.Option.none(),
         flags: [
-          { name: "namespace", rawValue: "prod", fromFileOrStdin: false },
-          { name: "name", rawValue: "p99", fromFileOrStdin: false },
-          { name: "threshold", rawValue: "250", fromFileOrStdin: false },
-          { name: "no-enabled", rawValue: undefined, fromFileOrStdin: false },
-          { name: "tags", rawValue: "api", fromFileOrStdin: false },
-          { name: "tags", rawValue: "slo", fromFileOrStdin: false },
+          { name: "namespace", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false },
+          { name: "name", maybeRawValue: e.Option.some("p99"), fromFileOrStdin: false },
+          { name: "threshold", maybeRawValue: e.Option.some("250"), fromFileOrStdin: false },
+          { name: "no-enabled", maybeRawValue: e.Option.none(), fromFileOrStdin: false },
+          { name: "tags", maybeRawValue: e.Option.some("api"), fromFileOrStdin: false },
+          { name: "tags", maybeRawValue: e.Option.some("slo"), fromFileOrStdin: false },
         ],
       });
       expect(built).toEqual(e.Result.succeed({
@@ -357,8 +365,8 @@ describe("pure org connector parsing and schema coercion", () => {
     const listNullParent = resolveActionSchema({ catalog, provider: "observability", resource: "metric", action: "list", maybeConnector: e.Option.none() });
     expect(e.Result.isSuccess(listNullParent)).toBe(true);
     if (e.Result.isSuccess(listNullParent)) {
-      expect(buildOnPayload({ actionSchema: listNullParent.success.input, baseInput: e.Option.none(), flags: [] }))
-        .toEqual(e.Result.succeed({ parent: null }));
+      expect(buildOnPayload({ actionSchema: listNullParent.success.input, maybeBaseInput: e.Option.none(), flags: [] }))
+        .toEqual(e.Result.succeed(JSON.parse('{ "parent": null }')));
     }
 
     const ingestSchema = resolveActionSchema({ catalog, provider: "observability", resource: "metric", action: "ingestBatch", maybeConnector: e.Option.none() });
@@ -366,17 +374,23 @@ describe("pure org connector parsing and schema coercion", () => {
     if (e.Result.isSuccess(ingestSchema)) {
       expect(buildOnPayload({
         actionSchema: ingestSchema.success.input,
-        baseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], connection: "injected" }),
-        flags: [{ name: "id", rawValue: "prod", fromFileOrStdin: false }],
+        maybeBaseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], connection: "injected" }),
+        flags: [{ name: "id", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false }],
       })).toEqual(e.Result.fail('--input cannot contain reserved field "connection"'));
 
       expect(buildOnPayload({
         actionSchema: ingestSchema.success.input,
-        baseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], caller: { holder: "evil" } }),
-        flags: [{ name: "id", rawValue: "prod", fromFileOrStdin: false }],
+        maybeBaseInput: e.Option.some({ samples: [{ name: "cpu", value: 0.7 }], caller: { holder: "evil" } }),
+        flags: [{ name: "id", maybeRawValue: e.Option.some("prod"), fromFileOrStdin: false }],
       })).toEqual(e.Result.fail('--input cannot contain reserved field "caller"'));
     }
   });
+});
+
+test("an action goes to the provider's default connection, though another connector comes first", () => {
+  const defaults = { observability: { provider: "observability", ref: "datadog.staging", connector: "datadog", id: "staging", mount: "datadog", connectionId: "datadog:d1", source: "configured" as const } };
+  const resolved = resolveActionSchema({ catalog: { ...catalog, defaults }, provider: "observability", resource: "monitor", action: "get", maybeConnector: e.Option.none() });
+  expect(e.Result.map(resolved, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("datadog"));
 });
 
 describe("dynamic Tab completion for jive org", () => {
@@ -444,27 +458,25 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
   interface HarnessState {
     readonly mode: "user" | "ci" | "signedOut";
-    readonly stdinText?: string;
-    readonly connectReply?: ConnectResult;
-    readonly pollReplies?: ReadonlyArray<ConnectResult>;
-    readonly disconnectReply?: DisconnectResult;
-    readonly onReply?: OnResult;
+    readonly stdinText: string;
+    readonly connectReply: ConnectResult;
+    /** What each poll answers, the last one from then on. */
+    readonly pollReplies: ReadonlyArray<ConnectResult>;
   }
+  const connected: ConnectResult = { status: "connected", connector: "maple", mount: "maple", id: "prod", ref: "maple.prod", connectionId: "maple:c1", account: { id: "m-1", name: "Maple Prod" } };
+  const SIGNED_IN: HarnessState = { mode: "user", stdinText: "", connectReply: connected, pollReplies: [connected] };
+  const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
 
   async function runOrgCli(args: ReadonlyArray<string>, state: HarnessState) {
     const stdout: Array<string> = [];
     const stderr: Array<string> = [];
     const logs: Array<string> = [];
-    const calls = {
-      connect: [] as Array<unknown>,
-      poll: [] as Array<unknown>,
-      disconnect: [] as Array<unknown>,
-      invokeUser: [] as Array<unknown>,
-      invokeCi: [] as Array<unknown>,
-      discoverCi: 0,
-      discoverUser: 0,
-    };
-    let pollIndex = 0;
+    const connect: Array<unknown> = [];
+    const poll: Array<unknown> = [];
+    const disconnect: Array<unknown> = [];
+    const invokeUser: Array<unknown> = [];
+    const invokeCi: Array<unknown> = [];
+    const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0 };
 
     const fakeSession = SessionImpl.mockLayer({
       *current() {
@@ -501,41 +513,23 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
       *connectOrganizationConnector(input) {
         calls.connect.push(input);
-        return state.connectReply ?? {
-          status: "connected",
-          connector: input.connector,
-          mount: input.connector,
-          id: input.id ?? "default",
-          ref: `${input.connector}.${input.id ?? "default"}`,
-          connectionId: `${input.connector}:c9`,
-          account: { id: "a9", name: "Acme Account" },
-        };
+        return state.connectReply;
       },
       *pollOrganizationConnect(input) {
         calls.poll.push(input);
-        const reply = state.pollReplies?.[pollIndex] ?? state.pollReplies?.at(-1);
-        pollIndex += 1;
-        return reply ?? {
-          status: "connected",
-          connector: input.connector,
-          mount: input.connector,
-          id: input.id ?? "default",
-          ref: `${input.connector}.${input.id ?? "default"}`,
-          connectionId: `${input.connector}:c9`,
-          account: { id: "a9", name: "Maple Prod" },
-        };
+        return e.Option.getOrElse(e.Array.get(state.pollReplies, calls.poll.length - 1), () => connected);
       },
       *disconnectOrganizationConnector(input) {
         calls.disconnect.push(input);
-        return state.disconnectReply ?? { status: "disconnected", connectionId: "maple:c1", ref: input.connection };
+        return { status: "disconnected", connectionId: "maple:c1", ref: e.Option.some(input.connection) } satisfies DisconnectResult;
       },
       *invokeOrganizationConnector(input) {
         calls.invokeUser.push(input);
-        return state.onReply ?? {
+        return {
           status: "answered",
-          connection: { ref: input.connector ?? "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1", source: input.connector ? "explicit" : "default" },
+          connection: { ref: "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1", source: "default" },
           result: { status: "ok", echo: input.args },
-        };
+        } satisfies OnResult;
       },
       *invokeOrganizationConnectorAsCi(input) {
         calls.invokeCi.push(input);
@@ -543,11 +537,11 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
           e.Effect.gen(() => input.idToken("jive-organization:jive-sh")),
           e.Effect.mapError((reason) => new JiveServerRefused({ call: "/ci/connectors/on", reason })),
         );
-        return state.onReply ?? {
+        return {
           status: "answered",
-          connection: { ref: input.connector ?? "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1", source: "binding" },
+          connection: { ref: "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1", source: "binding" },
           result: { status: "ingested", count: 1 },
-        };
+        } satisfies OnResult;
       },
     });
 
@@ -577,7 +571,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       e.Effect.provide(host),
       e.Effect.provide(e.Stdio.layerTest({
         args: e.Effect.succeed(args),
-        stdin: e.Stream.make(new TextEncoder().encode(state.stdinText ?? "")),
+        stdin: e.Stream.make(new TextEncoder().encode(state.stdinText)),
         stdout: () => e.Sink.forEach((chunk: string | Uint8Array) => e.Effect.sync(() => {
           stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
         })),
@@ -596,29 +590,30 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     return { stdout: stdout.join(""), stderr: stderr.join(""), logs, exit, calls };
   }
 
-  const errorOf = (exit: e.Exit.Exit<void, unknown>) => e.Option.getOrUndefined(e.Exit.findErrorOption(exit));
+  /** What the command failed with; nothing when it succeeded. */
+  const errorsOf = (exit: e.Exit.Exit<void, unknown>) => e.Option.toArray(e.Exit.findErrorOption(exit));
+  const only = (kind: new (...args: Array<never>) => unknown) => [expect.any(kind)];
 
   test("connector list prints installed connectors and active connections; connector install/uninstall do not exist", async () => {
-    const listed = await runOrgCli(["org", "jive-sh", "connector", "list"], { mode: "user" });
+    const listed = await runOrgCli(["org", "jive-sh", "connector", "list"], SIGNED_IN);
     expect(listed.exit).toEqual(e.Exit.void);
     expect(listed.logs.join("\n")).toContain("maple (Maple) [observability]");
     expect(listed.logs.join("\n")).toContain("maple.prod — Maple Prod");
     expect(listed.logs.join("\n")).toContain("[default: observability]");
 
-    const asJson = await runOrgCli(["org", "jive-sh", "connector", "list", "--json"], { mode: "user" });
+    const asJson = await runOrgCli(["org", "jive-sh", "connector", "list", "--json"], SIGNED_IN);
     expect(asJson.exit).toEqual(e.Exit.void);
     expect(JSON.parse(asJson.stdout)).toMatchObject({ status: "discovered", organization: "jive-sh" });
 
     for (const removed of ["install", "uninstall"]) {
-      const outcome = await runOrgCli(["org", "jive-sh", "connector", removed, "maple"], { mode: "user" });
-      const err = errorOf(outcome.exit);
-      expect(err instanceof Cli.CliError && err.exitCode).toBe(2);
+      const outcome = await runOrgCli(["org", "jive-sh", "connector", removed, "maple"], SIGNED_IN);
+      expect(errorsOf(outcome.exit).map((error) => error instanceof Cli.CliError && error.exitCode)).toEqual([2]);
     }
   });
 
   test("connect handles installing auto-install, direct connect, and device-code polling", async () => {
     const installing = await runOrgCli(["org", "jive-sh", "connect", "sentry"], {
-      mode: "user",
+      ...SIGNED_IN,
       connectReply: {
         status: "installing",
         connector: "sentry",
@@ -633,7 +628,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(installing.logs.join("\n")).toContain("Queued installation of connector sentry (jive-connector-sentry@0.2.0) in jive-sh/org (commit deadbeef)");
 
     const alreadyPending = await runOrgCli(["org", "jive-sh", "connect", "sentry"], {
-      mode: "user",
+      ...SIGNED_IN,
       connectReply: {
         status: "installing",
         connector: "sentry",
@@ -648,7 +643,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(alreadyPending.logs.join("\n")).toContain("already pending");
 
     const deviceFlow = await runOrgCli(["org", "jive-sh", "connect", "maple", "prod"], {
-      mode: "user",
+      ...SIGNED_IN,
       connectReply: {
         status: "waiting",
         connector: "maple",
@@ -659,6 +654,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         step: {
           kind: "device-code",
           verificationUrl: "https://maple.example/activate",
+          verificationUrlComplete: e.Option.none(),
           userCode: "WXYZ-9999",
           expiresAt: Date.now() + 60_000,
           pollAfterMs: 1,
@@ -675,6 +671,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
           step: {
             kind: "device-code",
             verificationUrl: "https://maple.example/activate",
+            verificationUrlComplete: e.Option.none(),
             userCode: "WXYZ-9999",
             expiresAt: Date.now() + 60_000,
             pollAfterMs: 1,
@@ -699,73 +696,68 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
   });
 
   test("disconnect supports <connector>.<id>, unambiguous bare <connector>, and refuses ambiguous bare <connector>", async () => {
-    const explicit = await runOrgCli(["org", "jive-sh", "disconnect", "maple.prod"], { mode: "user" });
+    const explicit = await runOrgCli(["org", "jive-sh", "disconnect", "maple.prod"], SIGNED_IN);
     expect(explicit.exit).toEqual(e.Exit.void);
     expect(explicit.calls.discoverUser).toBe(0);
-    expect(explicit.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection: "maple.prod" }]);
+    expect(explicit.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection: "maple.prod", forgetUnreadable: false }]);
 
-    const unambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "github"], { mode: "user" });
+    const unambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "github"], SIGNED_IN);
     expect(unambiguous.exit).toEqual(e.Exit.void);
     expect(unambiguous.calls.discoverUser).toBe(1);
-    expect(unambiguous.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection: "github.default" }]);
+    expect(unambiguous.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection: "github.default", forgetUnreadable: false }]);
 
-    const ambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "maple"], { mode: "user" });
-    expect(errorOf(ambiguous.exit)).toBeInstanceOf(BadArgumentError);
+    const ambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "maple"], SIGNED_IN);
+    expect(errorsOf(ambiguous.exit)).toEqual(only(BadArgumentError));
     expect(ambiguous.calls.disconnect).toHaveLength(0);
   });
 
   test("on invokes CRUD and custom operations with typed flags, --connector, --workflow, --input -, and @path", async () => {
     const listed = await runOrgCli(
       ["org", "jive-sh", "on", "observability.monitor", "list", "--connector", "datadog.staging", "--namespace", "prod"],
-      { mode: "user" },
+      SIGNED_IN,
     );
     expect(listed.exit).toEqual(e.Exit.void);
     expect(JSON.parse(listed.stdout)).toEqual({ status: "ok", echo: { parent: { namespace: "prod" } } });
-    expect(listed.calls.invokeUser[0]).toMatchObject({
+    expect(listed.calls.invokeUser).toMatchObject([{
       organization: "jive-sh",
       provider: "observability",
       resource: "monitor",
       action: "list",
-      connector: "datadog.staging",
+      maybeConnector: e.Option.some("datadog.staging"),
       args: { parent: { namespace: "prod" } },
-    });
+    }]);
 
     const fromStdin = await runOrgCli(
       ["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"],
-      { mode: "user", stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.42 }], dryRun: true }) },
+      { ...SIGNED_IN, stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.42 }], dryRun: true }) },
     );
     expect(fromStdin.exit).toEqual(e.Exit.void);
-    expect(fromStdin.calls.invokeUser[0]).toMatchObject({
+    expect(fromStdin.calls.invokeUser).toMatchObject([{
       provider: "observability",
       resource: "metric",
       action: "ingestBatch",
       args: { id: "prod", samples: [{ name: "cpu", value: 0.42 }], dryRun: true },
-    });
+    }]);
 
     const fromAtPath = await runOrgCli(
       ["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--samples", `@${sampleFile}`],
-      { mode: "user" },
+      SIGNED_IN,
     );
     expect(fromAtPath.exit).toEqual(e.Exit.void);
-    expect(fromAtPath.calls.invokeUser[0]).toMatchObject({
-      args: { id: "prod", samples: [{ name: "mem", value: 512 }] },
-    });
+    expect(fromAtPath.calls.invokeUser).toMatchObject([{ args: { id: "prod", samples: [{ name: "mem", value: 512 }] } }]);
 
     const withWorkflow = await runOrgCli(
       ["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"],
-      { mode: "user" },
+      SIGNED_IN,
     );
     expect(withWorkflow.exit).toEqual(e.Exit.void);
-    expect(withWorkflow.calls.invokeUser[0]).toMatchObject({
-      workflow: "deploy",
-      args: { id: "jive-sh/jive" },
-    });
+    expect(withWorkflow.calls.invokeUser).toMatchObject([{ maybeWorkflow: e.Option.some("deploy"), args: { id: "jive-sh/jive" } }]);
   });
 
   test("CI OIDC path calls /ci/connectors/discover and /ci/connectors/on and refuses owner-only connect/disconnect/--workflow", async () => {
     const ciOn = await runOrgCli(
       ["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"],
-      { mode: "ci", stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.9 }] }) },
+      { ...AS_JOB, stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.9 }] }) },
     );
     expect(ciOn.exit).toEqual(e.Exit.void);
     expect(ciOn.calls.discoverCi).toBe(1);
@@ -776,25 +768,25 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
     const ciWorkflow = await runOrgCli(
       ["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"],
-      { mode: "ci" },
+      AS_JOB,
     );
-    expect(errorOf(ciWorkflow.exit)).toBeInstanceOf(BadPreconditionsError);
+    expect(errorsOf(ciWorkflow.exit)).toEqual(only(BadPreconditionsError));
 
-    const ciConnect = await runOrgCli(["org", "jive-sh", "connect", "maple"], { mode: "ci" });
-    expect(errorOf(ciConnect.exit)).toBeInstanceOf(BadPreconditionsError);
+    const ciConnect = await runOrgCli(["org", "jive-sh", "connect", "maple"], AS_JOB);
+    expect(errorsOf(ciConnect.exit)).toEqual(only(BadPreconditionsError));
 
-    const ciDisconnect = await runOrgCli(["org", "jive-sh", "disconnect", "maple.prod"], { mode: "ci" });
-    expect(errorOf(ciDisconnect.exit)).toBeInstanceOf(BadPreconditionsError);
+    const ciDisconnect = await runOrgCli(["org", "jive-sh", "disconnect", "maple.prod"], AS_JOB);
+    expect(errorsOf(ciDisconnect.exit)).toEqual(only(BadPreconditionsError));
 
-    const signedOut = await runOrgCli(["org", "jive-sh", "connector", "list"], { mode: "signedOut" });
-    expect(errorOf(signedOut.exit)).toBeInstanceOf(NotLoggedInError);
+    const signedOut = await runOrgCli(["org", "jive-sh", "connector", "list"], { ...SIGNED_IN, mode: "signedOut" });
+    expect(errorsOf(signedOut.exit)).toEqual(only(NotLoggedInError));
   });
 
   test("compgen dynamically completes orgs, targets, actions, flags, and provider-filtered --connector values", async () => {
-    expect((await runOrgCli(["--compgen", "org", ""], { mode: "user" })).stdout).toBe("jive-sh\n");
-    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", ""], { mode: "user" })).stdout)
+    expect((await runOrgCli(["--compgen", "org", ""], SIGNED_IN)).stdout).toBe("jive-sh\n");
+    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", ""], SIGNED_IN)).stdout)
       .toBe("git-host.repository\nobservability.metric\nobservability.monitor\n");
-    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", "observability.monitor", "list", "--connector", ""], { mode: "user" })).stdout)
+    expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", "observability.monitor", "list", "--connector", ""], SIGNED_IN)).stdout)
       .toBe("datadog.staging\nmaple.prod\nmaple.staging\n");
   });
 });

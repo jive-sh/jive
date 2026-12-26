@@ -1,16 +1,18 @@
 import { expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
-import { convexToJson, jsonToConvex, type Value } from "convex/values";
 import * as e from "effect";
-import { FetchHttpClient } from "effect/http";
 import { modules } from "@/modules";
+import { convexCall, convexSuccess, fakeServers, type FakeRequest } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
-import { CI_CONNECTORS_DISCOVER_PATH, CI_CONNECTORS_ON_PATH, type DiscoverResult } from "./organization-connectors";
+import { CI_CONNECTORS_DISCOVER_PATH, CI_CONNECTORS_ON_PATH, type ConnectRequest } from "./organization-connectors";
 
 const deployment = "https://acme-org.convex.cloud";
 const actionsOrigin = "https://acme-org.convex.site";
 
-const sampleCatalog: DiscoverResult = {
+const JSON_NULL: unknown = JSON.parse("null");
+
+/** What `connectors:discover` answers, as it is on the wire. */
+const sampleCatalog = {
   status: "discovered",
   organization: "acme",
   canManage: true,
@@ -52,7 +54,7 @@ const sampleCatalog: DiscoverResult = {
           mount: "maple",
           connectionId: "maple:c1",
           account: { id: "acct-1", name: "Acme Maple" },
-          expiresAt: null,
+          expiresAt: JSON_NULL,
           enabled: [{ provider: "observability", resourceType: "monitor" }],
         },
       ],
@@ -72,162 +74,101 @@ const sampleCatalog: DiscoverResult = {
   bindings: [],
 };
 
-interface RecordedRequest {
-  readonly url: string;
-  readonly authorization: string | null;
-  readonly redirect: string;
-  readonly body: unknown;
-}
+const answeringConnection = { ref: "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1" };
 
-function makeServerHarness(options: {
-  readonly onOrgConvex?: (path: string, args: Record<string, unknown>, auth: string | null) => Response | undefined;
-  readonly onCiHttp?: (url: string, body: Record<string, unknown>, auth: string | null) => Response | undefined;
-  readonly authenticatedUrlValue?: string | null;
-} = {}) {
-  const requests: Array<RecordedRequest> = [];
-  let accessCount = 0;
-
-  const fetch: typeof globalThis.fetch = Object.assign(async (
-    target: Parameters<typeof globalThis.fetch>[0],
-    init?: Parameters<typeof globalThis.fetch>[1],
-  ) => {
-    const request = target instanceof Request ? new Request(target, init) : new Request(String(target), init);
-    const body = await request.json() as Record<string, unknown>;
-    const auth = request.headers.get("Authorization");
-    requests.push({ url: request.url, authorization: auth, redirect: request.redirect, body });
-
-    if (request.url.startsWith(convexUrl)) {
-      const fnPath = String(body["path"]);
-      if (fnPath === "organizations:list") {
-        const list = [
-          { name: "zeta", convexServer: { hosting: "managed", url: "https://zeta-org.convex.cloud" } },
-          { name: "acme", convexServer: { hosting: "managed", url: deployment } },
-        ];
-        return Response.json({ status: "success", value: convexToJson(list as unknown as Value) });
-      }
-      if (fnPath === "organizations:accessToken") {
-        accessCount += 1;
-        return Response.json({
-          status: "success",
-          value: convexToJson({ token: `org-access-token-${accessCount}`, expiresAt: Date.now() + 600_000 } as unknown as Value),
+/** What the organization's Convex server answers to each of its functions. */
+function answerOrganizationCall(request: FakeRequest): Response {
+  const { path, args } = convexCall(request);
+  const id = e.Option.getOrElse(e.Record.get(args, "id"), () => "default");
+  switch (path) {
+    case "connectors:discover":
+      return convexSuccess(sampleCatalog);
+    case "connectors:connect":
+      if (args["connector"] === "sentry") {
+        return convexSuccess({
+          status: "installing",
+          connector: "sentry",
+          package: "jive-connector-sentry",
+          version: "0.1.0",
+          commit: "abc1234",
+          repository: "acme/org",
+          alreadyPending: false,
         });
       }
-      if (fnPath === "organizationBuildPlan:authenticatedUrl") {
-        const urlValue = options.authenticatedUrlValue === undefined ? deployment : options.authenticatedUrlValue;
-        return Response.json({ status: "success", value: convexToJson(urlValue as unknown as Value) });
-      }
-      throw new Error(`Unexpected core call: ${fnPath}`);
-    }
-
-    if (request.url.startsWith(deployment)) {
-      const fnPath = String(body["path"]);
-      const decodedArgs = jsonToConvex(body["args"] as Parameters<typeof jsonToConvex>[0]) as Record<string, unknown>;
-      const custom = options.onOrgConvex?.(fnPath, decodedArgs, auth);
-      if (custom !== undefined) return custom;
-      switch (fnPath) {
-        case "connectors:discover":
-          return Response.json({ status: "success", value: convexToJson(sampleCatalog as unknown as Value) });
-        case "connectors:connect":
-          if (decodedArgs["connector"] === "sentry") {
-            return Response.json({
-              status: "success",
-              value: convexToJson({
-                status: "installing",
-                connector: "sentry",
-                package: "jive-connector-sentry",
-                version: "0.1.0",
-                commit: "abc1234",
-                repository: "acme/org",
-                alreadyPending: false,
-              } as unknown as Value),
-            });
-          }
-          return Response.json({
-            status: "success",
-            value: convexToJson({
-              status: "waiting",
-              connector: "maple",
-              mount: "maple",
-              id: String(decodedArgs["id"] ?? "default"),
-              ref: `maple.${String(decodedArgs["id"] ?? "default")}`,
-              requestId: "req-1",
-              step: {
-                kind: "device-code",
-                verificationUrl: "https://maple.example/device",
-                userCode: "ABCD-1234",
-                expiresAt: Date.now() + 60_000,
-                pollAfterMs: 1000,
-              },
-            } as unknown as Value),
-          });
-        case "connectors:pollConnect":
-          return Response.json({
-            status: "success",
-            value: convexToJson({
-              status: "connected",
-              connector: "maple",
-              mount: "maple",
-              id: String(decodedArgs["id"] ?? "default"),
-              ref: `maple.${String(decodedArgs["id"] ?? "default")}`,
-              connectionId: "maple:c2",
-              account: { id: "acct-2", name: "Acme Prod" },
-            } as unknown as Value),
-          });
-        case "connectors:disconnect":
-          return Response.json({
-            status: "success",
-            value: convexToJson({ status: "disconnected", connectionId: "maple:c1", ref: "maple.prod" } as unknown as Value),
-          });
-        case "connectors:on":
-          return Response.json({
-            status: "success",
-            value: convexToJson({
-              status: "answered",
-              connection: {
-                ref: "maple.prod",
-                connector: "maple",
-                id: "prod",
-                mount: "maple",
-                connectionId: "maple:c1",
-                source: "default",
-              },
-              result: { status: "listed", resources: [{ id: "mon-1" }] },
-            } as unknown as Value),
-          });
-        default:
-          throw new Error(`Unexpected org Convex call: ${fnPath}`);
-      }
-    }
-
-    const customCi = options.onCiHttp?.(request.url, body, auth);
-    if (customCi !== undefined) return customCi;
-    if (request.url === `${actionsOrigin}${CI_CONNECTORS_DISCOVER_PATH}`) {
-      return Response.json(sampleCatalog);
-    }
-    if (request.url === `${actionsOrigin}${CI_CONNECTORS_ON_PATH}`) {
-      return Response.json({
-        status: "answered",
-        connection: {
-          ref: "maple.prod",
-          connector: "maple",
-          id: "prod",
-          mount: "maple",
-          connectionId: "maple:c1",
-          source: "binding",
+      return convexSuccess({
+        status: "waiting",
+        connector: "maple",
+        mount: "maple",
+        id,
+        ref: `maple.${String(id)}`,
+        requestId: "req-1",
+        step: {
+          kind: "device-code",
+          verificationUrl: "https://maple.example/device",
+          userCode: "ABCD-1234",
+          expiresAt: Date.now() + 60_000,
+          pollAfterMs: 1000,
         },
-        result: { status: "ingested", accepted: 3 },
       });
-    }
-    throw new Error(`Unexpected URL: ${request.url}`);
-  }, { preconnect: globalThis.fetch.preconnect });
-
-  const layer = e.pipe(
-    JiveServerImpl.Layer,
-    e.Layer.provide(FetchHttpClient.layer),
-    e.Layer.provide(e.Layer.succeed(FetchHttpClient.Fetch, fetch)),
-  );
-  return { requests, layer };
+    case "connectors:pollConnect":
+      return convexSuccess({
+        status: "connected",
+        connector: "maple",
+        mount: "maple",
+        id,
+        ref: `maple.${String(id)}`,
+        connectionId: "maple:c2",
+        account: { id: "acct-2", name: "Acme Prod" },
+      });
+    case "connectors:disconnect":
+      return convexSuccess({ status: "disconnected", connectionId: "maple:c1", ref: "maple.prod" });
+    case "connectors:on":
+      return convexSuccess({
+        status: "answered",
+        connection: { ...answeringConnection, source: "default" },
+        result: { status: "listed", resources: [{ id: "mon-1" }] },
+      });
+    default:
+      throw new Error(`Unexpected org Convex call: ${path}`);
+  }
 }
+
+/** What the organization's server answers a CI/CD job. */
+function answerJob({ url }: FakeRequest): Response {
+  if (url === `${actionsOrigin}${CI_CONNECTORS_DISCOVER_PATH}`) return Response.json(sampleCatalog);
+  if (url === `${actionsOrigin}${CI_CONNECTORS_ON_PATH}`) {
+    return Response.json({ status: "answered", connection: { ...answeringConnection, source: "binding" }, result: { status: "ingested", accepted: 3 } });
+  }
+  throw new Error(`Unexpected URL: ${url}`);
+}
+
+const ANSWERS = { answerOrganizationCall, answerJob, authenticatedUrl: deployment };
+
+function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl }: typeof ANSWERS = ANSWERS) {
+  let accessCount = 0;
+  const { requests, layer } = fakeServers((request) => {
+    if (request.url.startsWith(deployment)) return answerOrganizationCall(request);
+    if (!request.url.startsWith(convexUrl)) return answerJob(request);
+    const { path } = convexCall(request);
+    switch (path) {
+      case "organizations:list":
+        return convexSuccess([
+          { name: "zeta", convexServer: { hosting: "managed", url: "https://zeta-org.convex.cloud" } },
+          { name: "acme", convexServer: { hosting: "managed", url: deployment } },
+        ]);
+      case "organizations:accessToken":
+        accessCount += 1;
+        return convexSuccess({ token: `org-access-token-${accessCount}`, expiresAt: Date.now() + 600_000 });
+      case "organizationBuildPlan:authenticatedUrl":
+        return convexSuccess(authenticatedUrl);
+      default:
+        throw new Error(`Unexpected core call: ${path}`);
+    }
+  });
+  return { requests, layer: e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer)) };
+}
+
+const connecting = (connector: string): ConnectRequest => ({ connector, maybeId: e.Option.none(), inputs: {}, requested: [], maybeBlob: e.Option.none(), reach: [] });
 
 test("user session calls org Convex connectors:discover, connect, pollConnect, disconnect, and on with cached org bearer", async () => {
   const { requests, layer } = makeServerHarness();
@@ -236,35 +177,38 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
   const outcome = await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
       const server = yield* modules.jiveServer;
-      const orgs = yield* server.listOrganizations!(session);
-      const discovered = yield* server.discoverOrganizationConnectors!({ session, organization: "acme" });
-      const installing = yield* server.connectOrganizationConnector!({ session, organization: "acme", connector: "sentry" });
-      const waiting = yield* server.connectOrganizationConnector!({
+      const orgs = yield* server.listOrganizations(session);
+      const discovered = yield* server.discoverOrganizationConnectors({ session, organization: "acme" });
+      const installing = yield* server.connectOrganizationConnector({ session, organization: "acme", ...connecting("sentry") });
+      const waiting = yield* server.connectOrganizationConnector({
         session,
         organization: "acme",
-        connector: "maple",
-        id: "prod",
+        ...connecting("maple"),
+        maybeId: e.Option.some("prod"),
         requested: [{ provider: "observability", resourceType: "monitor" }],
       });
-      const polled = yield* server.pollOrganizationConnect!({
+      const polled = yield* server.pollOrganizationConnect({
         session,
         organization: "acme",
         connector: "maple",
         requestId: "req-1",
         id: "prod",
       });
-      const answered = yield* server.invokeOrganizationConnector!({
+      const answered = yield* server.invokeOrganizationConnector({
         session,
         organization: "acme",
         provider: "observability",
         resource: "monitor",
         action: "list",
+        maybeConnector: e.Option.none(),
+        maybeWorkflow: e.Option.none(),
         args: { parent: { namespace: "prod" } },
       });
-      const disconnected = yield* server.disconnectOrganizationConnector!({
+      const disconnected = yield* server.disconnectOrganizationConnector({
         session,
         organization: "acme",
         connection: "maple.prod",
+        forgetUnreadable: false,
       });
       return { orgs, discovered, installing, waiting, polled, answered, disconnected };
     }),
@@ -277,15 +221,21 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
   expect(outcome.waiting).toMatchObject({ status: "waiting", ref: "maple.prod", requestId: "req-1" });
   expect(outcome.polled).toMatchObject({ status: "connected", ref: "maple.prod" });
   expect(outcome.answered).toMatchObject({ status: "answered", result: { status: "listed", resources: [{ id: "mon-1" }] } });
-  expect(outcome.disconnected).toEqual({ status: "disconnected", connectionId: "maple:c1", ref: "maple.prod" });
+  expect(outcome.disconnected).toEqual({ status: "disconnected", connectionId: "maple:c1", ref: e.Option.some("maple.prod") });
 
   // Only one organizations:accessToken exchange for all 6 org calls.
-  const accessTokenCalls = requests.filter((r) => (r.body as { path?: string }).path === "organizations:accessToken");
-  expect(accessTokenCalls).toHaveLength(1);
+  expect(requests.filter((request) => convexCall(request).path === "organizations:accessToken")).toHaveLength(1);
   const orgCalls = requests.filter((r) => r.url.startsWith(deployment));
-  expect(orgCalls).toHaveLength(6);
+  expect(orgCalls.map((request) => convexCall(request).args)).toEqual([
+    {},
+    { connector: "sentry" },
+    { connector: "maple", id: "prod", requested: [{ provider: "observability", resourceType: "monitor" }] },
+    { connector: "maple", requestId: "req-1", id: "prod" },
+    { provider: "observability", resource: "monitor", action: "list", args: { parent: { namespace: "prod" } } },
+    { connection: "maple.prod" },
+  ]);
   for (const call of orgCalls) {
-    expect(call.authorization).toBe("Bearer org-access-token-1");
+    expect(call.maybeAuthorization).toEqual(e.Option.some("Bearer org-access-token-1"));
     expect(call.redirect).toBe("error");
   }
 });
@@ -301,14 +251,14 @@ test("CI OIDC path resolves org URL with api.jive.sh token and calls /ci/connect
         audiences.push(audience);
         return `oidc-jwt-for-${audience}`;
       };
-      const discovered = yield* server.discoverOrganizationConnectorsAsCi!({ organization: "acme", idToken });
-      const invoked = yield* server.invokeOrganizationConnectorAsCi!({
+      const discovered = yield* server.discoverOrganizationConnectorsAsCi({ organization: "acme", idToken });
+      const invoked = yield* server.invokeOrganizationConnectorAsCi({
         organization: "acme",
         idToken,
         provider: "observability",
         resource: "metric",
         action: "ingestBatch",
-        connector: "maple.prod",
+        maybeConnector: e.Option.some("maple.prod"),
         args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
       });
       return { discovered, invoked };
@@ -324,50 +274,33 @@ test("CI OIDC path resolves org URL with api.jive.sh token and calls /ci/connect
     "https://api.jive.sh",
     "jive-organization:acme",
   ]);
-  expect(requests.map((r) => ({ url: r.url, authorization: r.authorization, redirect: r.redirect }))).toEqual([
-    { url: `${convexUrl}/api/query`, authorization: "Bearer oidc-jwt-for-https://api.jive.sh", redirect: "error" },
-    { url: `${actionsOrigin}${CI_CONNECTORS_DISCOVER_PATH}`, authorization: "Bearer oidc-jwt-for-jive-organization:acme", redirect: "error" },
-    { url: `${convexUrl}/api/query`, authorization: "Bearer oidc-jwt-for-https://api.jive.sh", redirect: "error" },
-    { url: `${actionsOrigin}${CI_CONNECTORS_ON_PATH}`, authorization: "Bearer oidc-jwt-for-jive-organization:acme", redirect: "error" },
+  const maybeAsJive = e.Option.some("Bearer oidc-jwt-for-https://api.jive.sh");
+  const maybeAsOrganization = e.Option.some("Bearer oidc-jwt-for-jive-organization:acme");
+  expect(requests.map(({ url, maybeAuthorization, redirect }) => ({ url, maybeAuthorization, redirect }))).toEqual([
+    { url: `${convexUrl}/api/query`, maybeAuthorization: maybeAsJive, redirect: "error" },
+    { url: `${actionsOrigin}${CI_CONNECTORS_DISCOVER_PATH}`, maybeAuthorization: maybeAsOrganization, redirect: "error" },
+    { url: `${convexUrl}/api/query`, maybeAuthorization: maybeAsJive, redirect: "error" },
+    { url: `${actionsOrigin}${CI_CONNECTORS_ON_PATH}`, maybeAuthorization: maybeAsOrganization, redirect: "error" },
   ]);
-  expect(requests[1]!.body).toEqual({});
-  expect(requests[3]!.body).toEqual({
-    provider: "observability",
-    resource: "metric",
-    action: "ingestBatch",
-    connector: "maple.prod",
-    args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
-  });
+  expect(requests.filter(({ url }) => url.startsWith(actionsOrigin)).map(({ body }) => body)).toEqual([
+    {},
+    {
+      provider: "observability",
+      resource: "metric",
+      action: "ingestBatch",
+      connector: "maple.prod",
+      args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
+    },
+  ]);
 });
 
-test("CI OIDC path rejects echoed OIDC tokens and refuses invalid org origins before minting an org token", async () => {
-  const { layer: echoingLayer } = makeServerHarness({
-    onCiHttp: (_url, _body, auth) => Response.json({ status: "refused", reason: `bad token ${auth}` }, { status: 403 }),
-  });
-
-  const echoed = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi!({
-        organization: "acme",
-        *idToken(audience) { return `secret-jwt-${audience}`; },
-      });
-    }),
-    e.Effect.result,
-    e.Effect.provide(echoingLayer),
-  ));
-  expect(echoed).toEqual(e.Result.fail(expect.objectContaining({
-    _tag: "JiveServerRefused",
-    reason: "The server returned a credential in its reply.",
-  })));
-  expect(JSON.stringify(echoed)).not.toContain("secret-jwt");
-
-  const { layer: unsafeOriginLayer } = makeServerHarness({
-    authenticatedUrlValue: "https://evil.example.com/",
-  });
+/** `discoverOrganizationConnectorsAsCi` on servers answering as `answers` says, and each audience a token was asked for. */
+async function discoverAsJob(answers: typeof ANSWERS) {
   const audiences: Array<string> = [];
-  const unsafe = await e.Effect.runPromise(e.pipe(
+  const { layer } = makeServerHarness(answers);
+  const result = await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi!({
+      return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi({
         organization: "acme",
         *idToken(audience) {
           audiences.push(audience);
@@ -376,23 +309,46 @@ test("CI OIDC path rejects echoed OIDC tokens and refuses invalid org origins be
       });
     }),
     e.Effect.result,
-    e.Effect.provide(unsafeOriginLayer),
+    e.Effect.provide(layer),
   ));
-  expect(e.Result.isFailure(unsafe)).toBe(true);
-  expect(audiences).toEqual(["https://api.jive.sh"]);
+  return { result, audiences };
+}
+
+test("CI OIDC path rejects echoed OIDC tokens and refuses invalid org origins before minting an org token", async () => {
+  const echoed = await discoverAsJob({
+    ...ANSWERS,
+    answerJob: ({ maybeAuthorization }) => Response.json({ status: "refused", reason: `bad token ${e.Option.getOrElse(maybeAuthorization, () => "")}` }, { status: 403 }),
+  });
+  expect(echoed.result).toEqual(e.Result.fail(expect.objectContaining({
+    _tag: "JiveServerRefused",
+    reason: "The server returned a credential in its reply.",
+  })));
+  expect(JSON.stringify(echoed.result)).not.toContain("secret-jwt");
+
+  const unsafe = await discoverAsJob({ ...ANSWERS, authenticatedUrl: "https://evil.example.com/" });
+  expect(e.Result.isFailure(unsafe.result)).toBe(true);
+  expect(unsafe.audiences).toEqual(["https://api.jive.sh"]);
+});
+
+test("a job's answer counts with HTTP 200, a refusal with any status, and nothing else", async () => {
+  const answering = (body: object, status: number) => discoverAsJob({ ...ANSWERS, answerJob: () => Response.json(body, { status }) });
+  expect((await answering({ status: "refused", reason: "Not this repository" }, 403)).result).toEqual(e.Result.succeed({ status: "refused", reason: "Not this repository" }));
+  expect(e.Result.isFailure((await answering(sampleCatalog, 500)).result)).toBe(true);
+  expect(e.Result.isFailure((await answering({ note: "neither" }, 200)).result)).toBe(true);
 });
 
 test("user connect rejects an echoed direct credential blob", async () => {
   const { layer } = makeServerHarness({
-    onOrgConvex: () => Response.json({ status: "error", errorMessage: "rejected blob super-secret-blob-value" }),
+    ...ANSWERS,
+    answerOrganizationCall: () => Response.json({ status: "error", errorMessage: "rejected blob super-secret-blob-value" }),
   });
   const result = await e.Effect.runPromise(e.pipe(
     e.Effect.gen(function* () {
-      return yield* (yield* modules.jiveServer).connectOrganizationConnector!({
+      return yield* (yield* modules.jiveServer).connectOrganizationConnector({
         session: { sessionToken: "session-1", expiresAt: Date.now() + 3_600_000 },
         organization: "acme",
-        connector: "maple",
-        blob: "super-secret-blob-value",
+        ...connecting("maple"),
+        maybeBlob: e.Option.some("super-secret-blob-value"),
       });
     }),
     e.Effect.result,

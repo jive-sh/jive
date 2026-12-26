@@ -1,13 +1,16 @@
 import * as e from "effect";
-import type { DiscoveredCatalog } from "@/modules/jive-server/organization-connectors";
+import { WordReader, readFlagWord } from "@/command-words";
+import type { DiscoveredCatalog, DiscoveredConnector } from "@/modules/jive-server/organization-connectors";
 import {
   actionInputSchemaOf,
   availableTargetsInCatalog,
-  connectorProvidesResource,
   isValidatorJson,
   parseResourceTarget,
+  resourceTypeOf,
   SERVER_RESERVED_FIELDS,
   STANDARD_CRUD_ACTIONS,
+  takeFlagValue,
+  type ActionInputSchema,
 } from "./schema-args";
 
 /**
@@ -20,66 +23,44 @@ export function completeOnWords(input: {
   readonly typed: ReadonlyArray<string>;
   readonly current: string;
 }): ReadonlyArray<string> {
-  const { catalog, typed } = input;
+  const { catalog } = input;
+  const words = new WordReader(input.typed);
 
   // Position 0: `<resource-provider>.<resource>`
-  if (typed.length === 0) {
+  const maybeTarget = words.take();
+  if (e.Option.isNone(maybeTarget)) {
     return availableTargetsInCatalog(catalog);
   }
 
-  const parsedTarget = parseResourceTarget(typed[0]!);
+  const parsedTarget = parseResourceTarget(maybeTarget.value);
   if (e.Result.isFailure(parsedTarget)) return [];
   const { provider, resource } = parsedTarget.success;
 
   // Position 1: `<action>` (CRUD + declared operations)
-  if (typed.length === 1) {
-    const actions = new Set<string>(STANDARD_CRUD_ACTIONS);
-    let found = false;
-    for (const connector of catalog.connectors) {
-      const rt = connectorProvidesResource(connector, provider, resource);
-      if (rt === undefined) continue;
-      found = true;
-      for (const op of rt.operations) actions.add(op.name);
-    }
-    return found ? [...actions].sort() : [];
+  const maybeAction = words.take();
+  if (e.Option.isNone(maybeAction)) {
+    const resourceTypes = e.Array.getSomes(catalog.connectors.map((connector) => resourceTypeOf(connector, provider, resource)));
+    if (resourceTypes.length === 0) return [];
+    return [...new Set([...STANDARD_CRUD_ACTIONS, ...resourceTypes.flatMap(({ operations }) => operations.map(({ name }) => name))])].sort();
   }
-
-  const action = typed[1]!;
-  const flagWords = typed.slice(2);
 
   // Track flags already given, and find `--connector` value if already chosen so schema lookup uses that connector.
   const givenFlags = new Set<string>();
-  let explicitConnector: string | undefined;
-  let pendingFlag: string | undefined;
+  let maybeExplicitConnector = e.Option.none<string>();
+  // The flag whose value is being typed: the last word, when it is a flag given without a value.
+  let maybePendingFlag = e.Option.none<string>();
 
-  for (let i = 0; i < flagWords.length; i++) {
-    const word = flagWords[i]!;
-    if (!word.startsWith("--")) {
-      pendingFlag = undefined;
-      continue;
-    }
-    const eq = word.indexOf("=");
-    const name = eq === -1 ? word.slice(2) : word.slice(2, eq);
-    givenFlags.add(name);
-    if (eq !== -1) {
-      if (name === "connector") explicitConnector = word.slice(eq + 1);
-      pendingFlag = undefined;
-      continue;
-    }
-    if (i === flagWords.length - 1) {
-      pendingFlag = name;
-      break;
-    }
-    const next = flagWords[i + 1]!;
-    if (!next.startsWith("--")) {
-      if (name === "connector") explicitConnector = next;
-      i += 1;
-    }
-    pendingFlag = undefined;
+  for (const word of words.remaining()) {
+    if (!word.startsWith("--")) continue;
+    const flag = readFlagWord(word);
+    givenFlags.add(flag.name);
+    if (e.Option.isNone(flag.maybeInlineValue) && e.Option.isNone(words.peek())) maybePendingFlag = e.Option.some(flag.name);
+    const maybeValue = takeFlagValue(words, flag);
+    if (flag.name === "connector" && e.Option.isSome(maybeValue)) maybeExplicitConnector = maybeValue;
   }
 
   // Completing the value of `--connector`: filter strictly to active connections implementing `<resource-provider>`.
-  if (pendingFlag === "connector") {
+  if (e.Option.contains(maybePendingFlag, "connector")) {
     const candidates = new Set<string>();
     for (const connector of catalog.connectors) {
       if (!connector.providers.some((entry) => entry.provider === provider)) continue;
@@ -88,7 +69,7 @@ export function completeOnWords(input: {
     return [...candidates].sort();
   }
 
-  if (pendingFlag === "workflow") {
+  if (e.Option.contains(maybePendingFlag, "workflow")) {
     const workflows = new Set<string>();
     for (const binding of catalog.bindings) {
       if (binding.scopeKind === "workflow" && binding.provider === provider) workflows.add(binding.scopeId);
@@ -96,22 +77,24 @@ export function completeOnWords(input: {
     return [...workflows].sort();
   }
 
-  if (pendingFlag === "input") {
+  if (e.Option.contains(maybePendingFlag, "input")) {
     return ["-"];
   }
 
   // Find resource schema for completing dynamic field names and field values.
-  const connectorForSchema = findConnectorForCompletion({ catalog, provider, resource, explicitConnector });
-  const resourceType = connectorForSchema !== undefined
-    ? connectorProvidesResource(connectorForSchema, provider, resource)
-    : undefined;
-  const maybeActionSchema = resourceType !== undefined ? actionInputSchemaOf(resourceType, action) : undefined;
+  const maybeActionSchema = e.pipe(
+    connectorForCompletion({ catalog, provider, resource, maybeExplicitConnector }),
+    e.Option.flatMap((connector) => resourceTypeOf(connector, provider, resource)),
+    e.Option.flatMap((resourceType) => e.Result.getSuccess(actionInputSchemaOf(resourceType, maybeAction.value))),
+  );
 
-  if (pendingFlag !== undefined) {
-    if (maybeActionSchema === undefined || e.Result.isFailure(maybeActionSchema)) return [];
-    const fieldValidator = fieldValidatorForCompletion(maybeActionSchema.success, pendingFlag);
-    if (fieldValidator === undefined) return [];
-    return valueCandidatesForValidator(fieldValidator);
+  if (e.Option.isSome(maybePendingFlag)) {
+    const name = maybePendingFlag.value;
+    return e.pipe(
+      maybeActionSchema,
+      e.Option.flatMap((schema) => fieldValidatorForCompletion(schema, name)),
+      e.Option.match({ onNone: () => [], onSome: valueCandidatesForValidator }),
+    );
   }
 
   // Completing flag names (`--<field>`, `--connector`, `--workflow`, `--input`).
@@ -120,8 +103,8 @@ export function completeOnWords(input: {
   if (!givenFlags.has("workflow")) candidates.add("--workflow");
   if (!givenFlags.has("input")) candidates.add("--input");
 
-  if (maybeActionSchema !== undefined && e.Result.isSuccess(maybeActionSchema)) {
-    const schema = maybeActionSchema.success;
+  if (e.Option.isSome(maybeActionSchema)) {
+    const schema = maybeActionSchema.value;
     if (schema.mode === "wrapped" && schema.hasId && !givenFlags.has("id")) {
       candidates.add("--id");
     }
@@ -133,49 +116,37 @@ export function completeOnWords(input: {
   return [...candidates].sort();
 }
 
-function findConnectorForCompletion(input: {
+/** The connector named, or else the provider's default, a connected one or any that provides the resource, in that order. */
+function connectorForCompletion(input: {
   readonly catalog: DiscoveredCatalog;
   readonly provider: string;
   readonly resource: string;
-  readonly explicitConnector: string | undefined;
-}) {
-  const { catalog, provider, resource, explicitConnector } = input;
-  if (explicitConnector !== undefined) {
-    for (const connector of catalog.connectors) {
-      if (connector.connections.some((conn) => conn.ref === explicitConnector || conn.connectionId === explicitConnector)) {
-        return connector;
-      }
-    }
-  }
-  const providerDefault = catalog.defaults[provider];
-  if (providerDefault !== undefined) {
-    const found = catalog.connectors.find((conn) =>
-      conn.connections.some((c) => c.connectionId === providerDefault.connectionId) &&
-      connectorProvidesResource(conn, provider, resource) !== undefined,
-    );
-    if (found !== undefined) return found;
-  }
-  return (
-    catalog.connectors.find((conn) => conn.connections.length > 0 && connectorProvidesResource(conn, provider, resource) !== undefined) ??
-    catalog.connectors.find((conn) => connectorProvidesResource(conn, provider, resource) !== undefined)
+  readonly maybeExplicitConnector: e.Option.Option<string>;
+}): e.Option.Option<DiscoveredConnector> {
+  const { catalog: { connectors, defaults }, provider, resource, maybeExplicitConnector } = input;
+  const provides = (connector: DiscoveredConnector) => e.Option.isSome(resourceTypeOf(connector, provider, resource));
+  return e.pipe(
+    maybeExplicitConnector,
+    e.Option.flatMap((named) => e.Array.findFirst(connectors, ({ connections }) => connections.some((conn) => conn.ref === named || conn.connectionId === named))),
+    e.Option.orElse(() => e.Option.flatMap(e.Record.get(defaults, provider), ({ connectionId }) =>
+      e.Array.findFirst(connectors, (connector) => connector.connections.some((conn) => conn.connectionId === connectionId) && provides(connector)))),
+    e.Option.orElse(() => e.Array.findFirst(connectors, (connector) => connector.connections.length > 0 && provides(connector))),
+    e.Option.orElse(() => e.Array.findFirst(connectors, provides)),
   );
 }
 
-function fieldValidatorForCompletion(
-  schema: ReturnType<typeof actionInputSchemaOf> extends e.Result.Result<infer A, string> ? A : never,
-  fieldName: string,
-): unknown {
-  if (schema.mode === "null-wrapper") return undefined;
+function fieldValidatorForCompletion(schema: ActionInputSchema, fieldName: string): e.Option.Option<unknown> {
+  if (schema.mode === "null-wrapper") return e.Option.none();
   if (schema.mode === "wrapped" && schema.hasId && fieldName === "id") {
-    return { type: "string" };
+    return e.Option.some({ type: "string" });
   }
-  return schema.fields[fieldName]?.fieldType;
+  return e.Option.map(e.Record.get(schema.fields, fieldName), ({ fieldType }) => fieldType);
 }
 
 function valueCandidatesForValidator(validator: unknown): ReadonlyArray<string> {
   if (!isValidatorJson(validator)) return [];
   if (validator.type === "boolean") return ["false", "true"];
-  if (validator.type === "literal") return [String(validator.value)];
+  if (validator.type === "literal") return [e.Option.match(e.Option.fromNullOr(validator.value), { onNone: () => "null", onSome: String })];
   if (validator.type === "null") return ["null"];
   if (validator.type === "union") {
     const out = new Set<string>();
@@ -193,22 +164,27 @@ export function completeConnectWords(input: {
   readonly current: string;
 }): ReadonlyArray<string> {
   const { catalog, typed } = input;
-  if (typed.length === 0) {
+  const maybeName = e.Array.head(typed);
+  if (e.Option.isNone(maybeName)) {
     return [...new Set(catalog.connectors.map((c) => c.connector))].sort();
   }
-  const connectorName = typed[0]!;
-  const connector = catalog.connectors.find((c) => c.connector === connectorName || c.mount === connectorName);
-  const last = typed.at(-1);
-  if (last === "--resource") {
-    if (connector === undefined) return [];
-    const offers = connector.offers.length > 0
-      ? connector.offers.map((o) => `${o.provider}.${o.resourceType}`)
-      : connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`));
+  const name = maybeName.value;
+  const maybeConnector = e.Array.findFirst(catalog.connectors, (c) => c.connector === name || c.mount === name);
+  const maybeLast = e.Array.last(typed);
+  if (e.Option.contains(maybeLast, "--resource")) {
+    const offers = e.Option.match(maybeConnector, {
+      onNone: () => [],
+      onSome: (connector) => connector.offers.length > 0
+        ? connector.offers.map((o) => `${o.provider}.${o.resourceType}`)
+        : connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`)),
+    });
     return [...new Set(offers)].sort();
   }
-  if (last === "--input") {
-    if (connector?.connect === null || connector === undefined) return [];
-    return connector.connect.inputs.map((field) => `${field.name}=`).sort();
+  if (e.Option.contains(maybeLast, "--input")) {
+    return e.Option.match(e.Option.flatMap(maybeConnector, ({ connect }) => connect), {
+      onNone: () => [],
+      onSome: ({ inputs }) => inputs.map((field) => `${field.name}=`).sort(),
+    });
   }
   return ["--input", "--resource"];
 }

@@ -1,0 +1,4124 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`"org" "acme" "connector" "list" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Info demo (Demo) [things]
+  demo.prod — Acme Prod (things.thing) [default: things]
+  demo.staging — Acme Staging
+other (Other) [things]
+  other.default — Other (things.thing)
+old (Old) [ancient]
+  old.default — Old
+idle (Idle) [sleep]
+  (no active connections)
+exit 0"
+`;
+
+exports[`"org" "acme" "connector" "list" "--json" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout {
+  "status": "discovered",
+  "organization": "acme",
+  "canManage": true,
+  "connectors": [
+    {
+      "connector": "demo",
+      "mount": "demoMount",
+      "name": "Demo",
+      "connect": {
+        "inputs": [
+          {
+            "name": "region",
+            "input": {
+              "_tag": "Choice",
+              "options": [
+                "us",
+                "eu"
+              ]
+            }
+          },
+          {
+            "name": "label",
+            "input": {
+              "_tag": "FreeText"
+            }
+          }
+        ],
+        "steps": [
+          {
+            "kind": "device-code"
+          }
+        ]
+      },
+      "schemaAvailable": true,
+      "providers": [
+        {
+          "provider": "things",
+          "resourceTypes": [
+            {
+              "name": "thing",
+              "module": "things",
+              "label": "Thing",
+              "description": "Every kind of field",
+              "permissions": [
+                "read",
+                "write"
+              ],
+              "requires": {
+                "create": "write",
+                "get": "read",
+                "list": "read",
+                "update": "write",
+                "remove": "write"
+              },
+              "spec": {
+                "type": "object",
+                "value": {
+                  "name": {
+                    "fieldType": {
+                      "type": "string"
+                    },
+                    "optional": false
+                  },
+                  "owner": {
+                    "fieldType": {
+                      "type": "id",
+                      "tableName": "owners"
+                    },
+                    "optional": true
+                  },
+                  "size": {
+                    "fieldType": {
+                      "type": "number"
+                    },
+                    "optional": true
+                  },
+                  "count": {
+                    "fieldType": {
+                      "type": "bigint"
+                    },
+                    "optional": true
+                  },
+                  "stamp": {
+                    "fieldType": {
+                      "type": "commitTs"
+                    },
+                    "optional": true
+                  },
+                  "live": {
+                    "fieldType": {
+                      "type": "boolean"
+                    },
+                    "optional": true
+                  },
+                  "nothing": {
+                    "fieldType": {
+                      "type": "null"
+                    },
+                    "optional": true
+                  },
+                  "kind": {
+                    "fieldType": {
+                      "type": "literal",
+                      "value": "gear"
+                    },
+                    "optional": true
+                  },
+                  "level": {
+                    "fieldType": {
+                      "type": "literal",
+                      "value": 3
+                    },
+                    "optional": true
+                  },
+                  "exact": {
+                    "fieldType": {
+                      "type": "literal",
+                      "value": true
+                    },
+                    "optional": true
+                  },
+                  "void": {
+                    "fieldType": {
+                      "type": "literal",
+                      "value": null
+                    },
+                    "optional": true
+                  },
+                  "blob": {
+                    "fieldType": {
+                      "type": "bytes"
+                    },
+                    "optional": true
+                  },
+                  "tags": {
+                    "fieldType": {
+                      "type": "array",
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "optional": true
+                  },
+                  "place": {
+                    "fieldType": {
+                      "type": "object",
+                      "value": {
+                        "x": {
+                          "fieldType": {
+                            "type": "number"
+                          },
+                          "optional": false
+                        },
+                        "note": {
+                          "fieldType": {
+                            "type": "union",
+                            "value": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "optional": true
+                        }
+                      }
+                    },
+                    "optional": true
+                  },
+                  "labels": {
+                    "fieldType": {
+                      "type": "record",
+                      "keys": {
+                        "type": "string"
+                      },
+                      "values": {
+                        "fieldType": {
+                          "type": "number"
+                        },
+                        "optional": false
+                      }
+                    },
+                    "optional": true
+                  },
+                  "limit": {
+                    "fieldType": {
+                      "type": "union",
+                      "value": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "optional": true
+                  },
+                  "severity": {
+                    "fieldType": {
+                      "type": "union",
+                      "value": [
+                        {
+                          "type": "literal",
+                          "value": "warn"
+                        },
+                        {
+                          "type": "literal",
+                          "value": "critical"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    },
+                    "optional": true
+                  },
+                  "extra": {
+                    "fieldType": {
+                      "type": "any"
+                    },
+                    "optional": true
+                  },
+                  "hook": {
+                    "fieldType": {
+                      "type": "function"
+                    },
+                    "optional": true
+                  },
+                  "lists": {
+                    "fieldType": {
+                      "type": "union",
+                      "value": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "type": "array",
+                          "value": {
+                            "type": "number"
+                          }
+                        }
+                      ]
+                    },
+                    "optional": true
+                  },
+                  "no-op": {
+                    "fieldType": {
+                      "type": "boolean"
+                    },
+                    "optional": true
+                  },
+                  "unknown": {
+                    "fieldType": {
+                      "note": "a validator jive can't read"
+                    },
+                    "optional": true
+                  }
+                }
+              },
+              "resource": {
+                "type": "object",
+                "value": {}
+              },
+              "changes": {
+                "type": "object",
+                "value": {
+                  "size": {
+                    "fieldType": {
+                      "type": "number"
+                    },
+                    "optional": true
+                  },
+                  "note": {
+                    "fieldType": {
+                      "type": "union",
+                      "value": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "optional": true
+                  }
+                }
+              },
+              "parent": {
+                "type": "object",
+                "value": {
+                  "region": {
+                    "fieldType": {
+                      "type": "string"
+                    },
+                    "optional": true
+                  }
+                }
+              },
+              "idParts": [
+                "owner",
+                "name"
+              ],
+              "operations": [
+                {
+                  "name": "poke",
+                  "requires": "write",
+                  "authorizeAt": "createdIn",
+                  "idArguments": [
+                    {
+                      "argument": "target",
+                      "resourceType": "thing",
+                      "permission": "read"
+                    }
+                  ],
+                  "args": {
+                    "target": {
+                      "fieldType": {
+                        "type": "string"
+                      },
+                      "optional": true
+                    },
+                    "force": {
+                      "fieldType": {
+                        "type": "boolean"
+                      },
+                      "optional": true
+                    }
+                  },
+                  "returns": {
+                    "type": "null"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "metric",
+              "module": "metrics",
+              "label": "Metric",
+              "description": "No parent, and a spec and changes that are no objects",
+              "permissions": [
+                "write"
+              ],
+              "requires": {
+                "create": "write",
+                "get": "read",
+                "list": "read",
+                "update": "write",
+                "remove": "write"
+              },
+              "spec": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "object",
+                "value": {}
+              },
+              "changes": null,
+              "parent": {
+                "type": "null"
+              },
+              "operations": []
+            },
+            {
+              "name": "loose",
+              "module": "loose",
+              "label": "Loose",
+              "description": "A parent that is no object, and fields named as the wrappers are",
+              "permissions": [],
+              "requires": {
+                "create": "write",
+                "get": "read",
+                "list": "read",
+                "update": "write",
+                "remove": "write"
+              },
+              "spec": {
+                "type": "object",
+                "value": {
+                  "spec": {
+                    "fieldType": {
+                      "type": "string"
+                    },
+                    "optional": false
+                  }
+                }
+              },
+              "resource": {
+                "type": "object",
+                "value": {}
+              },
+              "changes": {
+                "type": "object",
+                "value": {
+                  "id": {
+                    "fieldType": {
+                      "type": "string"
+                    },
+                    "optional": true
+                  }
+                }
+              },
+              "parent": {
+                "type": "string"
+              },
+              "operations": []
+            }
+          ]
+        }
+      ],
+      "offers": [
+        {
+          "provider": "things",
+          "resourceType": "thing",
+          "label": "Thing",
+          "description": "Things",
+          "permissions": [
+            "read"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "ref": "demo.prod",
+          "connector": "demo",
+          "id": "prod",
+          "mount": "demoMount",
+          "connectionId": "demoMount:c1",
+          "account": {
+            "id": "a1",
+            "name": "Acme Prod"
+          },
+          "expiresAt": null,
+          "enabled": [
+            {
+              "provider": "things",
+              "resourceType": "thing"
+            }
+          ]
+        },
+        {
+          "ref": "demo.staging",
+          "connector": "demo",
+          "id": "staging",
+          "mount": "demoMount",
+          "connectionId": "demoMount:c2",
+          "account": {
+            "id": "a2",
+            "name": "Acme Staging"
+          },
+          "expiresAt": 1900000000000,
+          "enabled": []
+        }
+      ]
+    },
+    {
+      "connector": "other",
+      "mount": "other",
+      "name": "Other",
+      "connect": null,
+      "schemaAvailable": true,
+      "providers": [
+        {
+          "provider": "things",
+          "resourceTypes": [
+            {
+              "name": "thing",
+              "module": "things",
+              "label": "Thing",
+              "description": "The same type, with other fields",
+              "permissions": [],
+              "requires": {
+                "create": "write",
+                "get": "read",
+                "list": "read",
+                "update": "write",
+                "remove": "write"
+              },
+              "spec": {
+                "type": "object",
+                "value": {
+                  "title": {
+                    "fieldType": {
+                      "type": "string"
+                    },
+                    "optional": false
+                  }
+                }
+              },
+              "resource": {},
+              "changes": {},
+              "parent": {
+                "type": "null"
+              },
+              "operations": [
+                {
+                  "name": "spin",
+                  "requires": "write",
+                  "idArguments": [],
+                  "args": {},
+                  "returns": {
+                    "type": "null"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "offers": [],
+      "connections": [
+        {
+          "ref": "other.default",
+          "connector": "other",
+          "id": "default",
+          "mount": "other",
+          "connectionId": "other:c1",
+          "account": {
+            "id": "o1",
+            "name": "Other"
+          },
+          "expiresAt": null,
+          "enabled": [
+            {
+              "provider": "things",
+              "resourceType": "thing"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "connector": "old",
+      "mount": "old",
+      "name": "Old",
+      "connect": null,
+      "schemaAvailable": false,
+      "providers": [
+        {
+          "provider": "ancient",
+          "resourceTypes": [
+            {
+              "name": "relic",
+              "module": "relics",
+              "label": "Relic",
+              "description": "",
+              "permissions": [],
+              "requires": {
+                "create": "",
+                "get": "",
+                "list": "",
+                "update": "",
+                "remove": ""
+              },
+              "spec": {},
+              "resource": {},
+              "changes": {},
+              "parent": {},
+              "operations": []
+            }
+          ]
+        }
+      ],
+      "offers": [],
+      "connections": [
+        {
+          "ref": "old.default",
+          "connector": "old",
+          "id": "default",
+          "mount": "old",
+          "connectionId": "old:c1",
+          "account": {
+            "id": "x1",
+            "name": "Old"
+          },
+          "expiresAt": null,
+          "enabled": []
+        }
+      ]
+    },
+    {
+      "connector": "idle",
+      "mount": "idle",
+      "name": "Idle",
+      "connect": {
+        "inputs": [],
+        "steps": []
+      },
+      "schemaAvailable": true,
+      "providers": [
+        {
+          "provider": "sleep",
+          "resourceTypes": [
+            {
+              "name": "nap",
+              "module": "naps",
+              "label": "Nap",
+              "description": "",
+              "permissions": [],
+              "requires": {
+                "create": "",
+                "get": "",
+                "list": "",
+                "update": "",
+                "remove": ""
+              },
+              "spec": {
+                "type": "object",
+                "value": {
+                  "minutes": {
+                    "fieldType": {
+                      "type": "literal",
+                      "value": 20
+                    },
+                    "optional": false
+                  }
+                }
+              },
+              "resource": {},
+              "changes": {},
+              "parent": {},
+              "operations": []
+            }
+          ]
+        }
+      ],
+      "offers": [],
+      "connections": []
+    }
+  ],
+  "defaults": {
+    "things": {
+      "provider": "things",
+      "ref": "demo.prod",
+      "connector": "demo",
+      "id": "prod",
+      "mount": "demoMount",
+      "connectionId": "demoMount:c1",
+      "source": "configured"
+    },
+    "gone": {
+      "provider": "gone",
+      "ref": "gone.default",
+      "connector": "gone",
+      "id": "default",
+      "mount": "gone",
+      "connectionId": "gone:c1",
+      "source": "first-connected"
+    }
+  },
+  "bindings": [
+    {
+      "scopeKind": "workflow",
+      "scopeId": "deploy",
+      "provider": "things",
+      "resource": "thing",
+      "ref": "demo.prod",
+      "connectionId": "demoMount:c1"
+    },
+    {
+      "scopeKind": "repository",
+      "scopeId": "acme/site",
+      "provider": "things",
+      "ref": "demo.prod",
+      "connectionId": "demoMount:c1"
+    }
+  ]
+}
+
+exit 0"
+`;
+
+exports[`"org" "nowhere" "connector" "list" 1`] = `
+"Error Jive has no valid server address for organization nowhere.
+exit 1"
+`;
+
+exports[`"org" "unhosted" "connector" "list" 1`] = `
+"Error Jive has no valid server address for organization unhosted.
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" 1`] = `
+"Error Invalid arguments: give a connector name: \`jive org <organization> connect <connector> [<id>]\`
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"demo"},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "demo" "prod" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"demo","id":"prod"},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "demo" "prod" "extra" 1`] = `
+"Error Invalid arguments: unexpected extra argument "extra"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "-bad" 1`] = `
+"Error Invalid arguments: unknown flag "-bad"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "bad id" 1`] = `
+"Error Invalid arguments: connection id "bad id" must start with a letter or digit and use only letters, digits, hyphens, and underscores
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" "region=us" "--input=label=a=b" "--resource" "things.thing" "--resource=things.metric" "--reach" "a" "--reach=b" "--blob" "secret-blob" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"blob":"secret-blob","connector":"demo","inputs":{"label":"a=b","region":"us"},"reach":["a","b"],"requested":[{"provider":"things","resourceType":"thing"},{"provider":"things","resourceType":"metric"}]},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" 1`] = `
+"Error Invalid arguments: --input requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" "--resource" 1`] = `
+"Error Invalid arguments: --input requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" "region" 1`] = `
+"Error Invalid arguments: --input expects <key>=<value>, got "region"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" "=us" 1`] = `
+"Error Invalid arguments: --input expects <key>=<value>, got "=us"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" "region=" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"demo","inputs":{"region":""}},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--input" "region=us" "--input" "region=eu" 1`] = `
+"Error Invalid arguments: --input key "region" was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--resource" 1`] = `
+"Error Invalid arguments: --resource requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--resource" "things" 1`] = `
+"Error Invalid arguments: --resource: expected <resource-provider>.<resource>, got "things"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--resource=Things.thing" 1`] = `
+"Error Invalid arguments: --resource: expected <resource-provider>.<resource> with a lowercase provider kind and valid resource type name, got "Things.thing"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--resource" "a.b.c" 1`] = `
+"Error Invalid arguments: --resource: expected <resource-provider>.<resource>, got "a.b.c"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--resource" "things." 1`] = `
+"Error Invalid arguments: --resource: expected <resource-provider>.<resource>, got "things."
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--blob" "a" "--blob" "b" 1`] = `
+"Error Invalid arguments: --blob was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--blob" 1`] = `
+"Error Invalid arguments: --blob requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--blob=" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"blob":"","connector":"demo"},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--reach" 1`] = `
+"Error Invalid arguments: --reach requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--other" "x" 1`] = `
+"Error Invalid arguments: unknown flag "--other" (supported: --input, --resource)
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--other=x" 1`] = `
+"Error Invalid arguments: unknown flag "--other" (supported: --input, --resource)
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "-x" 1`] = `
+"Error Invalid arguments: unknown flag "-x"
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "demo" "--" 1`] = `
+"Error Invalid arguments: unknown flag "--" (supported: --input, --resource)
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "installing" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"installing"},"format":"convex_encoded_json"}
+Info Queued installation of connector installing (jive-connector-installing@1.0.0) in acme/org (commit abc). Wait for the organization deploy to finish, then run connect again.
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "pending" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"pending"},"format":"convex_encoded_json"}
+Info Connector pending (jive-connector-pending@1.0.0) install is already pending in acme/org (commit abc). Wait for the organization deploy to finish, then run connect again.
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "device" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"device"},"format":"convex_encoded_json"}
+Info Open https://device.example and enter code ABCD to finish connecting device.default.
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:pollConnect","args":{"connector":"device","id":"default","requestId":"r1"},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "complete" "main" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"complete","id":"main"},"format":"convex_encoded_json"}
+Info Open https://device.example?code=ABCD (or https://device.example with code ABCD) to finish connecting device.default.
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:pollConnect","args":{"connector":"device","id":"default","requestId":"r1"},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`"org" "acme" "connect" "expired" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"expired"},"format":"convex_encoded_json"}
+Info Open https://device.example and enter code ABCD to finish connecting device.default.
+Error Sign-in for device.default expired before it was approved.
+Fix: Run \`jive org acme connect expired\` again.
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "expired" "main" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"expired","id":"main"},"format":"convex_encoded_json"}
+Info Open https://device.example and enter code ABCD to finish connecting device.default.
+Error Sign-in for device.default expired before it was approved.
+Fix: Run \`jive org acme connect expired main\` again.
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "no-host" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"no-host"},"format":"convex_encoded_json"}
+Error Connect a git host first
+exit 1"
+`;
+
+exports[`"org" "acme" "connect" "refusing" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:connect","args":{"connector":"refusing"},"format":"convex_encoded_json"}
+Error No such connector
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" 1`] = `
+"Error Invalid arguments: give a connection to disconnect: \`jive org <organization> disconnect <connector>[.<id>]\`
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.prod" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"demo.prod"},"format":"convex_encoded_json"}
+Info Disconnected demo.prod.
+exit 0"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.staging" "--forget-unreadable" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"demo.staging","forgetUnreadable":true},"format":"convex_encoded_json"}
+Info Disconnected demoMount:c2.
+exit 0"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.prod" "--forget-unreadable" "--forget-unreadable" 1`] = `
+"Error Invalid arguments: --forget-unreadable was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.prod" "--other" 1`] = `
+"Error Invalid arguments: unknown flag "--other" (supported: --forget-unreadable)
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.prod" "more" 1`] = `
+"Error Invalid arguments: unexpected extra argument "more"
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.gone" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"demo.gone"},"format":"convex_encoded_json"}
+Error No such connection
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "other" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"other.default"},"format":"convex_encoded_json"}
+Info Disconnected demoMount:c2.
+exit 0"
+`;
+
+exports[`"org" "acme" "disconnect" "OTHER" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"other.default"},"format":"convex_encoded_json"}
+Info Disconnected demoMount:c2.
+exit 0"
+`;
+
+exports[`"org" "acme" "disconnect" "jive-connector-other" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"other.default"},"format":"convex_encoded_json"}
+Info Disconnected demoMount:c2.
+exit 0"
+`;
+
+exports[`"org" "acme" "disconnect" "idle" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid connection: no active connection found for connector "idle"
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "missing" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid connection: no active connection found for connector "missing"
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demoMount" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "a.b.c" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid connection: invalid connection specifier "a.b.c"; expected <connector> or <connector>.<id>
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demoMount:c2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"demoMount:c2"},"format":"convex_encoded_json"}
+Info Disconnected demoMount:c2.
+exit 0"
+`;
+
+exports[`"org" "acme" "disconnect" "a:" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid connection: invalid connection specifier "a:"; expected <connector> or <connector>.<id>
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" " other " 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:disconnect","args":{"connection":"other.default"},"format":"convex_encoded_json"}
+Info Disconnected demoMount:c2.
+exit 0"
+`;
+
+exports[`"org" "acme" "on" 1`] = `
+"Error Invalid arguments: give <resource-provider>.<resource> and <action>: \`jive org <organization> on <provider>.<resource> <action> [--<field> <value>…]\`
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" 1`] = `
+"Error Invalid arguments: give an <action> after things.thing
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "--name" "x" 1`] = `
+"Error Invalid arguments: give <resource-provider>.<resource> and <action>: \`jive org <organization> on <provider>.<resource> <action> [--<field> <value>…]\`
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things" "get" 1`] = `
+"Error Invalid arguments: expected <resource-provider>.<resource>, got "things"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "--id" 1`] = `
+"Error Invalid arguments: give an <action> after things.thing
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "bad-action" 1`] = `
+"Error Invalid arguments: invalid action name "bad-action"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "vanish" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid things.thing vanish: unknown action "vanish" for thing; available actions: create, get, list, poke, remove, update
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "nothing.here" "get" "--id" "1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid nothing.here get: no connector on acme provides nothing.here; available targets: ancient.relic, sleep.nap, things.loose, things.metric, things.thing
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.nothing" "get" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid things.nothing get: no connector on acme provides things.nothing; available targets: ancient.relic, sleep.nap, things.loose, things.metric, things.thing
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id=t1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id=" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":""},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --id
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "a" "--id" "b" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "t1" 1`] = `
+"Error Invalid arguments: unexpected argument "t1"; pass action inputs as --<field> <value> or --input -
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--" "t1" 1`] = `
+"Error Invalid arguments: invalid flag "--"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connection" "x" 1`] = `
+"Error Invalid arguments: --connection is reserved by the organization server and cannot be passed; use --connector <connector>.<id> to choose a connection
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--caller=x" 1`] = `
+"Error Invalid arguments: --caller is reserved by the organization server and cannot be passed; use --connector <connector>.<id> to choose a connection
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--other" "x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown flag "--other"; valid flags: --id
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "remove" "--id" "t1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"remove","args":{"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+Error It is still in use
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "poke" "--id" "t1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"poke","args":{"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "poke" "--id" "t1" "--force" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"poke","args":{"force":true,"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "poke" "--id" "t1" "--no-force" "--target" "t2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"poke","args":{"force":false,"id":"t1","target":"t2"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "poke" "--id" "t1" "--no-force=x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --no-force takes no value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "poke" "--id" "t1" "--force" "false" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"poke","args":{"force":false,"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":"t1"},"connector":"demo.staging","provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector=demoMount:c2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":"t1"},"connector":"demoMount:c2","provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "DEMO.staging" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":"t1"},"connector":"DEMO.staging","provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "spin" "--id" "t1" "--connector" "other.default" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"spin","args":{"id":"t1"},"connector":"other.default","provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.missing" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid things.thing get: connection "demo.missing" is not active on acme; active connections for things: demo.prod, demo.staging, other.default
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "sleep.nap" "get" "--id" "1" "--connector" "demo.prod" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid sleep.nap get: connection "demo.prod" does not provide sleep.nap
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo" 1`] = `
+"Error Invalid arguments: --connector expects <connector>.<id>, got "demo"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" 1`] = `
+"Error Invalid arguments: --connector requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.prod" "--connector" "demo.prod" 1`] = `
+"Error Invalid arguments: --connector was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"get","args":{"id":"t1"},"provider":"things","resource":"thing","workflow":"deploy"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow=deploy" "--workflow" "deploy" 1`] = `
+"Error Invalid arguments: --workflow was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" 1`] = `
+"Error Invalid arguments: --workflow requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--input" "{}" "--input" "{}" 1`] = `
+"Error Invalid arguments: --input was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "get" "--input" 1`] = `
+"Error Invalid arguments: --input requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "sleep.nap" "create" "--minutes" "20" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid sleep.nap create: no active connection provides sleep.nap on acme; connect idle first
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "ancient.relic" "get" "--id" "1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid ancient.relic get: connector "old" does not expose connection.schema; upgrade it to jive-abstract-connector 0.12.0 or later
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "ancient.relic" "get" "--id" "1" "--connector" "old.default" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid ancient.relic get: connector "old" does not expose connection.schema; upgrade it to jive-abstract-connector 0.12.0 or later
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner=o1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","owner":"o1"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner=" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","owner":""}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size=1.5" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","size":1.5}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size= 2 " 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","size":2}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size=-3" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","size":-3}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size=" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --size: expected a number, got empty string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size=1e400" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --size: expected a finite number, got "1e400"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size=abc" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --size: expected a finite number, got "abc"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--count=12" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"count":12,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--count=-7" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"count":-7,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--count=1.5" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --count: expected an integer, got "1.5"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--count=99999999999999999999" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --count: integer "99999999999999999999" is out of safe JSON range
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--count=" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --count: expected an integer, got ""
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--stamp=5" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","stamp":5}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--stamp=x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --stamp: expected an integer, got "x"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live=true" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live=FALSE" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":false,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live=1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live=no" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":false,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live=maybe" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --live: expected boolean (true or false), got "maybe"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--nothing=null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","nothing":null}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--nothing= null " 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","nothing":null}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--nothing=nil" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --nothing: expected null, got "nil"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--kind=gear" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"kind":"gear","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--kind=Gear" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --kind: expected "gear", got "Gear"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--level=3" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"level":3,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--level=3.0" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"level":3,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--level=4" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --level: expected 3, got "4"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--level=x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --level: expected 3, got "x"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--exact=true" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"exact":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--exact=yes" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"exact":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--exact=false" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --exact: expected true, got "false"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--exact=x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --exact: expected true, got "x"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--void=null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","void":null}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--void=nil" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --void: expected null, got "nil"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--blob=AAEC" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"blob":"AAEC","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags=[\\"a\\",\\"b\\"]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","tags":["a","b"]}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags=a" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --tags: expected valid JSON array
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags=[1]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --tags[0]: expected a string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags=@$scratch/tags.json" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","tags":["a","b"]}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"x\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","place":{"x":1}}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"x\\":1,\\"note\\":null}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","place":{"note":null,"x":1}}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"x\\":1,\\"note\\":\\"n\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","place":{"note":"n","x":1}}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"x\\":\\"1\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place.x: expected a finite number
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"note\\":\\"n\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place.x: missing required field
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"x\\":1,\\"y\\":2}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place.y: unknown field (expected one of x, note)
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={\\"x\\":null}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place.x: expected a finite number
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place=[]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place: expected a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place={" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place: expected valid JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place=null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place: expected a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--labels={\\"a\\":1,\\"b\\":2}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"labels":{"a":1,"b":2},"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--labels={\\"a\\":\\"1\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --labels.a: expected a finite number
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--labels={}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"labels":{},"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--labels=[1]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --labels: expected a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--limit=5" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"limit":5,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--limit=five" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"limit":"five","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--limit=null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"limit":null,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--limit=true" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"limit":"true","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--severity=warn" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","severity":"warn"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--severity=critical" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","severity":"critical"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--severity=true" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","severity":true}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--severity=info" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --severity: "info" does not match any allowed type in union
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=5" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":5,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=true" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":null,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra={\\"a\\":[null]}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":{"a":[null]},"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=[1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":"[1","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=\\"text\\"" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":"text","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=plain" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":"plain","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=-1.5e3" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":-1500,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra=007" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":"007","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--hook=function://x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"hook":"function://x","name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists=null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"lists":null,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists=[1,2]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"lists":[1,2],"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists=7" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --lists: "7" does not match any allowed type in union
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists=x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --lists: "x" does not match any allowed type in union
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--unknown=anything" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","unknown":"anything"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --owner requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --size requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--count" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --count requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--stamp" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --stamp requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--nothing" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --nothing requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--kind" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --kind requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--level" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --level requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--exact" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --exact requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--void" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --void requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--blob" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --blob requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --tags requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--place" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --place requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--labels" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --labels requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--limit" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --limit requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--severity" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","severity":true}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --extra requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--hook" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --hook requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --lists requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--unknown" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --unknown requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags" "a" "--tags" "b" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","tags":["a","b"]}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--tags" "a" "--tags" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --tags requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists" "1" "--lists" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"lists":[1,2],"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--lists" "1" "--lists" "x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --lists: expected a finite number, got "x"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--size" "1" "--size" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --size was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live" 2`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--no-live" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":false,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--no-live" "true" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --no-live takes no value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--no-size" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown flag "--no-size"; valid flags: --name, --owner, --size, --count, --stamp, --live, --nothing, --kind, --level, --exact, --void, --blob, --tags, --place, --labels, --limit, --severity, --extra, --hook, --lists, --no-op, --unknown
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--no-op" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","no-op":true}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--no-no-op" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","no-op":false}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live" "--no-live" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --live was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--name" "again" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --name was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--extra" "@$scratch/note.txt" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"extra":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner" "@$scratch/note.txt" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","owner":"true\\n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--live" "@$scratch/note.txt" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"live":true,"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner" "@$scratch/missing.txt" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid --owner: could not read $scratch/missing.txt: NotFound: FileSystem.readFile ($scratch/missing.txt)
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner" "@" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","owner":"@"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner" "@-" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","owner":"{\\"name\\":\\"from stdin\\"}"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--name" "n" "--owner" "@-" "--extra" "@-" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid --extra: standard input (-) can only be read once per command
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --name
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" "{\\"name\\":\\"n\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" "{\\"name\\":\\"n\\"}" "--name" "m" "--size" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"m","size":2}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" "{" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --spec must be valid JSON
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" "[]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --spec must be a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --spec requires a JSON object value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" "{}" "--spec" "{}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --spec was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--spec" "{\\"name\\":null}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: name: expected a string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"size\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","size":1}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"spec\\":{\\"name\\":\\"n\\"}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"spec\\":{\\"name\\":\\"n\\"}}" "--size" "4" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"n","size":4}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"spec\\":{\\"name\\":\\"n\\"},\\"size\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown field "spec"; valid fields: --name, --owner, --size, --count, --stamp, --live, --nothing, --kind, --level, --exact, --void, --blob, --tags, --place, --labels, --limit, --severity, --extra, --hook, --lists, --no-op, --unknown
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"spec\\":[]}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --input.spec must be a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "[]" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --input must be a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --input must be a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid --input: is not valid JSON
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"connection\\":\\"x\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --input cannot contain reserved field "connection"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"caller\\":\\"x\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --input cannot contain reserved field "caller"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"spec\\":{\\"connection\\":\\"x\\"}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: reserved field "connection" cannot be passed
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"nothing\\":null,\\"void\\":null,\\"count\\":2,\\"stamp\\":3,\\"live\\":true,\\"level\\":3,\\"exact\\":true,\\"kind\\":\\"gear\\",\\"blob\\":\\"AA\\",\\"tags\\":[],\\"labels\\":{},\\"limit\\":null,\\"severity\\":false,\\"extra\\":null,\\"hook\\":\\"h\\",\\"lists\\":[1],\\"unknown\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"blob":"AA","count":2,"exact":true,"extra":null,"hook":"h","kind":"gear","labels":{},"level":3,"limit":null,"lists":[1],"live":true,"name":"n","nothing":null,"severity":false,"stamp":3,"tags":[],"unknown":1,"void":null}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"nothing\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: nothing: expected null
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"void\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: void: expected null
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"count\\":1.5}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: count: expected an integer
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"size\\":\\"1\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: size: expected a finite number
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"live\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: live: expected a boolean
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"level\\":4}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: level: expected 3
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"exact\\":false}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: exact: expected true
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"kind\\":3}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: kind: expected "gear"
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"blob\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: blob: expected bytes or base64 string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"tags\\":[1]}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: tags[0]: expected a string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"tags\\":{}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: tags: expected an array
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"labels\\":[]}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: labels: expected a JSON object
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"labels\\":{\\"a\\":\\"b\\"}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: labels.a: expected a finite number
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"limit\\":true}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: limit: value does not match any allowed type in union
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"hook\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: hook: expected a function handle string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"place\\":{\\"x\\":1,\\"y\\":1}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: place.y: unknown field (expected one of x, note)
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"place\\":{}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: place.x: missing required field
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"other\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown field "other"; valid fields: --name, --owner, --size, --count, --stamp, --live, --nothing, --kind, --level, --exact, --void, --blob, --tags, --place, --labels, --limit, --severity, --extra, --hook, --lists, --no-op, --unknown
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "{\\"name\\":\\"n\\",\\"owner\\":null}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: owner: expected a string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "-" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"from stdin"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "@-" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"from stdin"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "-" "--owner" "@-" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid --owner: standard input (-) can only be read once per command
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "@$scratch/spec.json" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"from a file","size":2}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "@$scratch/spec.json" "--size" "3" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"name":"from a file","size":3}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "create" "--input" "@$scratch/missing.json" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid --input: could not read $scratch/missing.json: NotFound: FileSystem.readFile ($scratch/missing.json)
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "list" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":{}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "list" "--region" "eu" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":{"region":"eu"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "list" "--parent" "{\\"region\\":\\"eu\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":{"region":"eu"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "list" "--input" "{\\"parent\\":{\\"region\\":\\"eu\\"}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":{"region":"eu"}},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":null},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--parent" "null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":null},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--parent" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown flag "--parent"; this action takes no arguments
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--parent" "x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown flag "--parent"; this action takes no arguments
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--other" "x" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: unknown flag "--other"; this action takes no arguments
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--input" "{\\"parent\\":null}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":null},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--input" "{\\"parent\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: this action takes no arguments
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--input" "{\\"other\\":null}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: this action takes no arguments
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "list" "--input" "{}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":null},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.loose" "list" "--parent" "p" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"list","args":{"parent":"p"},"provider":"things","resource":"loose"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.loose" "list" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --parent
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "create" "--spec" "s" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":"s"},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "update" "--id" "m" "--changes" "null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":null,"id":"m"},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "update" "--id" "m" "--changes" "{\\"a\\":1}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"a":1},"id":"m"},"provider":"things","resource":"metric"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.metric" "update" "--id" "m" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --changes
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id" "t1" "--size" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"size":2},"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--size" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --id
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id" "--size" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id requires a value
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id" "a" "--id" "b" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id=" "--size" "2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id must be a non-empty string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id" "t1" "--note" "null" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"note":null},"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id" "t1" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{},"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--id" "t1" "--changes" "{\\"size\\":3}" "--note" "n" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"note":"n","size":3},"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--input" "{\\"id\\":\\"t1\\",\\"size\\":2}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"size":2},"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--input" "{\\"id\\":\\"t1\\",\\"changes\\":{\\"size\\":2}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"size":2},"id":"t1"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--input" "{\\"id\\":\\"t1\\",\\"changes\\":{\\"size\\":2}}" "--id" "t2" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{"size":2},"id":"t2"},"provider":"things","resource":"thing"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--input" "{\\"id\\":null,\\"changes\\":{}}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id must be a non-empty string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--input" "{\\"id\\":5,\\"size\\":2}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: --id must be a non-empty string
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.thing" "update" "--input" "{\\"size\\":2}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --id
+exit 1"
+`;
+
+exports[`"org" "acme" "on" "things.loose" "create" "--spec" "s" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"create","args":{"spec":{"spec":"s"}},"provider":"things","resource":"loose"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.loose" "update" "--id" "l" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as Bearer org-token: {"path":"connectors:on","args":{"action":"update","args":{"changes":{},"id":"l"},"provider":"things","resource":"loose"},"format":"convex_encoded_json"}
+stdout {
+  "id": "t1",
+  "parent": null,
+  "tags": [],
+  "size": 1.5
+}
+
+exit 0"
+`;
+
+exports[`"org" "acme" "on" "things.loose" "update" "--input" "{\\"id\\":\\"l\\"}" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Invalid arguments: missing required flag --id
+exit 1"
+`;
+
+exports[`"--compgen" "org" "" 1`] = `
+"stdout acme
+unhosted
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout ancient.relic
+sleep.nap
+things.loose
+things.metric
+things.thing
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout create
+get
+list
+poke
+remove
+spin
+update
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "nothing.here" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "ancient.relic" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout create
+get
+list
+remove
+update
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --blob
+--connector
+--count
+--exact
+--extra
+--hook
+--input
+--kind
+--labels
+--level
+--limit
+--lists
+--live
+--name
+--no-op
+--nothing
+--owner
+--place
+--severity
+--size
+--stamp
+--tags
+--unknown
+--void
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--name" "n" "--size=1" "--connector" "demo.prod" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --blob
+--count
+--exact
+--extra
+--hook
+--input
+--kind
+--labels
+--level
+--limit
+--lists
+--live
+--no-op
+--nothing
+--owner
+--place
+--severity
+--stamp
+--tags
+--unknown
+--void
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "update" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --connector
+--id
+--input
+--note
+--size
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.metric" "list" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --connector
+--input
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "vanish" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --connector
+--input
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "nothing.here" "get" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --connector
+--input
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout demo.prod
+demo.staging
+other.default
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--workflow" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout deploy
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--input" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout -
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector" "other.default" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --input
+--title
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector=other.default" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --input
+--title
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector=other:c1" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --input
+--title
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector=missing.x" "--" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --blob
+--count
+--exact
+--extra
+--hook
+--input
+--kind
+--labels
+--level
+--limit
+--lists
+--live
+--name
+--no-op
+--nothing
+--owner
+--place
+--severity
+--size
+--stamp
+--tags
+--unknown
+--void
+--workflow
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "sleep.nap" "create" "--minutes" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 20
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "nothing.here" "create" "--minutes" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.metric" "list" "--parent" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "update" "--id" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--other" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "stray" "--live" "--kind" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout gear
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--owner" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--size" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--count" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--stamp" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--live" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout false
+true
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--nothing" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout null
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--kind" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout gear
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--level" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 3
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--exact" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout true
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--void" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout null
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--blob" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--tags" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--place" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--labels" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--limit" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout null
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--severity" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout critical
+false
+true
+warn
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--extra" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--hook" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--lists" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout null
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--unknown" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout demo
+idle
+old
+other
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "demo" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --input
+--resource
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "demo" "--resource" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout things.thing
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "demoMount" "--resource" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout things.thing
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "other" "--resource" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout things.thing
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "missing" "--resource" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "demo" "--input" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout label=
+region=
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "other" "--input" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "missing" "--input" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "connect" "idle" "--input" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout demo.prod
+demo.staging
+old.default
+other.default
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "demo.prod" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout --forget-unreadable
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "demo.prod" "--forget-unreadable" "" 1`] = `
+"sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+exit 0"
+`;
+
+exports[`as job 1`] = `
+""org" "acme" "connector" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Info demo (Demo) [things]
+  demo.prod — Acme Prod (things.thing) [default: things]
+  demo.staging — Acme Staging
+other (Other) [things]
+  other.default — Other (things.thing)
+old (Old) [ancient]
+  old.default — Old
+idle (Idle) [sleep]
+  (no active connections)
+exit 0"
+`;
+
+exports[`as job 2`] = `
+""org" "nowhere" "connector" "list"
+Error Jive returned no organization deployment URL for nowhere for this CI job
+exit 1"
+`;
+
+exports[`as job 3`] = `
+""org" "acme" "connect" "demo"
+Error Connecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job 5`] = `
+""org" "acme" "disconnect" "demo"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+exit 1"
+`;
+
+exports[`as job 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","connector":"demo.staging","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error CI jobs may not pass --workflow; organization repository bindings apply automatically
+exit 1"
+`;
+
+exports[`as job 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"poke","args":{"id":"t1"}}
+Error This repository may not poke
+exit 1"
+`;
+
+exports[`as job 10`] = `
+""org" "acme" "on" "things.metric" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"metric","action":"list","args":{"parent":null}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job 11`] = `
+""--compgen" "org" ""
+stdout 
+exit 0"
+`;
+
+exports[`as job 12`] = `
+""--compgen" "org" "acme" "on" ""
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+stdout ancient.relic
+sleep.nap
+things.loose
+things.metric
+things.thing
+
+exit 0"
+`;
+
+exports[`as job not signed in 1`] = `
+""org" "acme" "connector" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Info demo (Demo) [things]
+  demo.prod — Acme Prod (things.thing) [default: things]
+  demo.staging — Acme Staging
+other (Other) [things]
+  other.default — Other (things.thing)
+old (Old) [ancient]
+  old.default — Old
+idle (Idle) [sleep]
+  (no active connections)
+exit 0"
+`;
+
+exports[`as job not signed in 2`] = `
+""org" "nowhere" "connector" "list"
+Error Jive returned no organization deployment URL for nowhere for this CI job
+exit 1"
+`;
+
+exports[`as job not signed in 3`] = `
+""org" "acme" "connect" "demo"
+Error Connecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job not signed in 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job not signed in 5`] = `
+""org" "acme" "disconnect" "demo"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+exit 1"
+`;
+
+exports[`as job not signed in 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job not signed in 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","connector":"demo.staging","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job not signed in 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error CI jobs may not pass --workflow; organization repository bindings apply automatically
+exit 1"
+`;
+
+exports[`as job not signed in 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"poke","args":{"id":"t1"}}
+Error This repository may not poke
+exit 1"
+`;
+
+exports[`as job not signed in 10`] = `
+""org" "acme" "on" "things.metric" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"metric","action":"list","args":{"parent":null}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job not signed in 11`] = `
+""--compgen" "org" ""
+stdout 
+exit 0"
+`;
+
+exports[`as job not signed in 12`] = `
+""--compgen" "org" "acme" "on" ""
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+stdout ancient.relic
+sleep.nap
+things.loose
+things.metric
+things.thing
+
+exit 0"
+`;
+
+exports[`as nobody 1`] = `
+""org" "acme" "connector" "list"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 2`] = `
+""org" "nowhere" "connector" "list"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 3`] = `
+""org" "acme" "connect" "demo"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 5`] = `
+""org" "acme" "disconnect" "demo"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 10`] = `
+""org" "acme" "on" "things.metric" "list"
+Error You are not logged in
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as nobody 11`] = `
+""--compgen" "org" ""
+stdout 
+exit 0"
+`;
+
+exports[`as nobody 12`] = `
+""--compgen" "org" "acme" "on" ""
+stdout 
+stderr 
+jive: could not list choices: not logged in
+
+exit 0"
+`;
+
+exports[`as user whose session ended 1`] = `
+""org" "acme" "connector" "list"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 2`] = `
+""org" "nowhere" "connector" "list"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 3`] = `
+""org" "acme" "connect" "demo"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 5`] = `
+""org" "acme" "disconnect" "demo"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 10`] = `
+""org" "acme" "on" "things.metric" "list"
+Error You are not logged in (your Jive session has expired or was ended)
+Fix: Run \`jive login\`
+exit 3"
+`;
+
+exports[`as user whose session ended 11`] = `
+""--compgen" "org" ""
+stdout 
+stderr 
+jive: could not list choices: The session token opens no live session.
+
+exit 0"
+`;
+
+exports[`as user whose session ended 12`] = `
+""--compgen" "org" "acme" "on" ""
+stdout 
+stderr 
+jive: could not list choices: your Jive session has expired or was ended
+
+exit 0"
+`;
+
+exports[`as user of another organization 1`] = `
+""org" "acme" "connector" "list"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 2`] = `
+""org" "nowhere" "connector" "list"
+Error Jive has no valid server address for organization nowhere.
+exit 1"
+`;
+
+exports[`as user of another organization 3`] = `
+""org" "acme" "connect" "demo"
+sent POST https://acme-org.convex.cloud/api/action as Bearer another-token: {"path":"connectors:connect","args":{"connector":"demo"},"format":"convex_encoded_json"}
+Info Connected demo.default (Acme).
+exit 0"
+`;
+
+exports[`as user of another organization 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+sent POST https://acme-org.convex.cloud/api/action as Bearer another-token: {"path":"connectors:disconnect","args":{"connection":"demo.prod"},"format":"convex_encoded_json"}
+Info Disconnected demo.prod.
+exit 0"
+`;
+
+exports[`as user of another organization 5`] = `
+""org" "acme" "disconnect" "demo"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 10`] = `
+""org" "acme" "on" "things.metric" "list"
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
+`;
+
+exports[`as user of another organization 11`] = `
+""--compgen" "org" ""
+stdout acme
+unhosted
+
+exit 0"
+`;
+
+exports[`as user of another organization 12`] = `
+""--compgen" "org" "acme" "on" ""
+sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
+stdout 
+stderr 
+jive: could not list choices: Only members see its connectors
+
+exit 0"
+`;

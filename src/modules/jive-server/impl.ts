@@ -46,15 +46,19 @@ import {
   connectorsDiscover,
   connectorsOn,
   connectorsPollConnect,
+  connectArguments,
   ConnectResultValue,
+  disconnectArguments,
   DisconnectResultValue,
   DiscoverResultValue,
+  onArguments,
   OnResultValue,
+  type ConnectRequest,
   type ConnectResult,
   type DisconnectResult,
   type DiscoverResult,
+  type OnRequest,
   type OnResult,
-  type RequestedResource,
 } from "./organization-connectors";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import {
@@ -125,29 +129,16 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  *connectOrganizationConnector(input: {
+  *connectOrganizationConnector(input: ConnectRequest & {
     readonly session: Session;
     readonly organization: string;
-    readonly connector: string;
-    readonly id?: string;
-    readonly inputs?: Readonly<Record<string, string>>;
-    readonly requested?: ReadonlyArray<RequestedResource>;
-    readonly blob?: string;
-    readonly reach?: ReadonlyArray<string>;
   }): EffectGen<ConnectResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
       kind: "action",
       fn: connectorsConnect,
-      args: {
-        connector: input.connector,
-        ...(input.id === undefined ? {} : { id: input.id }),
-        ...(input.inputs === undefined ? {} : { inputs: { ...input.inputs } }),
-        ...(input.requested === undefined ? {} : { requested: input.requested.map((item) => ({ ...item })) }),
-        ...(input.blob === undefined ? {} : { blob: input.blob }),
-        ...(input.reach === undefined ? {} : { reach: [...input.reach] }),
-      },
+      args: connectArguments(input),
       value: ConnectResultValue,
     });
   }
@@ -157,18 +148,14 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     readonly organization: string;
     readonly connector: string;
     readonly requestId: string;
-    readonly id?: string;
+    readonly id: string;
   }): EffectGen<ConnectResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
       kind: "action",
       fn: connectorsPollConnect,
-      args: {
-        connector: input.connector,
-        requestId: input.requestId,
-        ...(input.id === undefined ? {} : { id: input.id }),
-      },
+      args: { connector: input.connector, requestId: input.requestId, id: input.id },
       value: ConnectResultValue,
     });
   }
@@ -177,44 +164,29 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     readonly session: Session;
     readonly organization: string;
     readonly connection: string;
-    readonly forgetUnreadable?: boolean;
+    readonly forgetUnreadable: boolean;
   }): EffectGen<DisconnectResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
       kind: "action",
       fn: connectorsDisconnect,
-      args: {
-        connection: input.connection,
-        ...(input.forgetUnreadable === true ? { forgetUnreadable: true } : {}),
-      },
+      args: disconnectArguments(input),
       value: DisconnectResultValue,
     });
   }
 
-  *invokeOrganizationConnector(input: {
+  *invokeOrganizationConnector(input: OnRequest & {
     readonly session: Session;
     readonly organization: string;
-    readonly provider: string;
-    readonly resource: string;
-    readonly action: string;
-    readonly connector?: string;
-    readonly workflow?: string;
-    readonly args?: unknown;
+    readonly maybeWorkflow: e.Option.Option<string>;
   }): EffectGen<OnResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
       kind: "action",
       fn: connectorsOn,
-      args: {
-        provider: input.provider,
-        resource: input.resource,
-        action: input.action,
-        ...(input.connector === undefined ? {} : { connector: input.connector }),
-        ...(input.workflow === undefined ? {} : { workflow: input.workflow }),
-        ...(input.args === undefined ? {} : { args: input.args }),
-      },
+      args: onArguments(input),
       value: OnResultValue,
     });
   }
@@ -232,26 +204,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  *invokeOrganizationConnectorAsCi(input: {
+  *invokeOrganizationConnectorAsCi(input: OnRequest & {
     readonly organization: string;
     readonly idToken: (audience: string) => EffectGen<string, string>;
-    readonly provider: string;
-    readonly resource: string;
-    readonly action: string;
-    readonly connector?: string;
-    readonly args?: unknown;
   }): EffectGen<OnResult, JiveServerError> {
     return yield* this.callOrganizationCiHttp({
       organization: input.organization,
       idToken: input.idToken,
       path: CI_CONNECTORS_ON_PATH,
-      body: {
-        provider: input.provider,
-        resource: input.resource,
-        action: input.action,
-        ...(input.connector === undefined ? {} : { connector: input.connector }),
-        ...(input.args === undefined ? {} : { args: input.args }),
-      },
+      body: onArguments({ ...input, maybeWorkflow: e.Option.none() }),
       value: OnResultValue,
     });
   }
@@ -673,18 +634,18 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const refused = (reason: string) => new JiveServerRefused({ call: input.path, reason });
     const tokenFor = (audience: string) => e.pipe(e.Effect.gen(() => input.idToken(audience)), e.Effect.mapError(refused));
     const directoryToken = yield* tokenFor(JIVE_API_AUDIENCE);
-    const recordedUrl = yield* this.call(
+    const maybeRecordedUrl = yield* this.call(
       "query",
       authenticatedUrl,
       { name: input.organization },
-      e.Schema.NullOr(e.Schema.NonEmptyString),
+      e.Schema.OptionFromNullOr(e.Schema.NonEmptyString),
       e.Option.some(directoryToken),
     );
-    if (recordedUrl === null) {
+    if (e.Option.isNone(maybeRecordedUrl)) {
       return yield* refused(`Jive returned no organization deployment URL for ${input.organization} for this CI job`);
     }
     const url = yield* e.Effect.try({
-      try: () => organizationActionsOrigin(recordedUrl) + input.path,
+      try: () => organizationActionsOrigin(maybeRecordedUrl.value) + input.path,
       catch: () => refused("the organization does not have a valid Convex HTTP Actions origin"),
     });
     const orgToken = yield* tokenFor(`jive-organization:${input.organization}`);
@@ -710,8 +671,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Schema.decodeUnknownEffect(input.value)(raw.body),
       e.Effect.mapError(() => refused(`the organization's ${input.path} route returned an unexpected answer (HTTP ${response.status})`)),
     );
-    const status = typeof raw.body === "object" && raw.body !== null && "status" in raw.body ? raw.body.status : undefined;
-    if (response.status !== 200 && status !== "refused") {
+    const isRefusal = e.Predicate.hasProperty(raw.body, "status") && raw.body.status === "refused";
+    if (response.status !== 200 && !isRefusal) {
       return yield* refused(`the organization's ${input.path} route returned HTTP ${response.status}`);
     }
     return decoded;

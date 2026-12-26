@@ -14,6 +14,7 @@ import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
 import { completeConnectWords, completeDisconnectWords, completeOnWords } from "@/modules/org-connectors/completion";
 import type { IOrgConnectors, OrgConnectorFailed } from "@/modules/org-connectors/interface";
+import { DiscoveredCatalog } from "@/modules/jive-server/organization-connectors";
 import {
   buildOnPayload,
   formatConnectorList,
@@ -368,7 +369,7 @@ export const jive = Cli.make(TOOL_NAME, {
             const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization));
             if (flags.json) {
               const stdio = yield* e.Stdio.Stdio;
-              yield* e.Stream.run(e.Stream.make(`${JSON.stringify(catalog, null, 2)}\n`), stdio.stdout());
+              yield* e.Stream.run(e.Stream.make(`${e.Formatter.formatJson(e.Schema.encodeSync(DiscoveredCatalog)(catalog), { space: 2 })}\n`), stdio.stdout());
               return;
             }
             yield* e.Effect.log(formatConnectorList(catalog));
@@ -384,15 +385,7 @@ export const jive = Cli.make(TOOL_NAME, {
         }),
         *run({ args }) {
           const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
-          const initial = yield* orgConnectorCall((orgConnectors) => orgConnectors.connect({
-            organization,
-            connector: parsed.connector,
-            ...(parsed.id === undefined ? {} : { id: parsed.id }),
-            ...(Object.keys(parsed.inputs).length === 0 ? {} : { inputs: parsed.inputs }),
-            ...(parsed.requested.length === 0 ? {} : { requested: parsed.requested }),
-            ...(parsed.blob === undefined ? {} : { blob: parsed.blob }),
-            ...(parsed.reach.length === 0 ? {} : { reach: parsed.reach }),
-          }));
+          const initial = yield* orgConnectorCall((orgConnectors) => orgConnectors.connect({ organization, ...parsed }));
           if (initial.status === "installing") {
             yield* e.Effect.log(formatInstallingConnector(initial));
             return;
@@ -406,19 +399,18 @@ export const jive = Cli.make(TOOL_NAME, {
           }
 
           let current = initial;
-          const url = current.step.verificationUrlComplete ?? current.step.verificationUrl;
-          yield* e.Effect.log(
-            current.step.verificationUrlComplete !== undefined
-              ? `Open ${url} (or ${current.step.verificationUrl} with code ${current.step.userCode}) to finish connecting ${current.ref}.`
-              : `Open ${url} and enter code ${current.step.userCode} to finish connecting ${current.ref}.`,
-          );
+          const { verificationUrl, verificationUrlComplete, userCode } = initial.step;
+          yield* e.Effect.log(e.Option.match(verificationUrlComplete, {
+            onNone: () => `Open ${verificationUrl} and enter code ${userCode} to finish connecting ${initial.ref}.`,
+            onSome: (url) => `Open ${url} (or ${verificationUrl} with code ${userCode}) to finish connecting ${initial.ref}.`,
+          }));
 
           while (true) {
             const now = yield* e.Clock.currentTimeMillis;
             if (now >= current.step.expiresAt) {
               return yield* new BadPreconditionsError({
                 cause: `Sign-in for ${current.ref} expired before it was approved.`,
-                fix: `Run \`${TOOL_NAME} org ${organization} connect ${parsed.connector}${parsed.id === undefined ? "" : ` ${parsed.id}`}\` again.`,
+                fix: `Run \`${TOOL_NAME} org ${organization} connect ${[parsed.connector, ...e.Option.toArray(parsed.maybeId)].join(" ")}\` again.`,
               });
             }
             const waitMs = current.step.pollAfterMs > 0 ? current.step.pollAfterMs : 1_000;
@@ -466,9 +458,9 @@ export const jive = Cli.make(TOOL_NAME, {
           const disconnected = yield* orgConnectorCall((orgConnectors) => orgConnectors.disconnect({
             organization,
             connection,
-            ...(parsed.forgetUnreadable ? { forgetUnreadable: true } : {}),
+            forgetUnreadable: parsed.forgetUnreadable,
           }));
-          yield* e.Effect.log(`Disconnected ${disconnected.ref ?? disconnected.connectionId}.`);
+          yield* e.Effect.log(`Disconnected ${e.Option.getOrElse(disconnected.maybeRef, () => disconnected.connectionId)}.`);
         },
       }),
 
@@ -512,41 +504,32 @@ export const jive = Cli.make(TOOL_NAME, {
             );
           });
 
-          const baseInput = yield* e.Option.match(parsed.maybeInput, {
-            onNone: () => e.Effect.succeed(e.Option.none<unknown>()),
-            onSome: (source) => e.Effect.gen(function* () {
-              const rawJson = source === "-"
-                ? yield* readStdinOnce("--input")
-                : source.startsWith("@")
-                  ? source === "@-"
-                    ? yield* readStdinOnce("--input")
-                    : yield* readFileText(source.slice(1), "--input")
-                  : source;
-              const decoded = yield* e.Effect.try({
-                try: () => JSON.parse(rawJson) as unknown,
-                catch: () => new BadArgumentError({ argument: "--input", reason: "is not valid JSON" }),
-              });
-              return e.Option.some(decoded);
-            }),
-          });
+          const maybeBaseInput = yield* e.Effect.transposeOption(e.Option.map(parsed.maybeInput, (source) => e.Effect.gen(function* () {
+            const rawJson = source === "-" || source === "@-"
+              ? yield* readStdinOnce("--input")
+              : source.startsWith("@")
+                ? yield* readFileText(source.slice(1), "--input")
+                : source;
+            return yield* e.Effect.mapError(decodeJson(rawJson), () => new BadArgumentError({ argument: "--input", reason: "is not valid JSON" }));
+          })));
 
           const resolvedFlags: Array<ResolvedFlagOccurrence> = [];
-          for (const occurrence of parsed.flags) {
-            if (occurrence.rawValue === "@-") {
-              const text = yield* readStdinOnce(`--${occurrence.name}`);
-              resolvedFlags.push({ name: occurrence.name, rawValue: text, fromFileOrStdin: true });
-            } else if (occurrence.rawValue !== undefined && occurrence.rawValue.startsWith("@") && occurrence.rawValue.length > 1) {
-              const text = yield* readFileText(occurrence.rawValue.slice(1), `--${occurrence.name}`);
-              resolvedFlags.push({ name: occurrence.name, rawValue: text, fromFileOrStdin: true });
-            } else {
-              resolvedFlags.push({ name: occurrence.name, rawValue: occurrence.rawValue, fromFileOrStdin: false });
+          for (const { name, maybeRawValue } of parsed.flags) {
+            const maybeSource = e.Option.filter(maybeRawValue, (value) => value.startsWith("@") && value.length > 1);
+            if (e.Option.isNone(maybeSource)) {
+              resolvedFlags.push({ name, maybeRawValue, fromFileOrStdin: false });
+              continue;
             }
+            const text = maybeSource.value === "@-"
+              ? yield* readStdinOnce(`--${name}`)
+              : yield* readFileText(maybeSource.value.slice(1), `--${name}`);
+            resolvedFlags.push({ name, maybeRawValue: e.Option.some(text), fromFileOrStdin: true });
           }
 
           const payload = yield* fromResult(
             buildOnPayload({
               actionSchema: resolvedSchema.input,
-              baseInput,
+              maybeBaseInput,
               flags: resolvedFlags,
             }),
             "arguments",
@@ -556,12 +539,12 @@ export const jive = Cli.make(TOOL_NAME, {
             provider: parsed.provider,
             resource: parsed.resource,
             action: parsed.action,
-            ...e.Option.match(parsed.maybeConnector, { onNone: () => ({}), onSome: (connector) => ({ connector }) }),
-            ...e.Option.match(parsed.maybeWorkflow, { onNone: () => ({}), onSome: (workflow) => ({ workflow }) }),
+            maybeConnector: parsed.maybeConnector,
+            maybeWorkflow: parsed.maybeWorkflow,
             args: payload,
           }));
           const stdio = yield* e.Stdio.Stdio;
-          yield* e.Stream.run(e.Stream.make(`${JSON.stringify(result, null, 2)}\n`), stdio.stdout());
+          yield* e.Stream.run(e.Stream.make(`${e.Formatter.formatJson(result, { space: 2 })}\n`), stdio.stdout());
         },
       }),
     }),
@@ -579,11 +562,10 @@ const namedPipeline = (flags: { readonly repository: e.Option.Option<string>; re
   return e.Effect.map(repositoryArgument(flags.repository.value), (repository) => e.Option.some({ repository, maybeEnvironment: environment }));
 };
 
+const decodeJson = e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(e.Schema.Unknown));
+
 const parseInstance = (json: string): e.Effect.Effect<unknown, BadArgumentError> =>
-  e.Effect.try({
-    try: () => JSON.parse(json) as unknown,
-    catch: () => new BadArgumentError({ argument: "--instance", reason: "is not JSON" }),
-  });
+  e.Effect.mapError(decodeJson(json), () => new BadArgumentError({ argument: "--instance", reason: "is not JSON" }));
 
 /** The instance in `jive.resources.<kind>.<name>`, or the kind's name-based default. */
 const DeclaredResources = e.Schema.fromJsonString(e.Schema.Struct({
@@ -611,8 +593,8 @@ function orgConnectorCall<A>(
     const orgConnectors = yield* modules.orgConnectors;
     return yield* e.pipe(
       e.Effect.gen(() => run(orgConnectors)),
-      e.Effect.catchTag("OrgConnectorFailed", ({ reason, fix }) =>
-        e.Effect.fail(new BadPreconditionsError({ cause: reason, fix: fix ?? "" })),
+      e.Effect.catchTag("OrgConnectorFailed", ({ reason, maybeFix }) =>
+        e.Effect.fail(new BadPreconditionsError({ cause: reason, fix: e.Option.getOrElse(maybeFix, () => "") })),
       ),
     );
   });

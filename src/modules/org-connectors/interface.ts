@@ -2,16 +2,17 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { NotLoggedInError } from "@/errors";
 import type {
+  ConnectRequest,
   ConnectResult,
   DiscoveredCatalog,
-  RequestedResource,
+  OnRequest,
   ResolvedConnection,
 } from "@/modules/jive-server/organization-connectors";
 
 /** An organization connector operation failed or was refused by the organization's server. */
 export class OrgConnectorFailed extends e.Data.TaggedError("OrgConnectorFailed")<{
   readonly reason: string;
-  readonly fix?: string;
+  readonly maybeFix: e.Option.Option<string>;
 }> {}
 
 /**
@@ -25,36 +26,23 @@ export interface IOrgConnectors {
   /** Discovers installed connectors, live `connection.schema`, active connections, defaults, and bindings. */
   discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
   /** Connects an account for `connector` (or initiates auto-install if not yet installed). Owner-only. */
-  connect(input: {
-    readonly organization: string;
-    readonly connector: string;
-    readonly id?: string;
-    readonly inputs?: Readonly<Record<string, string>>;
-    readonly requested?: ReadonlyArray<RequestedResource>;
-    readonly blob?: string;
-    readonly reach?: ReadonlyArray<string>;
-  }): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed>;
+  connect(input: ConnectRequest & { readonly organization: string }): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed>;
   /** Polls an in-flight device-code connect request until connected, waiting, expired, or refused. Owner-only. */
   pollConnect(input: {
     readonly organization: string;
     readonly connector: string;
     readonly requestId: string;
-    readonly id?: string;
+    readonly id: string;
   }): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed>;
   /** Disconnects a connected account (`<connector>.<id>` or `<mount>:<componentConnection>`). Owner-only. */
   disconnect(input: {
     readonly organization: string;
     readonly connection: string;
-    readonly forgetUnreadable?: boolean;
-  }): EffectGen<{ readonly connectionId: string; readonly ref?: string }, NotLoggedInError | OrgConnectorFailed>;
+    readonly forgetUnreadable: boolean;
+  }): EffectGen<{ readonly connectionId: string; readonly maybeRef: e.Option.Option<string> }, NotLoggedInError | OrgConnectorFailed>;
   /** Invokes a dynamic resource provider action on the organization's server (`connectors:on` or `/ci/connectors/on`). */
-  invoke(input: {
+  invoke(input: OnRequest & {
     readonly organization: string;
-    readonly provider: string;
-    readonly resource: string;
-    readonly action: string;
-    readonly connector?: string;
-    readonly workflow?: string;
-    readonly args?: unknown;
+    readonly maybeWorkflow: e.Option.Option<string>;
   }): EffectGen<{ readonly connection: ResolvedConnection; readonly result: unknown }, NotLoggedInError | OrgConnectorFailed>;
 }

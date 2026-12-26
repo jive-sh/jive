@@ -28,3 +28,12 @@ Object.assign(process.env, {
   ZDOTDIR: home,
 });
 afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+// A test whose fake server isn't the one jive ends up asking fails here, rather than reaching the real one.
+const reachable = globalThis.fetch;
+const LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+globalThis.fetch = Object.assign(async (...[target, ...init]: Parameters<typeof reachable>) => {
+  const url = target instanceof Request ? target.url : String(target);
+  if (!LOCAL_HOSTS.includes(new URL(url).hostname)) throw new Error(`tests never reach a network: ${url}`);
+  return reachable(target, ...init);
+}, { preconnect: reachable.preconnect });

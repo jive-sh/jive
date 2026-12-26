@@ -1,0 +1,139 @@
+{
+  "status": "discovered",
+  "organization": "acme",
+  "canManage": true,
+  "connectors": [
+    {
+      "connector": "demo",
+      "mount": "demoMount",
+      "name": "Demo",
+      "connect": { "inputs": [{ "name": "region", "input": { "_tag": "Choice", "options": ["us", "eu"] } }, { "name": "label", "input": { "_tag": "FreeText" } }], "steps": [{ "kind": "device-code" }] },
+      "schemaAvailable": true,
+      "providers": [
+        {
+          "provider": "things",
+          "resourceTypes": [
+            {
+              "name": "thing",
+              "module": "things",
+              "label": "Thing",
+              "description": "Every kind of field",
+              "permissions": ["read", "write"],
+              "requires": { "create": "write", "get": "read", "list": "read", "update": "write", "remove": "write" },
+              "spec": {
+                "type": "object",
+                "value": {
+                  "name": { "fieldType": { "type": "string" }, "optional": false },
+                  "owner": { "fieldType": { "type": "id", "tableName": "owners" }, "optional": true },
+                  "size": { "fieldType": { "type": "number" }, "optional": true },
+                  "count": { "fieldType": { "type": "bigint" }, "optional": true },
+                  "stamp": { "fieldType": { "type": "commitTs" }, "optional": true },
+                  "live": { "fieldType": { "type": "boolean" }, "optional": true },
+                  "nothing": { "fieldType": { "type": "null" }, "optional": true },
+                  "kind": { "fieldType": { "type": "literal", "value": "gear" }, "optional": true },
+                  "level": { "fieldType": { "type": "literal", "value": 3 }, "optional": true },
+                  "exact": { "fieldType": { "type": "literal", "value": true }, "optional": true },
+                  "void": { "fieldType": { "type": "literal", "value": null }, "optional": true },
+                  "blob": { "fieldType": { "type": "bytes" }, "optional": true },
+                  "tags": { "fieldType": { "type": "array", "value": { "type": "string" } }, "optional": true },
+                  "place": { "fieldType": { "type": "object", "value": { "x": { "fieldType": { "type": "number" }, "optional": false }, "note": { "fieldType": { "type": "union", "value": [{ "type": "string" }, { "type": "null" }] }, "optional": true } } }, "optional": true },
+                  "labels": { "fieldType": { "type": "record", "keys": { "type": "string" }, "values": { "fieldType": { "type": "number" }, "optional": false } }, "optional": true },
+                  "limit": { "fieldType": { "type": "union", "value": [{ "type": "string" }, { "type": "number" }, { "type": "null" }] }, "optional": true },
+                  "severity": { "fieldType": { "type": "union", "value": [{ "type": "literal", "value": "warn" }, { "type": "literal", "value": "critical" }, { "type": "boolean" }] }, "optional": true },
+                  "extra": { "fieldType": { "type": "any" }, "optional": true },
+                  "hook": { "fieldType": { "type": "function" }, "optional": true },
+                  "lists": { "fieldType": { "type": "union", "value": [{ "type": "null" }, { "type": "array", "value": { "type": "number" } }] }, "optional": true },
+                  "no-op": { "fieldType": { "type": "boolean" }, "optional": true },
+                  "unknown": { "fieldType": { "note": "a validator jive can't read" }, "optional": true }
+                }
+              },
+              "resource": { "type": "object", "value": {} },
+              "changes": { "type": "object", "value": { "size": { "fieldType": { "type": "number" }, "optional": true }, "note": { "fieldType": { "type": "union", "value": [{ "type": "string" }, { "type": "null" }] }, "optional": true } } },
+              "parent": { "type": "object", "value": { "region": { "fieldType": { "type": "string" }, "optional": true } } },
+              "idParts": ["owner", "name"],
+              "operations": [
+                { "name": "poke", "requires": "write", "authorizeAt": "createdIn", "idArguments": [{ "argument": "target", "resourceType": "thing", "permission": "read" }], "args": { "target": { "fieldType": { "type": "string" }, "optional": true }, "force": { "fieldType": { "type": "boolean" }, "optional": true } }, "returns": { "type": "null" } }
+              ]
+            },
+            {
+              "name": "metric",
+              "module": "metrics",
+              "label": "Metric",
+              "description": "No parent, and a spec and changes that are no objects",
+              "permissions": ["write"],
+              "requires": { "create": "write", "get": "read", "list": "read", "update": "write", "remove": "write" },
+              "spec": { "type": "string" },
+              "resource": { "type": "object", "value": {} },
+              "changes": null,
+              "parent": { "type": "null" },
+              "operations": []
+            },
+            {
+              "name": "loose",
+              "module": "loose",
+              "label": "Loose",
+              "description": "A parent that is no object, and fields named as the wrappers are",
+              "permissions": [],
+              "requires": { "create": "write", "get": "read", "list": "read", "update": "write", "remove": "write" },
+              "spec": { "type": "object", "value": { "spec": { "fieldType": { "type": "string" }, "optional": false } } },
+              "resource": { "type": "object", "value": {} },
+              "changes": { "type": "object", "value": { "id": { "fieldType": { "type": "string" }, "optional": true } } },
+              "parent": { "type": "string" },
+              "operations": []
+            }
+          ]
+        }
+      ],
+      "offers": [{ "provider": "things", "resourceType": "thing", "label": "Thing", "description": "Things", "permissions": ["read"] }],
+      "connections": [
+        { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "account": { "id": "a1", "name": "Acme Prod" }, "expiresAt": null, "enabled": [{ "provider": "things", "resourceType": "thing" }] },
+        { "ref": "demo.staging", "connector": "demo", "id": "staging", "mount": "demoMount", "connectionId": "demoMount:c2", "account": { "id": "a2", "name": "Acme Staging" }, "expiresAt": 1900000000000, "enabled": [] }
+      ]
+    },
+    {
+      "connector": "other",
+      "mount": "other",
+      "name": "Other",
+      "connect": null,
+      "schemaAvailable": true,
+      "providers": [
+        {
+          "provider": "things",
+          "resourceTypes": [
+            { "name": "thing", "module": "things", "label": "Thing", "description": "The same type, with other fields", "permissions": [], "requires": { "create": "write", "get": "read", "list": "read", "update": "write", "remove": "write" }, "spec": { "type": "object", "value": { "title": { "fieldType": { "type": "string" }, "optional": false } } }, "resource": {}, "changes": {}, "parent": { "type": "null" }, "operations": [{ "name": "spin", "requires": "write", "idArguments": [], "args": {}, "returns": { "type": "null" } }] }
+          ]
+        }
+      ],
+      "offers": [],
+      "connections": [{ "ref": "other.default", "connector": "other", "id": "default", "mount": "other", "connectionId": "other:c1", "account": { "id": "o1", "name": "Other" }, "expiresAt": null, "enabled": [{ "provider": "things", "resourceType": "thing" }] }]
+    },
+    {
+      "connector": "old",
+      "mount": "old",
+      "name": "Old",
+      "connect": null,
+      "schemaAvailable": false,
+      "providers": [{ "provider": "ancient", "resourceTypes": [{ "name": "relic", "module": "relics", "label": "Relic", "description": "", "permissions": [], "requires": { "create": "", "get": "", "list": "", "update": "", "remove": "" }, "spec": {}, "resource": {}, "changes": {}, "parent": {}, "operations": [] }] }],
+      "offers": [],
+      "connections": [{ "ref": "old.default", "connector": "old", "id": "default", "mount": "old", "connectionId": "old:c1", "account": { "id": "x1", "name": "Old" }, "expiresAt": null, "enabled": [] }]
+    },
+    {
+      "connector": "idle",
+      "mount": "idle",
+      "name": "Idle",
+      "connect": { "inputs": [], "steps": [] },
+      "schemaAvailable": true,
+      "providers": [{ "provider": "sleep", "resourceTypes": [{ "name": "nap", "module": "naps", "label": "Nap", "description": "", "permissions": [], "requires": { "create": "", "get": "", "list": "", "update": "", "remove": "" }, "spec": { "type": "object", "value": { "minutes": { "fieldType": { "type": "literal", "value": 20 }, "optional": false } } }, "resource": {}, "changes": {}, "parent": {}, "operations": [] }] }],
+      "offers": [],
+      "connections": []
+    }
+  ],
+  "defaults": {
+    "things": { "provider": "things", "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "configured" },
+    "gone": { "provider": "gone", "ref": "gone.default", "connector": "gone", "id": "default", "mount": "gone", "connectionId": "gone:c1", "source": "first-connected" }
+  },
+  "bindings": [
+    { "scopeKind": "workflow", "scopeId": "deploy", "provider": "things", "resource": "thing", "ref": "demo.prod", "connectionId": "demoMount:c1" },
+    { "scopeKind": "repository", "scopeId": "acme/site", "provider": "things", "ref": "demo.prod", "connectionId": "demoMount:c1" }
+  ]
+}

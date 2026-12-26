@@ -44,7 +44,7 @@ const liveObservabilityCatalog: DiscoveredCatalog = {
       connector: "observability-provider",
       mount: "obs",
       name: "Observability Provider",
-      connect: null,
+      connect: e.Option.none(),
       schemaAvailable: true,
       providers: [
         {
@@ -52,6 +52,7 @@ const liveObservabilityCatalog: DiscoveredCatalog = {
           resourceTypes: [
             {
               name: "metric",
+              idParts: e.Option.none(),
               module: "metrics",
               label: "Metrics",
               description: "Time-series metrics and telemetry samples grouped by namespace",
@@ -87,7 +88,7 @@ const liveObservabilityCatalog: DiscoveredCatalog = {
                 {
                   name: "ingestBatch",
                   requires: "ingest",
-                  authorizeAt: "createdIn",
+                  authorizeAt: e.Option.some("createdIn"),
                   idArguments: [],
                   args: {
                     metrics: {
@@ -158,7 +159,7 @@ const liveObservabilityCatalog: DiscoveredCatalog = {
           mount: "obs",
           connectionId: "obs:c1",
           account: { id: "acc-1", name: "Org Observability" },
-          expiresAt: null,
+          expiresAt: e.Option.none(),
           enabled: [{ provider: "observability", resourceType: "metric" }],
         },
       ],
@@ -294,7 +295,7 @@ describe("CI telemetry payload builder and helpers", () => {
       if (e.Result.isSuccess(resolved)) {
         const built = buildOnPayload({
           actionSchema: resolved.success.input,
-          baseInput: e.Option.some(payload),
+          maybeBaseInput: e.Option.some(payload),
           flags: parsedRaw.success.flags.map((flag) => ({ ...flag, fromFileOrStdin: false })),
         });
         expect(built).toEqual(e.Result.succeed({ id: "cicd", metrics: payload.metrics }));
