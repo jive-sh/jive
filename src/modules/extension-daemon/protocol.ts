@@ -45,7 +45,7 @@ export const DaemonRequest = e.Schema.Union([
    */
   e.Schema.TaggedStruct("GetSession", {}),
   /** A direct whoami command counts as foreground use and renews a confirmed session by one day. */
-  e.Schema.TaggedStruct("WhoAmI", {}),
+  e.Schema.TaggedStruct("WhoAmI", { includeOrganizations: e.Schema.optionalKey(e.Schema.Literal(true)) }),
   /**
    * Starts signing this machine in for the program asking: the daemon opens a sign-in request signed with the
    * machine's key, or adds that program to the request already waiting, and answers with the jive.sh page, where the
@@ -57,6 +57,8 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("AwaitSignIn", {}),
   /** Signs this machine out of Jive: the session `jive login` stores is forgotten. */
   e.Schema.TaggedStruct("SignOut", {}),
+  /** Older daemons cannot confirm that they removed the cached public keys. */
+  e.Schema.TaggedStruct("SignOutAndConfirm", {}),
   /** Whether a collected npm credential could be posted now; asked before anything on npm changes. */
   e.Schema.TaggedStruct("GetNpmConnectionReadiness", {}),
   /** Posts the credential to Jive with this machine's session. The daemon keeps no copy. */
@@ -163,6 +165,7 @@ export const SessionStatus = e.Schema.Union([
     expiresAt: e.Schema.String,
     confirmedByServer: e.Schema.Boolean,
     unreachableServerUrl: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    organizations: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString.check(e.Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)))),
   }),
 ]);
 export type SessionStatus = typeof SessionStatus.Type;
@@ -212,6 +215,7 @@ export const DaemonResponse = e.Schema.Union([
     expiresAt: e.Schema.Number,
   }),
   ...SessionStatus.members,
+  e.Schema.TaggedStruct("SessionRemoved", { sshKeyCacheCleared: e.Schema.Literal(true) }),
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),
   /** The sign-in finished: the session is stored. */

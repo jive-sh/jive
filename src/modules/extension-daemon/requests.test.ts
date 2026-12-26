@@ -31,7 +31,7 @@ const home = realpathSync(mkdtempSync(path.join(tmpdir(), "jr-")));
 const paths = jiveHomePaths(home);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const server = { reachable: true, passkeyRefusal: "" };
+const server = { reachable: true, passkeyRefusal: "", replaceSession: false, requestedMemberships: e.Array.empty<string>() };
 const layer = e.pipe(
   ExtensionDaemonImpl.Layer,
   e.Layer.provideMerge(AccountKeyImpl.Layer),
@@ -67,6 +67,11 @@ const layer = e.pipe(
           return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
         return e.Option.some({ username: "ada", sessionExpiresAt: 4_102_444_800_000 });
       },
+      *listOrganizations({ sessionToken }) {
+        server.requestedMemberships.push(sessionToken);
+        if (server.replaceSession) writeFileSync(paths.sessionFile, '{"sessionToken":"replacement","expiresAt":2}');
+        return ["acme", "studio"];
+      },
       *createOrganizationPasskey() {
         return yield* new JiveServerRefused({ call: "keys:createPasskey", reason: server.passkeyRefusal });
       },
@@ -81,7 +86,8 @@ const layer = e.pipe(
 );
 const encodeLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseEnvelope));
 /** The daemon's answers to `requests`, one after another, to a program it takes for every installed one. */
-const answers = (...requests: ReadonlyArray<string>) =>
+const answers = (...requests: ReadonlyArray<string>) => answersFor(true, ...requests);
+const answersFor = (installed: boolean, ...requests: ReadonlyArray<string>) =>
   e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
@@ -89,7 +95,7 @@ const answers = (...requests: ReadonlyArray<string>) =>
         const lines: Array<string> = [];
         for (const request of requests) {
           const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
-          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: () => true })));
+          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: () => installed })));
         }
         return lines;
       }),
@@ -104,7 +110,42 @@ const securityKey = (kind: "create" | "get") =>
 beforeEach(() => {
   mkdirSync(path.dirname(paths.sessionFile), { recursive: true });
   rmSync(paths.sessionFile, { force: true });
-  Object.assign(server, { reachable: true, passkeyRefusal: "" });
+  Object.assign(server, { reachable: true, passkeyRefusal: "", replaceSession: false, requestedMemberships: [] });
+});
+
+const userIdentity = '{"_tag":"WhoAmI","includeOrganizations":true}';
+const logout = '{"_tag":"SignOutAndConfirm"}';
+
+test("only installed user whoami gets memberships, and only for the session the server confirmed", async () => {
+  signIn();
+  const [legacy, user] = await answers('{"_tag":"WhoAmI"}', userIdentity);
+  expect(legacy).not.toContain("organizations");
+  expect(user).toContain('"organizations":["acme","studio"]');
+  expect((await answersFor(false, userIdentity))[0]).not.toContain("organizations");
+  server.reachable = false;
+  expect((await answers(userIdentity))[0]).not.toContain("organizations");
+  expect(server.requestedMemberships).toEqual(["stored-session"]);
+});
+
+test("membership replies from an earlier session are discarded", async () => {
+  signIn();
+  server.replaceSession = true;
+  expect((await answers(userIdentity))[0]).not.toContain("organizations");
+  expect(server.requestedMemberships).toEqual(["stored-session"]);
+});
+
+test("the installed CLI can confirm logout only after the personal session and public keys are gone", async () => {
+  signIn();
+  mkdirSync(paths.organizationPublicKeyDirectory, { recursive: true });
+  const organizationKey = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
+  const other = path.join(paths.organizationPublicKeyDirectory, "notes.txt");
+  for (const file of [paths.accountPublicKeyFile, organizationKey, other]) writeFileSync(file, "cached");
+  expect((await answersFor(false, logout))[0]).toContain('"Refused"');
+  expect(existsSync(paths.sessionFile)).toBe(true);
+  const done = answered('{"_tag":"SessionRemoved","sshKeyCacheCleared":true}');
+  expect(await answers(logout, logout)).toEqual([done, done]);
+  for (const file of [paths.sessionFile, paths.accountPublicKeyFile, organizationKey]) expect(existsSync(file)).toBe(false);
+  expect(existsSync(other)).toBe(true);
 });
 
 describe("signed out", () => {

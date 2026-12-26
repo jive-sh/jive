@@ -64,17 +64,23 @@ export class MachineSignInImpl
   }
 
   *cancel(): EffectGen<void> {
-    yield* e.Semaphore.withPermits(
-      this.changing,
-      1,
-    )(
-      e.Effect.gen({ self: this }, function* () {
-        const maybeAttempt = yield* e.Ref.getAndSet(this.attempt, e.Option.none());
-        if (e.Option.isNone(maybeAttempt)) return;
-        yield* e.Fiber.interrupt(maybeAttempt.value.claiming);
-        yield* e.Deferred.fail(maybeAttempt.value.ended, new SignInFailed({ reason: "the sign-in was cancelled" }));
-      }),
+    yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen(() => this.cancelAttempt()));
+  }
+
+  *signOut(): EffectGen<void, SignInFailed> {
+    yield* e.Semaphore.withPermits(this.changing, 1)(
+      e.Effect.uninterruptible(e.Effect.gen({ self: this }, function* () {
+        yield* this.cancelAttempt();
+        yield* this.dependencies.session.forget();
+      })),
     );
+  }
+
+  private *cancelAttempt(): EffectGen<void> {
+    const maybeAttempt = yield* e.Ref.getAndSet(this.attempt, e.Option.none());
+    if (e.Option.isNone(maybeAttempt)) return;
+    yield* e.Fiber.interrupt(maybeAttempt.value.claiming);
+    yield* e.Deferred.fail(maybeAttempt.value.ended, new SignInFailed({ reason: "the sign-in was cancelled" }));
   }
 
   /** The attempt still waiting for the person: not ended and not expired. */

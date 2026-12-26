@@ -5,7 +5,8 @@ import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { JiveServerRefused, type JiveServerError, type Session } from "@/modules/jive-server/interface";
-import type { SignInFailed } from "@/modules/session/interface";
+import { SessionFiles } from "@/modules/session/files";
+import { SignInFailed } from "@/modules/session/interface";
 import { AccountKeyNotSaved, NoJiveSession, type AccountKey, type IAccountKey, type OrganizationSshKey } from "./interface";
 
 const OPENSSH_ED25519_PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+=* \S+$/;
@@ -25,25 +26,18 @@ export class AccountKeyImpl
 
   private *loadKey(readGitIdentity: boolean): ReturnType<IAccountKey["forWorkspace"]> {
     const { jiveServer, session: sessions } = this.dependencies;
-    const { publicKey, maybeGitIdentity } = yield* this.withSession({
+    const { publicKey, maybeGitIdentity, session } = yield* this.withSession({
       session: () => sessions.ensureSignedIn(),
       *call(session) {
         const publicKey = yield* jiveServer.sshPublicKey(session);
         const maybeGitIdentity = readGitIdentity
           ? e.Option.flatten(yield* e.Effect.option(e.Effect.gen(() => jiveServer.gitIdentityOf(session))))
           : e.Option.none();
-        return { publicKey, maybeGitIdentity };
+        return { publicKey, maybeGitIdentity, session };
       },
     });
     const publicKeyFile = yield* this.publicKeyFile();
-    const fs = this.getDependency(e.FileSystem.FileSystem);
-    yield* e.pipe(
-      e.Effect.gen(function* () {
-        yield* fs.makeDirectory(path.dirname(publicKeyFile), { recursive: true, mode: 0o700 });
-        yield* fs.writeFileString(publicKeyFile, `${publicKey}\n`);
-      }),
-      e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
-    );
+    yield* this.saveKey({ publicKey, publicKeyFile }, session);
     return { key: { publicKey, publicKeyFile }, maybeGitIdentity };
   }
 
@@ -75,9 +69,11 @@ export class AccountKeyImpl
       return yield* new JiveServerRefused({ call: "keys:sshPublicKey", reason: `invalid organization name: ${organization}` });
     }
     const { jiveServer, session: sessions } = this.dependencies;
-    const maybePublicKey = yield* this.withSession({
+    const { maybePublicKey, session } = yield* this.withSession({
       session: () => sessions.ensureSignedIn(),
-      call: (session) => jiveServer.organizationSshPublicKey({ session, organization }),
+      *call(session) {
+        return { session, maybePublicKey: yield* jiveServer.organizationSshPublicKey({ session, organization }) };
+      },
     });
     if (e.Option.isNone(maybePublicKey)) {
       return yield* new JiveServerRefused({ call: "keys:sshPublicKey", reason: `organization ${organization} has no SSH key initialized yet` });
@@ -87,15 +83,30 @@ export class AccountKeyImpl
       return yield* new JiveServerRefused({ call: "keys:sshPublicKey", reason: `organization ${organization} returned an unrecognized SSH public key` });
     }
     const publicKeyFile = yield* this.organizationPublicKeyFile(organization);
-    const fs = this.getDependency(e.FileSystem.FileSystem);
-    yield* e.pipe(
-      e.Effect.gen(function* () {
-        yield* fs.makeDirectory(path.dirname(publicKeyFile), { recursive: true, mode: 0o700 });
-        yield* fs.writeFileString(publicKeyFile, `${publicKey}\n`);
-      }),
-      e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
-    );
+    yield* this.saveKey({ publicKey, publicKeyFile }, session);
     return { organization, publicKey, publicKeyFile };
+  }
+
+  private *saveKey({ publicKey, publicKeyFile }: AccountKey, session: Session): EffectGen<void, SignInFailed | AccountKeyNotSaved> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const { session: sessions, OSPlatform: platform } = this.dependencies;
+    const paths = jiveHomePaths(yield* platform.getHomeDirectory());
+    const files = new SessionFiles(fs, paths);
+    yield* files.locked(function* () {
+      if (!e.Option.exists(yield* sessions.current(), (current) => current.sessionToken === session.sessionToken)) {
+        return yield* new SignInFailed({ reason: "The session changed while fetching the SSH public key" });
+      }
+      yield* files.hasEntry(path.dirname(paths.accountPublicKeyFile), "Directory");
+      yield* files.hasEntry(path.dirname(publicKeyFile), "Directory");
+      yield* files.hasEntry(publicKeyFile, "File");
+      yield* e.pipe(
+        e.Effect.gen(function* () {
+          yield* fs.makeDirectory(path.dirname(publicKeyFile), { recursive: true, mode: 0o700 });
+          yield* fs.writeFileString(publicKeyFile, `${publicKey}\n`);
+        }),
+        e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
+      );
+    });
   }
 
   *cachedOrganizations(): EffectGen<ReadonlyArray<OrganizationSshKey>> {

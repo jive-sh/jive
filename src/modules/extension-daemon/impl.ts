@@ -111,6 +111,22 @@ export class ExtensionDaemonImpl
         if (e.Result.isFailure(account)) {
           return { _tag: "Failed", message: `Jive's server could not check this machine's session: ${account.failure.reason}` };
         }
+        // Ask with the renewed token only. A second lookup through the CLI could read a different person's session.
+        let maybeOrganizations = e.Option.none<ReadonlyArray<string>>();
+        if (request._tag === "WhoAmI" && request.includeOrganizations && isInstalled("jive") && account.success._tag === "Confirmed") {
+          const confirmed = account.success.session;
+          const sameSession = (current: { readonly sessionToken: string }) => current.sessionToken === confirmed.sessionToken;
+          if (e.Option.exists(yield* session.current(), sameSession) && e.Option.isNone(yield* session.currentPipeline())) {
+            const directory = yield* e.pipe(
+              e.Effect.gen(() => this.dependencies.jiveServer.listOrganizations(confirmed)),
+              e.Effect.timeout(e.Duration.seconds(5)),
+              e.Effect.result,
+            );
+            if (e.Result.isSuccess(directory) && e.Option.exists(yield* session.current(), sameSession)) {
+              maybeOrganizations = e.Option.some(directory.success);
+            }
+          }
+        }
         return yield* SignedInAccount.$match(account.success, {
           Confirmed: ({ username, session: confirmed }) =>
             e.Effect.succeed<DaemonResponse>({
@@ -119,6 +135,7 @@ export class ExtensionDaemonImpl
               expiresAt: isoTime(confirmed.expiresAt),
               confirmedByServer: true,
               unreachableServerUrl: e.Option.none(),
+              ...e.Option.match(maybeOrganizations, { onNone: () => ({}), onSome: (organizations) => ({ organizations }) }),
             }),
           Unconfirmed: ({ maybeUsername, session: unconfirmed, unreachableUrl }) =>
             e.Effect.succeed<DaemonResponse>({
@@ -151,10 +168,15 @@ export class ExtensionDaemonImpl
           e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "SignInFailed", reason })),
         );
       case "SignOut":
-        yield* machineSignIn.cancel();
-        yield* session.forget();
+      case "SignOutAndConfirm": {
+        if (request._tag === "SignOutAndConfirm" && !isInstalled("jive")) {
+          return { _tag: "Refused", reason: "Run `jive user logout` with the jive installed beside jive-daemon." };
+        }
+        const removed = yield* e.Effect.result(e.Effect.gen(() => machineSignIn.signOut()));
         this.dependencies.jiveServer.clearOrganizationAccessCache();
-        return { _tag: "SignedOut" };
+        if (e.Result.isFailure(removed)) return { _tag: "Failed", message: removed.failure.reason };
+        return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved", sshKeyCacheCleared: true };
+      }
       case "GetNpmConnectionReadiness": {
         if (e.Option.isNone(yield* session.current())) return { _tag: "NotReady", reason: "this machine is not signed in to Jive" };
         return e.Option.match(yield* npmCredentialPoster.unavailableBecause(), {

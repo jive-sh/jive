@@ -14,8 +14,6 @@ import { GitHubImpl } from "@/modules/github/impl";
 import { GitHubUnanswered } from "@/modules/github/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
-import type { NamedPipeline } from "@/modules/jive-server/interface";
-import { ProvisioningImpl } from "@/modules/provisioning/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { jive } from "@/program";
 
@@ -196,17 +194,6 @@ async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: Readonl
           },
         }),
       ),
-      e.Effect.provide(
-        ProvisioningImpl.mockLayer({
-          *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) {
-            provisioned.push(input);
-            return {
-              instanceId: "fake-instance",
-              outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {},
-            };
-          },
-        }),
-      ),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(scratchHost),
       e.Effect.provide(
@@ -232,8 +219,6 @@ async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: Readonl
   );
   return { stdout: stdout.join(""), stderr: stderr.join(""), logs, exit };
 }
-
-const provisioned: Array<{ kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }> = [];
 
 const errorOf = (exit: e.Exit.Exit<void, unknown>): unknown => e.Option.getOrThrow(e.Exit.findErrorOption(exit));
 const widget = () => path.join(workspace, "packages", "@acme", "widget");
@@ -271,29 +256,21 @@ describe("jive in a workspace", () => {
 
   test("Tab lists the workspace's orgs, then the repos loaded under one", async () => {
     expect((await runJive(["--compgen", "on", ""])).stdout).toBe("acme\n");
-    expect((await runJive(["--compgen", "unload", "acme", ""])).stdout).toBe("widget\n");
+    expect((await runJive(["--compgen", "pkg", "unload", "acme", ""])).stdout).toBe("widget\n");
   });
 
   test("on runs the command in the repo's directory and passes its exit code on", async () => {
-    expect((await runJive(["on", "acme", "widget", "--", "sh", "-c", "pwd > ran-here.txt"])).exit).toEqual(e.Exit.void);
+    expect((await runJive(["pkg", "on", "acme", "widget", "--", "sh", "-c", "pwd > ran-here.txt"])).exit).toEqual(e.Exit.void);
     expect(readFileSync(path.join(widget(), "ran-here.txt"), "utf8").trim()).toBe(widget());
 
-    const failing = errorOf((await runJive(["on", "acme", "widget", "--", "sh", "-c", "exit 3"])).exit);
+    const failing = errorOf((await runJive(["pkg", "on", "acme", "widget", "--", "sh", "-c", "exit 3"])).exit);
     expect(failing instanceof Cli.CliError && failing.exitCode).toBe(3);
   });
 
-  test("on and provision with words missing say which", async () => {
-    for (const { args, argument, reason } of [
-      { args: ["on", "acme", "widget"], argument: "command", reason: "give the command to run after acme widget" },
-      { args: ["provision"], argument: "kind and instance", reason: "give both, e.g. `jive provision connector-package-registry @scope/name`" },
-      {
-        args: ["provision", "convex-deployment"],
-        argument: "kind and instance",
-        reason: "give both, e.g. `jive provision connector-package-registry @scope/name`",
-      },
-    ]) {
-      expect(errorOf((await runJive(args)).exit)).toEqual(new BadArgumentError({ argument, reason }));
-    }
+  test("on names the missing command", async () => {
+    expect(errorOf((await runJive(["on", "acme", "widget"])).exit)).toEqual(
+      new BadArgumentError({ argument: "command", reason: "give the command to run after acme widget" }),
+    );
   });
 
   test("on refuses a command that is not installed, and a repo that is not loaded", async () => {
@@ -306,86 +283,12 @@ describe("jive in a workspace", () => {
   });
 
   test("unload removes the submodule, its entry and its git directory", async () => {
-    expect((await runJive(["unload", "acme", "widget"])).exit).toEqual(e.Exit.void);
+    expect(errorOf((await runJive(["pkg", "unload", "acme", "widget", "extra"])).exit)).toBeInstanceOf(BadArgumentError);
+    expect(existsSync(widget())).toBe(true);
+    expect((await runJive(["pkg", "unload", "acme", "widget"])).exit).toEqual(e.Exit.void);
     expect(existsSync(widget())).toBe(false);
     expect(readFileSync(path.join(workspace, ".gitmodules"), "utf8")).not.toContain("acme/widget");
     expect(existsSync(path.join(workspace, ".git", "modules", "packages", "@acme", "widget"))).toBe(false);
-  });
-
-  test("provision sends the kind and the instance --instance gives, the one package.json declares, or { name }", async () => {
-    provisioned.length = 0;
-    expect((await runJive(["provision", "connector-package-registry", "@acme/widget", "--instance", '{"packageName":"@acme/widget"}'])).exit).toEqual(
-      e.Exit.void,
-    );
-    writeFileSync(
-      path.join(workspace, "package.json"),
-      JSON.stringify({ jive: { resources: { "connector-package-registry": { "@acme/gadget": { packageName: "@acme/gadget" } } } } }),
-    );
-    expect((await runJive(["provision", "connector-package-registry", "@acme/gadget"])).exit).toEqual(e.Exit.void);
-    expect((await runJive(["provision", "convex-deployment", "acme-app"])).exit).toEqual(e.Exit.void);
-    writeFileSync(path.join(workspace, "package.json"), rootManifest);
-    expect(provisioned).toEqual([
-      { kind: "connector-package-registry", instance: { packageName: "@acme/widget" }, maybePipeline: e.Option.none() },
-      { kind: "connector-package-registry", instance: { packageName: "@acme/gadget" }, maybePipeline: e.Option.none() },
-      { kind: "convex-deployment", instance: { name: "acme-app" }, maybePipeline: e.Option.none() },
-    ]);
-  });
-
-  test("provision sends the pipeline --repository and --environment name, and refuses a malformed or half-given one", async () => {
-    provisioned.length = 0;
-    expect((await runJive(["provision", "convex-deployment", "acme", "--repository", "acme/widget"])).exit).toEqual(e.Exit.void);
-    expect(
-      (await runJive(["provision", "connector-package-registry", "@acme/widget", "--repository", "acme/widget", "--environment", "latest", "--instance", "{}"]))
-        .exit,
-    ).toEqual(e.Exit.void);
-    expect(provisioned.map(({ maybePipeline }) => maybePipeline)).toEqual([
-      e.Option.some({ repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.none() }),
-      e.Option.some({ repository: { owner: "acme", name: "widget" }, maybeEnvironment: e.Option.some("latest") }),
-    ]);
-    for (const flags of [
-      ["--repository", "widget"],
-      ["--repository", "acme/widget/x"],
-      ["--repository", "/widget"],
-      ["--environment", "latest"],
-    ]) {
-      expect(errorOf((await runJive(["provision", "convex-deployment", "acme", ...flags])).exit)).toBeInstanceOf(BadArgumentError);
-    }
-    expect(provisioned).toHaveLength(2);
-  });
-
-  test("provision sends an instance package.json declares as null, and { name } for a kind or a name it doesn't declare", async () => {
-    writeFileSync(path.join(workspace, "package.json"), '{"jive":{"resources":{"kind":{"empty":null,"set":{"a":[null]}}}}}');
-    provisioned.length = 0;
-    try {
-      for (const [kind, name] of [
-        ["kind", "empty"],
-        ["kind", "set"],
-        ["kind", "other"],
-        ["other", "empty"],
-        ["toString", "name"],
-        ["kind", "toString"],
-      ] as const) {
-        expect((await runJive(["provision", kind, name])).exit).toEqual(e.Exit.void);
-      }
-    } finally {
-      writeFileSync(path.join(workspace, "package.json"), rootManifest);
-    }
-    expect(provisioned.map(({ instance }) => JSON.stringify(instance))).toEqual([
-      "null",
-      '{"a":[null]}',
-      '{"name":"other"}',
-      '{"name":"empty"}',
-      '{"name":"name"}',
-      '{"name":"toString"}',
-    ]);
-  });
-
-  test("provision prints only the outputs, as one JSON object, on stdout", async () => {
-    const convexDeployment = await runJive(["provision", "convex-deployment", "acme-app"]);
-    expect(convexDeployment.exit).toEqual(e.Exit.void);
-    expect(JSON.parse(convexDeployment.stdout)).toEqual({ url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" });
-    const npmPackage = await runJive(["provision", "connector-package-registry", "@acme/widget", "--instance", '{"packageName":"@acme/widget"}']);
-    expect(npmPackage.stdout).toBe("{}\n");
   });
 
   test("outside a workspace, a command says so", async () => {

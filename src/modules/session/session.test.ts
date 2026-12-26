@@ -82,13 +82,13 @@ beforeEach(() => {
 });
 
 describe("what is written", () => {
-  test("a session the daemon claimed, in a file and folder only its owner opens, with nothing left beside it", async () => {
+  test("a session the daemon claimed leaves only the owner-only session and its lock", async () => {
     rmSync(path.dirname(sessionFile), { recursive: true, force: true });
     await use((session) => session.adopt({ sessionToken: "claimed", expiresAt: 1_000 }));
     expect(written()).toBe('{"sessionToken":"claimed","expiresAt":1000}\n');
     expect(statSync(sessionFile).mode & 0o777).toBe(0o600);
     expect(statSync(path.dirname(sessionFile)).mode & 0o777).toBe(0o700);
-    expect(readdirSync(path.dirname(sessionFile))).toEqual([path.basename(sessionFile)]);
+    expect(readdirSync(path.dirname(sessionFile)).sort()).toEqual([path.basename(sessionFile), `${path.basename(sessionFile)}.lock`]);
   });
 
   test("a job's session, marked as a job's", async () => {
@@ -114,11 +114,14 @@ describe("what is written", () => {
     expect(written()).toBe('{"sessionToken":"t","expiresAt":1,"endedByServer":true}\n');
   });
 
-  test("a job's session the server confirms is no longer marked as a job's", async () => {
+  test("a confirmed job stays marked as a job and survives personal logout", async () => {
     store('{"sessionToken":"t","expiresAt":1,"pipeline":true}\n');
     server.account = confirms("acme-ci");
     await use((sessions) => sessions.checkWithServer({ sessionToken: "t", expiresAt: 1 }, { renew: false }));
-    expect(written()).toBe('{"sessionToken":"t","expiresAt":5000,"username":"acme-ci"}\n');
+    const refreshed = '{"sessionToken":"t","expiresAt":5000,"username":"acme-ci","pipeline":true}\n';
+    expect(written()).toBe(refreshed);
+    expect(await use((sessions) => sessions.forget())).toEqual(e.Result.succeed(undefined));
+    expect(written()).toBe(refreshed);
   });
 
   test("nothing, when another program has signed in since", async () => {
