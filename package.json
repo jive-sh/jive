@@ -29,7 +29,7 @@
   "devDependencies": {
     "@types/bun": "^1.3.14",
     "jive-abstract-abstraction": "0.4.0",
-    "jive-abstract-library": "0.20.0",
+    "jive-abstract-library": "0.22.0",
     "jive-abstract-organization": "0.33.4",
     "typescript": "^5.9.3"
   },
@@ -58,8 +58,7 @@
       "copy": [
         "README.md",
         "native/bin"
-      ],
-      "provisionWithJive": null
+      ]
     }
   }
 }
