@@ -29,15 +29,39 @@ test("--version prints the package's version", async () => {
   expect(await jive("--version")).toEqual({ exitCode: 0, stdout: `${version}\n`, stderr: "" });
 });
 
-test("--help lists the commands", async () => {
+test("help and Tab list one short row per command", async () => {
   const { exitCode, stdout } = await jive("--help");
   expect(exitCode).toBe(0);
-  for (const command of ["load", "unload", "on", "login", "whoami"]) expect(stdout).toContain(command);
+  const rows = stdout.slice(stdout.indexOf("Commands:\n") + "Commands:\n".length, stdout.indexOf("\n\nFlags:")).split("\n");
+  const commands = ["create", "daemons", "init", "load", "login", "on", "org", "provision", "unload", "upgrade", "whoami"];
+  expect(rows.map((row) => row.trim().split(" ")[0])).toEqual(commands);
+  for (const row of rows) {
+    expect(row).toMatch(/^  \S+ {2,}\S/);
+    expect(row.length).toBeLessThanOrEqual(64);
+  }
+  const completion = await jive("--compgen", "");
+  expect(completion.stdout).toBe(rows.map((row) => row.trim().replace(/ {2,}/, "\t") + "\n").join(""));
   // ssh runs as `jive-ssh`, and signing as `jive-ssh-sign`.
   expect(stdout).not.toMatch(/^ {2}ssh /m);
   expect(stdout).not.toMatch(/^ {2}version/m);
   // Relinking is `jive init` run again.
   expect(stdout).not.toMatch(/^ {2}link /m);
+});
+
+test("the overview stays compact with no arguments, -h and unknown commands", async () => {
+  const help = await jive("--help");
+  expect(await jive()).toEqual(help);
+  expect(await jive("-h")).toEqual(help);
+  const unknown = await jive("unknown-command");
+  expect(unknown.exitCode).toBe(2);
+  expect(unknown.stderr).toEndWith(help.stdout);
+});
+
+test("command help keeps examples and credential handling instructions", async () => {
+  expect((await jive("create", "--help")).stdout).toContain("jive create [<kind>] [--repository <owner>/<name>]");
+  const provision = await jive("provision", "-h");
+  expect(provision.stdout).toContain("The JSON output may contain credentials.");
+  expect(provision.stdout).toContain("JIVE_ORGANIZATION");
 });
 
 test("Tab answers from the workspace the shell is in", async () => {
@@ -66,7 +90,8 @@ test("a refused command prints its cause and fix, without a stack, and exits 1",
 test("load given anything but an org and one repo prints load's help on stderr, says when GitHub has no such org, and exits 2", async () => {
   const help = await jive("load", "--help");
   expect(help.exitCode).toBe(0);
-  expect(help.stdout).toStartWith("Usage: jive load <choice>\n\n`jive load <org> <repo>`: in a git repository");
+  expect(help.stdout).toStartWith("Usage: jive load <choice>\n\nLoad a GitHub repository into your workspace\n\njive load <org> <repo>");
+  expect(help.stdout).toContain("Outside a repository, Jive clones it into ./<repo>.");
   expect(help.stdout).toContain("Choices:\n  acme\n");
   expect(await jive("load", "ozyman42/workspace")).toEqual({
     exitCode: 2,

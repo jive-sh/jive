@@ -68,7 +68,14 @@ const workspaceOrgChoice = <E, R>(description: string, next: (org: string) => Cl
 
 export const jive = Cli.make(TOOL_NAME, {
   load: Cli.choose({
-    description: `\`${TOOL_NAME} load <org> <repo>\`: in a git repository, add the GitHub repo <org>/<repo> to the workspace, the nearest git repository from here up, as a submodule at packages/<its package name>, install it and link it with the workspace's packages; in no repository, clone it into ./<repo>. Either way it ends by running \`${TOOL_NAME} init\` in the repo it loaded`,
+    description: `Load a GitHub repository into your workspace
+
+${TOOL_NAME} load <org> <repo>
+
+In a Git repository, Jive adds <org>/<repo> as a submodule under
+packages/<package-name>, installs it and links it to the workspace.
+Outside a repository, Jive clones it into ./<repo>.
+In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
     *choices() {
       return yield* (yield* modules.git).localOrgs();
     },
@@ -127,8 +134,14 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   create: Cli.passThroughCommand({
-    description:
-      "make a new package at packages/<its package name> from the template of the abstract a kind names: `create library` uses jive-abstract-library's, `create agentic workflow` jive-abstract-agentic-workflow's; give each input the abstract asks for as --<input> <value>, and the GitHub repository it will be in as --repository <owner>/<name>, or answer when asked. With no kind it lists every abstract on npm and its inputs, and asks which",
+    description: `Create a package from a template
+
+${TOOL_NAME} create [<kind>] [--repository <owner>/<name>] [--<input> <value> ...]
+
+Run ${TOOL_NAME} create to browse templates on npm and answer the prompts.
+For example, ${TOOL_NAME} create library uses jive-abstract-library and
+${TOOL_NAME} create agentic workflow uses jive-abstract-agentic-workflow.
+Jive puts the new package in packages/<package-name>.`,
     maybeComplete: e.Option.some(function* ({ typed, current }) {
       const position = createPosition({ typed, current });
       const cache = yield* modules.createCache;
@@ -269,7 +282,7 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   unload: workspaceOrgChoice(
-    "remove a loaded repo from this workspace",
+    "Remove a repository from this workspace",
     loadedRepoChoice("a repo loaded in this workspace", (repo) =>
       Cli.command({
         description: `remove ${repo.packageName()} from this workspace`,
@@ -288,7 +301,7 @@ export const jive = Cli.make(TOOL_NAME, {
   ),
 
   on: workspaceOrgChoice(
-    "run a command in a loaded repo's directory",
+    "Run a command in a loaded repository",
     loadedRepoChoice("a repo loaded in this workspace", (repo) =>
       Cli.command({
         description: `run a command in ${repo.packageName()}'s directory; put -- before the command's own flags`,
@@ -308,9 +321,11 @@ export const jive = Cli.make(TOOL_NAME, {
   ),
 
   login: Cli.command({
-    description: "sign in to Jive with your jive.sh passkey and fetch your account's public key, which git signing and pushes use",
+    description: `Sign in to Jive with a passkey
+
+Jive fetches your account's public key for Git signing and pushes.`,
     flags: {
-      cicd: Cli.flag.boolean({ description: "in a CI/CD job: exchange the job's GitHub OIDC token for a session of its pipeline" }),
+      cicd: Cli.flag.boolean({ description: "Sign in with the GitHub Actions job's OIDC token" }),
     },
     *run({ flags }) {
       const sessions = yield* modules.session;
@@ -349,7 +364,9 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   whoami: Cli.command({
-    description: "print the handle of the Jive account this machine is signed in as, as jive-daemon reports it",
+    description: `Show the signed-in Jive account
+
+The local Jive daemon reports the account handle.`,
     flags: {},
     *run() {
       const daemonClient = yield* modules.daemonClient;
@@ -368,8 +385,12 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   init: Cli.command({
-    description:
-      "set up the nearest git repository as a Jive workspace, or create one on main. Use the complete Git identity from your Account Profile, the root's local Git config, or the terminal. Configure signing and SSH through Jive, check out missing submodules, normalize existing .gitmodules URLs, and link workspace packages",
+    description: `Set up a Jive workspace
+
+Jive uses the nearest Git repository or creates one on main.
+It reads your Git identity from your account profile or local Git config
+and prompts you if needed. It configures signing and SSH, checks out
+missing submodules, normalizes .gitmodules URLs and links packages.`,
     flags: {},
     *run() {
       yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity: e.Option.none(), useAccountGitIdentity: true });
@@ -377,20 +398,33 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   provision: Cli.command({
-    description:
-      "make sure a resource instance exists. For connector-package-registry, run in the GitHub Actions publishing job: it sends the job's signed identity directly to its organization's server. Set JIVE_ORGANIZATION when the organization's name differs from its GitHub owner and the directory requires a name. For convex-deployment and other supported kinds, a job uses the session opened by jive login --cicd, and an organization owner names --repository and pipes the result to the program that reads it. Prints one JSON object of instance outputs on stdout, possibly including a credential; other lines go to stderr",
+    description: `Ensure a resource exists and print its outputs
+
+${TOOL_NAME} provision <kind> <name>
+
+The JSON output may contain credentials. Pipe it directly to the program
+that needs it. Jive sends other messages to stderr.
+
+For connector-package-registry, run in the GitHub Actions publishing job.
+Jive sends the job's signed identity to the organization's server. Set
+JIVE_ORGANIZATION if the directory needs a name and the organization
+name differs from the GitHub owner.
+
+For other kinds, including convex-deployment, CI uses the session from
+${TOOL_NAME} login --cicd. Outside CI, name a repository registered with an
+organization you own. Add --environment if the resource requires it.
+
+By default Jive reads jive.resources.<kind>.<name> from package.json
+or uses { "name": <name> } if no instance is declared.`,
     flags: {
       repository: Cli.flag.string({
-        description:
-          "<owner>/<name>, the code repository whose pipeline will use the instance, registered to an organization your account owns; left out in a deploy job",
+        description: "Repository in owner/name form (outside CI)",
       }),
       environment: Cli.flag.string({
-        description:
-          "the GitHub Actions environment that pipeline deploys from, for a kind that needs one, such as connector-package-registry; left out in a deploy job",
+        description: "GitHub Actions environment (outside CI)",
       }),
       instance: Cli.flag.string({
-        description:
-          'the instance as JSON, in place of the one ./package.json declares under jive.resources.<kind>.<name>, or { "name": <name> } when it declares none',
+        description: "Override the instance definition with JSON",
       }),
     },
     *run({ args, flags }) {
@@ -423,8 +457,10 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   daemons: Cli.command({
-    description:
-      "list every Jive daemon registered on this machine, with where its executable lives, after repairing any broken registration record and pruning stale daemon log files",
+    description: `List registered Jive daemons and their status
+
+Jive repairs broken registrations and prunes stale logs before listing
+the daemons and their executable paths.`,
     flags: {},
     *run() {
       yield* repairDaemonRecords;
@@ -447,7 +483,9 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   upgrade: Cli.command({
-    description: `upgrade ${TOOL_NAME} to its latest version with the package manager that installed it`,
+    description: `Update Jive to the latest version
+
+Jive uses the package manager that installed it.`,
     flags: {},
     *run() {
       yield* e.pipe(
@@ -458,7 +496,12 @@ export const jive = Cli.make(TOOL_NAME, {
   }),
 
   org: Cli.choose({
-    description: `act on an organization's connectors and resources: \`${TOOL_NAME} org <organization> connector list | connect | disconnect | on\``,
+    description: `Manage organization connectors and resources
+
+${TOOL_NAME} org <organization> connector list
+${TOOL_NAME} org <organization> connect <connector> [<id>]
+${TOOL_NAME} org <organization> disconnect <connector>[.<id>]
+${TOOL_NAME} org <organization> on <provider>.<resource> <action>`,
     *choices() {
       const orgConnectors = yield* modules.orgConnectors;
       return yield* e.pipe(
