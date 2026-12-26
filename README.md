@@ -75,11 +75,12 @@ or its code runs. `jive create` then imports the code itself only to run its hoo
 skips the cache: its code is imported from `packages/<name>/dist/base` and its options computed each time. When the
 daemon can't be asked, `jive create` loads the abstract from npm itself, and says the same about its publisher.
 
-**Connectors** give packages access to resources in outside systems. `jive-abstract-connector` is the shared base.
-Each provider abstract defines its resource types and operations: `jive-abstract-resource-provider-backend-host`,
-`jive-abstract-resource-provider-compute`, `jive-abstract-resource-provider-domain-host`,
-`jive-abstract-resource-provider-git-host`, `jive-abstract-resource-provider-package-registry`,
-`jive-abstract-resource-provider-static-site-host`, and `jive-abstract-resource-provider-task-board`. A connector implements a provider
+**Connectors** give packages access to resources in outside systems. `jive-abstract-connector` is the shared connector
+base, and `jive-abstract-resource-provider` is the abstract every resource provider extends.
+Each resource provider defines its resource types and operations: `jive-resource-provider-backend-host`,
+`jive-resource-provider-compute`, `jive-resource-provider-domain-host`,
+`jive-resource-provider-git-host`, `jive-resource-provider-package-registry`,
+`jive-resource-provider-static-site-host`, and `jive-resource-provider-task-board`. A connector implements a provider
 for one outside system. An organization configures one implementation per kind, and callers name only the kind:
 `jive provision connector-package-registry @scope/name` makes sure that package exists on whichever registry the
 organization uses. Public *ecosystem* packages (abstracts, connectors) are shared; a *usage* package consumes them.
@@ -126,7 +127,7 @@ pipeline, and Jive supplies what a monorepo would:
   repository of an organization registered with Jive ([Secret setup](CICD_API.md#secret-setup)).
 - **Connectors instead of shared code:** a package declares the resources it needs and the organization's connectors
   provide them, so nothing has to live in the same repository to work together. *Planned:* the code-repository
-  resource of the git host provider (`jive-abstract-resource-provider-git-host`, GitHub for jive-sh), so a package's repository and
+  resource of the git host provider (`jive-resource-provider-git-host`, GitHub for jive-sh), so a package's repository and
   its URLs come from the organization rather than from paths or a hard-coded host.
 
 ## What Jive borrows from Brazil and Version Sets
