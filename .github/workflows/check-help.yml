@@ -1,0 +1,55 @@
+name: Check Jive help
+on:
+  push:
+    branches: [check/jive-cli-help-20261226]
+permissions:
+  contents: read
+jobs:
+  help:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: cli
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: jive-sh/jive-abstract-library
+          ref: 659baaf971d719dfc7dd9925b0e36eb340a11f7b
+          path: library
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Build and test the help renderer
+        working-directory: library
+        run: |
+          bun install --frozen-lockfile
+          bun run jive:cicd:build
+          bun test src/internal/public/cli/cli.test.ts
+          bun run tsc --noEmit
+      - name: Pair the CLI with the library built above
+        working-directory: cli
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          mv node_modules/jive-abstract-library "$RUNNER_TEMP/registry-library"
+          cp -R ../library/dist/base node_modules/jive-abstract-library
+          if [ -d "$RUNNER_TEMP/registry-library/node_modules" ]; then
+            cp -R "$RUNNER_TEMP/registry-library/node_modules" node_modules/jive-abstract-library/
+          fi
+      - name: Check command help, completion, and usage errors
+        working-directory: cli
+        run: |
+          bun test --timeout 30000 src/cli.test.ts src/program.test.ts src/modules/org-connectors/transcript.test.ts
+          bun run tsc --noEmit
+      - name: Check the compiled command in an empty home
+        working-directory: cli
+        run: |
+          bun build --compile src/entrypoints/jive.ts --outfile "$RUNNER_TEMP/jive"
+          export HOME="$(mktemp -d)"
+          cd "$HOME"
+          "$RUNNER_TEMP/jive" --help | tee help.txt
+          "$RUNNER_TEMP/jive" -h | diff -u help.txt -
+          "$RUNNER_TEMP/jive" | diff -u help.txt -
+          "$RUNNER_TEMP/jive" create --help | grep -F -- '--repository <owner>/<name>'
+          "$RUNNER_TEMP/jive" provision --help | grep -F 'may contain credentials'
+          awk 'length > 80 { exit 1 }' help.txt
