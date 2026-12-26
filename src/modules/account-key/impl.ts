@@ -92,7 +92,7 @@ export class AccountKeyImpl
     const { session: sessions, OSPlatform: platform } = this.dependencies;
     const paths = jiveHomePaths(yield* platform.getHomeDirectory());
     const files = new SessionFiles(fs, paths);
-    yield* files.locked(function* () {
+    yield* files.locked(function* (): EffectGen<void, SignInFailed | AccountKeyNotSaved> {
       if (!e.Option.exists(yield* sessions.current(), (current) => current.sessionToken === session.sessionToken)) {
         return yield* new SignInFailed({ reason: "The session changed while fetching the SSH public key" });
       }

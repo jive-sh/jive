@@ -67,11 +67,11 @@ export class MachineSignInImpl
     yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen(() => this.cancelAttempt()));
   }
 
-  *signOut(): EffectGen<void, SignInFailed> {
+  *signOut(input: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed> {
     yield* e.Semaphore.withPermits(this.changing, 1)(
       e.Effect.uninterruptible(e.Effect.gen({ self: this }, function* () {
         yield* this.cancelAttempt();
-        yield* this.dependencies.session.forget();
+        yield* this.dependencies.session.forget(input);
       })),
     );
   }

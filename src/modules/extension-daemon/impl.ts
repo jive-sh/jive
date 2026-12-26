@@ -17,6 +17,7 @@ import { SignedInAccount } from "@/modules/session/interface";
 import type { CheckInstalledPeer, IExtensionDaemon } from "./interface";
 import {
   programSignedMessage,
+  OrganizationNames,
   PROTOCOL_VERSION,
   RequestEnvelope,
   type ConnectOutcome,
@@ -122,7 +123,7 @@ export class ExtensionDaemonImpl
               e.Effect.timeout(e.Duration.seconds(5)),
               e.Effect.result,
             );
-            if (e.Result.isSuccess(directory) && e.Option.exists(yield* session.current(), sameSession)) {
+            if (e.Result.isSuccess(directory) && e.Schema.is(OrganizationNames)(directory.success) && e.Option.exists(yield* session.current(), sameSession)) {
               maybeOrganizations = e.Option.some(directory.success);
             }
           }
@@ -169,10 +170,12 @@ export class ExtensionDaemonImpl
         );
       case "SignOut":
       case "SignOutAndConfirm": {
-        if (request._tag === "SignOutAndConfirm" && !isInstalled("jive")) {
+        const clearKeys = request._tag === "SignOutAndConfirm";
+        if (clearKeys && !isInstalled("jive")) {
           return { _tag: "Refused", reason: "Run `jive user logout` with the jive installed beside jive-daemon." };
         }
-        const removed = yield* e.Effect.result(e.Effect.gen(() => machineSignIn.signOut()));
+        // The legacy socket request never granted arbitrary clients permission to remove cached SSH keys.
+        const removed = yield* e.Effect.result(e.Effect.gen(() => machineSignIn.signOut({ clearKeys })));
         this.dependencies.jiveServer.clearOrganizationAccessCache();
         if (e.Result.isFailure(removed)) return { _tag: "Failed", message: removed.failure.reason };
         return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved", sshKeyCacheCleared: true };

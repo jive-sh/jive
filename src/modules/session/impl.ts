@@ -140,7 +140,7 @@ export class SessionImpl
     );
   }
 
-  *forget(): EffectGen<void, SignInFailed> {
+  *forget(input?: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { sessionFile } = yield* this.paths();
     const files = yield* this.files();
@@ -153,7 +153,7 @@ export class SessionImpl
         if (e.Option.isNone(maybeStored)) return yield* failed();
         if (e.Option.isNone(maybeStored.value.pipeline)) yield* e.pipe(fs.remove(sessionFile), e.Effect.mapError(failed));
       }
-      yield* files.clearKeys();
+      if (input?.clearKeys) yield* files.clearKeys();
     });
   }
 

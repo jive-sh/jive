@@ -34,7 +34,7 @@ async function menu(path: ReadonlyArray<string>, commands: ReadonlyArray<string>
   expect(exitCode).toBe(0);
   const rows = stdout.slice(stdout.indexOf("Commands:\n") + "Commands:\n".length, stdout.indexOf("\n\nFlags:")).split("\n");
   expect(stdout).toStartWith(`Usage: ${["jive", ...path].join(" ")} <command>\n\nCommands:\n`);
-  expect(rows.map((row) => row.trim().split(" ")[0])).toEqual(commands);
+  expect(rows.map((row) => row.trim().split(" ")[0])).toEqual([...commands]);
   for (const row of rows) {
     expect(row).toMatch(/^  \S+ {2,}\S/);
     expect(row.length).toBeLessThanOrEqual(64);
@@ -47,7 +47,7 @@ async function menu(path: ReadonlyArray<string>, commands: ReadonlyArray<string>
 test("the overview shows the v2 groups and keeps compatibility spellings out of help and Tab", async () => {
   const root = await menu([], ["daemons", "init", "org", "pkg", "upgrade", "user"]);
   expect(root).toContain("List Jive-based daemons registered on this machine");
-  expect(root).toContain("Initialize this folder or repo for Jive");
+  expect(root).toContain("Initialize a Jive repo here (Git and submodules)");
   expect(root).toContain("Manage your organizations");
 });
 

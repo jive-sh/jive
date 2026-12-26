@@ -62,8 +62,8 @@ export interface ISession {
   ): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
   /** The stored session checked with the server as `checkWithServer` does; an unreachable server leaves it unconfirmed. */
   whoIsSignedIn(input: { readonly renew: boolean }): EffectGen<SignedInAccount, JiveServerRefused>;
-  /** Removes only the personal session and cached SSH public keys, preserving a pipeline session and the device credential. */
-  forget(): EffectGen<void, SignInFailed>;
+  /** Drops a personal session, optionally clearing cached SSH keys. Preserves the device credential and any pipeline session. */
+  forget(input?: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed>;
 }
 
 /** The page the person approves a sign-in on, and how many of their phones were asked to. */

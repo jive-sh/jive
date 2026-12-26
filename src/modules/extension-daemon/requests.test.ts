@@ -1,7 +1,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -85,7 +85,7 @@ const layer = e.pipe(
   e.Layer.provideMerge(BunServices.layer),
 );
 const encodeLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseEnvelope));
-/** The daemon's answers to `requests`, one after another, to a program it takes for every installed one. */
+/** The daemon's answers to `requests`, one after another, from the installed CLI unless specified otherwise. */
 const answers = (...requests: ReadonlyArray<string>) => answersFor(true, ...requests);
 const answersFor = (installed: boolean, ...requests: ReadonlyArray<string>) =>
   e.Effect.runPromise(
@@ -95,7 +95,7 @@ const answersFor = (installed: boolean, ...requests: ReadonlyArray<string>) =>
         const lines: Array<string> = [];
         for (const request of requests) {
           const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
-          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: () => installed })));
+          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: (command) => installed && command === "jive" })));
         }
         return lines;
       }),
@@ -142,10 +142,35 @@ test("the installed CLI can confirm logout only after the personal session and p
   for (const file of [paths.accountPublicKeyFile, organizationKey, other]) writeFileSync(file, "cached");
   expect((await answersFor(false, logout))[0]).toContain('"Refused"');
   expect(existsSync(paths.sessionFile)).toBe(true);
+  expect(await answersFor(false, '{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
+  signIn();
+  expect(await answers('{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
+  expect(existsSync(paths.sessionFile)).toBe(false);
+  expect(existsSync(paths.accountPublicKeyFile)).toBe(true);
+  expect(existsSync(organizationKey)).toBe(true);
+  signIn();
   const done = answered('{"_tag":"SessionRemoved","sshKeyCacheCleared":true}');
   expect(await answers(logout, logout)).toEqual([done, done]);
   for (const file of [paths.sessionFile, paths.accountPublicKeyFile, organizationKey]) expect(existsSync(file)).toBe(false);
   expect(existsSync(other)).toBe(true);
+});
+
+test("an unsafe SSH cache cannot produce a successful logout or remove keys elsewhere", async () => {
+  signIn();
+  const outside = path.join(home, "other-keys");
+  const other = path.join(outside, "acme.pub");
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(other, "unrelated");
+  mkdirSync(path.dirname(paths.organizationPublicKeyDirectory), { recursive: true });
+  rmSync(paths.organizationPublicKeyDirectory, { recursive: true, force: true });
+  symlinkSync(outside, paths.organizationPublicKeyDirectory, "dir");
+  try {
+    expect((await answers(logout))[0]).toContain('"Failed"');
+    expect(existsSync(paths.sessionFile)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+  } finally {
+    rmSync(paths.organizationPublicKeyDirectory);
+  }
 });
 
 describe("signed out", () => {

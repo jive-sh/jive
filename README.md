@@ -495,8 +495,8 @@ request carries `protocolVersion`, and a mismatch is refused with which side to 
 | `WhoAmI { includeOrganizations? }` | As for `GetSession`, with a one-day renewal when the server confirms a personal session. `jive user whoami` sets `includeOrganizations` to `true`. For the installed CLI, the daemon adds `organizations` to `SignedIn` when it can confirm memberships for the same personal session. An empty array means no memberships. An absent field means the list is unavailable. |
 | `StartSignIn` | `SigningIn`, or `SignInFailed { reason }` when Jive can't be reached. Opens this machine's sign-in request, or adds the asking program to the one waiting (see Signing in). `jive user login` sends it on the daemon socket directly. |
 | `AwaitSignIn` | `SignInFinished` once the sign-in under way stored its session, or `SignInFailed { reason }`. |
-| `SignOut` | `SignedOut` after cancelling any pending personal sign-in and removing this machine's personal session and cached Jive SSH public keys, or `Failed { message }` if removal fails. |
-| `SignOutAndConfirm` | `jive user logout` requests the same cleanup and requires `SessionRemoved { sshKeyCacheCleared: true }`. The daemon refuses this request from any program other than the installed CLI. |
+| `SignOut` | `SignedOut` after cancelling any pending personal sign-in and removing this machine's personal session, or `Failed { message }` if removal fails. This request leaves cached SSH keys in place. |
+| `SignOutAndConfirm` | `jive user logout` also clears the cached Jive SSH public keys and requires `SessionRemoved { sshKeyCacheCleared: true }`. The daemon accepts this request only from the installed CLI. |
 | `GetNpmConnectionReadiness` | `Ready` or `NotReady { reason }`. |
 | `PostNpmCredential { credential: { npmUser, token } }` | `Posted` or `Refused { reason }` |
 | `ListConnectable { system: "github" }` | `Connectables { organizations }` lists the organizations the account's GitHub sign-in can serve. |

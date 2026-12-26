@@ -392,7 +392,7 @@ The local Jive daemon reports the account handle.`,
 
 const rootCommands = {
   init: Cli.command({
-    description: `Initialize this folder or repo for Jive
+    description: `Initialize a Jive repo here (Git and submodules)
 
 Jive configures Git and submodules in the current repository.
 It uses the nearest Git repository or creates one on main.

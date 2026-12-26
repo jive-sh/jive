@@ -143,6 +143,7 @@ export const RequestEnvelope = e.Schema.Struct({
 });
 export type RequestEnvelope = typeof RequestEnvelope.Type;
 
+export const OrganizationNames = e.Schema.Array(e.Schema.NonEmptyString.check(e.Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)));
 export const SessionStatus = e.Schema.Union([
   e.Schema.TaggedStruct("SignedOut", {}),
   /**
@@ -165,7 +166,7 @@ export const SessionStatus = e.Schema.Union([
     expiresAt: e.Schema.String,
     confirmedByServer: e.Schema.Boolean,
     unreachableServerUrl: e.Schema.OptionFromOptionalKey(e.Schema.String),
-    organizations: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString.check(e.Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)))),
+    organizations: e.Schema.optionalKey(OrganizationNames),
   }),
 ]);
 export type SessionStatus = typeof SessionStatus.Type;

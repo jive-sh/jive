@@ -22,5 +22,5 @@ export interface IMachineSignIn {
   /** Stops the sign-in under way, if any: signing out. */
   cancel(): EffectGen<void>;
   /** Cancel outstanding claims and remove the personal session before accepting another sign-in. */
-  signOut(): EffectGen<void, SignInFailed>;
+  signOut(input: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed>;
 }
