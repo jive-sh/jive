@@ -77,7 +77,12 @@ describe("the install before it", () => {
     chmodSync(bun, 0o755);
     const { PATH = "" } = process.env;
     const started = performance.now();
-    const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, "--preload", join(folder, "stand-in.ts"), join(folder, "install.ts")], { cwd: scratch, env: { PATH, HOME: folder }, stdout: "pipe", stderr: "pipe" });
+    const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, "--preload", join(folder, "stand-in.ts"), join(folder, "install.ts")], {
+      cwd: scratch,
+      env: { PATH, HOME: folder },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const asked = readFileSync(join(folder, "asked"), "utf8").replace(folder, "ACTION").split("\n").slice(0, -1);
     return { exitCode, stdout: stdout.toString(), stderr: stderr.toString(), asked, seconds: (performance.now() - started) / 1000 };
   };

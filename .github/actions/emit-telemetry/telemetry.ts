@@ -75,7 +75,11 @@ const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
 
 /** What an environment variable holds without the spaces around it; none when that is nothing. */
 const trimmed = (maybeRaw: e.Option.Option<string>): e.Option.Option<string> =>
-  e.pipe(maybeRaw, e.Option.map((raw) => raw.trim()), e.Option.filter((text) => text !== ""));
+  e.pipe(
+    maybeRaw,
+    e.Option.map((raw) => raw.trim()),
+    e.Option.filter((text) => text !== ""),
+  );
 
 /** The organization a run reports to: the one it names, else its repository's owner; none when that is no organization's name. */
 export function organizationOf(input: {
@@ -153,7 +157,10 @@ export function parseStepOutcomes(raw: string): ReadonlyArray<StepOutcomeEntry> 
     const eq = pair.indexOf("=");
     if (eq <= 0) continue;
     const step = pair.slice(0, eq).trim().toLowerCase();
-    const outcome = pair.slice(eq + 1).trim().toLowerCase();
+    const outcome = pair
+      .slice(eq + 1)
+      .trim()
+      .toLowerCase();
     if (!STEP_NAME_PATTERN.test(step) || seen.has(step)) continue;
     if (e.Schema.is(ExecutedOutcome)(outcome)) {
       seen.add(step);
@@ -232,10 +239,7 @@ export function buildTelemetryPayload(input: TelemetryJobInput): IngestBatchInpu
 }
 
 /** Builds the exact vendor-agnostic CLI v2 command arguments for `observability.metric ingestBatch`, for the jive installed here or npm's. */
-export function buildCliCommand(input: {
-  readonly organization: string;
-  readonly maybeJiveBin: e.Option.Option<string>;
-}): ReadonlyArray<string> {
+export function buildCliCommand(input: { readonly organization: string; readonly maybeJiveBin: e.Option.Option<string> }): ReadonlyArray<string> {
   return [
     ...e.Option.match(input.maybeJiveBin, { onNone: () => ["bunx", "@jive-sh/jive"], onSome: (jiveBin) => [jiveBin] }),
     "org",
@@ -357,11 +361,7 @@ export async function runCli(request: CliRunRequest): Promise<CliRunResponse> {
   }, request.timeoutMs);
 
   try {
-    const [, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
+    const [, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { exitCode, stderr, timedOut };
   } finally {
     clearTimeout(timer);
@@ -449,9 +449,8 @@ export async function emitTelemetry(
       const detail = redactSensitiveText(response.stderr, secretValues).slice(0, 300);
       return {
         status: "skipped",
-        message: detail !== ""
-          ? `jive telemetry: skipped for ${job} (${detail})`
-          : `jive telemetry: skipped for ${job} (CLI exited with status ${response.exitCode})`,
+        message:
+          detail !== "" ? `jive telemetry: skipped for ${job} (${detail})` : `jive telemetry: skipped for ${job} (CLI exited with status ${response.exitCode})`,
       };
     }
     return {

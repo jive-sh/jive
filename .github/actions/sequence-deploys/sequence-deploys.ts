@@ -7,11 +7,11 @@ import * as e from "effect";
  * every log line goes to stderr. CICD_API.md is the contract this implements.
  */
 
-const HttpUrl = e.Schema.String.check(e.Schema.makeFilter(
-  (url: string) => URL.canParse(url) && ["http:", "https:"].includes(new URL(url).protocol) && !/\s/.test(url)
-    ? true
-    : `"${url}" is not an absolute HTTP(S) URL`,
-));
+const HttpUrl = e.Schema.String.check(
+  e.Schema.makeFilter((url: string) =>
+    URL.canParse(url) && ["http:", "https:"].includes(new URL(url).protocol) && !/\s/.test(url) ? true : `"${url}" is not an absolute HTTP(S) URL`,
+  ),
+);
 
 /** What `jive:cicd:deploy:plan` prints for one environment. */
 export const DeployPlan = e.Schema.Union([
@@ -55,8 +55,8 @@ export function selectEnvironments(input: {
 /** Decodes the hook's stdout for `environment`, failing with what it printed when that is not exactly one plan. */
 export function decodeDeployPlan(environment: string, stdout: string): e.Effect.Effect<DeployPlan, string> {
   const invalid = (reason: string) =>
-    `${PLAN_HOOK} printed an invalid plan for ${environment}: ${reason}\n`
-    + `It must print exactly {"deploy":false} or {"deploy":true,"url":"https://…"}; it printed:\n${stdout}`;
+    `${PLAN_HOOK} printed an invalid plan for ${environment}: ${reason}\n` +
+    `It must print exactly {"deploy":false} or {"deploy":true,"url":"https://…"}; it printed:\n${stdout}`;
   return e.pipe(
     e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(DeployPlan), { onExcessProperty: "error" })(stdout.trim()),
     e.Effect.mapError((error) => invalid(formatSchemaError(error.issue))),
@@ -73,21 +73,30 @@ export interface IPlanHook {
 export class PlanHook extends e.Context.Service<PlanHook, IPlanHook>()("PlanHook") {}
 
 /** Runs the hook in the package being built, with the run's context and one environment, as CICD_API.md specifies. */
-export const planHookLayer = (pipelineContext: string) => e.Layer.succeed(PlanHook, {
-  *run(environment) {
-    const result = yield* e.Effect.sync(() => Bun.spawnSync(["bun", "run", PLAN_HOOK], {
-      env: { ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)), JIVE_DEPLOY_ENVIRONMENT: environment, JIVE_PIPELINE_CONTEXT: pipelineContext },
-      stdout: "pipe",
-      stderr: "inherit",
-    }));
-    const stdout = result.stdout.toString();
-    if (result.exitCode !== 0) {
-      return yield* e.Effect.fail(`${PLAN_HOOK} exited with code ${result.exitCode} for ${environment}; `
-        + (stdout === "" ? "it printed nothing on stdout" : `it printed on stdout:\n${stdout}`));
-    }
-    return stdout;
-  },
-});
+export const planHookLayer = (pipelineContext: string) =>
+  e.Layer.succeed(PlanHook, {
+    *run(environment) {
+      const result = yield* e.Effect.sync(() =>
+        Bun.spawnSync(["bun", "run", PLAN_HOOK], {
+          env: {
+            ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)),
+            JIVE_DEPLOY_ENVIRONMENT: environment,
+            JIVE_PIPELINE_CONTEXT: pipelineContext,
+          },
+          stdout: "pipe",
+          stderr: "inherit",
+        }),
+      );
+      const stdout = result.stdout.toString();
+      if (result.exitCode !== 0) {
+        return yield* e.Effect.fail(
+          `${PLAN_HOOK} exited with code ${result.exitCode} for ${environment}; ` +
+            (stdout === "" ? "it printed nothing on stdout" : `it printed on stdout:\n${stdout}`),
+        );
+      }
+      return stdout;
+    },
+  });
 
 /** Asks the hook about each environment, in order, and keeps those it plans to deploy. */
 export function* planDeployments(environments: ReadonlyArray<string>): e.Effect.fn.Return<ReadonlyArray<Deployment>, string, PlanHook> {
@@ -138,9 +147,11 @@ function* main(): e.Effect.fn.Return<void, string> {
     e.Effect.provide(planHookLayer(inputs.PIPELINE_CONTEXT)),
   );
   const concurrency = inputs.SEQUENTIAL_DEPLOYMENTS === "true" ? "sequentially" : "in parallel";
-  yield* e.Effect.log(deployments.length > 0
-    ? `Deploying to ${JSON.stringify(deployments)} ${concurrency} (${deployments.length} total).`
-    : "Scheduling no deployments for this pipeline run.");
+  yield* e.Effect.log(
+    deployments.length > 0
+      ? `Deploying to ${JSON.stringify(deployments)} ${concurrency} (${deployments.length} total).`
+      : "Scheduling no deployments for this pipeline run.",
+  );
   yield* e.Effect.sync(() => {
     process.stdout.write(`environments=${JSON.stringify(deployments)}\n`);
     process.stdout.write(`will-deploy=${deployments.length > 0}\n`);
@@ -152,11 +163,7 @@ const stderrLogger = e.Logger.make(({ message }) => {
 });
 
 if (import.meta.main) {
-  const result = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(main),
-    e.Effect.provide(e.Logger.layer([stderrLogger])),
-    e.Effect.result,
-  ));
+  const result = await e.Effect.runPromise(e.pipe(e.Effect.gen(main), e.Effect.provide(e.Logger.layer([stderrLogger])), e.Effect.result));
   if (e.Result.isFailure(result)) {
     process.stderr.write(`✗ ${result.failure}\n`);
     process.exit(1);

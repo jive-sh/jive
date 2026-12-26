@@ -14,8 +14,9 @@ const decode = (stdout: string) => e.Effect.runSync(e.Effect.result(decodeDeploy
 describe("decodeDeployPlan", () => {
   test("accepts nothing to deploy, or a deploy with an absolute HTTP(S) URL, around surrounding whitespace", () => {
     expect(decode('{"deploy":false}\n')).toEqual(e.Result.succeed({ deploy: false }));
-    expect(decode('  {"deploy":true,"url":"https://www.npmjs.com/package/x/v/1.0.0"}\n'))
-      .toEqual(e.Result.succeed({ deploy: true, url: "https://www.npmjs.com/package/x/v/1.0.0" }));
+    expect(decode('  {"deploy":true,"url":"https://www.npmjs.com/package/x/v/1.0.0"}\n')).toEqual(
+      e.Result.succeed({ deploy: true, url: "https://www.npmjs.com/package/x/v/1.0.0" }),
+    );
   });
 
   test("rejects anything else, naming the environment and quoting what was printed", () => {
@@ -29,7 +30,7 @@ describe("decodeDeployPlan", () => {
       '{"deploy":false,"url":"https://example.com"}',
       '{"deploy":true,"url":"https://example.com","extra":1}',
       '{"deploy":false}\n{"deploy":false}',
-      "Saved lockfile\n{\"deploy\":false}",
+      'Saved lockfile\n{"deploy":false}',
     ]) {
       const result = decode(stdout);
       expect(e.Result.isFailure(result)).toBe(true);
@@ -46,11 +47,29 @@ describe("selectEnvironments", () => {
   const maybeUnmapped = e.Option.none<ReadonlyArray<string>>();
   test.each([
     { name: "a push to a mapped branch", maybeBranchEnvironments: maybeMapped, eventType: "COMMIT", previews: true, expected: ["Staging", "Production"] },
-    { name: "a manual run on a mapped branch", maybeBranchEnvironments: maybeMapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Staging", "Production"] },
+    {
+      name: "a manual run on a mapped branch",
+      maybeBranchEnvironments: maybeMapped,
+      eventType: "DIRECT_WORKFLOW_RUN",
+      previews: true,
+      expected: ["Staging", "Production"],
+    },
     { name: "a pull request, previews on", maybeBranchEnvironments: maybeMapped, eventType: "PULL_REQUEST", previews: true, expected: ["Preview"] },
     { name: "a pull request, previews off", maybeBranchEnvironments: maybeMapped, eventType: "PULL_REQUEST", previews: false, expected: [] },
-    { name: "a manual run on an unmapped branch, previews on", maybeBranchEnvironments: maybeUnmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: true, expected: ["Preview"] },
-    { name: "a manual run on an unmapped branch, previews off", maybeBranchEnvironments: maybeUnmapped, eventType: "DIRECT_WORKFLOW_RUN", previews: false, expected: [] },
+    {
+      name: "a manual run on an unmapped branch, previews on",
+      maybeBranchEnvironments: maybeUnmapped,
+      eventType: "DIRECT_WORKFLOW_RUN",
+      previews: true,
+      expected: ["Preview"],
+    },
+    {
+      name: "a manual run on an unmapped branch, previews off",
+      maybeBranchEnvironments: maybeUnmapped,
+      eventType: "DIRECT_WORKFLOW_RUN",
+      previews: false,
+      expected: [],
+    },
     { name: "a push to an unmapped branch, previews on", maybeBranchEnvironments: maybeUnmapped, eventType: "COMMIT", previews: true, expected: [] },
     { name: "a push to an unmapped branch, previews off", maybeBranchEnvironments: maybeUnmapped, eventType: "COMMIT", previews: false, expected: [] },
   ] as const)("selects $expected for $name", ({ maybeBranchEnvironments, eventType, previews, expected }) => {
@@ -62,19 +81,29 @@ describe("planDeployments", () => {
   /** Plans `environments` with the hook printing `printed[environment]`, returning the outcome and the log. */
   const plan = (environments: ReadonlyArray<string>, printed: Record<string, string>) => {
     const logs: string[] = [];
-    const result = e.Effect.runSync(e.pipe(
-      e.Effect.gen(() => planDeployments(environments)),
-      e.Effect.provide(e.Layer.succeed(PlanHook, {
-        *run(environment: string) {
-          return yield* e.pipe(
-            e.Effect.fromOption(e.Record.get(printed, environment)),
-            e.Effect.mapError(() => `jive:cicd:deploy:plan exited with code 1 for ${environment}`),
-          );
-        },
-      })),
-      e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => { logs.push(String(message)); })])),
-      e.Effect.result,
-    ));
+    const result = e.Effect.runSync(
+      e.pipe(
+        e.Effect.gen(() => planDeployments(environments)),
+        e.Effect.provide(
+          e.Layer.succeed(PlanHook, {
+            *run(environment: string) {
+              return yield* e.pipe(
+                e.Effect.fromOption(e.Record.get(printed, environment)),
+                e.Effect.mapError(() => `jive:cicd:deploy:plan exited with code 1 for ${environment}`),
+              );
+            },
+          }),
+        ),
+        e.Effect.provide(
+          e.Logger.layer([
+            e.Logger.make(({ message }) => {
+              logs.push(String(message));
+            }),
+          ]),
+        ),
+        e.Effect.result,
+      ),
+    );
     return { result, logs };
   };
 
@@ -84,10 +113,12 @@ describe("planDeployments", () => {
       Canary: '{"deploy":false}',
       Production: '{"deploy":true,"url":"https://example.com"}',
     });
-    expect(result).toEqual(e.Result.succeed([
-      { name: "Staging", url: "https://staging.example.com" },
-      { name: "Production", url: "https://example.com" },
-    ]));
+    expect(result).toEqual(
+      e.Result.succeed([
+        { name: "Staging", url: "https://staging.example.com" },
+        { name: "Production", url: "https://example.com" },
+      ]),
+    );
     expect(logs).toContain("Canary: nothing to deploy");
   });
 
@@ -177,15 +208,37 @@ describe("the action's script", () => {
     const { PATH = "", HOME = "" } = process.env;
     const context = '{ "event": {"type":"PULL_REQUEST"},  "more": "kept" }';
     const dir = mkdtempSync(join(tmpdir(), "sequence-deploys-test-"));
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "jive:cicd:deploy:plan": 'echo "$JIVE_DEPLOY_ENVIRONMENT|$JIVE_PIPELINE_CONTEXT|$FROM_THE_JOB" >&2; echo \'{"deploy":false}\'' } }));
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        scripts: { "jive:cicd:deploy:plan": 'echo "$JIVE_DEPLOY_ENVIRONMENT|$JIVE_PIPELINE_CONTEXT|$FROM_THE_JOB" >&2; echo \'{"deploy":false}\'' },
+      }),
+    );
     const run = (environment: Readonly<Record<string, string>>) => {
       const { exitCode, stdout, stderr } = Bun.spawnSync(["bun", SCRIPT], {
         cwd: dir,
-        env: { PATH, HOME, BRANCH: "main", DEPLOY_ENVIRONMENTS: '["Staging","Production"]', PREVIEWS: "true", PIPELINE_CONTEXT: context, SEQUENTIAL_DEPLOYMENTS: "false", FROM_THE_JOB: "kept too", ...environment },
+        env: {
+          PATH,
+          HOME,
+          BRANCH: "main",
+          DEPLOY_ENVIRONMENTS: '["Staging","Production"]',
+          PREVIEWS: "true",
+          PIPELINE_CONTEXT: context,
+          SEQUENTIAL_DEPLOYMENTS: "false",
+          FROM_THE_JOB: "kept too",
+          ...environment,
+        },
         stdout: "pipe",
         stderr: "pipe",
       });
-      return { exitCode, stdout: stdout.toString(), stderr: stderr.toString().split("\n").filter((line) => !line.startsWith("$ ")) };
+      return {
+        exitCode,
+        stdout: stdout.toString(),
+        stderr: stderr
+          .toString()
+          .split("\n")
+          .filter((line) => !line.startsWith("$ ")),
+      };
     };
     const nothing = "environments=[]\nwill-deploy=false\n";
     expect(run({})).toEqual({
@@ -213,8 +266,18 @@ describe("the action's script", () => {
       "Scheduling no deployments for this pipeline run.",
       "",
     ]);
-    expect(run({ PIPELINE_CONTEXT: push, DEPLOY_ENVIRONMENTS: "null" }).stderr.slice(0, 1)).toEqual(["cicd config specified the following deploy environments for branch main: null"]);
-    for (const [name, wrong] of [["DEPLOY_ENVIRONMENTS", ""], ["DEPLOY_ENVIRONMENTS", '"Staging"'], ["DEPLOY_ENVIRONMENTS", "[1]"], ["PREVIEWS", ""], ["SEQUENTIAL_DEPLOYMENTS", "yes"], ["PIPELINE_CONTEXT", ""], ["PIPELINE_CONTEXT", '{"event":{"type":"RELEASE"}}']] as const) {
+    expect(run({ PIPELINE_CONTEXT: push, DEPLOY_ENVIRONMENTS: "null" }).stderr.slice(0, 1)).toEqual([
+      "cicd config specified the following deploy environments for branch main: null",
+    ]);
+    for (const [name, wrong] of [
+      ["DEPLOY_ENVIRONMENTS", ""],
+      ["DEPLOY_ENVIRONMENTS", '"Staging"'],
+      ["DEPLOY_ENVIRONMENTS", "[1]"],
+      ["PREVIEWS", ""],
+      ["SEQUENTIAL_DEPLOYMENTS", "yes"],
+      ["PIPELINE_CONTEXT", ""],
+      ["PIPELINE_CONTEXT", '{"event":{"type":"RELEASE"}}'],
+    ] as const) {
       const { exitCode, stdout, stderr } = run({ [name]: wrong });
       expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: "" });
       expect(stderr.join("\n")).toStartWith("✗ sequence-deploys was given ");

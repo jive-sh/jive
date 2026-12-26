@@ -23,14 +23,16 @@ export interface JiveAnswer {
 }
 
 /** The required secrets the repository sets, with their values, and the ones it doesn't. */
-export function splitRequiredSecrets(input: {
-  readonly required: ReadonlyArray<string>;
-  readonly secrets: Readonly<Record<string, string>>;
-}): { readonly fromRepository: Readonly<Record<string, string>>; readonly missing: ReadonlyArray<string> } {
+export function splitRequiredSecrets(input: { readonly required: ReadonlyArray<string>; readonly secrets: Readonly<Record<string, string>> }): {
+  readonly fromRepository: Readonly<Record<string, string>>;
+  readonly missing: ReadonlyArray<string>;
+} {
   const fromRepository = e.Record.filter(input.secrets, (value, name) => value !== "" && input.required.includes(name));
   return {
     // In the order the package lists them, which is the order they are written in.
-    fromRepository: Object.fromEntries(e.Array.getSomes(input.required.map((name) => e.Option.map(e.Record.get(fromRepository, name), (value) => [name, value] as const)))),
+    fromRepository: Object.fromEntries(
+      e.Array.getSomes(input.required.map((name) => e.Option.map(e.Record.get(fromRepository, name), (value) => [name, value] as const))),
+    ),
     missing: input.required.filter((name) => !e.Record.has(fromRepository, name)),
   };
 }
@@ -76,22 +78,34 @@ const callAction = <A>(input: {
   readonly args: Record<string, unknown>;
   readonly maybeBearer: e.Option.Option<string>;
   readonly answer: e.Schema.Codec<A, unknown>;
-}) => e.Effect.gen(function* () {
-  const client = yield* HttpClient.HttpClient;
-  const request = e.pipe(
-    HttpClientRequest.post(`${input.serverUrl}/api/action`),
-    HttpClientRequest.bodyJsonUnsafe({ path: input.path, args: input.args, format: "json" }),
-    e.Option.isSome(input.maybeBearer) ? HttpClientRequest.bearerToken(input.maybeBearer.value) : e.identity,
-  );
-  const response = yield* e.pipe(client.execute(request), e.Effect.mapError((error) => `${input.path} could not be reached: ${error.message}`));
-  const answer = yield* e.pipe(
-    response.json,
-    e.Effect.mapError((error) => `${input.path} answered ${response.status} without JSON: ${error.message}`),
-    e.Effect.flatMap(e.flow(e.Schema.decodeUnknownEffect(ConvexAnswer), e.Effect.mapError((error) => `${input.path} answered ${response.status}: ${formatSchemaError(error.issue)}`))),
-  );
-  if (answer.status === "error") return yield* e.Effect.fail(`${input.path} failed: ${answer.errorMessage}`);
-  return yield* e.pipe(e.Schema.decodeUnknownEffect(input.answer)(answer.value), e.Effect.mapError((error) => `${input.path} answered something else: ${formatSchemaError(error.issue)}`));
-});
+}) =>
+  e.Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient;
+    const request = e.pipe(
+      HttpClientRequest.post(`${input.serverUrl}/api/action`),
+      HttpClientRequest.bodyJsonUnsafe({ path: input.path, args: input.args, format: "json" }),
+      e.Option.isSome(input.maybeBearer) ? HttpClientRequest.bearerToken(input.maybeBearer.value) : e.identity,
+    );
+    const response = yield* e.pipe(
+      client.execute(request),
+      e.Effect.mapError((error) => `${input.path} could not be reached: ${error.message}`),
+    );
+    const answer = yield* e.pipe(
+      response.json,
+      e.Effect.mapError((error) => `${input.path} answered ${response.status} without JSON: ${error.message}`),
+      e.Effect.flatMap(
+        e.flow(
+          e.Schema.decodeUnknownEffect(ConvexAnswer),
+          e.Effect.mapError((error) => `${input.path} answered ${response.status}: ${formatSchemaError(error.issue)}`),
+        ),
+      ),
+    );
+    if (answer.status === "error") return yield* e.Effect.fail(`${input.path} failed: ${answer.errorMessage}`);
+    return yield* e.pipe(
+      e.Schema.decodeUnknownEffect(input.answer)(answer.value),
+      e.Effect.mapError((error) => `${input.path} answered something else: ${formatSchemaError(error.issue)}`),
+    );
+  });
 
 /**
  * Jive at `serverUrl`, reached with the job's GitHub Actions ID token. GitHub gives a job the means to request one
@@ -101,49 +115,66 @@ const callAction = <A>(input: {
 export const jiveLayer = (input: {
   readonly serverUrl: string;
   readonly maybeIdTokenRequest: e.Option.Option<{ readonly url: string; readonly token: string }>;
-}) => e.Layer.effect(Jive, e.Effect.gen(function* () {
-  const client = yield* HttpClient.HttpClient;
-  const requestIdToken = (request: { readonly url: string; readonly token: string }) => e.Effect.gen(function* () {
-    const url = new URL(request.url);
-    url.searchParams.set("audience", JIVE_API);
-    const response = yield* e.pipe(
-      client.execute(e.pipe(HttpClientRequest.get(url), HttpClientRequest.setHeader("authorization", `bearer ${request.token}`))),
-      e.Effect.mapError((error) => `GitHub's ID token service could not be reached: ${error.message}`),
-    );
-    const answer = yield* e.pipe(
-      response.json,
-      e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without JSON`),
-      e.Effect.flatMap(e.flow(e.Schema.decodeUnknownEffect(IdTokenAnswer), e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without a token`))),
-    );
-    return answer.value;
-  });
-  const ask = (variables: ReadonlyArray<string>) => e.pipe(
+}) =>
+  e.Layer.effect(
+    Jive,
     e.Effect.gen(function* () {
-      if (e.Option.isNone(input.maybeIdTokenRequest)) {
-        return yield* e.Effect.fail("the job can't request a GitHub Actions ID token (it lacks id-token: write), so it can't ask Jive");
-      }
-      const idToken = yield* requestIdToken(input.maybeIdTokenRequest.value);
-      yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${idToken}\n`));
-      const signedIn = yield* callAction({ serverUrl: input.serverUrl, path: "pipelineSessions:signIn", args: {}, maybeBearer: e.Option.some(idToken), answer: SignInAnswer });
-      if (signedIn.status === "refused") return yield* e.Effect.fail(`Jive refused to sign the job in: ${signedIn.reason}`);
-      yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${signedIn.sessionToken}\n`));
-      return yield* callAction({
-        serverUrl: input.serverUrl,
-        path: "connectorCredentials:issue",
-        args: { sessionToken: signedIn.sessionToken, variables },
-        maybeBearer: e.Option.none(),
-        answer: IssueAnswer,
-      });
+      const client = yield* HttpClient.HttpClient;
+      const requestIdToken = (request: { readonly url: string; readonly token: string }) =>
+        e.Effect.gen(function* () {
+          const url = new URL(request.url);
+          url.searchParams.set("audience", JIVE_API);
+          const response = yield* e.pipe(
+            client.execute(e.pipe(HttpClientRequest.get(url), HttpClientRequest.setHeader("authorization", `bearer ${request.token}`))),
+            e.Effect.mapError((error) => `GitHub's ID token service could not be reached: ${error.message}`),
+          );
+          const answer = yield* e.pipe(
+            response.json,
+            e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without JSON`),
+            e.Effect.flatMap(
+              e.flow(
+                e.Schema.decodeUnknownEffect(IdTokenAnswer),
+                e.Effect.mapError(() => `GitHub's ID token service answered ${response.status} without a token`),
+              ),
+            ),
+          );
+          return answer.value;
+        });
+      const ask = (variables: ReadonlyArray<string>) =>
+        e.pipe(
+          e.Effect.gen(function* () {
+            if (e.Option.isNone(input.maybeIdTokenRequest)) {
+              return yield* e.Effect.fail("the job can't request a GitHub Actions ID token (it lacks id-token: write), so it can't ask Jive");
+            }
+            const idToken = yield* requestIdToken(input.maybeIdTokenRequest.value);
+            yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${idToken}\n`));
+            const signedIn = yield* callAction({
+              serverUrl: input.serverUrl,
+              path: "pipelineSessions:signIn",
+              args: {},
+              maybeBearer: e.Option.some(idToken),
+              answer: SignInAnswer,
+            });
+            if (signedIn.status === "refused") return yield* e.Effect.fail(`Jive refused to sign the job in: ${signedIn.reason}`);
+            yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${signedIn.sessionToken}\n`));
+            return yield* callAction({
+              serverUrl: input.serverUrl,
+              path: "connectorCredentials:issue",
+              args: { sessionToken: signedIn.sessionToken, variables },
+              maybeBearer: e.Option.none(),
+              answer: IssueAnswer,
+            });
+          }),
+          e.Effect.catch((reason: string) => e.Effect.succeed<JiveAnswer>({ issued: {}, refused: variables.map((variable) => ({ variable, reason })) })),
+          e.Effect.provideService(HttpClient.HttpClient, client),
+        );
+      return {
+        *variablesFor(variables) {
+          return yield* ask(variables);
+        },
+      };
     }),
-    e.Effect.catch((reason: string) => e.Effect.succeed<JiveAnswer>({ issued: {}, refused: variables.map((variable) => ({ variable, reason })) })),
-    e.Effect.provideService(HttpClient.HttpClient, client),
   );
-  return {
-    *variablesFor(variables) {
-      return yield* ask(variables);
-    },
-  };
-}));
 
 /** What the action resolved: each required secret's source, and the ones it could not set with why. */
 export interface ResolvedSecrets {
@@ -191,9 +222,11 @@ const ActionInputs = e.Schema.Struct({
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: e.Schema.OptionFromOptionalKey(e.Schema.String),
 });
 const Secrets = e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.OptionFromNullOr(e.Schema.String)));
-const PackageJson = e.Schema.fromJsonString(e.Schema.Struct({
-  jive: e.Schema.Struct({ cicd: e.Schema.Struct({ requiredSecrets: e.Schema.Array(e.Schema.String) }) }),
-}));
+const PackageJson = e.Schema.fromJsonString(
+  e.Schema.Struct({
+    jive: e.Schema.Struct({ cicd: e.Schema.Struct({ requiredSecrets: e.Schema.Array(e.Schema.String) }) }),
+  }),
+);
 
 function* main(): e.Effect.fn.Return<void, string> {
   const inputs = yield* e.pipe(
@@ -210,7 +243,12 @@ function* main(): e.Effect.fn.Return<void, string> {
   for (const value of Object.values(secrets)) yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${value}\n`));
   const manifest = yield* e.pipe(
     e.Effect.try({ try: () => readFileSync("package.json", "utf8"), catch: () => "setup-secrets found no package.json in the job's working directory" }),
-    e.Effect.flatMap((text) => e.pipe(e.Schema.decodeUnknownEffect(PackageJson)(text), e.Effect.mapError((error) => `package.json has no jive.cicd.requiredSecrets list: ${formatSchemaError(error.issue)}`))),
+    e.Effect.flatMap((text) =>
+      e.pipe(
+        e.Schema.decodeUnknownEffect(PackageJson)(text),
+        e.Effect.mapError((error) => `package.json has no jive.cicd.requiredSecrets list: ${formatSchemaError(error.issue)}`),
+      ),
+    ),
   );
   const required = manifest.jive.cicd.requiredSecrets;
   yield* e.Effect.log(`package.json's jive.cicd.requiredSecrets: ${required.length > 0 ? required.join(", ") : "none"}; this is the ${inputs.PHASE} job`);
@@ -229,7 +267,9 @@ function* main(): e.Effect.fn.Return<void, string> {
   if (resolved.fromJive.length > 0) yield* e.Effect.log(`From Jive (${JIVE_API}): ${resolved.fromJive.join(", ")}`);
   for (const { variable, reason } of resolved.unset) yield* e.Effect.log(`${variable} is not set: ${reason}`);
   if (inputs.PHASE === "deploy" && resolved.unset.length > 0) {
-    return yield* e.Effect.fail(`the deploy job is missing ${resolved.unset.map(({ variable }) => variable).join(", ")}, which package.json's jive.cicd.requiredSecrets lists`);
+    return yield* e.Effect.fail(
+      `the deploy job is missing ${resolved.unset.map(({ variable }) => variable).join(", ")}, which package.json's jive.cicd.requiredSecrets lists`,
+    );
   }
 }
 
@@ -238,11 +278,7 @@ const stderrLogger = e.Logger.make(({ message }) => {
 });
 
 if (import.meta.main) {
-  const result = await e.Effect.runPromise(e.pipe(
-    e.Effect.gen(main),
-    e.Effect.provide(e.Logger.layer([stderrLogger])),
-    e.Effect.result,
-  ));
+  const result = await e.Effect.runPromise(e.pipe(e.Effect.gen(main), e.Effect.provide(e.Logger.layer([stderrLogger])), e.Effect.result));
   if (e.Result.isFailure(result)) {
     process.stderr.write(`✗ ${result.failure}\n`);
     process.exit(1);

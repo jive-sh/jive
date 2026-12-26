@@ -21,10 +21,30 @@ const METRIC_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9._-]{0,199}$/;
 
 describe("CI telemetry payload builder and helpers", () => {
   test.each([
-    { name: "explicit JIVE_ORGANIZATION overrides repository owner", maybeExplicitOrganization: e.Option.some("Acme-Org"), maybeRepositoryOwner: e.Option.some("jive-sh"), maybeExpected: e.Option.some("acme-org") },
-    { name: "falls back to lowercased repository owner", maybeExplicitOrganization: e.Option.some(""), maybeRepositoryOwner: e.Option.some("Jive-Sh"), maybeExpected: e.Option.some("jive-sh") },
-    { name: "rejects invalid org characters", maybeExplicitOrganization: e.Option.some("bad/org"), maybeRepositoryOwner: e.Option.some("jive-sh"), maybeExpected: e.Option.none() },
-    { name: "names none when both are missing", maybeExplicitOrganization: e.Option.none(), maybeRepositoryOwner: e.Option.none(), maybeExpected: e.Option.none() },
+    {
+      name: "explicit JIVE_ORGANIZATION overrides repository owner",
+      maybeExplicitOrganization: e.Option.some("Acme-Org"),
+      maybeRepositoryOwner: e.Option.some("jive-sh"),
+      maybeExpected: e.Option.some("acme-org"),
+    },
+    {
+      name: "falls back to lowercased repository owner",
+      maybeExplicitOrganization: e.Option.some(""),
+      maybeRepositoryOwner: e.Option.some("Jive-Sh"),
+      maybeExpected: e.Option.some("jive-sh"),
+    },
+    {
+      name: "rejects invalid org characters",
+      maybeExplicitOrganization: e.Option.some("bad/org"),
+      maybeRepositoryOwner: e.Option.some("jive-sh"),
+      maybeExpected: e.Option.none(),
+    },
+    {
+      name: "names none when both are missing",
+      maybeExplicitOrganization: e.Option.none(),
+      maybeRepositoryOwner: e.Option.none(),
+      maybeExpected: e.Option.none(),
+    },
   ])("organizationOf: $name", ({ maybeExplicitOrganization, maybeRepositoryOwner, maybeExpected }) => {
     expect(organizationOf({ maybeExplicitOrganization, maybeRepositoryOwner })).toEqual(maybeExpected);
   });
@@ -37,7 +57,9 @@ describe("CI telemetry payload builder and helpers", () => {
     { name: "tag ref", eventName: "push", ref: "refs/tags/v1.0.0", defaultBranch: "main", expected: "tag" },
     { name: "unknown ref", eventName: "workflow_dispatch", ref: "", defaultBranch: "main", expected: "other" },
   ])("classifyRefCategory: $name", ({ eventName, ref, defaultBranch, expected }) => {
-    expect(classifyRefCategory({ maybeEventName: e.Option.some(eventName), maybeRef: e.Option.some(ref), maybeDefaultBranch: e.Option.some(defaultBranch) })).toBe(expected);
+    expect(
+      classifyRefCategory({ maybeEventName: e.Option.some(eventName), maybeRef: e.Option.some(ref), maybeDefaultBranch: e.Option.some(defaultBranch) }),
+    ).toBe(expected);
   });
 
   test("normalizes event names, outcomes, startedAtMs, and step outcomes", () => {
@@ -94,12 +116,16 @@ describe("CI telemetry payload builder and helpers", () => {
         expect(Object.keys(sample.attributes)).not.toContain("run_id");
       }
     }
-    expect(payload.metrics.filter(({ name }) => name === "ci.job.duration")).toMatchObject([{
-      samples: [{
-        value: 12_500,
-        attributes: { repository: "jive-sh/jive", job: "deploy", outcome: "success", event: "push", ref_category: "default_branch", environment: "latest" },
-      }],
-    }]);
+    expect(payload.metrics.filter(({ name }) => name === "ci.job.duration")).toMatchObject([
+      {
+        samples: [
+          {
+            value: 12_500,
+            attributes: { repository: "jive-sh/jive", job: "deploy", outcome: "success", event: "push", ref_category: "default_branch", environment: "latest" },
+          },
+        ],
+      },
+    ]);
   });
 
   test("buildTelemetryPayload omits duration when startedAtMs is missing and never passes --connector", () => {
@@ -121,19 +147,7 @@ describe("CI telemetry payload builder and helpers", () => {
     ]);
 
     const fallbackCmd = buildCliCommand({ organization: "jive-sh", maybeJiveBin: e.Option.none() });
-    expect(fallbackCmd).toEqual([
-      "bunx",
-      "@jive-sh/jive",
-      "org",
-      "jive-sh",
-      "on",
-      "observability.metric",
-      "ingestBatch",
-      "--id",
-      "cicd",
-      "--input",
-      "-",
-    ]);
+    expect(fallbackCmd).toEqual(["bunx", "@jive-sh/jive", "org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "cicd", "--input", "-"]);
     expect(buildCliCommand({ organization: "jive-sh", maybeJiveBin: e.Option.some("/opt/jive") })).toEqual(["/opt/jive", ...fallbackCmd.slice(2)]);
     expect(fallbackCmd).not.toContain("--connector");
     expect(fallbackCmd).not.toContain("--workflow");

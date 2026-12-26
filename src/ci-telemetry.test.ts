@@ -174,7 +174,9 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
     rmSync(SCRATCH, { recursive: true, force: true });
   });
 
-  const SentPayload = e.Schema.Struct({ metrics: e.Schema.Array(e.Schema.Struct({ name: e.Schema.String, unit: e.Schema.String, samples: e.Schema.Array(e.Schema.Unknown) })) });
+  const SentPayload = e.Schema.Struct({
+    metrics: e.Schema.Array(e.Schema.Struct({ name: e.Schema.String, unit: e.Schema.String, samples: e.Schema.Array(e.Schema.Unknown) })),
+  });
 
   async function runSubprocess(fakeJiveExitCode: number, fakeJiveStderr = "") {
     const dir = join(SCRATCH, crypto.randomUUID());
@@ -220,18 +222,16 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return {
       stdout,
       stderr,
       exitCode,
       args: e.Schema.decodeSync(e.Schema.fromJsonString(e.Schema.Array(e.Schema.String)))(readFileSync(argsOut, "utf8")),
       stdin: e.Schema.decodeSync(e.Schema.fromJsonString(SentPayload))(readFileSync(stdinOut, "utf8")),
-      childEnv: e.Schema.decodeSync(e.Schema.fromJsonString(e.Schema.Struct({ hasNpmToken: e.Schema.Boolean, ci: e.Schema.String })))(readFileSync(envOut, "utf8")),
+      childEnv: e.Schema.decodeSync(e.Schema.fromJsonString(e.Schema.Struct({ hasNpmToken: e.Schema.Boolean, ci: e.Schema.String })))(
+        readFileSync(envOut, "utf8"),
+      ),
     };
   }
 
@@ -242,17 +242,7 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
     expect(result.stderr).toContain("jive telemetry: emitted 5 sample(s) for build (success) to jive-sh");
     expect(result.stderr).not.toContain(fakeOidcToken);
     expect(result.stderr).not.toContain(fakeOidcUrl);
-    expect(result.args).toEqual([
-      "org",
-      "jive-sh",
-      "on",
-      "observability.metric",
-      "ingestBatch",
-      "--id",
-      "cicd",
-      "--input",
-      "-",
-    ]);
+    expect(result.args).toEqual(["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "cicd", "--input", "-"]);
     expect(result.stdin.metrics.map((m) => m.name)).toEqual(["ci.job.runs", "ci.job.duration", "ci.step.runs"]);
     expect(result.childEnv).toEqual({ hasNpmToken: false, ci: "true" });
   });
@@ -306,11 +296,13 @@ describe("reusable-pipeline.yml workflow contract", () => {
     uses: e.Schema.OptionFromOptionalKey(e.Schema.String),
     with: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.Unknown)),
   });
-  const workflow = e.Schema.decodeUnknownSync(e.Schema.Struct({
-    on: e.Schema.Struct({ workflow_call: e.Schema.Struct({ secrets: e.Schema.Record(e.Schema.String, e.Schema.Unknown) }) }),
-    permissions: e.Schema.OptionFromOptionalKey(Texts),
-    jobs: e.Schema.Record(e.Schema.String, e.Schema.Struct({ permissions: e.Schema.OptionFromOptionalKey(Texts), steps: e.Schema.Array(Step) })),
-  }))(Bun.YAML.parse(workflowText));
+  const workflow = e.Schema.decodeUnknownSync(
+    e.Schema.Struct({
+      on: e.Schema.Struct({ workflow_call: e.Schema.Struct({ secrets: e.Schema.Record(e.Schema.String, e.Schema.Unknown) }) }),
+      permissions: e.Schema.OptionFromOptionalKey(Texts),
+      jobs: e.Schema.Record(e.Schema.String, e.Schema.Struct({ permissions: e.Schema.OptionFromOptionalKey(Texts), steps: e.Schema.Array(Step) })),
+    }),
+  )(Bun.YAML.parse(workflowText));
   const jobNamed = (name: string) => e.Option.getOrThrow(e.Record.get(workflow.jobs, name));
 
   test("keeps permissions strictly limited to contents: read and id-token: write with no new secrets", () => {
@@ -320,7 +312,12 @@ describe("reusable-pipeline.yml workflow contract", () => {
 
     const allowedPermissions = { contents: "read", "id-token": "write" };
     const permissions = e.Record.map(workflow.jobs, (job) => job.permissions);
-    expect(e.Record.getSomes(permissions)).toEqual({ "prepare-dependency": allowedPermissions, context: allowedPermissions, build: allowedPermissions, deploy: allowedPermissions });
+    expect(e.Record.getSomes(permissions)).toEqual({
+      "prepare-dependency": allowedPermissions,
+      context: allowedPermissions,
+      build: allowedPermissions,
+      deploy: allowedPermissions,
+    });
     // A job that names none has its caller's, so it must do nothing with them.
     expect(Object.keys(workflow.jobs).filter((name) => !e.Record.has(e.Record.getSomes(permissions), name))).toEqual(["read-deploy-plan"]);
     expect(jobNamed("read-deploy-plan").steps.map(({ uses }) => uses)).toEqual([e.Option.none()]);
@@ -347,7 +344,9 @@ describe("reusable-pipeline.yml workflow contract", () => {
 
     // GitHub Actions evaluates `${{ ... }}` expressions inside composite action metadata descriptions.
     const Described = e.Schema.Struct({ description: e.Schema.String });
-    const actionManifest = e.Schema.decodeUnknownSync(e.Schema.Struct({ description: e.Schema.String, inputs: e.Schema.Record(e.Schema.String, Described) }))(Bun.YAML.parse(actionText));
+    const actionManifest = e.Schema.decodeUnknownSync(e.Schema.Struct({ description: e.Schema.String, inputs: e.Schema.Record(e.Schema.String, Described) }))(
+      Bun.YAML.parse(actionText),
+    );
     expect(actionManifest.description).not.toContain("${{");
     for (const [inputName, inputDef] of Object.entries(actionManifest.inputs)) {
       expect(inputDef.description, `input ${inputName} description must not contain GitHub expression syntax`).not.toContain("${{");
@@ -356,16 +355,7 @@ describe("reusable-pipeline.yml workflow contract", () => {
 
   test("contains zero bespoke HTTP/curl glue, zero vendor names/URLs, and zero package.json selectors", () => {
     const combinedTelemetryFiles = `${workflowText}\n${actionText}\n${scriptText}\n${telemetryModuleText}`;
-    const forbiddenVendors = [
-      /\bmaple\b/i,
-      /\bdatadog\b/i,
-      /\bgrafana\b/i,
-      /\bhoneycomb\b/i,
-      /\bsentry\b/i,
-      /\bnewrelic\b/i,
-      /\bprometheus\b/i,
-      /\botlp\b/i,
-    ];
+    const forbiddenVendors = [/\bmaple\b/i, /\bdatadog\b/i, /\bgrafana\b/i, /\bhoneycomb\b/i, /\bsentry\b/i, /\bnewrelic\b/i, /\bprometheus\b/i, /\botlp\b/i];
     for (const pattern of forbiddenVendors) {
       expect(combinedTelemetryFiles).not.toMatch(pattern);
     }
