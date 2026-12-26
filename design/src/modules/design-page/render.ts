@@ -48,15 +48,15 @@ const statusBadge = (status: PackageStatus): string => {
 /** The purpose line, plus for work in progress its npm version and next step: "Expo apps (0.2.0 on npm). Next: …". */
 const rowText = (packageRow: PackageRow): string => {
   if (packageRow.status._tag !== "Building") {
-    return Option.match(packageRow.purpose, { onNone: () => "", onSome: (purpose) => `${purpose}.` });
+    return Option.match(packageRow.maybePurpose, { onNone: () => "", onSome: (purpose) => `${purpose}.` });
   }
-  const onNpm = Option.map(packageRow.status.publishedVersion, (version) => `${version} on npm`);
-  const lead = Option.match(packageRow.purpose, {
-    onNone: () => onNpm,
+  const maybeOnNpm = Option.map(packageRow.status.maybePublishedVersion, (version) => `${version} on npm`);
+  const maybeLead = Option.match(packageRow.maybePurpose, {
+    onNone: () => maybeOnNpm,
     onSome: (purpose) =>
-      Option.some(Option.match(onNpm, { onNone: () => purpose, onSome: (npm) => `${purpose} (${npm})` })),
+      Option.some(Option.match(maybeOnNpm, { onNone: () => purpose, onSome: (npm) => `${purpose} (${npm})` })),
   });
-  return [...Option.toArray(lead), `Next: ${packageRow.status.next}`].map((sentence) => `${sentence}.`).join(" ");
+  return [...Option.toArray(maybeLead), `Next: ${packageRow.status.next}`].map((sentence) => `${sentence}.`).join(" ");
 };
 
 const treeRows = (rows: ReadonlyArray<PackageRow>, indent: string): ReadonlyArray<string> =>
@@ -70,7 +70,7 @@ const treeRows = (rows: ReadonlyArray<PackageRow>, indent: string): ReadonlyArra
 
 const groupRows = (group: GroupSection): string =>
   [
-    `<div class="row"><span class="name node">${escapeHtml(group.label)}</span><span></span>${Option.match(group.description, {
+    `<div class="row"><span class="name node">${escapeHtml(group.label)}</span><span></span>${Option.match(group.maybeDescription, {
       onNone: () => "<span></span>",
       onSome: (description) => `<span class="node">${escapeHtml(description)}</span>`,
     })}</div>`,
@@ -95,8 +95,8 @@ const decisionRows = (decisions: ReadonlyArray<OpenDecision>): string =>
 /** "Throwaway test. Left: npm 0.0.2, folder packages/@ozyman42/hi." */
 const deleteText = (entry: PackageToDeleteRow): string => {
   const left = [
-    ...Option.toArray(Option.map(entry.publishedVersion, (version) => `npm ${version}`)),
-    ...Option.toArray(Option.map(entry.folderPath, (folderPath) => `folder packages/${folderPath}`)),
+    ...Option.toArray(Option.map(entry.maybePublishedVersion, (version) => `npm ${version}`)),
+    ...Option.toArray(Option.map(entry.maybeFolderPath, (folderPath) => `folder packages/${folderPath}`)),
   ];
   return `${entry.reason}. Left: ${left.join(", ")}.`;
 };
@@ -124,14 +124,14 @@ const cliTreeRows = (rows: ReadonlyArray<CliCommandRow>, indent: string): Readon
       row(
         `${indent}${isLast ? "└─ " : "├─ "}${escapeHtml(cliRow.command)}`,
         cliBadge(cliRow),
-        escapeHtml(Option.getOrElse(cliRow.description, () => "")),
+        escapeHtml(Option.getOrElse(cliRow.maybeDescription, () => "")),
       ),
       ...cliTreeRows(cliRow.children, `${indent}${isLast ? "   " : "│  "}`),
     ];
   });
 
 const cliDocRow = (doc: CliDoc): string =>
-  Option.match(doc.url, {
+  Option.match(doc.maybeUrl, {
     onSome: (url) => row(`<a href="${escapeHtml(url)}">${escapeHtml(doc.path)}</a>`, badge("built", "doc"), ""),
     onNone: () => row(escapeHtml(doc.path), badge("prop", "not written"), ""),
   });

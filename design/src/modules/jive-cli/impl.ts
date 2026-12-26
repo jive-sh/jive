@@ -18,17 +18,17 @@ class JiveCliImpl implements IJiveCli {
       ChildProcess.make("bun", [input.entrypoint, ...words, "--help"], { cwd: input.cwd }),
       { includeStderr: true },
     );
-    const listings = parseHelp(output);
-    if (Option.isNone(listings)) {
+    const maybeListings = parseHelp(output);
+    if (Option.isNone(maybeListings)) {
       return yield* new JiveCliHelpUnreadable({ command: ["jive", ...words, "--help"].join(" "), output });
     }
     return yield* Effect.forEach(
-      listings.value,
+      maybeListings.value,
       (listing) => {
         const childWords = [...words, listing.name];
         return Effect.map(
           Effect.gen(() => this.commandsUnder(input, childWords)),
-          (subcommands): CliCommand => ({ words: childWords, description: listing.description, subcommands }),
+          (subcommands): CliCommand => ({ words: childWords, maybeDescription: listing.maybeDescription, subcommands }),
         );
       },
       { concurrency: 8 },

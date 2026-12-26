@@ -5,7 +5,7 @@ import type { Effect, Option, PlatformError } from "effect";
 export interface CliCommand {
   /** The words after `jive`: ["git", "setup"]. */
   readonly words: ReadonlyArray<string>;
-  readonly description: Option.Option<string>;
+  readonly maybeDescription: Option.Option<string>;
   /** Present when the command is a group, like `jive git`. */
   readonly subcommands: ReadonlyArray<CliCommand>;
 }

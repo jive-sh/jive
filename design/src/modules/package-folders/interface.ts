@@ -9,7 +9,7 @@ export type FolderContents = Data.TaggedEnum<{
     /** The jive-abstract-* packages it depends on, in any dependency field. */
     readonly abstractDependencies: ReadonlyArray<string>;
     /** The client package a jive-abstract-backend-convex backend publishes, from `jive["backend-convex"].clientPackageName`. */
-    readonly generatedClientName: Option.Option<string>;
+    readonly maybeGeneratedClientName: Option.Option<string>;
   };
   /** No files at all (dotfiles aside). */
   Empty: {};

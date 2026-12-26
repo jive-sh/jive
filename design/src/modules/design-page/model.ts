@@ -6,7 +6,7 @@ import type { OpenDecision } from "../design-data/interface";
 export type PackageStatus = Data.TaggedEnum<{
   Published: { readonly version: string };
   /** Work in progress, noted by hand; `next` is the step being built. */
-  Building: { readonly publishedVersion: Option.Option<string>; readonly next: string };
+  Building: { readonly maybePublishedVersion: Option.Option<string>; readonly next: string };
   /** Has a package.json, not on npm. */
   Built: {};
   Empty: {};
@@ -20,14 +20,14 @@ export const PackageStatus = Data.taggedEnum<PackageStatus>();
 export interface PackageRow {
   readonly name: string;
   readonly status: PackageStatus;
-  readonly purpose: Option.Option<string>;
+  readonly maybePurpose: Option.Option<string>;
   /** Packages that extend this one (or, for a backend, the client it publishes). */
   readonly children: ReadonlyArray<PackageRow>;
 }
 
 export interface GroupSection {
   readonly label: string;
-  readonly description: Option.Option<string>;
+  readonly maybeDescription: Option.Option<string>;
   readonly rows: ReadonlyArray<PackageRow>;
 }
 
@@ -35,8 +35,8 @@ export interface GroupSection {
 export interface PackageToDeleteRow {
   readonly name: string;
   readonly reason: string;
-  readonly publishedVersion: Option.Option<string>;
-  readonly folderPath: Option.Option<string>;
+  readonly maybePublishedVersion: Option.Option<string>;
+  readonly maybeFolderPath: Option.Option<string>;
 }
 
 /** The badge on a jive CLI row; a group, like `jive git`, has none. */
@@ -46,7 +46,7 @@ export interface CliCommandRow {
   /** The full command: "jive login". */
   readonly command: string;
   readonly status: CliCommandStatus;
-  readonly description: Option.Option<string>;
+  readonly maybeDescription: Option.Option<string>;
   readonly children: ReadonlyArray<CliCommandRow>;
 }
 
@@ -54,7 +54,7 @@ export interface CliDoc {
   /** From the repository root. */
   readonly path: string;
   /** Its file:// URL; none while the doc is not written. */
-  readonly url: Option.Option<string>;
+  readonly maybeUrl: Option.Option<string>;
 }
 
 export interface CliSection {

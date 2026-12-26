@@ -1,8 +1,8 @@
-import { Option } from "effect";
+import { Array, Option } from "effect";
 
 export interface HelpListing {
   readonly name: string;
-  readonly description: Option.Option<string>;
+  readonly maybeDescription: Option.Option<string>;
 }
 
 const COMMAND_LINE = /^ {2}(\S+)(?:\s{2,}(\S.*?))?\s*$/;
@@ -13,14 +13,13 @@ const COMMAND_LINE = /^ {2}(\S+)(?:\s{2,}(\S.*?))?\s*$/;
  */
 export const parseHelp = (output: string): Option.Option<ReadonlyArray<HelpListing>> => {
   const lines = output.split("\n");
-  if (!lines[0]?.startsWith("Usage: ")) return Option.none();
+  if (!output.startsWith("Usage: ")) return Option.none();
   const start = lines.indexOf("Commands:");
   if (start === -1) return Option.some([]);
-  const listings: Array<HelpListing> = [];
-  for (const line of lines.slice(start + 1)) {
-    const match = COMMAND_LINE.exec(line);
-    if (match === null) break;
-    listings.push({ name: match[1]!, description: Option.fromNullishOr(match[2]) });
-  }
-  return Option.some(listings);
+  const maybeListings = lines.slice(start + 1).map((line): Option.Option<HelpListing> => Option.map(
+    Option.fromNullOr(COMMAND_LINE.exec(line)),
+    // A command with no description has no second group.
+    ([, name = "", ...descriptions]) => ({ name, maybeDescription: Option.flatMap(Array.head(descriptions), Option.fromUndefinedOr) }),
+  ));
+  return Option.some(Array.getSomes(Array.takeWhile(maybeListings, Option.isSome)));
 };

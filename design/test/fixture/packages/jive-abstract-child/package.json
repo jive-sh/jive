@@ -1,1 +1,1 @@
-{ "name": "jive-abstract-child", "dependencies": { "jive-abstract-base": "1.0.0" } }
+{ "name": "jive-abstract-child", "peerDependencies": { "jive-abstract-base": "1.0.0" } }

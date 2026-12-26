@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Layer, Option, Path, Schema, SchemaIssue, pipe } from "effect";
+import { Array as Arrays, Effect, FileSystem, Layer, Option, Path, Schema, SchemaIssue, pipe } from "effect";
 import type { PlatformError } from "effect";
 import {
   FolderContents,
@@ -80,9 +80,7 @@ class PackageFoldersImpl implements IPackageFolders {
         ),
       );
       const dependencyNames = new Set(
-        [manifest.dependencies, manifest.devDependencies, manifest.peerDependencies].flatMap((field) =>
-          Option.match(field, { onNone: () => [], onSome: (dependencies) => Object.keys(dependencies) }),
-        ),
+        Arrays.getSomes([manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]).flatMap((dependencies) => Object.keys(dependencies)),
       );
       return {
         name: manifest.name,
@@ -92,7 +90,7 @@ class PackageFoldersImpl implements IPackageFolders {
           abstractDependencies: [...dependencyNames]
             .filter((name) => name.startsWith(ABSTRACT_PREFIX) && name !== manifest.name)
             .toSorted(),
-          generatedClientName: pipe(
+          maybeGeneratedClientName: pipe(
             manifest.jive,
             Option.flatMap((jive) => jive["backend-convex"]),
             Option.flatMap((backend) => backend.clientPackageName),

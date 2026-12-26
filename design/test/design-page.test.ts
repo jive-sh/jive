@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { BunServices } from "@effect/platform-bun";
 import { test as buntest, expect } from "bun:test";
-import { Effect, Layer, Option, Path, Result, pipe } from "effect";
+import { Effect, Layer, Option, Path, Record, Result, pipe } from "effect";
 import { DesignDataFileLive } from "../src/modules/design-data/impl";
 import { DesignDataFile, type DesignData } from "../src/modules/design-data/interface";
 import { deriveDesignPage } from "../src/modules/design-page/derive";
@@ -13,7 +13,7 @@ import { NpmRegistry, type INpmRegistry } from "../src/modules/npm-registry/inte
 import { FolderContents } from "../src/modules/package-folders/interface";
 import { PackageFoldersLive } from "../src/modules/package-folders/impl";
 
-const publishedVersions: Record<string, string> = {
+const publishedVersions = {
   "@other/unrelated": "0.0.1",
   "jive-abstract-base": "2.0.0",
   "@acme/server-client": "0.1.0",
@@ -22,22 +22,22 @@ const publishedVersions: Record<string, string> = {
 
 const fakeNpmRegistry: INpmRegistry = {
   *latestVersion(packageName) {
-    return Option.fromNullishOr(publishedVersions[packageName]);
+    return Record.get<string, string>(publishedVersions, packageName);
   },
 };
 
 const cliCommand = (
   words: ReadonlyArray<string>,
-  description: string | undefined,
+  maybeDescription: Option.Option<string>,
   subcommands: ReadonlyArray<CliCommand> = [],
-): CliCommand => ({ words, description: Option.fromNullishOr(description), subcommands });
+): CliCommand => ({ words, maybeDescription, subcommands });
 
 const fakeJiveCli: IJiveCli = {
   *commands() {
     return [
-      cliCommand(["make"], "make a <repo>"),
-      cliCommand(["git"], undefined, [cliCommand(["git", "setup"], "set up git")]),
-      cliCommand(["whoami"], "print the account"),
+      cliCommand(["make"], Option.some("make a <repo>")),
+      cliCommand(["git"], Option.none(), [cliCommand(["git", "setup"], Option.some("set up git"))]),
+      cliCommand(["whoami"], Option.some("print the account")),
     ];
   },
 };
@@ -64,7 +64,7 @@ function test(name: string, body: () => Effect.fn.Return<void, unknown, DesignPa
 /** Each row as "name | badge | text", the way it reads on the page. */
 const rowsOf = (html: string) =>
   [...html.matchAll(/<div class="row"><span class="name[^"]*">(.*?)<\/span>(?:<span><span class="b [a-z]+">(.*?)<\/span><\/span>|<span><\/span>)<span[^>]*>(.*?)<\/span><\/div>/g)].map(
-    ([, name, badge, text]) => `${name} | ${badge ?? ""} | ${text}`,
+    ([, name = "", badge = "", text = ""]) => `${name} | ${badge} | ${text}`,
   );
 
 function* fixtureInputs() {
@@ -134,7 +134,7 @@ buntest("fails when a package extends two abstracts and neither extends the othe
     jiveCli: { stubs: [], docs: [] },
   };
   const manifest = (abstractDependencies: ReadonlyArray<string>) =>
-    FolderContents.Manifest({ hasJiveBlock: true, abstractDependencies, generatedClientName: Option.none() });
+    FolderContents.Manifest({ hasJiveBlock: true, abstractDependencies, maybeGeneratedClientName: Option.none() });
   const result = await Effect.runPromise(
     Effect.result(
       Effect.gen(() =>
@@ -153,6 +153,28 @@ buntest("fails when a package extends two abstracts and neither extends the othe
   expect(Result.isFailure(result) && result.failure._tag).toBe("AmbiguousExtends");
 });
 
+buntest("a package goes to the group the design data names for it, whatever its name starts with", async () => {
+  const group = (label: string, namePrefix: string) => ({ label, namePrefix, description: Option.none() });
+  const note = (name: string, maybeGroup: Option.Option<string>) => ({ name, group: maybeGroup, purpose: Option.none(), building: Option.none(), proposed: Option.none() });
+  const { page } = await Effect.runPromise(
+    Effect.gen(() =>
+      deriveDesignPage({
+        data: {
+          openDecisions: [],
+          packagesToDelete: [],
+          groups: [group("first", "a-"), group("second", "b-")],
+          groupForOtherPackages: { label: "other", description: Option.none() },
+          packages: [note("a-moved", Option.some("second")), note("a-stays", Option.none())],
+          jiveCli: { stubs: [], docs: [] },
+        },
+        folders: ["a-moved", "a-stays"].map((name) => ({ name, path: name, contents: FolderContents.Empty() })),
+        publishedVersionOf: () => Option.none(),
+      }),
+    ),
+  );
+  expect(page.groups.map(({ label, rows }) => [label, ...rows.map(({ name }) => name)])).toEqual([["first", "a-stays"], ["second", "a-moved"], ["other"]]);
+});
+
 buntest("reads the command list from jive's help, including commands with no description", () => {
   const help = [
     "Usage: jive <command>",
@@ -164,12 +186,13 @@ buntest("reads the command list from jive's help, including commands with no des
     "",
     "Flags:",
     "  --help, -h            Show this help",
+    "  --verbose             Say more",
   ].join("\n");
   expect(parseHelp(help)).toEqual(
     Option.some([
-      { name: "create", description: Option.some("create a repo from a template") },
-      { name: "git", description: Option.none() },
-      { name: "init", description: Option.none() },
+      { name: "create", maybeDescription: Option.some("create a repo from a template") },
+      { name: "git", maybeDescription: Option.none() },
+      { name: "init", maybeDescription: Option.none() },
     ]),
   );
   expect(parseHelp("Usage: jive init [flags]\n\nFlags:\n  --help, -h   Show this help\n")).toEqual(Option.some([]));

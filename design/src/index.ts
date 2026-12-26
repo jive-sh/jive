@@ -21,12 +21,11 @@ const monorepoPackagesRoot = Effect.fn(function* (jiveRoot: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const packagesRoot = path.resolve(jiveRoot, "../..");
   const realPathOf = (target: string) => Effect.option(fileSystem.realPath(target));
-  const jiveInPackages = yield* realPathOf(path.join(packagesRoot, "@jive-sh", "jive"));
-  const jive = yield* realPathOf(jiveRoot);
+  const maybeJiveInPackages = yield* realPathOf(path.join(packagesRoot, "@jive-sh", "jive"));
+  const maybeJive = yield* realPathOf(jiveRoot);
   const isInside =
     path.basename(packagesRoot) === "packages" &&
-    Option.isSome(jive) &&
-    Option.getOrUndefined(jiveInPackages) === jive.value;
+    Option.exists(maybeJive, (jive) => Option.contains(maybeJiveInPackages, jive));
   return isInside ? packagesRoot : yield* new NotInsideMonorepo({ jiveRoot });
 });
 

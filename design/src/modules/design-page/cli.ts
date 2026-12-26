@@ -24,7 +24,7 @@ export const deriveCliSection = (input: {
   const toRow = (command: CliCommand): CliCommandRow => ({
     command: ["jive", ...command.words].join(" "),
     status: command.subcommands.length > 0 ? "Group" : stubs.has(command.words.join(" ")) ? "Stub" : "Implemented",
-    description: command.description,
+    maybeDescription: command.maybeDescription,
     children: command.subcommands.map(toRow),
   });
   const listed = new Set(allCommands(input.commands).map((command) => command.words.join(" ")));
@@ -32,7 +32,7 @@ export const deriveCliSection = (input: {
     section: {
       source: input.source,
       commands: input.commands.map(toRow),
-      docs: input.notes.docs.map((path) => ({ path, url: Option.fromNullishOr(input.existingDocUrls.get(path)) })),
+      docs: input.notes.docs.map((path) => ({ path, maybeUrl: Option.fromNullishOr(input.existingDocUrls.get(path)) })),
     },
     staleNotes: input.notes.stubs
       .filter((stub) => !listed.has(stub))
