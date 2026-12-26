@@ -62,3 +62,9 @@ jobs:
           "$RUNNER_TEMP/jive" provision --help >stdout 2>stderr && exit 1 || test "$?" = 2
           grep -F "Unknown command 'provision'" stderr
           awk 'length > 80 { exit 1 }' help.txt pkg.txt user.txt
+      - name: Verify the compiled user commands against the daemon socket with a fake server
+        if: ${{ !cancelled() && steps.pair.outcome == 'success' }}
+        working-directory: cli
+        run: |
+          cp -L "$(command -v bun)" "$RUNNER_TEMP/bun"
+          JIVE_TEST_INSTALLED_CLI=1 "$RUNNER_TEMP/bun" test src/modules/extension-daemon/extension-daemon.test.ts --test-name-pattern 'user whoami and logout'
