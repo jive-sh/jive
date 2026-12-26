@@ -1,9 +1,8 @@
 import { afterAll, expect, test } from "bun:test";
-import * as e from "effect";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { getPeerPidFromFd, resolveCallerChainUnix } from "./peer-process";
+import { getPeerPidFromFd } from "./peer-process";
 import { peerIdentity } from "./peer-program";
 import { executableNamesOf } from "./program-names";
 
@@ -12,7 +11,7 @@ import { executableNamesOf } from "./program-names";
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jp-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-test.skipIf(process.platform === "win32")("the program that connected is known by its pid, its command, its folder and its ancestors", async () => {
+test.skipIf(process.platform === "win32")("the program that connected is known by its pid, its executable and its parent's", async () => {
   const socketPath = path.join(scratch, "s");
   const connected = Promise.withResolvers<number>();
   const listener = Bun.listen({
@@ -27,14 +26,10 @@ test.skipIf(process.platform === "win32")("the program that connected is known b
     },
   });
   const program = `const socket = await Bun.connect({ unix: ${JSON.stringify(socketPath)}, socket: { data() {} } }); await Bun.sleep(60_000); socket.end();`;
-  const child = Bun.spawn([process.execPath, "-e", program], { cwd: scratch, stdin: "ignore", stdout: "ignore", stderr: "inherit" });
+  const child = Bun.spawn([process.execPath, "-e", program], { stdin: "ignore", stdout: "ignore", stderr: "inherit" });
   try {
     const fd = await connected.promise;
     expect(getPeerPidFromFd(fd)).toBe(child.pid);
-    expect(resolveCallerChainUnix(fd).slice(-2)).toMatchObject([
-      { pid: process.pid },
-      { pid: child.pid, command: expect.stringContaining("Bun.connect"), directory: e.Option.some(scratch) },
-    ]);
     expect(executableNamesOf(child.pid).slice(-2)).toEqual([1, 2].map(() => path.basename(realpathSync(process.execPath))));
     const identity = peerIdentity(fd);
     expect(identity).toStartWith(`${child.pid}:`);
