@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import * as e from "effect";
 import { PlanHook, decodeDeployPlan, planDeployments, selectEnvironments } from "./sequence-deploys";
+
+setDefaultTimeout(30_000);
 
 const SCRIPT = resolve(import.meta.dir, "sequence-deploys.ts");
 
@@ -168,6 +170,54 @@ describe("the action's script", () => {
     const { exitCode, stdout, stderr } = runAction("echo 'plan hook ran' >&2; exit 1", { DEPLOY_ENVIRONMENTS: "null", PREVIEWS: "true" });
     expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "environments=[]\nwill-deploy=false\n" });
     expect(stderr).not.toContain("plan hook ran");
+  });
+
+  test("gives the hook each environment in turn and the run's context as it is, with the job's own environment", () => {
+    const { PATH = "", HOME = "" } = process.env;
+    const context = '{ "event": {"type":"PULL_REQUEST"},  "more": "kept" }';
+    const dir = mkdtempSync(join(tmpdir(), "sequence-deploys-test-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { "jive:cicd:deploy:plan": 'echo "$JIVE_DEPLOY_ENVIRONMENT|$JIVE_PIPELINE_CONTEXT|$FROM_THE_JOB" >&2; echo \'{"deploy":false}\'' } }));
+    const run = (environment: Readonly<Record<string, string>>) => {
+      const { exitCode, stdout, stderr } = Bun.spawnSync(["bun", SCRIPT], {
+        cwd: dir,
+        env: { PATH, HOME, BRANCH: "main", DEPLOY_ENVIRONMENTS: '["Staging","Production"]', PREVIEWS: "true", PIPELINE_CONTEXT: context, SEQUENTIAL_DEPLOYMENTS: "false", FROM_THE_JOB: "kept too", ...environment },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode, stdout: stdout.toString(), stderr: stderr.toString().split("\n").filter((line) => !line.startsWith("$ ")) };
+    };
+    const nothing = "environments=[]\nwill-deploy=false\n";
+    expect(run({})).toEqual({
+      exitCode: 0,
+      stdout: nothing,
+      stderr: [
+        'cicd config specified the following deploy environments for branch main: ["Staging","Production"]',
+        "pipeline event: PULL_REQUEST",
+        "previews deploys enabled",
+        `Preview|${context}|kept too`,
+        "Preview: nothing to deploy",
+        "Scheduling no deployments for this pipeline run.",
+        "",
+      ],
+    });
+    const push = context.replace("PULL_REQUEST", "COMMIT");
+    expect(run({ PIPELINE_CONTEXT: push, PREVIEWS: "false" }).stderr).toEqual([
+      'cicd config specified the following deploy environments for branch main: ["Staging","Production"]',
+      "pipeline event: COMMIT",
+      "preview deploys disabled",
+      `Staging|${push}|kept too`,
+      "Staging: nothing to deploy",
+      `Production|${push}|kept too`,
+      "Production: nothing to deploy",
+      "Scheduling no deployments for this pipeline run.",
+      "",
+    ]);
+    expect(run({ PIPELINE_CONTEXT: push, DEPLOY_ENVIRONMENTS: "null" }).stderr.slice(0, 1)).toEqual(["cicd config specified the following deploy environments for branch main: null"]);
+    for (const [name, wrong] of [["DEPLOY_ENVIRONMENTS", ""], ["DEPLOY_ENVIRONMENTS", '"Staging"'], ["DEPLOY_ENVIRONMENTS", "[1]"], ["PREVIEWS", ""], ["SEQUENTIAL_DEPLOYMENTS", "yes"], ["PIPELINE_CONTEXT", ""], ["PIPELINE_CONTEXT", '{"event":{"type":"RELEASE"}}']] as const) {
+      const { exitCode, stdout, stderr } = run({ [name]: wrong });
+      expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: "" });
+      expect(stderr.join("\n")).toStartWith("✗ sequence-deploys was given ");
+    }
   });
 
   test("fails the step when the hook prints the old plain URL", () => {

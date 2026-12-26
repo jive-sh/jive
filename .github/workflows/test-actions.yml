@@ -39,3 +39,35 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck and Test
         run: bun run test
+
+  emit-telemetry:
+    name: Emit Telemetry
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .github/actions/emit-telemetry
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck and Test
+        run: bun run test
+
+  prepare-dependency-lock:
+    name: Prepare Dependency Lock
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .github/actions/prepare-dependency-lock
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck and Test
+        run: bun run test
