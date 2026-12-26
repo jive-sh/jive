@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
+import { stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
@@ -119,8 +120,7 @@ beforeAll(async () => {
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitUserRC no", "",
   ].join("\n"));
   expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", path.join(sshdDir, "sshd.log")]).exitCode).toBe(0);
-  for (let attempt = 0; attempt < 50 && !existsSync(path.join(sshdDir, "sshd.pid")); attempt += 1) await Bun.sleep(100);
-  sshdPid = Number.parseInt(readFileSync(path.join(sshdDir, "sshd.pid"), "utf8"), 10);
+  sshdPid = await waitForPidFile({ pidFile: path.join(sshdDir, "sshd.pid") });
 
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(
@@ -132,9 +132,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await closeDaemon();
-  if (sshdPid !== undefined) process.kill(sshdPid, "SIGTERM");
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    await closeDaemon();
+  } finally {
+    stopProcess(sshdPid);
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 /** Runs `jive-ssh` or `jive-ssh-sign` from source, as git would, with HOME at `homeDirectory`. */

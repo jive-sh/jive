@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
+import { readPidFile, stopProcess, waitForPidFile } from "@/test-pid-file";
 
 /**
  * Upgrading a machine that runs jive 0.7.0, whose `jive-signing-agent` and `jive-extension-daemon` are registered and
@@ -34,8 +35,7 @@ afterAll(async () => {
   // Every daemon the fake service manager started, by the pid it recorded, then the stand-ins.
   for (const entry of existsSync(services) ? readdirSync(services) : []) {
     if (!entry.endsWith(".pid")) continue;
-    const pid = Number.parseInt(readFileSync(path.join(services, entry), "utf8"), 10);
-    try { process.kill(pid, "SIGTERM"); } catch {}
+    stopProcess(readPidFile(path.join(services, entry)));
   }
   for (const oldDaemon of started) oldDaemon.kill();
   await Promise.all(started.map((oldDaemon) => oldDaemon.exited));
@@ -110,7 +110,7 @@ test.skipIf(!built)("installing over 0.7.0 stops and unregisters jive-signing-ag
   const extensionDaemon = oldRegistration("jive-extension-daemon");
   const oldSigningAgent = startOldDaemon({ label: signingAgent.label, pidFile: paths.agentPidFile });
   const oldExtensionDaemon = startOldDaemon({ label: extensionDaemon.label, pidFile: paths.extensionDaemonPidFile });
-  await waitFor({ probe: () => existsSync(paths.agentPidFile) && existsSync(paths.extensionDaemonPidFile), what: "the 0.7.0 daemons to write their pidfiles" });
+  await waitFor({ probe: () => readPidFile(paths.agentPidFile) !== undefined && readPidFile(paths.extensionDaemonPidFile) !== undefined, what: "the 0.7.0 daemons to write their pidfiles" });
 
   const environment: Record<string, string | undefined> = {
     ...process.env,
@@ -147,7 +147,7 @@ test.skipIf(!built)("installing over 0.7.0 stops and unregisters jive-signing-ag
   expect({ name: record.name, executable: record.executable }).toEqual({ name: "jive-daemon", executable: path.join(packageDir, "bin", "jive-daemon") });
   const newLabel = newRecords[0]!.replace(/\.json$/, "");
   await waitFor({ probe: () => existsSync(paths.daemonSocket) && existsSync(paths.agentSocket), what: "jive-daemon to serve both sockets" });
-  const newPid = Number.parseInt(readFileSync(path.join(services, `${newLabel}.pid`), "utf8"), 10);
+  const newPid = await waitForPidFile({ pidFile: path.join(services, `${newLabel}.pid`) });
   expect(readFileSync(paths.daemonPidFile, "utf8")).toBe(String(newPid));
   expect(readFileSync(path.join(services, `${newLabel}.log`), "utf8")).not.toContain("standing down");
 }, 60_000);

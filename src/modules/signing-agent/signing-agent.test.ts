@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir, userInfo } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
+import { stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
@@ -273,11 +274,7 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
   ].join("\n"));
   const sshdLog = path.join(sshdDir, "sshd.log");
   expect(Bun.spawnSync(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", sshdLog]).exitCode).toBe(0);
-  const sshdPidFile = path.join(sshdDir, "sshd.pid");
-  // The pid file can exist before sshd has written its pid into it, so wait for the number, not only the file.
-  const sshdPidOf = (): number => (existsSync(sshdPidFile) ? Number.parseInt(readFileSync(sshdPidFile, "utf8"), 10) : Number.NaN);
-  for (let attempt = 0; attempt < 50 && !Number.isInteger(sshdPidOf()); attempt += 1) await Bun.sleep(100);
-  const sshdPid = sshdPidOf();
+  const sshdPid = await waitForPidFile({ pidFile: path.join(sshdDir, "sshd.pid") });
   try {
     // The README's command, with absolute paths for the scratch home, and no ~/.ssh read on either side.
     const loggedIn = await run([
@@ -291,7 +288,7 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
     expect(readFileSync(sshdLog, "utf8")).toContain("Accepted publickey");
     expect(server.signedWith.at(-1)).toBe("jive_session_2");
   } finally {
-    process.kill(sshdPid, "SIGTERM");
+    stopProcess(sshdPid);
   }
 }, 30_000);
 

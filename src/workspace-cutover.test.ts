@@ -24,6 +24,7 @@ import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { sshString } from "@/modules/signing-agent/protocol";
 import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 import { jive } from "@/program";
+import { stopProcess, waitForPidFile } from "@/test-pid-file";
 
 /**
  * The cutover from ozy to jive, on a scratch copy of a workspace shaped like Alex's: a root repository whose submodule
@@ -176,8 +177,7 @@ beforeAll(async () => {
     "StrictModes no", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "",
   ].join("\n"));
   sh(["/usr/sbin/sshd", "-f", path.join(sshdDir, "sshd_config"), "-E", path.join(sshdDir, "sshd.log")], scratch);
-  for (let attempt = 0; attempt < 50 && !existsSync(path.join(sshdDir, "sshd.pid")); attempt += 1) await Bun.sleep(100);
-  sshdPid = Number.parseInt(readFileSync(path.join(sshdDir, "sshd.pid"), "utf8"), 10);
+  sshdPid = await waitForPidFile({ pidFile: path.join(sshdDir, "sshd.pid") });
 
   // The acme repos: from the local bare repositories while jive init fetches, and through the sshd for the SSH runs.
   // Each prefix is longer than jive's own https://github.com/ rewrite, so git takes it in this test.
@@ -245,14 +245,17 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await closeAgent();
-  if (sshdPid !== undefined) process.kill(sshdPid, "SIGTERM");
-  process.chdir(originalDirectory);
-  for (const name of Object.keys(process.env)) {
-    if (!(name in originalEnv)) delete process.env[name];
-    else process.env[name] = originalEnv[name];
+  try {
+    await closeAgent();
+  } finally {
+    stopProcess(sshdPid);
+    process.chdir(originalDirectory);
+    for (const name of Object.keys(process.env)) {
+      if (!(name in originalEnv)) delete process.env[name];
+      else process.env[name] = originalEnv[name];
+    }
+    rmSync(scratch, { recursive: true, force: true });
   }
-  rmSync(scratch, { recursive: true, force: true });
 });
 
 const widget = () => path.join(checkout, "packages", "@acme", "widget");
