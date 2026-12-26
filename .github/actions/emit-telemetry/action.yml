@@ -9,7 +9,7 @@ inputs:
     description: Pipeline job name (`context`, `build`, or `deploy`).
     required: true
   status:
-    description: GitHub Actions job status (`${{ job.status }}`).
+    description: GitHub Actions job status (success, failure, or cancelled).
     required: true
   started-at-ms:
     description: Epoch milliseconds recorded at the start of the job.

@@ -594,6 +594,16 @@ describe("reusable-pipeline.yml workflow contract", () => {
       expect(last?.with?.["started-at-ms"]).toBe("${{ steps.telemetry-start.outputs['started-at-ms'] }}");
     }
     expect(workflow.jobs["deploy"]!.steps.at(-1)?.with?.["environment"]).toBe("${{ matrix.environment.name }}");
+
+    // GitHub Actions evaluates `${{ ... }}` expressions inside composite action metadata descriptions.
+    const actionManifest = Bun.YAML.parse(actionText) as {
+      description?: string;
+      inputs?: Record<string, { description?: string }>;
+    };
+    expect(actionManifest.description ?? "").not.toContain("${{");
+    for (const [inputName, inputDef] of Object.entries(actionManifest.inputs ?? {})) {
+      expect(inputDef.description ?? "", `input ${inputName} description must not contain GitHub expression syntax`).not.toContain("${{");
+    }
   });
 
   test("contains zero bespoke HTTP/curl glue, zero vendor names/URLs, and zero package.json selectors", () => {
