@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { installedCommandPath, TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { currentEnvironment } from "jive-abstract-library";
 import { platformWithHome } from "@/test-platform";
@@ -171,6 +172,10 @@ const fakeServer = JiveServerImpl.mockLayer({
       return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
     return live ? e.Option.some({ username: "tester", sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
+  },
+  *listOrganizations(session) {
+    if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected directory session");
+    return ["acme", "studio"];
   },
   *provision({
     session,
@@ -615,6 +620,35 @@ describe("signing in", () => {
       server.reachable = true;
     }
   });
+});
+
+test("user whoami and logout use the daemon socket and the same personal session", { timeout: 30_000 }, async () => {
+  // Paired CI puts the compiled CLI beside a private copy of Bun so the daemon can check the real peer.
+  const installed = process.env["JIVE_TEST_INSTALLED_CLI"] === "1";
+  const program = installed
+    ? [installedCommandPath(process.execPath, TOOL_NAME)]
+    : [process.execPath, path.join(import.meta.dir, "..", "..", "entrypoints", "jive.ts")];
+  const run = async (command: string) => {
+    const child = Bun.spawn([...program, "user", command], { env: { ...currentEnvironment(), HOME: scratch }, stdout: "pipe", stderr: "pipe" });
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { exitCode, stdout, stderr };
+  };
+  const sessionToken = "jive_session_user_commands";
+  const original = existsSync(paths.sessionFile) ? e.Option.some(readFileSync(paths.sessionFile)) : e.Option.none();
+  const previousPeer = peer.maybeIsJive;
+  if (installed) peer.maybeIsJive = e.Option.none();
+  server.honoured.add(sessionToken);
+  try {
+    writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: server.sessionEndsAt }), { mode: 0o600 });
+    expect(await run("whoami")).toEqual({ exitCode: 0, stdout: "tester\n\nOrganizations\n  acme\n  studio\n", stderr: "" });
+    expect(await run("logout")).toEqual({ exitCode: 0, stdout: "Signed out of Jive on this machine\n", stderr: "" });
+    expect(await onSocket({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+  } finally {
+    peer.maybeIsJive = previousPeer;
+    server.honoured.delete(sessionToken);
+    if (e.Option.isSome(original)) writeFileSync(paths.sessionFile, original.value, { mode: 0o600 });
+    else rmSync(paths.sessionFile, { force: true });
+  }
 });
 
 describe("two programs signing in at once", () => {

@@ -413,7 +413,7 @@ describe("a hook that creates an organization", () => {
       expect(requests).toEqual([{ name: "acme", repository: { owner: "acme", name: "widgets" } }]);
       expect(logs).toContain("Created the organization acme on Jive; its Convex server is https://org.convex.cloud");
       expect(logs.slice(-1).join()).toContain(message);
-      expect(logs.join("\n")).not.toContain("create the GitHub repository");
+      expect(logs.join("\n")).not.toMatch(/create the GitHub repository/i);
       expect(manifestOf(packageName)).toMatchObject({ name: packageName });
     },
   );
@@ -490,7 +490,7 @@ describe("the inputs jive asks for", () => {
     expect(exit).toEqual(e.Exit.void);
     expect(manifestOf("trunnion")).toMatchObject({ name: "trunnion" });
     expect(logs.slice(-1).join()).toBe(
-      `Created trunnion at ${path.join("packages", "trunnion")} (1 files). It is not a repository yet: create the GitHub repository acme-corp/anything-at-all, then \`jive load acme-corp anything-at-all\` adds it to this workspace`,
+      `Created trunnion at ${path.join("packages", "trunnion")} (1 file).\nCreate the GitHub repository acme-corp/anything-at-all.\nThe legacy command \`jive load acme-corp anything-at-all\` uses your personal key to add the repository to this workspace.`,
     );
   });
 

@@ -269,15 +269,13 @@ Jive puts the new package in packages/<package-name>.`,
               ),
             );
           }
+          const created = `Created ${packageName} at ${relativeDestination} (${files.length} file${files.length === 1 ? "" : "s"}).`;
+          const personalLoad = `The legacy command \`${TOOL_NAME} load ${repository.owner} ${repository.name}\` uses your personal key to add the repository to this workspace.`;
           if (e.Option.isSome(maybeManagedOrganization)) {
-            yield* e.Effect.log(
-              `Created ${packageName} at ${relativeDestination} (${files.length} files). Once the repository exists, \`${TOOL_NAME} load ${repository.owner} ${repository.name}\` adds it to this workspace.`,
-            );
+            yield* e.Effect.log(`${created}\n${personalLoad}`);
             return yield* finishOrganizationRepository({ name: maybeManagedOrganization.value, repository, relativeDestination });
           }
-          yield* e.Effect.log(
-            `Created ${packageName} at ${relativeDestination} (${files.length} files). It is not a repository yet: create the GitHub repository ${repository.owner}/${repository.name}, then \`${TOOL_NAME} load ${repository.owner} ${repository.name}\` adds it to this workspace`,
-          );
+          yield* e.Effect.log(`${created}\nCreate the GitHub repository ${repository.owner}/${repository.name}.\n${personalLoad}`);
         }),
       );
     },

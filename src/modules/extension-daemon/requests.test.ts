@@ -86,8 +86,8 @@ const layer = e.pipe(
 );
 const encodeLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseEnvelope));
 /** The daemon's answers to `requests`, one after another, from the installed CLI unless specified otherwise. */
-const answers = (...requests: ReadonlyArray<string>) => answersFor(true, ...requests);
-const answersFor = (installed: boolean, ...requests: ReadonlyArray<string>) =>
+const answers = (...requests: ReadonlyArray<string>) => answersFor("jive", ...requests);
+const answersFor = (peer: "jive" | "skill-sync" | "other", ...requests: ReadonlyArray<string>) =>
   e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
@@ -95,7 +95,7 @@ const answersFor = (installed: boolean, ...requests: ReadonlyArray<string>) =>
         const lines: Array<string> = [];
         for (const request of requests) {
           const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
-          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: (command) => installed && command === "jive" })));
+          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: (command) => command === peer })));
         }
         return lines;
       }),
@@ -121,7 +121,7 @@ test("only installed user whoami gets memberships, and only for the session the 
   const [legacy, user] = await answers('{"_tag":"WhoAmI"}', userIdentity);
   expect(legacy).not.toContain("organizations");
   expect(user).toContain('"organizations":["acme","studio"]');
-  expect((await answersFor(false, userIdentity))[0]).not.toContain("organizations");
+  expect((await answersFor("other", userIdentity))[0]).not.toContain("organizations");
   server.reachable = false;
   expect((await answers(userIdentity))[0]).not.toContain("organizations");
   expect(server.requestedMemberships).toEqual(["stored-session"]);
@@ -140,9 +140,9 @@ test("the installed CLI can confirm logout only after the personal session and p
   const organizationKey = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
   const other = path.join(paths.organizationPublicKeyDirectory, "notes.txt");
   for (const file of [paths.accountPublicKeyFile, organizationKey, other]) writeFileSync(file, "cached");
-  expect((await answersFor(false, logout))[0]).toContain('"Refused"');
+  expect((await answersFor("other", logout))[0]).toContain('"Refused"');
   expect(existsSync(paths.sessionFile)).toBe(true);
-  expect(await answersFor(false, '{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
+  expect(await answersFor("other", '{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
   signIn();
   expect(await answers('{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
   expect(existsSync(paths.sessionFile)).toBe(false);
@@ -176,8 +176,12 @@ test("an unsafe SSH cache cannot produce a successful logout or remove keys else
 describe("signed out", () => {
   const signedOut = "this machine is not signed in to Jive";
   const loginFirst = `${signedOut}; run \`jive login\` first`;
+  test("the CLI cannot request worker grants and a signed-out skill-sync daemon cannot get one", async () => {
+    const request = '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}';
+    expect(await answers(request)).toEqual([answered('{"_tag":"Refused","reason":"worker grants are available only to the installed skill-sync daemon"}')]);
+    expect(await answersFor("skill-sync", request)).toEqual([answered('{"_tag":"Refused","reason":"worker grants are unavailable"}')]);
+  });
   const refusals: ReadonlyArray<{ readonly request: string; readonly response: string }> = [
-    { request: '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}', response: '{"_tag":"Refused","reason":"worker grants are unavailable"}' },
     {
       request: '{"_tag":"Provision","kind":"k","instance":{},"repositoryOwner":"acme","repositoryName":"site"}',
       response: `{"_tag":"ProvisionRefused","reason":"${loginFirst}"}`,

@@ -76,11 +76,12 @@ test('refuses, writing nothing, an input that would put a "/" in a file name', a
 });
 
 test("asks on the terminal for each input not given as a flag", async () => {
-  const { exitCode, stdout } = await jive({ args: ["create", "widget", "--title", "Sprockets"], stdin: "sprocket\nacme/sprocket-works\n" });
+  const { exitCode, stdout } = await jive({ args: ["pkg", "create", "widget", "--title", "Sprockets"], stdin: "sprocket\nacme/sprocket-works\n" });
   expect(exitCode).toBe(0);
   expect(stdout).toContain("packageName: ");
   expect(stdout).toContain("repository: ");
-  expect(stdout).toContain("create the GitHub repository acme/sprocket-works, then `jive load acme sprocket-works` adds it to this workspace");
+  expect(stdout).toContain("Create the GitHub repository acme/sprocket-works.");
+  expect(stdout).toContain("The legacy command `jive load acme sprocket-works` uses your personal key");
   expect(read("packages/sprocket/src/sprocket.ts")).toBe('export const name = "sprocket";\n');
 });
 
