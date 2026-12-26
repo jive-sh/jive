@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import type { FunctionReference, FunctionReturnType } from "convex/server";
-import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import { convexToJson, jsonToConvex } from "convex/values";
 import type { api } from "@jive-sh/server-client";
 import {
   ChosenResource, ConnectorGroups, OrganizationAccess, OrganizationRole, OrganizationServers, RepositoryChoices,
@@ -67,13 +67,17 @@ const contract: {
   sign: true,
 };
 
-const roundTrip = (value: Value) => jsonToConvex(JSON.parse(JSON.stringify(convexToJson(value))));
+/** A value as Convex writes it in an answer. */
+const written = e.flow(convexToJson, e.Schema.encodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown)));
+/** What `schema` reads from an answer's text. */
+const read = <S extends e.Schema.Codec<unknown, unknown>>(schema: S): (text: string) => S["Type"] =>
+  e.flow(e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.MutableJson)), jsonToConvex, e.Schema.decodeUnknownSync(schema));
 
 test("GitHub readiness lists organization names and sign-in returns one account", () => {
   const ready = { organizations: ["acme", "acme-labs"] };
   const connected = { status: "connected" as const, account: "octocat" };
-  expect(e.Schema.decodeUnknownSync(ConnectableValue)(roundTrip(ready))).toEqual(ready);
-  expect(e.Schema.decodeUnknownSync(ConnectValue)(roundTrip(connected))).toEqual(connected);
+  expect(read(ConnectableValue)(written(ready))).toEqual(ready);
+  expect(read(ConnectValue)(written(connected))).toEqual({ ...connected, previousNotEnded: e.Option.none() });
 });
 
 test("every decoder accepts what the server's types say it answers", () => {
@@ -82,22 +86,22 @@ test("every decoder accepts what the server's types say it answers", () => {
 
 test("a signature comes back as bytes through convex_encoded_json", () => {
   const signature = new Uint8Array(84).fill(7).buffer;
-  const decoded = e.Schema.decodeUnknownSync(SignatureValue)(roundTrip({ signature }));
+  const decoded = read(SignatureValue)(written({ signature }));
   expect(new Uint8Array(decoded.signature)).toEqual(new Uint8Array(signature));
 });
 
 test("a sign-in request decodes with and without the phone count", () => {
   const opened = { requestId: "r", claimSecret: "s", loginUrl: "https://jive.sh/login?request=r", expiresAt: 1 };
-  expect(e.Schema.decodeUnknownSync(OpenedSignInRequestValue)(roundTrip({ ...opened, approvalDevices: 2 })).approvalDevices).toBe(2);
-  expect(e.Schema.decodeUnknownSync(OpenedSignInRequestValue)(roundTrip(opened)).approvalDevices).toBeUndefined();
+  expect(read(OpenedSignInRequestValue)(written({ ...opened, approvalDevices: 2 })).approvalDevices).toEqual(e.Option.some(2));
+  expect(read(OpenedSignInRequestValue)(written(opened)).approvalDevices).toEqual(e.Option.none());
 });
 
 test("organization key decoders round-trip through convex_encoded_json", () => {
   const passkey = { credentialId: "AQIDBA", publicKeySpki: "MFkwEw==", rpId: "www.npmjs.com" };
-  expect(e.Schema.decodeUnknownSync(OrganizationPasskey)(roundTrip(passkey))).toEqual(passkey);
-  expect(e.Schema.decodeUnknownSync(LookupPasskeyValue)(roundTrip(null))).toBeNull();
-  expect(e.Schema.decodeUnknownSync(LookupPasskeyValue)(roundTrip(passkey))).toEqual(passkey);
-  expect(e.Schema.decodeUnknownSync(ListPasskeysValue)(roundTrip([passkey]))).toEqual([passkey]);
-  expect(e.Schema.decodeUnknownSync(OrganizationSshPublicKeyValue)(roundTrip(null))).toBeNull();
-  expect(e.Schema.decodeUnknownSync(OrganizationSshPublicKeyValue)(roundTrip({ publicKey: "ssh-ed25519 AAAA jive.sh" }))).toEqual({ publicKey: "ssh-ed25519 AAAA jive.sh" });
+  expect(read(OrganizationPasskey)(written(passkey))).toEqual(passkey);
+  expect(read(LookupPasskeyValue)("null")).toEqual(e.Option.none());
+  expect(read(LookupPasskeyValue)(written(passkey))).toEqual(e.Option.some(passkey));
+  expect(read(ListPasskeysValue)(written([passkey]))).toEqual([passkey]);
+  expect(read(OrganizationSshPublicKeyValue)("null")).toEqual(e.Option.none());
+  expect(read(OrganizationSshPublicKeyValue)(written({ publicKey: "ssh-ed25519 AAAA jive.sh" }))).toEqual(e.Option.some({ publicKey: "ssh-ed25519 AAAA jive.sh" }));
 });

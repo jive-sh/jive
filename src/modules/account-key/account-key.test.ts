@@ -1,7 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -15,26 +14,16 @@ import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { parsePublicKeyLine, sshString } from "@/modules/signing-agent/protocol";
 import { platformWithHome } from "@/test-platform";
+import { makeSshKey } from "@/test-ssh-key";
 import { AccountKeyImpl } from "./impl";
 
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jak-")));
 const paths = jiveHomePaths(scratch);
 
-const makeEd25519 = (comment: string) => {
-  const pair = generateKeyPairSync("ed25519");
-  const raw = Buffer.from(pair.publicKey.export({ format: "jwk" }).x!, "base64url");
-  const blob = new Uint8Array([...sshString(new TextEncoder().encode("ssh-ed25519")), ...sshString(raw)]);
-  return {
-    privateKey: pair.privateKey,
-    keyBlob: blob,
-    publicKeyLine: `ssh-ed25519 ${Buffer.from(blob).toString("base64")} ${comment}`,
-  };
-};
+const personal = await makeSshKey("tester@jive.sh");
+const org = await makeSshKey("jive.sh");
 
-const personal = makeEd25519("tester@jive.sh");
-const org = makeEd25519("jive.sh");
-
-const calls = { personalSign: 0, orgSign: [] as Array<string> };
+const calls = { personalSign: 0, orgSign: e.Array.empty<string>() };
 
 const fakeServer = JiveServerImpl.mockLayer({
   *accountOf(session: Session) {
@@ -45,8 +34,7 @@ const fakeServer = JiveServerImpl.mockLayer({
   *sshPublicKey() { return personal.publicKeyLine; },
   *signWithSshKey(_session: Session, data: Uint8Array) {
     calls.personalSign += 1;
-    const sig = sign(null, data, personal.privateKey);
-    return new Uint8Array([...sshString(new TextEncoder().encode("ssh-ed25519")), ...sshString(sig)]);
+    return yield* personal.sign(data);
   },
   *organizationSshPublicKey({ organization }: { readonly organization: string }) {
     return organization === "acme" ? e.Option.some(org.publicKeyLine) : e.Option.none();
@@ -54,8 +42,7 @@ const fakeServer = JiveServerImpl.mockLayer({
   *signWithOrganizationSshKey({ organization, data }: { readonly organization: string; readonly data: Uint8Array }) {
     if (organization !== "acme") return yield* new JiveServerRefused({ call: "keys:signWithSshKey", reason: "unknown org" });
     calls.orgSign.push(organization);
-    const sig = sign(null, data, org.privateKey);
-    return new Uint8Array([...sshString(new TextEncoder().encode("ssh-ed25519")), ...sshString(sig)]);
+    return yield* org.sign(data);
   },
 });
 
@@ -119,9 +106,7 @@ test("personal account SSH key and organization SSH keys coexist cleanly and dis
   expect(outcome.invalidOrg).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: expect.stringContaining("invalid organization name") })));
 
   // SSH_AGENT_SIGN_RESPONSE = 14, SSH_AGENT_FAILURE = 5
-  expect(outcome.personalAnswer[0]).toBe(14);
-  expect(outcome.orgAnswer[0]).toBe(14);
-  expect(outcome.unknownAnswer[0]).toBe(5);
+  expect([outcome.personalAnswer, outcome.orgAnswer, outcome.unknownAnswer].map((answer) => [...answer.subarray(0, 1)])).toEqual([[14], [14], [5]]);
   expect(calls.personalSign).toBe(1);
   expect(calls.orgSign).toEqual(["acme"]);
 });

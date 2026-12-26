@@ -14,20 +14,20 @@ export const OrganizationPasskey = e.Schema.Struct({
 });
 export type OrganizationPasskey = typeof OrganizationPasskey.Type;
 
-export const LookupPasskeyValue = e.Schema.NullOr(OrganizationPasskey);
+export const LookupPasskeyValue = e.Schema.OptionFromNullOr(OrganizationPasskey);
 export const ListPasskeysValue = e.Schema.Array(OrganizationPasskey);
-export const OrganizationSshPublicKeyValue = e.Schema.NullOr(e.Schema.Struct({ publicKey: e.Schema.NonEmptyString }));
+export const OrganizationSshPublicKeyValue = e.Schema.OptionFromNullOr(e.Schema.Struct({ publicKey: e.Schema.NonEmptyString }));
 
 export const createPasskey = makeFunctionReference<
   "action",
-  { rpId: string; origin?: string; challenge?: string | ArrayBuffer },
+  { rpId: string; origin: string; challenge: string },
   OrganizationPasskey
 >("keys:createPasskey");
 
 export const lookupPasskey = makeFunctionReference<
   "query",
   { rpId: string },
-  OrganizationPasskey | null
+  typeof LookupPasskeyValue.Encoded
 >("keys:lookupPasskey");
 
 export const listPasskeys = makeFunctionReference<
@@ -45,7 +45,7 @@ export const signPasskeyAssertion = makeFunctionReference<
 export const organizationSshPublicKey = makeFunctionReference<
   "query",
   Record<string, never>,
-  { publicKey: string } | null
+  typeof OrganizationSshPublicKeyValue.Encoded
 >("keys:sshPublicKey");
 
 export const signWithOrganizationSshKey = makeFunctionReference<

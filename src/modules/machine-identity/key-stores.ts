@@ -41,7 +41,7 @@ function* runTool(host: KeyStoreHost, input: { readonly command: string; readonl
     })),
     e.Effect.mapError((reason) => unavailable(`could not run ${path.basename(input.command)}: ${reason}`)),
   );
-  if (result.exitCode !== 0) return yield* unavailable(`${path.basename(input.command)} ${input.args[0] ?? ""} exited ${result.exitCode}: ${result.stderr.trim()}`);
+  if (result.exitCode !== 0) return yield* unavailable(`${path.basename(input.command)} ${e.Option.getOrElse(e.Array.head(input.args), () => "")} exited ${result.exitCode}: ${result.stderr.trim()}`);
   return result.stdout.trim();
 }
 
@@ -79,8 +79,8 @@ export class SecureEnclaveKeyStore implements MachineKeyStore {
     const fs = this.host.fs;
     if (!(yield* fs.exists(this.bundledHelper))) return false;
     const shipped = yield* fs.readFile(this.bundledHelper);
-    const current = yield* e.Effect.option(fs.readFile(this.helper));
-    if (e.Option.isSome(current) && Buffer.from(current.value).equals(Buffer.from(shipped))) return true;
+    const maybeCurrent = yield* e.Effect.option(fs.readFile(this.helper));
+    if (e.Option.exists(maybeCurrent, (current) => Buffer.from(current).equals(Buffer.from(shipped)))) return true;
     yield* fs.makeDirectory(path.dirname(this.helper), { recursive: true, mode: 0o700 });
     const staging = `${this.helper}.${process.pid}.tmp`;
     yield* fs.writeFile(staging, shipped, { mode: 0o700 });
@@ -121,7 +121,7 @@ export class TpmKeyStore implements MachineKeyStore {
 
   *isAvailable(): EffectGen<boolean> {
     if (process.platform !== "linux") return false;
-    const device = process.env["TPM2TOOLS_TCTI"] !== undefined || (yield* e.Effect.orElseSucceed(this.host.fs.exists("/dev/tpmrm0"), () => false));
+    const device = "TPM2TOOLS_TCTI" in process.env || (yield* e.Effect.orElseSucceed(this.host.fs.exists("/dev/tpmrm0"), () => false));
     if (!device) return false;
     if (e.Option.isNone(yield* this.host.osPlatform.findExecutable("tpm2_createprimary"))) return false;
     const probed = yield* e.Effect.result(e.Effect.gen(() => this.tool("tpm2_getcap", ["properties-fixed"])));
@@ -147,8 +147,9 @@ export class TpmKeyStore implements MachineKeyStore {
     yield* this.tool("tpm2_readpublic", ["-Q", "-c", this.file("key.ctx"), "-f", "der", "-o", this.file("key.der")]);
     const der = yield* e.pipe(this.host.fs.readFile(this.file("key.der")), e.Effect.mapError((error) => unavailable(error.message)));
     // A P-256 SubjectPublicKeyInfo ends with the 65-byte uncompressed point.
-    if (der.length < 65 || der[der.length - 65] !== 0x04) return yield* unavailable("the TPM's public key is not an uncompressed P-256 point");
-    return toBase64Url(der.slice(der.length - 65));
+    const point = der.subarray(-65);
+    if (point.length < 65 || !startsWith(point, 0x04)) return yield* unavailable("the TPM's public key is not an uncompressed P-256 point");
+    return toBase64Url(point);
   }
 
   *sign(message: Uint8Array): EffectGen<string, MachineKeyUnavailable> {
@@ -186,26 +187,29 @@ export class TpmKeyStore implements MachineKeyStore {
   }
 }
 
+const startsWith = (bytes: Uint8Array, byte: number): boolean => bytes.indexOf(byte) === 0;
+
+/** The DER INTEGER `der` starts with, as 32 bytes, and what follows it; none when it starts with none, or with one longer than P-256's. */
+function derInteger(der: Uint8Array): e.Option.Option<{ readonly padded: Uint8Array; readonly rest: Uint8Array }> {
+  if (der.length < 2 || !startsWith(der, 0x02)) return e.Option.none();
+  const end = 2 + new DataView(der.buffer, der.byteOffset, der.byteLength).getUint8(1);
+  const bytes = der.subarray(2, end);
+  const trimmed = startsWith(bytes, 0) ? bytes.subarray(1) : bytes;
+  if (trimmed.length > 32) return e.Option.none();
+  const padded = new Uint8Array(32);
+  padded.set(trimmed, 32 - trimmed.length);
+  return e.Option.some({ padded, rest: der.subarray(end) });
+}
+
 /** A DER ECDSA signature (`SEQUENCE { INTEGER r, INTEGER s }`), as tpm2_sign writes one, as raw 32-byte r and s. */
 export function* rawSignatureOf(der: Uint8Array): EffectGen<Uint8Array, MachineKeyUnavailable> {
-  const integerAt = (offset: number) => {
-    if (der[offset] !== 0x02) return undefined;
-    const length = der[offset + 1]!;
-    const bytes = der.slice(offset + 2, offset + 2 + length);
-    const trimmed = bytes[0] === 0 ? bytes.slice(1) : bytes;
-    if (trimmed.length > 32) return undefined;
-    const padded = new Uint8Array(32);
-    padded.set(trimmed, 32 - trimmed.length);
-    return { padded, next: offset + 2 + length };
-  };
-  if (der[0] !== 0x30) return yield* unavailable("the TPM's signature is not DER");
-  const r = integerAt(2);
-  const s = r === undefined ? undefined : integerAt(r.next);
-  if (r === undefined || s === undefined) return yield* unavailable("the TPM's signature is not a P-256 ECDSA signature");
-  const raw = new Uint8Array(64);
-  raw.set(r.padded, 0);
-  raw.set(s.padded, 32);
-  return raw;
+  if (!startsWith(der, 0x30)) return yield* unavailable("the TPM's signature is not DER");
+  const maybeRaw = e.pipe(
+    derInteger(der.subarray(2)),
+    e.Option.flatMap((r) => e.Option.map(derInteger(r.rest), (s) => new Uint8Array([...r.padded, ...s.padded]))),
+  );
+  if (e.Option.isNone(maybeRaw)) return yield* unavailable("the TPM's signature is not a P-256 ECDSA signature");
+  return maybeRaw.value;
 }
 
 const StoredFileKey = e.Schema.Struct({ privateKeyPkcs8: e.Schema.NonEmptyString, publicKey: e.Schema.NonEmptyString });

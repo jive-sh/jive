@@ -189,7 +189,7 @@ export class ExtensionDaemonImpl extends implementing(modules.extensionDaemon).u
     const { session, jiveServer } = this.dependencies;
     const maybeSession = yield* session.current();
     if (e.Option.isNone(maybeSession)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
-    const checked = yield* e.Effect.result(e.Effect.gen(() => session.checkWithServer(maybeSession.value)));
+    const checked = yield* e.Effect.result(e.Effect.gen(() => session.checkWithServer(maybeSession.value, { renew: false })));
     if (e.Result.isFailure(checked)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };
     const maybeLive = checked.success;
     if (e.Option.isNone(maybeLive)) return { _tag: "SecurityKeyRefused", reason: "this machine is not signed in to Jive" };

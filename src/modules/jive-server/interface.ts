@@ -143,7 +143,7 @@ export interface IJiveServer {
    * session was revoked. A refusal fails with the server's reason.
    */
   openMachineSignInRequest(input: {
-    readonly previousSession: e.Option.Option<Session>;
+    readonly maybePreviousSession: e.Option.Option<Session>;
     readonly machine: MachineDescription;
     readonly signedAt: number;
     readonly signature: string;
@@ -169,8 +169,11 @@ export interface IJiveServer {
    * with its reason.
    */
   signInPipeline(idToken: string): EffectGen<Session, JiveServerError>;
-  /** The session's account (`accounts:me`), or none when the server no longer honours the session (expired or revoked). */
-  accountOf(session: Session, input?: { readonly renew?: boolean }): EffectGen<e.Option.Option<SessionAccount>, JiveServerError>;
+  /**
+   * The session's account (`accounts:me`), or none when the server no longer honours the session (expired or revoked).
+   * `renew` moves the session's end a day on (`sessions:renew`).
+   */
+  accountOf(session: Session, input: { readonly renew: boolean }): EffectGen<e.Option.Option<SessionAccount>, JiveServerError>;
   /** The account's complete Git commit identity, or none if either field is unset. */
   gitIdentityOf(session: Session): EffectGen<e.Option.Option<GitIdentity>, JiveServerError>;
   /** The account's OpenSSH public key (`ssh:publicKey`); every account has one from sign-up. */
@@ -188,8 +191,8 @@ export interface IJiveServer {
     readonly session: Session;
     readonly organization: string;
     readonly rpId: string;
-    readonly origin?: string;
-    readonly challenge?: string;
+    readonly origin: string;
+    readonly challenge: string;
   }): EffectGen<OrganizationPasskey, JiveServerError>;
   /** Looks up `organization`'s registered passkey for `rpId` (`keys:lookupPasskey`), or none if unregistered. */
   lookupOrganizationPasskey(input: {

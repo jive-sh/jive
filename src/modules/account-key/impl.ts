@@ -27,14 +27,14 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
 
   private *loadKey(readGitIdentity: boolean): ReturnType<IAccountKey["forWorkspace"]> {
     const { jiveServer, session: sessions } = this.dependencies;
-    const { publicKey, gitIdentity } = yield* this.withSession({
+    const { publicKey, maybeGitIdentity } = yield* this.withSession({
       session: () => sessions.ensureSignedIn(),
       *call(session) {
         const publicKey = yield* jiveServer.sshPublicKey(session);
-        const gitIdentity = readGitIdentity
+        const maybeGitIdentity = readGitIdentity
           ? e.Option.flatten(yield* e.Effect.option(e.Effect.gen(() => jiveServer.gitIdentityOf(session))))
           : e.Option.none();
-        return { publicKey, gitIdentity };
+        return { publicKey, maybeGitIdentity };
       },
     });
     const publicKeyFile = yield* this.publicKeyFile();
@@ -46,7 +46,7 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
       }),
       e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
     );
-    return { key: { publicKey, publicKeyFile }, gitIdentity };
+    return { key: { publicKey, publicKeyFile }, maybeGitIdentity };
   }
 
   *cached(): EffectGen<e.Option.Option<AccountKey>> {
@@ -147,7 +147,7 @@ export class AccountKeyImpl extends implementing(modules.accountKey).uses(
     const attempt = yield* e.Effect.result(e.Effect.gen(() => call(first)));
     if (e.Result.isSuccess(attempt)) return attempt.success;
     if (attempt.failure._tag === "JiveServerUnreachable") return yield* e.Effect.fail(attempt.failure);
-    const maybeLive = yield* this.dependencies.session.checkWithServer(first);
+    const maybeLive = yield* this.dependencies.session.checkWithServer(first, { renew: false });
     if (e.Option.isSome(maybeLive)) return yield* e.Effect.fail(attempt.failure);
     return yield* call(yield* session());
   }

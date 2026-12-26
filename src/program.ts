@@ -242,7 +242,7 @@ export const jive = Cli.make(TOOL_NAME, {
       if (flags.cicd) return yield* e.Effect.log(`Signed in to Jive until ${ends}`);
       // Asking whose session it is also saves the username, so jive-daemon can say who is signed in while offline.
       const maybeAccount = yield* e.pipe(
-        e.Effect.gen(() => sessions.checkWithServer(session)),
+        e.Effect.gen(() => sessions.checkWithServer(session, { renew: false })),
         e.Effect.mapError((error) => BadPreconditionsError.fromInternalError("Signed in, but could not ask Jive whose session it is", jiveServerFailure(error))),
       );
       if (e.Option.isNone(maybeAccount)) {
@@ -843,7 +843,7 @@ function initialize({ directory, maybeGitIdentity, useAccountGitIdentity = false
     const root = e.Option.isSome(maybeRoot) ? maybeRoot.value : directory;
     const accountKeys = yield* modules.accountKey;
     const profile = useAccountGitIdentity ? yield* e.Effect.result(e.Effect.gen(() => accountKeys.forWorkspace())) : undefined;
-    const profileIdentity = profile !== undefined && e.Result.isSuccess(profile) ? profile.success.gitIdentity : e.Option.none<GitIdentity>();
+    const profileIdentity = profile !== undefined && e.Result.isSuccess(profile) ? profile.success.maybeGitIdentity : e.Option.none<GitIdentity>();
     const selectedIdentity = e.Option.orElse(profileIdentity, () => maybeGitIdentity);
     const gitIdentity = e.Option.isSome(selectedIdentity) ? selectedIdentity.value : yield* workspaceGitIdentityOrAsk(root);
     const key = profile === undefined

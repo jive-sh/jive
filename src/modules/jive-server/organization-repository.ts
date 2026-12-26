@@ -6,7 +6,7 @@ import * as e from "effect";
 import { CreatedOrganizationValue } from "./contract";
 
 export const OrganizationServers = e.Schema.Array(e.Schema.Struct({
-  name: e.Schema.String, convexServer: e.Schema.optionalKey(CreatedOrganizationValue.fields.convexServer),
+  name: e.Schema.String, convexServer: e.Schema.OptionFromOptionalKey(CreatedOrganizationValue.fields.convexServer),
 }));
 export const OrganizationAccess = e.Schema.Struct({ token: e.Schema.NonEmptyString, expiresAt: e.Schema.Finite });
 export const OrganizationRole = e.Schema.Struct({ role: e.Schema.Literals(["owner", "member"]) });
@@ -32,13 +32,13 @@ export const ConnectorGroups = e.Schema.Struct({
     connectors: e.Schema.Array(e.Schema.Struct({
       mount: e.Schema.NonEmptyString,
       connectHosts: e.Schema.Array(e.Schema.String),
-      connect: e.Schema.NullOr(e.Schema.Struct({ steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })) })),
-      offers: e.Schema.optionalKey(e.Schema.Array(Grant)),
+      connect: e.Schema.OptionFromNullOr(e.Schema.Struct({ steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })) })),
+      offers: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
       connections: e.Schema.Array(e.Schema.Struct({
         connectionId: e.Schema.NonEmptyString,
-        enabled: e.Schema.optionalKey(e.Schema.Array(Grant)),
+        enabled: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
         // Earlier organization deployments reported enabled types in resources.
-        resources: e.Schema.optionalKey(e.Schema.NullOr(e.Schema.Array(e.Schema.Union([Grant, e.Schema.Struct({ type: e.Schema.String })])))),
+        resources: e.Schema.OptionFromOptionalNullOr(e.Schema.Array(e.Schema.Union([Grant, e.Schema.Struct({ type: e.Schema.String })]))),
       })),
     })),
   })),
@@ -93,11 +93,14 @@ export function eligibleConnections({ groups, resource }: { readonly groups: typ
   for (const category of groups.categories) {
     if (category.kind !== resource.provider) continue;
     for (const connector of category.connectors) {
-      if (!connector.connectHosts.includes("app") || connector.connect?.steps[0]?.kind !== "device-code" || !connector.offers?.some(provides)) continue;
+      const startsWithDeviceCode = e.Option.exists(connector.connect, ({ steps }) => e.Option.exists(e.Array.head(steps), ({ kind }) => kind === "device-code"));
+      const offered = e.Option.exists(connector.offers, (offers) => offers.some(provides));
+      if (!connector.connectHosts.includes("app") || !startsWithDeviceCode || !offered) continue;
       const prefix = `${connector.mount}:`;
       for (const account of connector.connections) {
-        const enabled = account.enabled ?? account.resources?.filter((entry) => "provider" in entry);
-        if (enabled?.some(provides) && account.connectionId.startsWith(prefix) && account.connectionId.length > prefix.length) {
+        const maybeEnabled = e.Option.orElse(account.enabled, () => e.Option.map(account.resources, (resources) => resources.filter((entry) => "provider" in entry)));
+        const enabled = e.Option.exists(maybeEnabled, (grants) => grants.some(provides));
+        if (enabled && account.connectionId.startsWith(prefix) && account.connectionId.length > prefix.length) {
           connections.add(account.connectionId);
         }
       }

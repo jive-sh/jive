@@ -34,12 +34,11 @@ export class MachineIdentityImpl extends implementing(modules.machineIdentity).u
   }
 
   private *key(): EffectGen<{ readonly store: MachineKeyStore; readonly publicKey: string }, MachineKeyUnavailable> {
-    const self = this;
-    return yield* e.Semaphore.withPermits(this.choosing, 1)(e.Effect.gen(function* () {
-      const cached = yield* e.Ref.get(self.chosen);
-      if (e.Option.isSome(cached)) return cached.value;
-      const chosen = yield* self.choose();
-      yield* e.Ref.set(self.chosen, e.Option.some(chosen));
+    return yield* e.Semaphore.withPermits(this.choosing, 1)(e.Effect.gen({ self: this }, function* () {
+      const maybeChosen = yield* e.Ref.get(this.chosen);
+      if (e.Option.isSome(maybeChosen)) return maybeChosen.value;
+      const chosen = yield* this.choose();
+      yield* e.Ref.set(this.chosen, e.Option.some(chosen));
       return chosen;
     }));
   }

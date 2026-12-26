@@ -86,7 +86,7 @@ const server = {
   /** Organizations & rpIds that have a registered passkey on the org server. */
   registeredPasskeys: new Map<string, { readonly credentialId: string; readonly publicKeySpki: string; readonly rpId: string }>(),
   /** Calls to `createOrganizationPasskey`, in order. */
-  createdPasskeys: list<{ readonly organization: string; readonly rpId: string; readonly maybeOrigin: e.Option.Option<string> }>(),
+  createdPasskeys: list<{ readonly organization: string; readonly rpId: string; readonly origin: string }>(),
   /** Bytes `signOrganizationPasskeyAssertion` was asked to sign, in order. */
   signed: list<{ readonly organization: string; readonly rpId: string; readonly credentialId: string; readonly signedBytes: Uint8Array }>(),
   /** Count of `clearOrganizationAccessCache` calls (on sign-out). */
@@ -138,7 +138,7 @@ const fakeServer = JiveServerImpl.mockLayer({
     server.issuedTokens.push(sessionToken);
     return SignInClaim.Approved({ session: { sessionToken, expiresAt: Date.now() + 12 * 3_600_000 } });
   },
-  *accountOf(session: Session, { renew = false } = {}) {
+  *accountOf(session, { renew }) {
     if (renew) server.explicitRenewals.push(session.sessionToken);
     if (!server.reachable) return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
@@ -169,7 +169,7 @@ const fakeServer = JiveServerImpl.mockLayer({
   },
   *createOrganizationPasskey(input) {
     const passkey = { credentialId: bytesToBase64Url(CREDENTIAL_ID), publicKeySpki: signingSpki, rpId: input.rpId };
-    server.createdPasskeys.push({ organization: input.organization, rpId: input.rpId, maybeOrigin: e.Option.fromUndefinedOr(input.origin) });
+    server.createdPasskeys.push({ organization: input.organization, rpId: input.rpId, origin: input.origin });
     server.registeredPasskeys.set(`${input.organization}:${input.rpId}`, passkey);
     return passkey;
   },
@@ -978,7 +978,7 @@ describe("the organization passkey and SSH key", () => {
     expect(response).toMatchObject({ _tag: "SecurityKeyAnswer" });
     expect(response).not.toHaveProperty("signature");
     expect(server.signed).toHaveLength(signedBefore);
-    expect(last(server.createdPasskeys)).toEqual({ organization, rpId, maybeOrigin: e.Option.some(origin) });
+    expect(last(server.createdPasskeys)).toEqual({ organization, rpId, origin });
     const spki = readBase64(signingSpki);
     expect(spki._tag).toBe("Read");
     if (spki._tag !== "Read") return;

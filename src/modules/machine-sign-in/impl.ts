@@ -31,20 +31,19 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
   private readonly changing = e.Semaphore.makeUnsafe(1);
 
   *startOrJoin(caller: SignInCaller): EffectGen<OpenedSignInRequest, SignInFailed> {
-    const self = this;
-    return yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen(function* () {
-      const maybeWaiting = yield* self.underWay();
+    return yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen({ self: this }, function* () {
+      const maybeWaiting = yield* this.underWay();
       if (e.Option.isSome(maybeWaiting)) {
         const { request } = maybeWaiting.value;
         yield* e.Effect.log(`${caller.executableNames.join(" › ")} joined the sign-in waiting at ${request.loginUrl}`);
         // The request stays usable if the server can't add the name: the person just sees fewer programs.
         yield* e.pipe(
-          e.Effect.gen(() => self.dependencies.jiveServer.addSignInCaller({ request, caller })),
+          e.Effect.gen(() => this.dependencies.jiveServer.addSignInCaller({ request, caller })),
           e.Effect.catch((error) => e.Effect.logWarning(`Jive did not add ${caller.executableNames.join(" › ")} to the sign-in: ${jiveServerFailure(error)}`)),
         );
         return request;
       }
-      return yield* self.open(caller);
+      return yield* this.open(caller);
     }));
   }
 
@@ -59,9 +58,8 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
   }
 
   *cancel(): EffectGen<void> {
-    const self = this;
-    yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen(function* () {
-      const maybeAttempt = yield* e.Ref.getAndSet(self.attempt, e.Option.none());
+    yield* e.Semaphore.withPermits(this.changing, 1)(e.Effect.gen({ self: this }, function* () {
+      const maybeAttempt = yield* e.Ref.getAndSet(this.attempt, e.Option.none());
       if (e.Option.isNone(maybeAttempt)) return;
       yield* e.Fiber.interrupt(maybeAttempt.value.claiming);
       yield* e.Deferred.fail(maybeAttempt.value.ended, new SignInFailed({ reason: "the sign-in was cancelled" }));
@@ -85,7 +83,7 @@ export class MachineSignInImpl extends implementing(modules.machineSignIn).uses(
     const request = yield* e.pipe(
       // The last session, even one the server has ended, tells it whose phones to ask.
       e.Effect.gen(function* () {
-        return yield* jiveServer.openMachineSignInRequest({ previousSession: yield* session.lastIssued(), machine, signedAt, signature, callers: [caller] });
+        return yield* jiveServer.openMachineSignInRequest({ maybePreviousSession: yield* session.lastIssued(), machine, signedAt, signature, callers: [caller] });
       }),
       e.Effect.mapError((error) => new SignInFailed({ reason: `could not open a sign-in request: ${jiveServerFailure(error)}` })),
     );

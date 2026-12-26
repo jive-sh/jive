@@ -159,7 +159,7 @@ async function runJiveWithPrompt({ args, prompt, profileIdentity }: {
     // No test signs in to Jive: the account key is a fake, so nothing opens a sign-in page in the browser.
     e.Effect.provide(AccountKeyImpl.mockLayer({
       *ensure() { return fakeAccountKey(); },
-      *forWorkspace() { return { key: fakeAccountKey(), gitIdentity: e.Option.fromUndefinedOr(profileIdentity) }; },
+      *forWorkspace() { return { key: fakeAccountKey(), maybeGitIdentity: e.Option.fromUndefinedOr(profileIdentity) }; },
     })),
     e.Effect.provide(ProvisioningImpl.mockLayer({ *ensure(input: { kind: string; instance: unknown; maybePipeline: e.Option.Option<NamedPipeline> }) { provisioned.push(input); return { instanceId: "fake-instance", outputs: input.kind === "convex-deployment" ? { url: "https://happy-otter-123.convex.cloud", deployKey: "prod:happy-otter-123|key" } : {} }; } })),
     e.Effect.provide(ModulesLayer),

@@ -18,7 +18,7 @@ test("a machine's sign-in request says which version of jive makes it", async ()
     effunct(function* () {
       const jiveServer = yield* modules.jiveServer;
       return yield* jiveServer.openMachineSignInRequest({
-        previousSession: e.Option.none(),
+        maybePreviousSession: e.Option.none(),
         machine: { publicKey: "key", osName: "This computer", keyStorage: "file" },
         signedAt: 1,
         signature: "signature",
@@ -82,24 +82,22 @@ test.each(organizations)("creating a $hosting organization calls organizations:c
 
 
 test.each([
-  { gitUsername: "Profile Name", gitEmail: "profile@example.com" },
-  { gitUsername: null, gitEmail: "profile@example.com" },
-  { gitUsername: "Profile Name", gitEmail: null },
-])("reading Git identity uses only the account session and requires both fields: %j", async (profile) => {
+  { value: '{"gitUsername":"Profile Name","gitEmail":"profile@example.com"}', maybeIdentity: e.Option.some({ name: "Profile Name", email: "profile@example.com" }) },
+  { value: '{"gitUsername":null,"gitEmail":"profile@example.com"}', maybeIdentity: e.Option.none() },
+  { value: '{"gitUsername":"Profile Name","gitEmail":null}', maybeIdentity: e.Option.none() },
+])("reading Git identity uses only the account session and requires both fields: $value", async ({ value, maybeIdentity }) => {
   const sent: Array<unknown> = [];
   const server = e.Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => {
     if (request.body._tag === "Uint8Array") sent.push({ url: request.url, body: JSON.parse(new TextDecoder().decode(request.body.body)) });
-    return e.Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ status: "success", value: profile })));
+    return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response(`{"status":"success","value":${value}}`)));
   }));
-  const got = await e.Effect.runPromise(e.pipe(
+  const maybeGot = await e.Effect.runPromise(e.pipe(
     effunct(function* () {
       return yield* (yield* modules.jiveServer).gitIdentityOf({ sessionToken: "test-token", expiresAt: 1 });
     })(),
     e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(server))),
   ));
-  expect(got).toEqual(profile.gitUsername === null || profile.gitEmail === null
-    ? e.Option.none()
-    : e.Option.some({ name: profile.gitUsername, email: profile.gitEmail }));
+  expect(maybeGot).toEqual(maybeIdentity);
   expect(sent).toEqual([{
     url: convexUrl + "/api/query",
     body: { path: "accounts:gitIdentity", args: { sessionToken: "test-token" }, format: "convex_encoded_json" },

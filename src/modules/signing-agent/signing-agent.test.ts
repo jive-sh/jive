@@ -66,9 +66,9 @@ const request: OpenedSignInRequest = {
 
 let claims = 0;
 const fakeServer = JiveServerImpl.mockLayer({
-  *openMachineSignInRequest({ previousSession }: { previousSession: e.Option.Option<Session> }) {
+  *openMachineSignInRequest({ maybePreviousSession }) {
     server.promptsShown += 1;
-    server.previousSessionTokens.push(e.Option.getOrUndefined(e.Option.map(previousSession, (session) => session.sessionToken)));
+    server.previousSessionTokens.push(e.Option.getOrUndefined(e.Option.map(maybePreviousSession, (session) => session.sessionToken)));
     return request;
   },
   *claimSignInRequest() {

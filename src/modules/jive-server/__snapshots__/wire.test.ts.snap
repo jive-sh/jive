@@ -1,0 +1,1725 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`opens a sign-in with the session before it 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"requestId":"r1","claimSecret":"claim-secret-0123456789","loginUrl":"https://jive.sh/login?request=r1","expiresAt":2,"approvalDevices":1}}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/sign-in-requests no token error
+{"previousSessionToken":"person-session-0123456789","machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig","callers":[{"programs":[],"executableNames":["zsh","git"]},{"programs":[],"executableNames":[]}],"jiveVersion":"<version>"}"
+,
+  ],
+}
+`;
+
+exports[`opens a sign-in at a server that knows no phones 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"requestId":"r1","claimSecret":"s","loginUrl":"u","expiresAt":2,"approvalDevices":0}}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/sign-in-requests no token error
+{"machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig","callers":[],"jiveVersion":"<version>"}"
+,
+  ],
+}
+`;
+
+exports[`a sign-in the server refuses 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"POST /sign-in-requests","reason":"too many","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/sign-in-requests no token error
+{"machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig","callers":[],"jiveVersion":"<version>"}"
+,
+  ],
+}
+`;
+
+exports[`a sign-in answered in another shape 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"POST /sign-in-requests","reason":"https://adventurous-viper-740.convex.site/sign-in-requests answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/sign-in-requests no token error
+{"machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig","callers":[],"jiveVersion":"<version>"}"
+,
+  ],
+}
+`;
+
+exports[`a sign-in answered with no JSON 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"POST /sign-in-requests","url":"https://adventurous-viper-740.convex.site/sign-in-requests","transportFailure":"DecodeError","_tag":"JiveServerUnreachable"}}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/sign-in-requests no token error
+{"machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig","callers":[],"jiveVersion":"<version>"}"
+,
+  ],
+}
+`;
+
+exports[`a computer checks in 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success"}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/computer-check-in no token error
+{"sessionToken":"person-session-0123456789","machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig"}"
+,
+  ],
+}
+`;
+
+exports[`a computer's check-in is refused 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"POST /computer-check-in","reason":"unknown computer","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://adventurous-viper-740.convex.site/computer-check-in no token error
+{"sessionToken":"person-session-0123456789","machine":{"publicKey":"machine-key","osName":"This computer","keyStorage":"file"},"signedAt":3,"signature":"sig"}"
+,
+  ],
+}
+`;
+
+exports[`a program joins a sign-in that is gone 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":false}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"signInRequests:addCaller","args":{"caller":{"executableNames":["bun"],"programs":[]},"claimSecret":"claim-secret-0123456789","requestId":"r1"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`claims a sign-in still waiting 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_tag":"Pending"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"signInRequests:claim","args":{"claimSecret":"claim-secret-0123456789","requestId":"r1","signature":"sig"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`claims a sign-in approved 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"session":{"sessionToken":"new-session","expiresAt":4},"_tag":"Approved"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"signInRequests:claim","args":{"claimSecret":"claim-secret-0123456789","requestId":"r1","signature":"sig"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`claims a sign-in that is gone 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_tag":"Gone"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"signInRequests:claim","args":{"claimSecret":"claim-secret-0123456789","requestId":"r1","signature":"sig"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a job signs in 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"sessionToken":"job-session","expiresAt":4}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action Bearer job-id-token-0123456789 error
+{"path":"pipelineSessions:signIn","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a job is refused 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"pipelineSessions:signIn","reason":"Jive refused to sign this job in: not on main","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action Bearer job-id-token-0123456789 error
+{"path":"pipelineSessions:signIn","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`whose session it is 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"Some","value":{"username":"ada","sessionExpiresAt":4}}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"accounts:me","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`whose session it is, renewing it 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"Some","value":{"username":"ada","sessionExpiresAt":4}}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/mutation no token error
+{"path":"sessions:renew","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a session the server ended 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"None"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"accounts:me","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the account's Git name with no address 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"None"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"accounts:gitIdentity","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the account's Git name nobody could commit with 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"None"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"accounts:gitIdentity","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the account's SSH key 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":"ssh-ed25519 AAAA jive.sh"}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`signs with the account's SSH key 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"0":0,"1":1,"2":254,"3":255}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"ssh:sign","args":{"data":{"$bytes":"AQID"},"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the account's organizations 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":["a","b"]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`what the account may connect 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":["acme"]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"connections:connectable","args":{"sessionToken":"person-session-0123456789","system":"github"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`connects a system: {"status":"connected","account":"ada"} 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"account":"ada","maybePreviousNotEnded":{"_id":"Option","_tag":"None"},"_tag":"Connected"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"connections:connect","args":{"blob":"{\\"code\\":\\"one-time-code-0123456789\\",\\"codeVerifier\\":\\"verifier\\",\\"redirectUri\\":\\"http://127.0.0.1:1/callback\\"}","sessionToken":"person-session-0123456789","system":"github"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`connects a system: {"status":"connected","account":"ada","previousNotEnded":"GitHub was down"} 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"account":"ada","maybePreviousNotEnded":{"_id":"Option","_tag":"Some","value":"GitHub was down"},"_tag":"Connected"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"connections:connect","args":{"blob":"{\\"code\\":\\"one-time-code-0123456789\\",\\"codeVerifier\\":\\"verifier\\",\\"redirectUri\\":\\"http://127.0.0.1:1/callback\\"}","sessionToken":"person-session-0123456789","system":"github"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`connects a system: {"status":"refused","reason":"used code"} 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"reason":"used code","_tag":"Refused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"connections:connect","args":{"blob":"{\\"code\\":\\"one-time-code-0123456789\\",\\"codeVerifier\\":\\"verifier\\",\\"redirectUri\\":\\"http://127.0.0.1:1/callback\\"}","sessionToken":"person-session-0123456789","system":"github"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`provisions as a job 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"instanceId":"i","outputs":{"url":"u"},"_tag":"Ready"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"provision","args":{"instance":{"list":[1,null],"name":"n","nothing":null},"kind":"k","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`provisions for a pipeline with an environment 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"instanceId":"i","outputs":{},"_tag":"Ready"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"provision","args":{"instance":null,"kind":"k","pipeline":{"environment":"latest","repository":{"name":"r","owner":"o"}},"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`provisions for a pipeline with none 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"retryAfterSeconds":5,"_tag":"InProgress"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"provision","args":{"instance":"text","kind":"k","pipeline":{"repository":{"name":"r","owner":"o"}},"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`creates an organization the server names otherwise 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:create","reason":"Jive did not confirm the requested organization and hosting.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:create","args":{"convexServer":{"hosting":"managed"},"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`creates an organization the server hosts otherwise 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:create","reason":"Jive did not confirm the requested organization and hosting.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:create","args":{"convexServer":{"adminKey":"admin-key-0123456789","hosting":"selfHosted","url":"https://convex.example"},"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`makes an organization's passkey 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"credentialId":"Y3JlZA","publicKeySpki":"c3BraQ","rpId":"www.npmjs.com"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
+{"path":"keys:createPasskey","args":{"challenge":"Y2hhbGxlbmdl","origin":"https://www.npmjs.com","rpId":"www.npmjs.com"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`finds an organization's passkey 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"Some","value":{"credentialId":"Y3JlZA","publicKeySpki":"c3BraQ","rpId":"www.npmjs.com"}}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:lookupPasskey","args":{"rpId":"www.npmjs.com"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`finds no passkey 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"None"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:lookupPasskey","args":{"rpId":"example.com"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`lists an organization's passkeys 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":[{"credentialId":"Y3JlZA","publicKeySpki":"c3BraQ","rpId":"www.npmjs.com"}]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`signs with an organization's passkey 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"0":0,"1":1,"2":254,"3":255}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
+{"path":"keys:signPasskeyAssertion","args":{"credentialId":"Y3JlZA","rpId":"www.npmjs.com","signedBytes":{"$bytes":"AQID"}},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`an organization's SSH key 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"Some","value":"ssh-ed25519 BBBB jive.sh"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:sshPublicKey","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`an organization with no SSH key yet 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"_id":"Option","_tag":"None"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:sshPublicKey","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`signs with an organization's SSH key 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"0":0,"1":1,"2":254,"3":255}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
+{"path":"keys:signWithSshKey","args":{"data":{"$bytes":"AAH+/w=="}},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"other"}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"acme"}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"acme","convexServer":{"hosting":"managed","url":"https://happy-otter-123.convex.cloud"}},{"name":"acme","convexServer":{"hosting":"managed","url":"https://happy-otter-123.convex.cloud"}}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"acme","convexServer":{"hosting":"managed","url":"https://convex.example"}}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"acme","convexServer":{"hosting":"selfHosted","url":"http://convex.example"}}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"acme","convexServer":{"hosting":"selfHosted","url":"https://user:word@convex.example"}}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no token for [{"name":"acme","convexServer":{"hosting":"selfHosted","url":"nowhere"}}] 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive has no valid server address for organization acme.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a self-hosted server gets its token 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":[]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://convex.example/at/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a token that has expired isn't used 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:accessToken","reason":"The organization access token has expired.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a token is used again, and once more got when refused 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":[[],[{"credentialId":"Y3JlZA","publicKeySpki":"c3BraQ","rpId":"www.npmjs.com"}]]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-second-0123 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a token about to expire is got again 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":[[],[]]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`another session, or signing out, uses no token got before 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":[]}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one that has it enabled 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"recorded","repository":{"owner":"Acme","name":"Infra"}}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
+{"path":"connectors:repositoryChoices","args":{"connection":"forge:1","resource":"infrastructureRepository"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:chooseRequiredResource","args":{"connection":"forge:1","instance":"i1","name":"acme","resource":"infrastructureRepository","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from an older server's, enabled as a resource 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"recorded","repository":{"owner":"Acme","name":"Infra"}}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
+{"path":"connectors:repositoryChoices","args":{"connection":"forge:1","resource":"infrastructureRepository"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:chooseRequiredResource","args":{"connection":"forge:1","instance":"i1","name":"acme","resource":"infrastructureRepository","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from an older server's, of a type without a provider 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from an older server's, with null 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one that enables nothing, whatever its resources say 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one that says nothing 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one nobody can connect 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one that connects in no steps 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one that starts with a form 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one that offers nothing 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from one of another connector 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository from a connector that doesn't say what it offers 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository where two are required 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"Choose the organization's required resources in the app: Infrastructure repository, Another."}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository where the organization is listed twice 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive did not return a managed organization server address.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`chooses a repository where the organization has no server 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Jive did not return a managed organization server address.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:requiredResources","args":{"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's token 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"deployment":"https://happy-otter-123.convex.cloud","token":"worker-token","expiresAt":1767225600001}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/token Bearer access-token-0123456789 error
+{"purpose":"work","signedAt":1767225600000,"signature":"signed<jive-organization-worker\\njive-sh\\nwork\\n1767225600000\\n7af4ddd5b06b1f31e1c11696ba9b8ff5910f46533cee8a81872b3fa071b00a73>"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's token refused 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/worker/token","reason":"The organization could not grant worker access.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/token Bearer access-token-0123456789 error
+{"purpose":"work","signedAt":1767225600000,"signature":"signed<jive-organization-worker\\njive-sh\\nwork\\n1767225600000\\n7af4ddd5b06b1f31e1c11696ba9b8ff5910f46533cee8a81872b3fa071b00a73>"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's token refused in an answer that holds one 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/worker/token","reason":"The organization could not grant worker access.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/token Bearer access-token-0123456789 error
+{"purpose":"work","signedAt":1767225600000,"signature":"signed<jive-organization-worker\\njive-sh\\nwork\\n1767225600000\\n7af4ddd5b06b1f31e1c11696ba9b8ff5910f46533cee8a81872b3fa071b00a73>"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's token that has expired 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/worker/token","reason":"The organization could not grant worker access.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/token Bearer access-token-0123456789 error
+{"purpose":"work","signedAt":1767225600000,"signature":"signed<jive-organization-worker\\njive-sh\\nwork\\n1767225600000\\n7af4ddd5b06b1f31e1c11696ba9b8ff5910f46533cee8a81872b3fa071b00a73>"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's token that outlives the access 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/worker/token","reason":"The organization could not grant worker access.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/token Bearer access-token-0123456789 error
+{"purpose":"work","signedAt":1767225600000,"signature":"signed<jive-organization-worker\\njive-sh\\nwork\\n1767225600000\\n7af4ddd5b06b1f31e1c11696ba9b8ff5910f46533cee8a81872b3fa071b00a73>"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's token with no end 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/worker/token","reason":"The organization could not grant worker access.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/token Bearer access-token-0123456789 error
+{"purpose":"work","signedAt":1767225600000,"signature":"signed<jive-organization-worker\\njive-sh\\nwork\\n1767225600000\\n7af4ddd5b06b1f31e1c11696ba9b8ff5910f46533cee8a81872b3fa071b00a73>"}"
+,
+  ],
+}
+`;
+
+exports[`a worker's server at another address 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/worker/token","reason":"The organization could not grant worker access.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at null 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"Jive has no organization deployment registered for this publishing job","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at https://happy-otter-123.convex.cloud 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"instanceId":"i","outputs":{},"_tag":"Ready"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/ci/package-registry/provision Bearer id-token-for-jive-organization:acme error
+{"packageName":"jive-thing"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at http://convex.example 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at http://happy-otter-123.convex.cloud 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at https://user:word@happy-otter-123.convex.cloud 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at https://happy-otter-123.convex.cloud:8443 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at https://happy-otter-123.convex.cloud/at 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for a named organization at https://happy-otter-123.convex.cloud/?q 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at null 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"Jive has no organization deployment registered for this publishing job","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at https://happy-otter-123.convex.cloud 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"instanceId":"i","outputs":{},"_tag":"Ready"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/ci/package-registry/provision Bearer id-token-for-jive-organization:acme error
+{"packageName":"jive-thing"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at http://convex.example 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at http://happy-otter-123.convex.cloud 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at https://user:word@happy-otter-123.convex.cloud 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at https://happy-otter-123.convex.cloud:8443 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at https://happy-otter-123.convex.cloud/at 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm for the repository's organization at https://happy-otter-123.convex.cloud/?q 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization does not have a valid Convex HTTP Actions origin","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedOrganization","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`npm refused 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"reason":"not yours","_tag":"Refused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/ci/package-registry/provision Bearer id-token-for-jive-organization:acme error
+{"packageName":"jive-thing"}"
+,
+  ],
+}
+`;
+
+exports[`npm answered with an error that reads as ready 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"/ci/package-registry/provision","reason":"the organization's npm provisioning route returned HTTP 500","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query Bearer id-token-for-https://api.jive.sh error
+{"path":"organizationBuildPlan:authenticatedUrl","args":{"name":"acme"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/ci/package-registry/provision Bearer id-token-for-jive-organization:acme error
+{"packageName":"jive-thing"}"
+,
+  ],
+}
+`;
+
+exports[`answered with an error 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with an error with its own words 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"not on this plan","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with an error with a message 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"not on this plan","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with an error whose message is no text 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with an error with null for data 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with an error with a list for data 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with a code 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Convex returned HTTP 401: who?","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with success with HTTP 500 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Convex returned HTTP 500.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with null 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"https://api.jive.sh answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with null for a value 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with a value of another shape 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with a value nobody can decode 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected encoding","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with a field Convex doesn't allow 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected encoding","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`answered with no JSON 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","url":"https://api.jive.sh","transportFailure":"DecodeError","_tag":"JiveServerUnreachable"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`no answer 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"https://api.jive.sh answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the session token in a value 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the session token in a list in an object 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the session token in an error 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the session token in an error's data 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the admin key in an answer 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:create","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:create","args":{"convexServer":{"adminKey":"admin-key-0123456789","hosting":"selfHosted","url":"https://convex.example"},"name":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`the one-time code in an answer 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"connections:connect","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"connections:connect","args":{"blob":"{\\"code\\":\\"one-time-code-0123456789\\",\\"codeVerifier\\":\\"v\\",\\"redirectUri\\":\\"u\\"}","sessionToken":"person-session-0123456789","system":"github"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a job's id token in an answer 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"pipelineSessions:signIn","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/action Bearer job-id-token-0123456789 error
+{"path":"pipelineSessions:signIn","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`an organization's token in an answer 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"keys:sshPublicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://api.jive.sh/api/action no token error
+{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
+{"path":"keys:sshPublicKey","args":{},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;

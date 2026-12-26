@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { OSPlatform } from "jive-abstract-library";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { platformWithHome } from "@/test-platform";
@@ -19,7 +19,8 @@ import { SecureEnclaveKeyStore, TpmKeyStore, rawSignatureOf } from "./key-stores
 
 const scratchRoot = path.join(import.meta.dir, "..", "..", "..", "node_modules", ".cache", "machine-identity-test");
 mkdirSync(scratchRoot, { recursive: true });
-const tpmReachable = process.platform === "linux" && process.env["TPM2TOOLS_TCTI"] !== undefined;
+const maybeTcti = e.Option.fromUndefinedOr(process.env["TPM2TOOLS_TCTI"]);
+const tpmReachable = process.platform === "linux" && e.Option.isSome(maybeTcti);
 const builtHelper = path.join(import.meta.dir, "..", "..", "..", "native", "bin", "jive-secure-enclave");
 const secureEnclaveReachable = process.platform === "darwin" && existsSync(builtHelper)
   && Bun.spawnSync([builtHelper, "available"]).exitCode === 0;
@@ -27,6 +28,13 @@ const secureEnclaveReachable = process.platform === "darwin" && existsSync(built
 const verifies = async (input: { readonly publicKey: string; readonly signature: string; readonly message: string }) => {
   const key = await crypto.subtle.importKey("raw", Buffer.from(input.publicKey, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
   return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, Buffer.from(input.signature, "base64url"), new TextEncoder().encode(input.message));
+};
+
+const base64Url = (bytes: ArrayBuffer): string => Buffer.from(bytes).toString("base64url");
+const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+const KEPT = {
+  privateKeyPkcs8: base64Url(await crypto.subtle.exportKey("pkcs8", pair.privateKey)),
+  publicKey: base64Url(await crypto.subtle.exportKey("raw", pair.publicKey)),
 };
 
 const identityIn = (home: string) => e.pipe(
@@ -38,7 +46,6 @@ const identityIn = (home: string) => e.pipe(
 describe("the machine key", () => {
   test("with no Secure Enclave or TPM, is an owner-only file that signs", async () => {
     const home = mkdtempSync(path.join(scratchRoot, "file-"));
-    const saved = process.env["TPM2TOOLS_TCTI"];
     delete process.env["TPM2TOOLS_TCTI"];
     try {
       const { described, signature } = await e.Effect.runPromise(e.pipe(
@@ -51,10 +58,47 @@ describe("the machine key", () => {
       expect(described.keyStorage).toBe("file");
       expect(await verifies({ publicKey: described.publicKey, signature, message: "jive-sign-in-open\ncheck" })).toBe(true);
       const file = jiveHomePaths(home).machineKeyFile;
-      expect(JSON.parse(readFileSync(file, "utf8")).publicKey).toBe(described.publicKey);
+      // Every installed version of jive reads this file, whichever of them made it.
+      expect(readFileSync(file, "utf8")).toMatch(new RegExp(`^\\{"privateKeyPkcs8":"[A-Za-z0-9_-]+","publicKey":"${described.publicKey}"\\}\n$`));
       expect(statSync(file).mode & 0o777).toBe(0o600);
     } finally {
-      if (saved !== undefined) process.env["TPM2TOOLS_TCTI"] = saved;
+      if (e.Option.isSome(maybeTcti)) process.env["TPM2TOOLS_TCTI"] = maybeTcti.value;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(tpmReachable || secureEnclaveReachable)("is made once, though two programs ask first at the same time, and is the same after a restart", async () => {
+    const home = mkdtempSync(path.join(scratchRoot, "once-"));
+    const describe = e.Effect.gen(function* () { return yield* (yield* modules.machineIdentity).describe(); });
+    const started = () => e.Effect.runPromise(e.pipe(e.Effect.all([describe, describe], { concurrency: 2 }), e.Effect.provide(identityIn(home))));
+    try {
+      const keys = [...await started(), ...await started()].map(({ publicKey }) => publicKey);
+      expect(keys).toHaveLength(4);
+      expect(new Set(keys).size).toBe(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(tpmReachable || secureEnclaveReachable)("a file 0.35.1 made is read, signs, and stays as it is", async () => {
+    const home = mkdtempSync(path.join(scratchRoot, "kept-"));
+    const { machineKeyFile } = jiveHomePaths(home);
+    // Made for this test: the key of no machine.
+    const kept = `{"privateKeyPkcs8":"${KEPT.privateKeyPkcs8}","publicKey":"${KEPT.publicKey}"}\n`;
+    mkdirSync(path.dirname(machineKeyFile), { recursive: true });
+    writeFileSync(machineKeyFile, kept, { mode: 0o600 });
+    try {
+      const { described, signature } = await e.Effect.runPromise(e.pipe(
+        e.Effect.gen(function* () {
+          const identity = yield* modules.machineIdentity;
+          return { described: yield* identity.describe(), signature: yield* identity.sign("check") };
+        }),
+        e.Effect.provide(identityIn(home)),
+      ));
+      expect(described.publicKey).toBe(KEPT.publicKey);
+      expect(await verifies({ publicKey: KEPT.publicKey, signature, message: "check" })).toBe(true);
+      expect(readFileSync(machineKeyFile, "utf8")).toBe(kept);
+    } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
@@ -122,5 +166,19 @@ describe("rawSignatureOf", () => {
     expect(raw.length).toBe(64);
     expect([...raw.slice(0, 32)]).toEqual([...(r.length === 33 ? r.slice(1) : r)]);
     expect([...raw.slice(32)]).toEqual([...Array.from({ length: 32 - s.length }, () => 0), ...s]);
+  });
+
+  test.each([
+    { der: [], says: "not DER" },
+    { der: [0x31, 6, 2, 1, 1, 2, 1, 1], says: "not DER" },
+    { der: [0x30, 0], says: "not a P-256 ECDSA signature" },
+    { der: [0x30, 3, 2, 1, 1], says: "not a P-256 ECDSA signature" },
+    { der: [0x30, 6, 3, 1, 1, 2, 1, 1], says: "not a P-256 ECDSA signature" },
+    { der: [0x30, 6, 2, 1, 1, 3, 1, 1], says: "not a P-256 ECDSA signature" },
+    { der: [0x30, 38, 2, 33, ...Array.from({ length: 33 }, () => 1), 2, 1, 1], says: "not a P-256 ECDSA signature" },
+    { der: [0x30, 38, 2, 1, 1, 2, 33, ...Array.from({ length: 33 }, () => 1)], says: "not a P-256 ECDSA signature" },
+  ])("refuses $der", ({ der, says }) => {
+    const refused = e.Effect.runSync(e.Effect.result(e.Effect.gen(() => rawSignatureOf(Uint8Array.from(der)))));
+    expect(refused).toEqual(e.Result.fail(expect.objectContaining({ detail: expect.stringContaining(says) })));
   });
 });

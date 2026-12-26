@@ -124,7 +124,7 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     if (e.Result.isSuccess(attempt)) return attempt.success;
     const failure = attempt.failure;
     if (failure._tag === "JiveServerRefused") {
-      const checked = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.session.checkWithServer(session)));
+      const checked = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.session.checkWithServer(session, { renew: false })));
       if (e.Result.isSuccess(checked) && e.Option.isNone(checked.success)) {
         return yield* new NotLoggedInError({ maybeReason: e.Option.some("your Jive session has expired or was ended") });
       }
