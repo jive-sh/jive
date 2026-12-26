@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: jive-sh/jive-abstract-library
-          ref: 659baaf971d719dfc7dd9925b0e36eb340a11f7b
+          ref: 661560c90764d7c7e796acb2d88c47a67616703f
           path: library
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
@@ -28,6 +28,7 @@ jobs:
           bun test src/internal/public/cli/cli.test.ts
           bun run tsc --noEmit
       - name: Pair the CLI with the library built above
+        id: pair
         working-directory: cli
         run: |
           bun install --frozen-lockfile --ignore-scripts
@@ -36,12 +37,16 @@ jobs:
           if [ -d "$RUNNER_TEMP/registry-library/node_modules" ]; then
             cp -R "$RUNNER_TEMP/registry-library/node_modules" node_modules/jive-abstract-library/
           fi
-      - name: Check command help, completion, and usage errors
+      - name: Type-check all CLI sources and tests
+        working-directory: cli
+        run: bun run tsc --noEmit
+      - name: Exercise grouped commands, sessions, keys and compatibility
+        if: ${{ !cancelled() && steps.pair.outcome == 'success' }}
         working-directory: cli
         run: |
-          bun test --timeout 30000 src/cli.test.ts src/program.test.ts src/modules/org-connectors/transcript.test.ts
-          bun run tsc --noEmit
+          bun test --timeout 30000 src/cli.test.ts src/user-commands.test.ts src/program.test.ts src/create*.test.ts src/modules/org-connectors src/modules/account-key src/modules/session src/modules/machine-sign-in src/modules/extension-daemon src/modules/jive-server src/ssh.test.ts src/organization-ssh.test.ts
       - name: Check the compiled command in an empty home
+        if: ${{ !cancelled() && steps.pair.outcome == 'success' }}
         working-directory: cli
         run: |
           bun build --compile src/entrypoints/jive.ts --outfile "$RUNNER_TEMP/jive"
@@ -50,6 +55,10 @@ jobs:
           "$RUNNER_TEMP/jive" --help | tee help.txt
           "$RUNNER_TEMP/jive" -h | diff -u help.txt -
           "$RUNNER_TEMP/jive" | diff -u help.txt -
-          "$RUNNER_TEMP/jive" create --help | grep -F -- '--repository <owner>/<name>'
-          "$RUNNER_TEMP/jive" provision --help | grep -F 'may contain credentials'
-          awk 'length > 80 { exit 1 }' help.txt
+          "$RUNNER_TEMP/jive" pkg --help | tee pkg.txt
+          "$RUNNER_TEMP/jive" user --help | tee user.txt
+          "$RUNNER_TEMP/jive" user login --help | grep -F -- '--cicd'
+          "$RUNNER_TEMP/jive" pkg create --help | grep -F -- '--repository <owner>/<name>'
+          "$RUNNER_TEMP/jive" provision --help >stdout 2>stderr && exit 1 || test "$?" = 2
+          grep -F "Unknown command 'provision'" stderr
+          awk 'length > 80 { exit 1 }' help.txt pkg.txt user.txt
