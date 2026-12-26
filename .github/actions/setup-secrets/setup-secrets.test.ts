@@ -309,6 +309,38 @@ describe("the action, as the pipeline runs it", () => {
     );
   });
 
+  test("a value of several lines is one mask, from the repository and from Jive, and none of its lines is printed", async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      "pipelineSessions:signIn": { status: "signedIn", sessionToken: "jive-session" },
+      "connectorCredentials:issue": { issued: { CERTIFICATE: "first of Jive's\r\nsecond of Jive's" }, refused: [] },
+    };
+    const Call = e.Schema.fromJsonString(e.Schema.Struct({ path: e.Schema.String }));
+    const result = await runAsGiven({
+      manifest: requiring("KEY", "CERTIFICATE"),
+      environment: {
+        PHASE: "deploy",
+        SECRETS_JSON: JSON.stringify({ KEY: "first line\nsecond line\n", PERCENT: "100%0A%25" }),
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://api.jive.sh/github",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+      },
+      server: async (request) =>
+        new URL(request.url).pathname === "/github"
+          ? Response.json({ value: "github-id-token" })
+          : Response.json({ status: "success", value: answers[e.Schema.decodeSync(Call)(await request.text()).path] }),
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout.split("\n")).toEqual([
+      "::add-mask::first line%0Asecond line%0A",
+      "::add-mask::100%250A%2525",
+      "::add-mask::github-id-token",
+      "::add-mask::jive-session",
+      "::add-mask::first of Jive's%0D%0Asecond of Jive's",
+      "",
+    ]);
+    // The hooks get each value as it is.
+    expect(result.githubEnv).toMatch(/\nKEY<<(\w+)\nfirst line\nsecond line\n\n\1\nCERTIFICATE<<\1\nfirst of Jive's\r\nsecond of Jive's\n\1\n$/);
+  });
+
   test("a repository's secret that is null or empty counts as not set, and is no mask", async () => {
     const result = await runAsGiven({
       manifest: requiring("A", "B"),

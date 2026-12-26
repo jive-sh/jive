@@ -48,6 +48,16 @@ export function githubEnvEntry(input: { readonly name: string; readonly value: s
     : e.Effect.succeed(`${input.name}<<${input.delimiter}\n${input.value}\n${input.delimiter}\n`);
 }
 
+/**
+ * Has GitHub hide `value` in the job's log. A command ends with its line, so a line break in the value is written as %0A,
+ * as GitHub's own toolkit does; GitHub then hides the whole value and each line of it. Printed as it is, a value's second
+ * line would be in the log.
+ */
+const mask = (value: string): e.Effect.Effect<void> =>
+  e.Effect.sync(() => {
+    process.stdout.write(`::add-mask::${value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}\n`);
+  });
+
 /** The deploy job's way to Jive: sign in with the job's ID token, then ask for variables. */
 export interface IJive {
   /** Never fails: every variable Jive doesn't hand over comes back refused, with why (a network failure included). */
@@ -147,7 +157,7 @@ export const jiveLayer = (input: {
               return yield* e.Effect.fail("the job can't request a GitHub Actions ID token (it lacks id-token: write), so it can't ask Jive");
             }
             const idToken = yield* requestIdToken(input.maybeIdTokenRequest.value);
-            yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${idToken}\n`));
+            yield* mask(idToken);
             const signedIn = yield* callAction({
               serverUrl: input.serverUrl,
               path: "pipelineSessions:signIn",
@@ -156,7 +166,7 @@ export const jiveLayer = (input: {
               answer: SignInAnswer,
             });
             if (signedIn.status === "refused") return yield* e.Effect.fail(`Jive refused to sign the job in: ${signedIn.reason}`);
-            yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${signedIn.sessionToken}\n`));
+            yield* mask(signedIn.sessionToken);
             return yield* callAction({
               serverUrl: input.serverUrl,
               path: "connectorCredentials:issue",
@@ -199,7 +209,7 @@ export function* resolveSecrets(input: {
   const jive = yield* Jive;
   const answer = yield* jive.variablesFor(missing);
   const fromJive = e.Array.getSomes(missing.map((variable) => e.Option.map(e.Record.get(answer.issued, variable), (value) => [variable, value] as const)));
-  for (const [, value] of fromJive) yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${value}\n`));
+  for (const [, value] of fromJive) yield* mask(value);
   const unset = missing
     .filter((variable) => !e.Record.has(answer.issued, variable))
     .map((variable) => {
@@ -240,7 +250,7 @@ function* main(): e.Effect.fn.Return<void, string> {
   // Mask each value, never the JSON blob itself: GitHub masks every line of a multi-line value separately, so
   // masking the blob made a lone "{" a secret and silently dropped any job output containing one.
   const secrets = e.Record.filter(e.Record.getSomes(rawSecrets), (value) => value !== "");
-  for (const value of Object.values(secrets)) yield* e.Effect.sync(() => process.stdout.write(`::add-mask::${value}\n`));
+  for (const value of Object.values(secrets)) yield* mask(value);
   const manifest = yield* e.pipe(
     e.Effect.try({ try: () => readFileSync("package.json", "utf8"), catch: () => "setup-secrets found no package.json in the job's working directory" }),
     e.Effect.flatMap((text) =>
