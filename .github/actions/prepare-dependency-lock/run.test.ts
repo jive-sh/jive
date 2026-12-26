@@ -38,15 +38,6 @@ const published = {
   jive: { connector: { identity: "exampleConnector", component: "example", environment: [] } },
 };
 const lockOf = (packages: Record<string, ReadonlyArray<unknown>>) => json({ lockfileVersion: 1, packages });
-const INSTALLED = [
-  'import type { InstalledConnector } from "jive-abstract-organization/app/connectors/inventory";',
-  "export const connectors: ReadonlyArray<InstalledConnector> = [",
-  "];",
-  "export const workflowNames = [",
-  "] as const;",
-  "",
-].join("\n");
-const CONVEX_CONFIG = ['import { defineApp } from "convex/server";', "export default {", "  components: {", "  },", "};", ""].join("\n");
 const BASE_LOCK = lockOf({ "jive-abstract-organization": ["jive-abstract-organization@0.43.0", "", {}, "sha512-x"] });
 const NEW_LOCK = lockOf({ [CONNECTOR]: [`${CONNECTOR}@${VERSION}`, "https://registry.npmjs.org/x.tgz", {}, "sha512-y"] });
 
@@ -73,14 +64,6 @@ const wellBehaved: Setting = {
   files: {
     "package.json": `${e.Formatter.formatJson(manifest, { space: 2 })}\n`,
     "bun.lock": BASE_LOCK,
-    "src/convex/installed.ts": INSTALLED,
-    "src/convex/convex.config.ts": CONVEX_CONFIG,
-    "src/convex/installedWorkflows.ts": [
-      'import type { WorkflowDefinition } from "@jive-sh/workflow-platform";',
-      "export const workflows: ReadonlyArray<WorkflowDefinition> = [",
-      "];",
-      "",
-    ].join("\n"),
   },
   resolved: NEW_LOCK,
   frozen: ":",
@@ -207,13 +190,25 @@ describe("a dispatch that is in order", () => {
       version: VERSION,
       expectedHead: head,
       manifest: pinned,
-      config: { "src/convex/installed.ts": expect.stringContaining(CONNECTOR), "src/convex/convex.config.ts": expect.stringContaining(CONNECTOR) },
+      jiveSha256: digest('{"connector":{"component":"example","environment":[],"identity":"exampleConnector"}}'),
       manifestSha256: digest(pinned),
       baseLockSha256: digest(BASE_LOCK),
       lockfile: NEW_LOCK,
     });
-    expect(Object.keys(body)).toEqual(["package", "version", "expectedHead", "manifest", "config", "manifestSha256", "baseLockSha256", "lockfile"]);
-    expect(e.Schema.decodeSync(Prepared)(pinned)).toEqual({ ...manifest, dependencies: { ...manifest.dependencies, [CONNECTOR]: VERSION } });
+    expect(Object.keys(body)).toEqual(["package", "version", "expectedHead", "manifest", "jiveSha256", "manifestSha256", "baseLockSha256", "lockfile"]);
+    expect(pinned).toBe(`{
+  "name": "acme-org",
+  "dependencies": {
+    "jive-abstract-organization": "0.43.0",
+    "jive-connector-example": "1.2.3"
+  },
+  "jive": {
+    "organization": {
+      "name": "acme"
+    }
+  }
+}
+`);
     expect(written("installed-lock")).toBe(BASE_LOCK);
     expect(requests).toEqual([
       { method: "GET", url: PINNED, headers: {}, redirect: "error", body: "" },
@@ -243,13 +238,13 @@ describe("a dispatch that is in order", () => {
     expect(existsSync(folder)).toBe(false);
   });
 
-  test("for a workflow package edits the workflows' files", async () => {
+  test("may be for a workflow package, whose manifest needn't have a jive block", async () => {
     const name = "jive-agentic-workflow-example";
     const url = `https://registry.npmjs.org/${name}/${VERSION}`;
     const { exitCode, stderr, requests } = await run({
       ...wellBehaved,
       inputs: { ADD_PACKAGE: name, ADD_VERSION: VERSION },
-      registry: answer(url, { name, version: VERSION, exports: { "./workflow-names": "./names.js" } }),
+      registry: answer(url, { name, version: VERSION }),
     });
     expect(exitCode, stderr).toBe(0);
     expect(
@@ -258,11 +253,8 @@ describe("a dispatch that is in order", () => {
           .map(({ body }) => body)
           .slice(-1)
           .join(""),
-      )["config"],
-    ).toEqual({
-      "src/convex/installed.ts": expect.stringContaining(`${name}/workflow-names`),
-      "src/convex/installedWorkflows.ts": expect.stringContaining(`${name}/workflows`),
-    });
+      ),
+    ).toMatchObject({ package: name, version: VERSION, jiveSha256: digest(""), lockfile: NEW_LOCK });
   });
 
   test("is sent again while the server hasn't bound the run yet, eight times at most", async () => {
@@ -351,7 +343,11 @@ describe("refused before anything is asked or installed", () => {
     await expectRefusal(withManifest({ [field]: { x: range } }), { reason: "Expected registry versions in the organization manifest", ...before });
   });
 
-  test("a manifest, a lock or a config that is a link, a folder, too large or no text", async () => {
+  test("a package the organization has already", async () => {
+    await expectRefusal(withManifest({ dependencies: { [CONNECTOR]: "1.0.0" } }), { reason: `${CONNECTOR} is already a dependency`, ...before });
+  });
+
+  test("a manifest or a lock that is a link, a folder, too large or no text", async () => {
     const swapFor = (path: string, swap: (at: string) => void): Setting => ({
       ...wellBehaved,
       prepare: (repository) => {
@@ -361,7 +357,7 @@ describe("refused before anything is asked or installed", () => {
     });
     const elsewhere = join(scratch, "elsewhere");
     writeFileSync(elsewhere, BASE_LOCK);
-    for (const path of ["package.json", "bun.lock", "src/convex/installed.ts"]) {
+    for (const path of ["package.json", "bun.lock"]) {
       for (const swap of [(at: string) => symlinkSync(elsewhere, at), (at: string) => mkdirSync(at), (at: string) => writeFileSync(at, " ".repeat(700_001))]) {
         await expectRefusal(swapFor(path, swap), { reason: "Expected a bounded regular input file", ...before });
       }
@@ -395,12 +391,6 @@ describe("refused by what npm or bun install gives", () => {
     },
     { name: "another version", registry: answer(PINNED, { ...published, version: "1.2.4" }), reason: "The registry returned another package or version" },
     { name: "no name", registry: answer(PINNED, { version: VERSION }), reason: "The registry returned another package or version" },
-    { name: "a connector with no resource provider", registry: answer(PINNED, { ...published, dependencies: {} }), reason: "jive-resource-provider-<kind>" },
-    {
-      name: "a connector that lists no dependencies",
-      registry: answer(PINNED, { name: CONNECTOR, version: VERSION, jive: published.jive }),
-      reason: "jive-resource-provider-<kind>",
-    },
   ])("$name from npm", async ({ registry, reason }) => {
     await expectRefusal({ ...wellBehaved, registry }, { reason, asked: [PINNED], installed: false });
   });
@@ -433,14 +423,14 @@ describe("refused by what npm or bun install gives", () => {
     {
       name: "a lock too large to send",
       change: { resolved: `${NEW_LOCK}${" ".repeat(699_000)}`, frozen: ":" },
-      files: { "src/convex/installed.ts": `${INSTALLED}//${"x".repeat(45_000)}\n` },
+      files: { "package.json": json({ ...manifest, description: "x".repeat(45_000) }) },
       reason: "Prepared files exceed the commit limit",
     },
     {
-      name: "a config too large to send",
+      name: "a manifest too large to send",
       change: { resolved: NEW_LOCK, frozen: ":" },
-      files: { "src/convex/installed.ts": `${INSTALLED}//${"x".repeat(99_000)}\n`, "src/convex/convex.config.ts": `${CONVEX_CONFIG}//${"x".repeat(2_000)}\n` },
-      reason: "Prepared manifest and config exceed the result limit",
+      files: { "package.json": json({ ...manifest, description: "x".repeat(99_820) }) },
+      reason: "The prepared manifest exceeds the result limit",
     },
   ];
   test.each([...cases])("$name", async ({ change, files, reason }) => {

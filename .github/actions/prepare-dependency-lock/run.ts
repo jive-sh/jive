@@ -2,7 +2,7 @@ import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as e from "effect";
-import { preparationArtifacts, preparationSourceFiles } from "./preparation-artifacts.js";
+import { canonicalJson, withDependency } from "./server-text";
 
 const registry = "https://registry.npmjs.org";
 const lockLimit = 700_000;
@@ -79,35 +79,17 @@ async function prepare(root: string, input: { readonly package: string; readonly
     throw new Error("Unsupported project layout");
   }
   if (e.Option.isNone(e.Schema.decodeUnknownOption(RegistryDependencies)(manifest))) throw new Error("Expected registry versions in the organization manifest");
-  // The files the organization's server reads and edits for this package's kind, so both write the same edits.
-  const files: Record<string, string> = {};
-  for (const path of preparationSourceFiles(input.package)) {
-    files[path] = path === "package.json" ? text : await regular(join(root, path), 100_000);
-  }
+  const pinned = withDependency({ manifest, text, name: input.package, version: input.version });
   const registryResponse = await fetch(`${registry}/${encodeURIComponent(input.package)}/${encodeURIComponent(input.version)}`, {
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   if (!registryResponse.ok) throw new Error("The pinned package could not be read");
-  // npm's document of the pinned version: its manifest's `jive` block says how a connector is installed, and its
-  // `exports` whether a workflow package publishes its workflows' names.
+  // npm's document of the pinned version. The server installs the package by its manifest's `jive` block, and compares the
+  // one it read with this one.
   const published = e.Schema.decodeUnknownSync(JsonObject)(await registryResponse.json());
   if (published["name"] !== input.package || published["version"] !== input.version) throw new Error("The registry returned another package or version");
-  const { dependencies: maybeDependencies } = e.Schema.decodeUnknownSync(
-    e.Schema.Struct({
-      dependencies: e.Schema.OptionFromOptionalNullOr(e.Schema.Record(e.Schema.String, e.Schema.String)),
-    }),
-  )(published);
-  const artifacts = preparationArtifacts(files, {
-    name: input.package,
-    version: input.version,
-    dependencies: e.Option.getOrElse(maybeDependencies, () => ({})),
-    jive: published["jive"],
-    exports: published["exports"],
-  });
-  const { manifest: pinned, config: editedConfig } = artifacts;
-  const artifactBytes = Buffer.byteLength(pinned) + Object.values(editedConfig).reduce((count, text) => count + Buffer.byteLength(text), 0);
-  if (artifactBytes > 100_000) throw new Error("Prepared manifest and config exceed the result limit");
+  if (Buffer.byteLength(pinned) > 100_000) throw new Error("The prepared manifest exceeds the result limit");
   const folder = await mkdtemp(join(tmpdir(), "jive-bun-lock-"));
   try {
     const config = join(folder, "bunfig.toml");
@@ -135,8 +117,15 @@ async function prepare(root: string, input: { readonly package: string; readonly
     if ((await regular(join(folder, "bun.lock"), lockLimit)) !== lockfile || (await regular(join(folder, "package.json"), 100_000)) !== pinned)
       throw new Error("Frozen install changed its inputs");
     const digest = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
-    if (artifactBytes + Buffer.byteLength(lockfile) > 740_000) throw new Error("Prepared files exceed the commit limit");
-    return { ...input, ...artifacts, manifestSha256: digest(pinned), baseLockSha256: digest(base), lockfile };
+    if (Buffer.byteLength(pinned) + Buffer.byteLength(lockfile) > 740_000) throw new Error("Prepared files exceed the commit limit");
+    return {
+      ...input,
+      manifest: pinned,
+      jiveSha256: digest(canonicalJson(published["jive"])),
+      manifestSha256: digest(pinned),
+      baseLockSha256: digest(base),
+      lockfile,
+    };
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
