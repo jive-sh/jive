@@ -152,21 +152,17 @@ component"). For npm, the steps `packages:provision` ran in the server moved int
 - keep or replace the trusted publisher;
 - record the package.
 
-## The accountKeys component
+## Organization keys and `accountKeys`
 
-The component holds the organization's npm connection (connector `npm`), sealed under `CONNECTION_KEY`, and the
-P-256 signing passkey registered on that npm account. `provision` calls these two after it has the
-organization. Neither checks a session. They are not in the app's client API.
+Organization P-256 signing passkeys and organization SSH keys live on each organization's own Convex server
+(`keys:createPasskey`, `keys:lookupPasskey`, `keys:listPasskeys`, `keys:signPasskeyAssertion`, `keys:sshPublicKey`,
+`keys:signWithSshKey`), called with a 10-minute `organizations:accessToken` bearer from `@jive-sh/server`.
+`keys:signPasskeyAssertion` returns the raw ECDSA P-256 SHA-256 signature (`r‖s`) over
+`authenticatorData || sha256(clientDataJSON)` rather than a WebAuthn assertion.
 
-```ts
-accountKeys.npmConnection.token({ organizationId: string }): { token: string } | null
-accountKeys.npmConnection.sign({ organizationId: string, challenge: bytes }): { credentialId: string, signature: bytes }
-```
-
-`token` returns null when the organization has no npm connection. `sign`'s `signature` is the raw ECDSA P-256
-SHA-256 signature, `r‖s`, not a WebAuthn assertion (no authenticator data, no clientDataJSON). It throws
-`"This organization has no signing passkey yet."` when the organization has no passkey. `challenge` is the bytes
-the connector asks to be signed.
+Historically, `@jive-sh/server`'s `accountKeys` component also held the organization's npm connection (connector `npm`,
+sealed under `CONNECTION_KEY`) and signing passkey (`accountKeys.npmConnection.token` / `accountKeys.npmConnection.sign`).
+That central-server signing passkey path has been replaced by the organization server's `keys` module above.
 
 A person with the organization's npm access creates that connection once, through the browser sign-in the daemon
 already runs (`npmSessions:save`, naming the code repository). The app resolves the session and the repository's
