@@ -73,7 +73,7 @@ test.each([
     "jive-connector-github": "0.12.0",
   });
   expect(result.config["src/convex/installed.ts"]).toContain('import { githubConnector } from "jive-connector-github"');
-  expect(result.config["src/convex/installed.ts"]).toContain('{ mount: "github", identity: githubConnector, requestedResources: true }');
+  expect(result.config["src/convex/installed.ts"]).toContain('{ mount: "github", identity: githubConnector, requestedResources: true, modelGroups: false, movesFrom: [] }');
   expect(result.config["src/convex/convex.config.ts"]).toContain('import github from "jive-connector-github/convex.config.js"');
   expect(result.config["src/convex/convex.config.ts"]).toContain('github: { component: github, env: { REQUIRE_ACCOUNT_ACTIVATION: "true" } }');
 });
