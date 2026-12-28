@@ -4,7 +4,7 @@ import * as path from "node:path";
  * What jive keeps in the person's home directory, shared by every process that reads it: the CLI writes the session
  * and organization public keys, and `jive-daemon` reads both. Git and ssh are pointed at the public key and the
  * agent socket per repository by `jive init` and `jive pkg load` (never through `~/.ssh`). The same daemon serves
- * `jive`, `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools on its API socket.
+ * `jive`, `jive-ssh-sign`, `skill-sync`, and local tools on its API socket.
  *
  * One daemon serves a person however many copies of jive are installed: a second copy finds the pidfile names a
  * live process and stands down. The older pidfiles stay so a source run stands down while an old process still
@@ -34,7 +34,7 @@ export const jiveHomePaths = (homeDirectory: string) => {
     daemonPidFile: path.join(jiveHome, "jive-daemon.pid"),
     /**
      * Where `jive-daemon` answers local socket requests (`modules/extension-daemon/protocol.ts`): `jive`,
-     * `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools. Owner-only.
+     * `jive-ssh-sign`, `skill-sync`, and local tools. Owner-only.
      */
     daemonSocket: path.join(jiveHome, "jive-daemon.sock"),
     extensionDaemonPidFile: path.join(jiveHome, "extension-daemon.pid"),

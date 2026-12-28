@@ -190,8 +190,12 @@ jive pkg on acme widget git -- status --short
 ```
 
 Jive [finds the organization](#initializing-a-workspace) from the GitHub owner. GitHub decides which
-repositories its key can access. If you’re upgrading a workspace that used a personal SSH key, run
-`jive init` again from the workspace root.
+repositories its key can access.
+
+**Upgrading from 0.36.x or earlier?** Run `jive init` in each existing workspace before your next
+fetch or push. The standalone `jive-ssh` command has been removed. Initialization updates each
+repository's local Git settings to use `jive org <organization> ssh`. Update scripts that called
+`jive-ssh` directly too.
 
 Use the CLI installed alongside `jive-daemon` on macOS or Linux for Git host lookups, membership lists
 and confirmed sign-out. On Windows the daemon cannot verify the requesting process, so the membership
@@ -212,6 +216,7 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive pkg on <owner> <repo> <command> [-- <args…>]` | Run a command in a loaded checkout and return its exit code. Put `--` before the command's own flags. Tab completes loaded GitHub owners and repositories for `on` and `unload`. |
 | `jive daemons` | List Jive-based daemons registered on this machine, including each daemon's status, executable and log. Jive first removes broken registrations and orphaned daemon logs from `~/.jive/logs/`. If a package with a broken registration is still installed, Jive names the package to reinstall. |
 | `jive upgrade` | Install `@jive-sh/jive@latest` with the package manager that installed Jive. |
+| [`jive org <organization> ssh [options] <destination> [command…]`](#using-an-organization-key-outside-git) | Connect over SSH with the organization's key. Git uses this command for fetches and pushes. |
 | `jive org <organization> connectors [--json]` | List installed connectors, their active `<connector>.<id>` connections and the default connection for each provider. Pass `--json` to print the full `connectors:discover` response on stdout. |
 | `jive org <organization> connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]` | Connect an account as `<connector>.<id>`. The default ID is `default`. If installation is needed, `connectors:connect` queues `jive-connector-<connector>` and reports the package, version, commit and repository. Run the command again after deployment. For device sign-in, Jive prints the verification URL and user code and polls `connectors:pollConnect` for approval. Only owners can connect accounts. |
 | `jive org <organization> disconnect <connector>[.<id>] [--forget-unreadable]` | Disconnect one active account through `connectors:disconnect`. If multiple accounts match the connector, give the full `<connector>.<id>`. Only owners can disconnect accounts. |
@@ -223,7 +228,7 @@ a terminal and `NO_COLOR` is not set to a value, as a shell command you could pa
 
 ```
 git \
-  -c 'core.sshCommand=JIVE_SSH_ORGANIZATION=studio /home/ada/.bun/bin/jive-ssh' \
+  -c 'core.sshCommand=/home/ada/.bun/bin/jive org studio ssh' \
   -c ssh.variant=ssh \
   -c url.git@github.com:.insteadOf=https://github.com/ \
   clone https://github.com/acme/widget /home/ada/src/widget
@@ -232,15 +237,9 @@ git \
 `--help`, `--version` and Tab completion (`jive --setup-completion`) work as for every command built with
 `jive-abstract-library`'s `Cli`.
 
-Two more commands are installed beside `jive`, for git and for you:
-
-| Command | What it does |
-| --- | --- |
-| [`jive-ssh <ssh arguments…>`](src/entrypoints/jive-ssh.ts) | Run OpenSSH with the key selected by `JIVE_SSH_ORGANIZATION`. Git uses this command for SSH connections. |
-| [`jive-ssh-sign <ssh-keygen arguments…>`](src/entrypoints/jive-ssh-sign.ts) | Run `ssh-keygen` through Jive's agent. For `-Y sign`, Git passes the organization's managed public key file as `-f`. Verification runs without a Jive session. |
-
-If Git still calls `jive-ssh-keygen` from Jive 0.7.0, [initialize the workspace again](#initializing-a-workspace)
-to update the signing command.
+Jive also installs [`jive-ssh-sign`](src/entrypoints/jive-ssh-sign.ts) as Git's SSH signing program.
+For `-Y sign`, Git supplies the organization's managed public key file with `-f`. Verification runs
+without a Jive session.
 
 ## Workspace layout
 
@@ -284,7 +283,7 @@ For a repository whose owner resolves to `studio`, Jive sets the following local
 
 - For commits, `user.signingKey` points to `~/.jive/ssh/orgs/studio.pub`. Git signs through `jive-ssh-sign`
   with `gpg.format=ssh`, `commit.gpgSign=true` and `gpg.ssh.program` set to that executable.
-- For fetches and pushes, `core.sshCommand` runs `jive-ssh` with `JIVE_SSH_ORGANIZATION=studio`. Jive sets
+- For fetches and pushes, `core.sshCommand` runs `jive org studio ssh`. Jive sets
   `ssh.variant=ssh` and `url."git@github.com:".insteadOf "https://github.com/"`.
 
 Git can use these settings in a new shell. To inspect them, run `git config --local --get user.signingKey`
@@ -419,9 +418,10 @@ The organization keeps its SSH private key on its own server. Your machine cache
 `PATH`), a running `jive-daemon` and a signed-in user with access to the organization's key. GitHub must
 recognize that key for SSH access and for commit verification. Jive needs no GitHub token for these operations.
 
-1. [`jive-ssh`](src/entrypoints/jive-ssh.ts) reads `JIVE_SSH_ORGANIZATION`. For a commit, Git passes the
-   repository's `user.signingKey` to [`jive-ssh-sign`](src/entrypoints/jive-ssh-sign.ts) as `-f`. If you set
-   the environment variable too, it must name the same organization.
+1. For a connection, the organization comes from [`jive org studio ssh`](src/modules/ssh-wrappers/ssh.ts).
+   For a commit, Git passes the repository's `user.signingKey` to [`jive-ssh-sign`](src/entrypoints/jive-ssh-sign.ts)
+   as `-f`. The [signing helper](src/modules/ssh-wrappers/organization.ts) identifies the organization from
+   that file's path. Neither command uses an environment variable or a machine default to select the organization.
 2. The wrapper checks your session with `jive-daemon` over `~/.jive/jive-daemon.sock` and requests the
    organization's public key. The daemon obtains an access token from `organizations:accessToken` and
    reads the key from `keys:sshPublicKey` on the organization's server.
@@ -441,7 +441,7 @@ Jive keeps Git settings local to each repository and leaves `~/.ssh` untouched.
 To connect to a server that accepts the organization's key, select the organization for the command.
 
 ```sh
-JIVE_SSH_ORGANIZATION=studio jive-ssh user@host
+jive org studio ssh user@host
 ```
 
 Jive passes `IdentityAgent=~/.jive/signing-agent.sock`, `IdentityFile=~/.jive/ssh/orgs/studio.pub` and
@@ -471,9 +471,9 @@ jive-ssh-sign -Y sign -f ~/.jive/ssh/orgs/studio.pub -n file release.tar
 ```
 
 This writes `release.tar.sig`. To verify it, use `ssh-keygen -Y verify` with an `allowed_signers` file.
-If you omit `-f` when signing, set `JIVE_SSH_ORGANIZATION` so Jive can supply the file. Jive refuses multiple
-`-f` options and paths outside its managed organization keys. Both wrappers exit 255 on refusal and otherwise
-return the OpenSSH command's exit code.
+Signing requires exactly one `-f` with the path to a managed organization public key. Jive refuses
+missing or repeated keys and paths outside `~/.jive/ssh/orgs/`. Both commands exit 255 on refusal and
+otherwise return the OpenSSH command's exit code.
 
 ### Test coverage
 
@@ -481,10 +481,10 @@ return the OpenSSH command's exit code.
 [`src/modules/signing-agent/signing-agent.test.ts`](src/modules/signing-agent/signing-agent.test.ts) and
 [`src/workspace-cutover.test.ts`](src/workspace-cutover.test.ts) use a scratch home and local test servers.
 
-- `jive-ssh` connects to a local sshd with the organization's key and passes Git's `-o SendEnv=GIT_PROTOCOL`
+- `jive org studio ssh` connects to a local sshd with the organization's key and passes Git's `-o SendEnv=GIT_PROTOCOL`
   and ssh's exit code through. `jive-ssh-sign -Y sign` signs through the agent. Verification, key lookup and
   key generation pass through to `ssh-keygen` without asking the daemon.
-- The wrapper tests cover missing selections, conflicting organizations, unexpected key files, explicit SSH
+- The wrapper tests cover missing keys, ignored environment variables, unexpected key files, explicit SSH
   identity options, agent forwarding, `-G` and refusals when the session or daemon is unavailable.
 - `jive user whoami` reports the account and organization memberships, including empty and unavailable lists
   ([user command tests](src/user-commands.test.ts)).
@@ -494,7 +494,7 @@ return the OpenSSH command's exit code.
   returns before a stopped daemon has exited; the test needs `bun run jive:cicd:build` first, and CI runs it.
 - The agent refuses a sign request with no session, and one whose session the server has ended, without opening a
   sign-in; an unreachable server fails a sign request without asking the server a second time.
-- After `jive init`, a commit is signed through `jive-ssh-sign`, verifies, and is pushed through `jive-ssh` to the
+- After `jive init`, a commit is signed through `jive-ssh-sign`, verifies, and is pushed through `jive org <organization> ssh` to the
   sshd.
 - In a fresh folder without an origin or a global Git identity, `jive init` asks for the author name and
   email and sets them locally without choosing a signing key.
@@ -514,7 +514,7 @@ request carries `protocolVersion`, and a mismatch is refused with which side to 
 
 | Request | Response |
 | --- | --- |
-| `GetSession` | `SignedOut`, `SigningIn { loginUrl, expiresAt, approvalDevices }`, `SignedIn { username, expiresAt, confirmedByServer, unreachableServerUrl }`, or `Failed { message }` when the server refused to check the session. `confirmedByServer` is false when the server could not be reached: `username` and `expiresAt` are then the ones saved at the last check, and `unreachableServerUrl` names the server. `jive-ssh` and `jive-ssh-sign` send it on the daemon socket directly. |
+| `GetSession` | `SignedOut`, `SigningIn { loginUrl, expiresAt, approvalDevices }`, `SignedIn { username, expiresAt, confirmedByServer, unreachableServerUrl }`, or `Failed { message }` when the server refused to check the session. `confirmedByServer` is false when the server could not be reached: `username` and `expiresAt` are then the ones saved at the last check, and `unreachableServerUrl` names the server. `jive org <organization> ssh` and `jive-ssh-sign` send it on the daemon socket directly. |
 | `WhoAmI { includeOrganizations? }` | As for `GetSession`, with a one-day renewal when the server confirms a personal session. `jive user whoami` sets `includeOrganizations` to `true`. For the installed CLI, the daemon adds `organizations` to `SignedIn` when it can confirm memberships for the same personal session. An empty array means no memberships. An absent field means the list is unavailable. |
 | `StartSignIn` | `SigningIn`, or `SignInFailed { reason }` when Jive can't be reached. Opens this machine's sign-in request, or adds the asking program to the one waiting (see Signing in). `jive user login` sends it on the daemon socket directly. |
 | `AwaitSignIn` | `SignInFinished` once the sign-in under way stored its session, or `SignInFailed { reason }`. |

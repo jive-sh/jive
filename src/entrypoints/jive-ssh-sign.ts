@@ -5,7 +5,7 @@ import { SIGNING_COMMAND_NAME } from "@/constants";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { sshKeygenOptions } from "@/modules/ssh-wrappers/command-line";
-import { organizationKey, organizationKeyProblem, SELECT_ORGANIZATION } from "@/modules/ssh-wrappers/organization";
+import { organizationKeyProblem, signingKey } from "@/modules/ssh-wrappers/organization";
 import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { sshKeygenEnvironmentThroughAgent } from "@/modules/ssh-wrappers/through-agent";
@@ -21,14 +21,13 @@ const program = e.Effect.gen(function* () {
   // ssh-keygen keeps the last -Y it is given.
   const maybeMode = e.Array.findLast(options, (option) => option.letter === "Y");
   if (e.Option.exists(maybeMode, ({ maybeValue }) => e.Option.contains(maybeValue, "sign"))) {
-    const daemonClient = yield* modules.daemonClient;
-    const keyOptions = options.filter(({ letter }) => letter === "f");
-    const selected = organizationKey(homeDirectory, keyOptions);
-    if (e.Result.isFailure(selected) || e.Option.isNone(selected.success)) {
-      yield* e.Effect.logError(e.Result.isFailure(selected) ? selected.failure : SELECT_ORGANIZATION);
+    const selected = signingKey(homeDirectory, options);
+    if (e.Result.isFailure(selected)) {
+      yield* e.Effect.logError(selected.failure);
       return REFUSED;
     }
-    const key = selected.success.value;
+    const key = selected.success;
+    const daemonClient = yield* modules.daemonClient;
     const session = signingSessionOf(yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession())));
     if (session._tag === "Blocked") {
       yield* e.Effect.logError(problemLine(session.problem));
@@ -41,7 +40,6 @@ const program = e.Effect.gen(function* () {
       yield* e.Effect.logError(maybeProblem.value);
       return REFUSED;
     }
-    if (keyOptions.length === 0) args.unshift("-f", key.publicKeyFile);
   }
   const ran = yield* e.Effect.result(
     e.Effect.gen(() =>

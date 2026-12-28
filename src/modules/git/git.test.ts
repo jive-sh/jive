@@ -333,7 +333,7 @@ describe("the repositories in a workspace", () => {
       { child: "nested one", organization: "second" },
     ]) {
       const fetch = e.Option.getOrThrow(e.Array.findFirst(fetches, (command) => command.arguments.includes(child)));
-      expect(fetch.optionLines).toContainEqual(["-c", `core.sshCommand=JIVE_SSH_ORGANIZATION=${organization} '/opt/a b/bin/jive-ssh'`]);
+      expect(fetch.optionLines).toContainEqual(["-c", `core.sshCommand='/opt/a b/bin/jive' org ${organization} ssh`]);
     }
   });
 });
@@ -349,7 +349,7 @@ test("repository settings retain the selected organization for SSH and signing w
       },
     }),
   );
-  expect(git(root, "config", "--local", "--get", "core.sshCommand")).toBe("JIVE_SSH_ORGANIZATION=acme '/opt/a b/bin/jive-ssh'");
+  expect(git(root, "config", "--local", "--get", "core.sshCommand")).toBe("'/opt/a b/bin/jive' org acme ssh");
   expect(git(root, "config", "--local", "--get", "gpg.ssh.program")).toBe("/opt/a b/bin/jive-ssh-sign");
   expect(git(root, "config", "--local", "--get", "user.signingKey")).toBe(publicKeyFile);
 });
@@ -357,7 +357,7 @@ test("repository settings retain the selected organization for SSH and signing w
 test("a clone uses the resolved Jive organization even when it differs from the GitHub owner", async () => {
   await use((git) => git.clone({ repo: new RepoIdentifier("acme", "widget"), directory: path.join(scratch, "elsewhere", "widget") }, "team"), recorded);
   const settings = [
-    "core.sshCommand=JIVE_SSH_ORGANIZATION=team '/opt/a b/bin/jive-ssh'",
+    "core.sshCommand='/opt/a b/bin/jive' org team ssh",
     "ssh.variant=ssh",
     "url.git@github.com:.insteadOf=https://github.com/",
   ];

@@ -7,48 +7,24 @@ import type { CommandLineOption } from "./command-line";
 import { daemonProblem, problemLine } from "./signing-session";
 
 const ORGANIZATION_SLUG = /^[a-z0-9][a-z0-9-]*$/;
-export const SELECT_ORGANIZATION = "Set JIVE_SSH_ORGANIZATION to the organization whose SSH key you want to use";
-
-export function namedOrganization(): e.Result.Result<e.Option.Option<string>, string> {
-  const maybeOrganization = e.pipe(
-    e.Option.fromUndefinedOr(process.env["JIVE_SSH_ORGANIZATION"]),
-    e.Option.map((written) => written.trim()),
-    e.Option.filter((organization) => organization !== ""),
-  );
-  if (e.Option.isSome(maybeOrganization) && !ORGANIZATION_SLUG.test(maybeOrganization.value)) {
-    return e.Result.fail(`JIVE_SSH_ORGANIZATION (${maybeOrganization.value}) is not a valid organization name`);
-  }
-  return e.Result.succeed(maybeOrganization);
-}
+const SIGNING_KEY_REQUIRED = "Use one -f with the public key at ~/.jive/ssh/orgs/<organization>.pub";
 
 type OrganizationKey = Pick<OrganizationSshKey, "organization" | "publicKeyFile">;
 
-/** Git passes user.signingKey as -f even when core.sshCommand sets the organization only for ssh. */
-export function organizationKey(
-  homeDirectory: string,
-  keyOptions: ReadonlyArray<CommandLineOption>,
-): e.Result.Result<e.Option.Option<OrganizationKey>, string> {
+export function organizationKey(homeDirectory: string, organization: string): e.Result.Result<OrganizationKey, string> {
+  if (!ORGANIZATION_SLUG.test(organization)) return e.Result.fail("Invalid organization name. Use lowercase letters, numbers and hyphens");
   const directory = jiveHomePaths(homeDirectory).organizationPublicKeyDirectory;
-  const named = namedOrganization();
-  if (e.Result.isFailure(named)) return e.Result.fail(named.failure);
-  const maybeFile = e.Array.head(keyOptions);
-  if (e.Option.isNone(maybeFile)) {
-    return e.Result.succeed(
-      e.Option.map(named.success, (organization) => ({
-        organization,
-        publicKeyFile: path.join(directory, `${organization}.pub`),
-      })),
-    );
-  }
-  const publicKeyFile = e.Option.getOrElse(maybeFile.value.maybeValue, () => "");
-  const organization = path.basename(publicKeyFile, ".pub");
-  if (keyOptions.length !== 1 || !ORGANIZATION_SLUG.test(organization) || publicKeyFile !== path.join(directory, `${organization}.pub`)) {
-    return e.Result.fail("Use one -f with the public key at ~/.jive/ssh/orgs/<organization>.pub");
-  }
-  if (e.Option.isSome(named.success) && organization !== named.success.value) {
-    return e.Result.fail(`The signing key is for ${organization}. Set JIVE_SSH_ORGANIZATION to ${organization} or select the key for ${named.success.value}`);
-  }
-  return e.Result.succeed(e.Option.some({ organization, publicKeyFile }));
+  return e.Result.succeed({ organization, publicKeyFile: path.join(directory, `${organization}.pub`) });
+}
+
+/** Git passes user.signingKey as -f. Accept only the exact path Jive manages for that organization. */
+export function signingKey(homeDirectory: string, options: ReadonlyArray<CommandLineOption>): e.Result.Result<OrganizationKey, string> {
+  const files = options.filter(({ letter }) => letter === "f");
+  const maybeFile = e.Option.flatMap(e.Array.head(files), ({ maybeValue }) => maybeValue);
+  if (files.length !== 1 || e.Option.isNone(maybeFile)) return e.Result.fail(SIGNING_KEY_REQUIRED);
+  const key = organizationKey(homeDirectory, path.basename(maybeFile.value, ".pub"));
+  if (e.Result.isFailure(key) || key.success.publicKeyFile !== maybeFile.value) return e.Result.fail(SIGNING_KEY_REQUIRED);
+  return key;
 }
 
 export function organizationKeyProblem(

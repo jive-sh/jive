@@ -59,7 +59,7 @@ export interface IGit {
    * loaded it changes nothing.
    */
   loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
-  /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive-ssh`, as `git clone` would. */
+  /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive org <organization> ssh`. */
   clone(input: { readonly repo: RepoIdentifier; readonly directory: string }, organization: string): EffectGen<void, BadPreconditionsError>;
   removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError>;
   /** The top of the git repository `directory` is in. */
@@ -81,7 +81,7 @@ export interface IGit {
   useHttpsSubmoduleUrls(repository: string): EffectGen<number, BadPreconditionsError>;
   /**
    * Does `useHttpsSubmoduleUrls` in `root` and every repository under it, syncs the URLs into git config, and checks out
-   * every submodule not yet checked out, at any depth, fetching over SSH through `jive-ssh`. A submodule already checked
+   * every submodule not yet checked out, at any depth, through its own `jive org <organization> ssh`. A submodule already checked
    * out keeps its HEAD and working tree. Returns how many URLs it rewrote and how many submodules it checked out.
    */
   checkOutSubmodulesOverHttps(
@@ -91,7 +91,7 @@ export interface IGit {
   ): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
   /**
    * Sets exactly what jive needs in `repository`: commits made as the workspace's git identity and signed with the
-   * organization key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed over SSH through `jive-ssh`.
+   * organization key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed through `jive org <organization> ssh`.
    */
   configureRepository(input: { readonly repository: string; readonly settings: RepositorySettings }): EffectGen<void, BadPreconditionsError>;
 }

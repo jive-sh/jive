@@ -241,6 +241,7 @@ async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: Readonl
 const errorOf = (exit: e.Exit.Exit<void, unknown>): unknown => e.Option.getOrThrow(e.Exit.findErrorOption(exit));
 const widget = () => path.join(workspace, "packages", "@acme", "widget");
 const gitConfigIn = (directory: string, key: string) => sh(["git", "config", "--local", "--get", key], directory);
+const sshCommand = (organization: string) => `${shellQuote(path.join(path.dirname(process.execPath), "jive"))} org ${organization} ssh`;
 
 describe("jive in a workspace", () => {
   test("load clones the repo as a submodule, configures it to sign and push through jive, and installs it", async () => {
@@ -259,14 +260,14 @@ describe("jive in a workspace", () => {
     expect(gitConfigIn(widget(), "commit.gpgSign")).toBe("true");
     expect(gitConfigIn(widget(), "user.signingKey")).toBe(path.join(scratch, "studio.pub"));
     expect(gitConfigIn(widget(), "gpg.ssh.program")).toEndWith("/jive-ssh-sign");
-    expect(gitConfigIn(widget(), "core.sshCommand")).toBe(`JIVE_SSH_ORGANIZATION=studio ${shellQuote(path.join(path.dirname(process.execPath), "jive-ssh"))}`);
+    expect(gitConfigIn(widget(), "core.sshCommand")).toBe(sshCommand("studio"));
     expect(gitConfigIn(widget(), "ssh.variant")).toBe("ssh");
     expect(gitConfigIn(widget(), "user.name")).toBe(persona.name);
     expect(gitConfigIn(widget(), "user.email")).toBe(persona.email);
     // The widget's own submodule is fetched and configured too; .gitmodules records only https URLs.
     expect(readFileSync(path.join(widget(), "gadget", "gadget.txt"), "utf8")).toBe("gadget\n");
     expect(gitConfigIn(path.join(widget(), "gadget"), "gpg.ssh.program")).toEndWith("/jive-ssh-sign");
-    expect(gitConfigIn(path.join(widget(), "gadget"), "core.sshCommand")).toEndWith("/jive-ssh");
+    expect(gitConfigIn(path.join(widget(), "gadget"), "core.sshCommand")).toBe(sshCommand("studio"));
     expect(gitConfigIn(path.join(widget(), "gadget"), "user.email")).toBe(persona.email);
     expect(readFileSync(path.join(workspace, ".gitmodules"), "utf8")).not.toContain("git@");
     expect(readFileSync(path.join(widget(), "installed-here.txt"), "utf8").trim()).toBe(widget());
@@ -436,7 +437,7 @@ describe("jive in the nearest git repository", () => {
     // Both loaded repos were set up by jive init, run in them as the load's last step.
     for (const repository of [path.join(inner, "packages", "decomp-project-image"), path.join(outer, "packages", "jive-abstract-library")]) {
       expect(gitConfigIn(repository, "gpg.format")).toBe("ssh");
-      expect(gitConfigIn(repository, "core.sshCommand")).toEndWith("/jive-ssh");
+      expect(gitConfigIn(repository, "core.sshCommand")).toBe(sshCommand("studio"));
       expect(gitConfigIn(repository, "user.email")).toBe(persona.email);
     }
     expect(fromInner.logs).toContain(`Setting up the workspace at ${inner}/packages/decomp-project-image`);
@@ -467,7 +468,7 @@ describe("jive in the nearest git repository", () => {
       `${formatShellCommand({
         program: "git",
         optionLines: [
-          ["-c", `core.sshCommand=JIVE_SSH_ORGANIZATION=studio ${shellQuote(path.join(path.dirname(process.execPath), "jive-ssh"))}`],
+          ["-c", `core.sshCommand=${sshCommand("studio")}`],
           ["-c", "ssh.variant=ssh"],
           ["-c", "url.git@github.com:.insteadOf=https://github.com/"],
         ],
@@ -484,7 +485,7 @@ describe("jive in the nearest git repository", () => {
     expect(logs).toContain(`Setting up the workspace at ${clone}`);
     expect(gitConfigIn(clone, "user.name")).toBe("Łukasz O'Brien-Müller");
     expect(gitConfigIn(clone, "gpg.format")).toBe("ssh");
-    expect(gitConfigIn(clone, "core.sshCommand")).toEndWith("/jive-ssh");
+    expect(gitConfigIn(clone, "core.sshCommand")).toBe(sshCommand("studio"));
     expect(gitConfigIn(clone, "url.git@github.com:.insteadOf")).toBe("https://github.com/");
     expect(status(clone)).toBe("");
   }, 30_000);
@@ -519,7 +520,7 @@ describe("jive in the nearest git repository", () => {
       expect(gitConfigIn(repository, "user.signingKey")).toBe(path.join(scratch, "studio.pub"));
       expect(gitConfigIn(repository, "commit.gpgSign")).toBe("true");
       expect(gitConfigIn(repository, "gpg.ssh.program")).toEndWith("/jive-ssh-sign");
-      expect(gitConfigIn(repository, "core.sshCommand")).toEndWith("/jive-ssh");
+      expect(gitConfigIn(repository, "core.sshCommand")).toBe(sshCommand("studio"));
       expect(gitConfigIn(repository, "ssh.variant")).toBe("ssh");
       expect(gitConfigIn(repository, "url.git@github.com:.insteadOf")).toBe("https://github.com/");
     }
@@ -618,7 +619,7 @@ describe("jive in the nearest git repository", () => {
     expect(sh(["git", "config", "-f", ".gitmodules", "submodule.packages/decomp-project-image.url"], root)).toBe(acme("decomp-project-image"));
     expect(sh(["git", "ls-files", "--stage", "--", "packages/decomp-project-image"], root)).toStartWith("160000 ");
     expect(gitConfigIn(path.join(root, "packages", "decomp-project-image"), "gpg.format")).toBe("ssh");
-    expect(gitConfigIn(path.join(root, "packages", "decomp-project-image"), "core.sshCommand")).toEndWith("/jive-ssh");
+    expect(gitConfigIn(path.join(root, "packages", "decomp-project-image"), "core.sshCommand")).toBe(sshCommand("studio"));
   }, 30_000);
 
   test("in a monorepo shaped like chaine, load puts a scoped package at packages/@scope/name, by its package name", async () => {
@@ -683,12 +684,14 @@ describe("jive in the nearest git repository", () => {
     expect(gitConfigIn(checkout, "commit.gpgSign")).toBe("true");
   }, 30_000);
 
-  test("init resolves each repository's GitHub owner through the daemon without manual selection", async () => {
+  test("init replaces legacy SSH commands using each repository's GitHub owner, even with a stale environment selection", async () => {
     const root = monorepo({ name: "two-organizations", submodules: [{ url: acme("aoe2-in-browser"), path: "packages/game" }] });
     const game = path.join(root, "packages", "game");
     const gameUrl = "https://github.com/games-owner/aoe2-in-browser";
     sh(["git", "config", "-f", ".gitmodules", "submodule.packages/game.url", gameUrl], root);
     sh(["git", "remote", "set-url", "origin", gameUrl], game);
+    sh(["git", "config", "--local", "core.sshCommand", "/old/bin/jive-ssh"], root);
+    sh(["git", "config", "--local", "core.sshCommand", "JIVE_SSH_ORGANIZATION=studio /old/bin/jive-ssh"], game);
     const { person } = prompting({ terminal: false });
     process.env["JIVE_SSH_ORGANIZATION"] = "unrelated";
     try {
@@ -703,7 +706,7 @@ describe("jive in the nearest git repository", () => {
       [game, "games"],
     ] as const) {
       expect(gitConfigIn(repo, "user.signingKey")).toBe(path.join(scratch, `${org}.pub`));
-      expect(gitConfigIn(repo, "core.sshCommand")).toStartWith(`JIVE_SSH_ORGANIZATION=${org} `);
+      expect(gitConfigIn(repo, "core.sshCommand")).toBe(sshCommand(org));
       expect(sh(["git", "config", "--local", "--list"], repo)).not.toContain("jive.organization=");
     }
   }, 30_000);

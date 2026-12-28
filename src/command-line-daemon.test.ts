@@ -42,7 +42,7 @@ beforeEach(() => {
 const asks = (request: string) => `{"protocolVersion":1,"requestId":"1","request":{"_tag":"${request}"}}\n`;
 async function run(entrypoint: string, ...args: ReadonlyArray<string>) {
   const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "entrypoints", entrypoint), ...args], {
-    env: { ...currentEnvironment(), HOME: home, JIVE_SSH_ORGANIZATION: "studio" },
+    env: { ...currentEnvironment(), HOME: home },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -79,13 +79,13 @@ test.each([
 
 test("ssh asks who is signed in without renewing the session", async () => {
   daemon.answer = '{"_tag":"SignedOut"}';
-  const { exitCode, stderr } = await run("jive-ssh.ts", "nobody@127.0.0.1");
+  const { exitCode, stderr } = await run("jive.ts", "org", "studio", "ssh", "nobody@127.0.0.1");
   expect({ exitCode, asked: daemon.asked }).toEqual({ exitCode: 255, asked: asks("GetSession") });
   expect(stderr).toContain("not signed in to Jive");
 });
 
 test("ssh refuses an extra identity before asking the daemon", async () => {
-  const { exitCode, stderr } = await run("jive-ssh.ts", "-i", "key", "nobody@127.0.0.1");
+  const { exitCode, stderr } = await run("jive.ts", "org", "studio", "ssh", "-i", "key", "nobody@127.0.0.1");
   expect({ exitCode, asked: daemon.asked }).toEqual({ exitCode: 255, asked: "" });
   expect(stderr).toContain("Remove -i");
 });

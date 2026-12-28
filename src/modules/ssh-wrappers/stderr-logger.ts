@@ -2,9 +2,8 @@ import * as e from "effect";
 import { inspect } from "node:util";
 
 /**
- * How `jive-ssh` and `jive-ssh-sign` print: every line to stderr, named after the program as ssh names itself
- * (`jive-ssh: …`), a warning marked `warning:`. Their stdout is ssh's and ssh-keygen's own, which git reads as its
- * protocol or a signature, so nothing of jive's may go there.
+ * Git reads the SSH protocol or a signature on stdout. Keep all Jive diagnostics on stderr
+ * and name the command that produced them.
  */
 export const wrapperLogger = (programName: string) =>
   e.Logger.layer([

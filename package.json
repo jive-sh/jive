@@ -1,14 +1,14 @@
 {
   "$schema": "./package.schema.json",
   "name": "@jive-sh/jive",
-  "version": "0.36.1",
+  "version": "0.37.0",
   "license": "MIT",
   "description": "Manage Jive packages, workspaces, accounts and organizations. Sign Git commits and push over SSH with an organization key.",
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
     "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
-    "jive:cicd:audit": "jive-library cicd audit",
+    "jive:cicd:audit": "jive-library cicd audit || (bash show-format.sh && exit 1)",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",

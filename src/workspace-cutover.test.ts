@@ -197,12 +197,13 @@ function freePort(): number {
 }
 
 beforeAll(async () => {
-  delete process.env["JIVE_SSH_ORGANIZATION"];
+  // An environment variable left by an older release must not select a key for a commit or SSH connection.
+  process.env["JIVE_SSH_ORGANIZATION"] = "unrelated";
   mkdirSync(path.dirname(paths.agentSocket), { recursive: true });
 
-  // jive's installed jive-ssh and jive-ssh-sign, run from source with the scratch home.
+  // Run the installed commands from source with the scratch home. The old jive-ssh executable is absent.
   mkdirSync(installedBin);
-  for (const command of ["jive-ssh", "jive-ssh-sign"]) {
+  for (const command of ["jive", "jive-ssh-sign"]) {
     const entrypoint = path.join(import.meta.dir, "entrypoints", `${command}.ts`);
     writeFileSync(
       path.join(installedBin, command),
@@ -286,7 +287,7 @@ beforeAll(async () => {
   sh(["git", ...viaFiles, "clone", "-q", "git@github.com:acme/loose.git", path.join(checkout, "packages", "loose")], scratch);
   sh(["git", "remote", "set-url", "origin", "git@github.com:games-owner/loose.git"], path.join(checkout, "packages", "loose"));
 
-  // jive-daemon's two sockets: the agent, and the API socket jive-ssh and jive-ssh-sign ask who is signed in.
+  // The signing agent and the API socket that jive and jive-ssh-sign use to check the session.
   const daemonLayer = e.pipe(
     SigningAgentImpl.Layer,
     e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
@@ -361,7 +362,7 @@ test("jive init moves every .gitmodules to https, checks out the nested submodul
     expect(sh(["git", "config", "--local", "--list"], repository)).not.toContain("jive.organization=");
     expect(gitConfigIn(repository, "user.signingKey")).toBe(repository === loose ? otherPublicKeyFile : publicKeyFile);
     expect(gitConfigIn(repository, "commit.gpgSign")).toBe("true");
-    expect(gitConfigIn(repository, "core.sshCommand")).toBe(`JIVE_SSH_ORGANIZATION=${organization} ${path.join(installedBin, "jive-ssh")}`);
+    expect(gitConfigIn(repository, "core.sshCommand")).toBe(`${path.join(installedBin, "jive")} org ${organization} ssh`);
     expect(gitConfigIn(repository, "ssh.variant")).toBe("ssh");
     expect(gitConfigIn(repository, "url.git@github.com:.insteadOf")).toBe("https://github.com/");
     expect(Bun.spawnSync(["git", "config", "--local", "--get", "remote.origin.pushurl"], { cwd: repository, env: currentEnvironment() }).exitCode).toBe(1);
@@ -375,12 +376,11 @@ test("jive init moves every .gitmodules to https, checks out the nested submodul
 }, 60_000);
 
 test("a commit in the nested submodule is signed through jive, ssh-keygen -Y verify accepts it, and it pushes over jive's SSH connection", async () => {
-  // The two GitHub owners resolve to separate signing keys without a shell selector.
+  // Each GitHub owner resolves to a separate signing key despite the stale shell setting.
   const loose = path.join(checkout, "packages", "loose");
   const otherCommit = await run(["git", "commit", "--allow-empty", "-m", "signed by games"], loose);
   expect(otherCommit.exitCode).toBe(0);
   expect((await verifyHeadSignature(loose, otherKey.publicKeyLine)).stdout).toContain('Good "git" signature for tester@example.com');
-  expect("JIVE_SSH_ORGANIZATION" in process.env).toBe(false);
   writeFileSync(path.join(gadget(), "signed.txt"), "signed by jive\n");
   sh(["git", "add", "signed.txt"], gadget());
   const committed = await run(["git", "commit", "-m", "signed by jive"], gadget());
@@ -400,8 +400,8 @@ test("a commit in the nested submodule is signed through jive, ssh-keygen -Y ver
   expect(listed.stdout).toContain("refs/heads/main");
   const pushed = await overSsh(["push", "origin", "HEAD:refs/heads/signed"]);
   expect(pushed.stderr).not.toContain("Permission denied");
-  // git passes jive-ssh its own -o SendEnv=GIT_PROTOCOL, which draws no warning.
-  expect(listed.stderr + pushed.stderr).not.toContain("jive-ssh");
+  // Git passes `jive org studio ssh` its own -o SendEnv=GIT_PROTOCOL, which draws no warning.
+  expect(listed.stderr + pushed.stderr).not.toContain("jive org studio ssh:");
   expect(pushed.exitCode).toBe(0);
   const head = sh(["git", "rev-parse", "HEAD"], gadget());
   expect(sh(["git", "--git-dir", path.join(remotes, "acme", "gadget.git"), "rev-parse", "refs/heads/signed"], scratch)).toBe(head);
@@ -448,7 +448,7 @@ test("the handed-over repository check finds every repository on jive, and the r
     [
       "sh",
       "-c",
-      `${everyRepository} p=$(git -C "$d" config gpg.ssh.program); s=$(git -C "$d" config core.sshCommand); v=$(git -C "$d" config ssh.variant); u=$(git -C "$d" config url.git@github.com:.insteadOf); case "$p,$s,$v,$u" in */jive-ssh-sign,*/jive-ssh,ssh,https://github.com/) ;; *) echo "NOT ON JIVE: $d";; esac; done; echo "repo check done"`,
+      `${everyRepository} p=$(git -C "$d" config gpg.ssh.program); s=$(git -C "$d" config core.sshCommand); v=$(git -C "$d" config ssh.variant); u=$(git -C "$d" config url.git@github.com:.insteadOf); case "$p,$s,$v,$u" in */jive-ssh-sign,*/jive" org "*" ssh",ssh,https://github.com/) ;; *) echo "NOT ON JIVE: $d";; esac; done; echo "repo check done"`,
     ],
     checkout,
   );
