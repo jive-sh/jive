@@ -1,7 +1,5 @@
-import { makeFunctionReference, type ApiFromModules, type FunctionArgs, type FunctionReturnType } from "convex/server";
+import { makeFunctionReference, type FunctionReturnType } from "convex/server";
 import type { api } from "@jive-sh/server-client";
-import type { requiredRepositoryFunctions } from "jive-abstract-organization/app/connectors/required-repositories.js";
-import type { signInFunctions } from "jive-abstract-organization/app/connectors/sign-in.js";
 import * as e from "effect";
 import { CreatedOrganizationValue } from "./contract";
 
@@ -72,17 +70,12 @@ export const RepositoryChoices = e.Schema.Union([
   Refusal,
 ]);
 
-type OrganizationConnectors = ApiFromModules<{
-  connectors: Pick<ReturnType<typeof signInFunctions>, "groups"> & Pick<ReturnType<typeof requiredRepositoryFunctions>, "repositoryChoices">;
-}>["connectors"];
-
-/** The organization template exports these functions on its own deployment, outside the core server's generated api. */
-function connectorFunction<Name extends keyof OrganizationConnectors>(name: Name) {
-  type F = OrganizationConnectors[Name];
-  return makeFunctionReference<F["_type"], FunctionArgs<F>, FunctionReturnType<F>>(`connectors:${name}`);
-}
-export const connectorGroups = connectorFunction("groups");
-export const repositoryChoices = connectorFunction("repositoryChoices");
+export const connectorGroups = makeFunctionReference<"query", { sessionToken?: string }, typeof ConnectorGroups.Encoded>("connectors:groups");
+export const repositoryChoices = makeFunctionReference<
+  "action",
+  { resource: string; connection: string; sessionToken?: string },
+  typeof RepositoryChoices.Encoded
+>("connectors:repositoryChoices");
 
 // Convex authenticates a bearer before looking up the function. A redacted NoAuthProvider can also mean
 // a configured provider rejected the token. Only a separate, exact missing-function reply proves absence.

@@ -14,7 +14,11 @@ shipping and running software, and the infrastructure behind it. A few ideas run
 
 - **Developer platform:** the `jive` CLI (this repository), the CI/CD pipeline every Jive package runs (its
   [reusable workflow](.github/workflows/reusable-pipeline.yml), contract in [CICD_API.md](CICD_API.md)), and resource
-  provisioning, which makes sure every resource a package needs exists in its organization.
+  provisioning, which makes sure every resource a package needs exists in its organization. Calls to organization servers
+  derive a domain-separated per-organization session token (`jive_org_...`) locally from the Jive session token (zero
+  `organizations:accessToken` calls and zero token caching). Local background workers (`skill-sync-daemon`) talk to
+  organization servers through local `jive-daemon` (`ProxyOrganizationWorkerFunction` / `ProxyOrganizationWorkerHttp`,
+  gated by executable verification in `peer-program.ts`) with zero `/worker/token` endpoint and zero worker JWTs.
 - **Agentic workflow platform:** workflows of agents and code that run an organization's work. A software factory
   is one set of them, binary decompilation another, a business and its operations another.
 

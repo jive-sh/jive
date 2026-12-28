@@ -8,7 +8,9 @@ import { DaemonRequest, DaemonResponse, RequestEnvelope, ResponseEnvelope } from
  */
 
 const REQUESTS: ReadonlyArray<string> = [
-  '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}',
+  '{"_tag":"ProxyOrganizationWorkerFunction","organization":"jive-sh","kind":"query","path":"workers:budgets","argsJson":"{}"}',
+  '{"_tag":"ProxyOrganizationWorkerHttp","organization":"jive-sh","method":"GET","pathAndQuery":"/worker/files?run=r1&ref=f1"}',
+  '{"_tag":"ProxyOrganizationWorkerHttp","organization":"jive-sh","method":"POST","pathAndQuery":"/worker/feedback","contentType":"application/json","bodyBase64":"e30="}',
   '{"_tag":"GetSession"}',
   '{"_tag":"WhoAmI"}',
   '{"_tag":"WhoAmI","includeOrganizations":true}',
@@ -37,7 +39,9 @@ const REQUESTS: ReadonlyArray<string> = [
 ];
 
 const RESPONSES: ReadonlyArray<string> = [
-  '{"_tag":"WorkerToken","organization":"jive-sh","purpose":"intake","deployment":"https://d.convex.cloud","token":"t","expiresAt":5}',
+  '{"_tag":"ProxiedWorkerFunction","status":200,"bodyJson":"{}"}',
+  '{"_tag":"ProxiedWorkerHttp","status":200,"bodyBase64":"e30="}',
+  '{"_tag":"ProxiedWorkerHttp","status":200,"contentType":"application/json","bodyBase64":"e30="}',
   '{"_tag":"SignedOut"}',
   '{"_tag":"SessionRemoved","sshKeyCacheCleared":true}',
   '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true,"organizations":["acme"]}',

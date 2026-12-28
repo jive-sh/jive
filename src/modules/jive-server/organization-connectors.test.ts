@@ -4,6 +4,7 @@ import * as e from "effect";
 import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers, type FakeRequest } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
+import { deriveOrgSessionToken } from "./org-session-token";
 import { CI_CONNECTORS_DISCOVER_PATH, CI_CONNECTORS_ON_PATH, type ConnectRequest } from "./organization-connectors";
 
 const deployment = "https://acme-org.convex.cloud";
@@ -143,7 +144,6 @@ function answerJob({ url }: FakeRequest): Response {
 const ANSWERS = { answerOrganizationCall, answerJob, authenticatedUrl: deployment };
 
 function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl }: typeof ANSWERS = ANSWERS) {
-  let accessCount = 0;
   const { requests, layer } = fakeServers((request) => {
     if (request.url.startsWith(deployment)) return answerOrganizationCall(request);
     if (!request.url.startsWith(convexUrl)) return answerJob(request);
@@ -154,9 +154,6 @@ function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl
           { name: "zeta", convexServer: { hosting: "managed", url: "https://zeta-org.convex.cloud" } },
           { name: "acme", convexServer: { hosting: "managed", url: deployment } },
         ]);
-      case "organizations:accessToken":
-        accessCount += 1;
-        return convexSuccess({ token: `org-access-token-${accessCount}`, expiresAt: Date.now() + 600_000 });
       case "organizationBuildPlan:authenticatedUrl":
         return convexSuccess(authenticatedUrl);
       default:
@@ -196,22 +193,20 @@ test("reads distinct GitHub owner logins only from the requested organization's 
       { ...gitHostOrganization, id: "acme2" },
     ],
   });
+  const expectedOrgToken = await deriveOrgSessionToken("user-session-secret", "acme");
   expect(result).toEqual(e.Result.succeed(["Acme-Labs", "acme2"]));
   expect(requests.map(convexCall)).toEqual([
     { path: "organizations:list", args: { sessionToken: "user-session-secret" } },
-    { path: "organizations:accessToken", args: { sessionToken: "user-session-secret", organization: "acme" } },
-    { path: "connectors:discover", args: {} },
+    { path: "connectors:discover", args: { sessionToken: expectedOrgToken } },
   ]);
-  expect(requests.filter(({ url }) => url === `${deployment}/api/query`).map(({ maybeAuthorization }) => maybeAuthorization)).toEqual([
-    e.Option.some("Bearer org-access-token-1"),
-  ]);
+  expect(requests.filter(({ url }) => url === `${deployment}/api/query`).map(({ maybeAuthorization }) => maybeAuthorization)).toEqual([e.Option.none()]);
 });
 
 test("empty or unrelated declarations grant no GitHub owners and trigger no fallback", async () => {
   for (const declaredResources of [[], [{ ...gitHostOrganization, resourceType: "repository", id: "other-owner/repo" }]]) {
     const { result, requests } = await declaredOwners({ ...sampleCatalog, declaredResources });
     expect(result).toEqual(e.Result.succeed([]));
-    expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "organizations:accessToken", "connectors:discover"]);
+    expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "connectors:discover"]);
   }
 });
 
@@ -236,9 +231,10 @@ test("one invalid GitHub owner login rejects the entire declaration list", async
 });
 
 test("propagates discovery refusals without exposing credentials echoed by the organization", async () => {
+  const expectedOrgToken = await deriveOrgSessionToken("user-session-secret", "acme");
   const denied = await declaredOwners({ status: "refused", reason: "Access denied" });
   expect(denied.result).toEqual(e.Result.fail(expect.objectContaining({ call: "connectors:discover", reason: "Access denied" })));
-  const reflected = await declaredOwners({ status: "refused", reason: "bad token org-access-token-1" });
+  const reflected = await declaredOwners({ status: "refused", reason: `bad token ${expectedOrgToken}` });
   expect(reflected.result).toEqual(e.Result.fail(expect.objectContaining({ reason: "The server returned a credential in its reply." })));
 });
 
@@ -306,19 +302,20 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
   expect(outcome.answered).toMatchObject({ status: "answered", result: { status: "listed", resources: [{ id: "mon-1" }] } });
   expect(outcome.disconnected).toEqual({ status: "disconnected", connectionId: "maple:c1", ref: e.Option.some("maple.prod") });
 
-  // Only one organizations:accessToken exchange for all 6 org calls.
-  expect(requests.filter((request) => convexCall(request).path === "organizations:accessToken")).toHaveLength(1);
+  // Zero organizations:accessToken exchanges — all 6 org calls use locally derived org sessionToken!
+  expect(requests.filter((request) => convexCall(request).path === "organizations:accessToken")).toHaveLength(0);
+  const expectedOrgToken = await deriveOrgSessionToken(session.sessionToken, "acme");
   const orgCalls = requests.filter((r) => r.url.startsWith(deployment));
   expect(orgCalls.map((request) => convexCall(request).args)).toEqual([
-    {},
-    { connector: "sentry" },
-    { connector: "maple", id: "prod", requested: [{ provider: "observability", resourceType: "monitor" }] },
-    { connector: "maple", requestId: "req-1", id: "prod" },
-    { provider: "observability", resource: "monitor", action: "list", args: { parent: { namespace: "prod" } } },
-    { connection: "maple.prod" },
+    { sessionToken: expectedOrgToken },
+    { connector: "sentry", sessionToken: expectedOrgToken },
+    { connector: "maple", id: "prod", requested: [{ provider: "observability", resourceType: "monitor" }], sessionToken: expectedOrgToken },
+    { connector: "maple", requestId: "req-1", id: "prod", sessionToken: expectedOrgToken },
+    { provider: "observability", resource: "monitor", action: "list", args: { parent: { namespace: "prod" } }, sessionToken: expectedOrgToken },
+    { connection: "maple.prod", sessionToken: expectedOrgToken },
   ]);
   for (const call of orgCalls) {
-    expect(call.maybeAuthorization).toEqual(e.Option.some("Bearer org-access-token-1"));
+    expect(call.maybeAuthorization).toEqual(e.Option.none());
     expect(call.redirect).toBe("error");
   }
 });

@@ -43,7 +43,7 @@ import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import type { IDaemonClient } from "@/modules/daemon-client/interface";
 import { ExtensionDaemonImpl } from "./impl";
-import { PROTOCOL_VERSION, type DaemonRequest, type NpmCredential } from "./protocol";
+import { PROTOCOL_VERSION, RequestEnvelope, type DaemonRequest, type NpmCredential } from "./protocol";
 import { cleanupLegacyNativeHostFiles, LEGACY_NATIVE_HOST_MANIFEST_FILENAME, legacyNativeMessagingDirs, runExtensionDaemon } from "./run";
 
 /**
@@ -129,10 +129,13 @@ const { privateKey: signingKey, publicKey: verifyingKey } = await crypto.subtle.
 const signingSpki = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("spki", verifyingKey)));
 
 const fakeServer = JiveServerImpl.mockLayer({
-  *workerToken(input) {
-    if (input.session.sessionToken !== storedSessionToken() || !(yield* input.sign("fixture organization proof")))
-      throw new Error("fixture did not receive a machine-signed request");
-    return { deployment: "https://fixture.convex.cloud", token: "fixture.worker.token", expiresAt: Date.now() + 180_000 };
+  *proxyOrganizationWorkerFunction(input) {
+    if (input.session.sessionToken !== storedSessionToken()) throw new Error("fixture did not receive the stored session");
+    return { status: 200, bodyJson: JSON.stringify({ status: "success", value: [] }) };
+  },
+  *proxyOrganizationWorkerHttp(input) {
+    if (input.session.sessionToken !== storedSessionToken()) throw new Error("fixture did not receive the stored session");
+    return { status: 200, maybeContentType: e.Option.some("application/json"), bodyBase64: Buffer.from('{"task":"t1","added":true}').toString("base64") };
   },
   *openMachineSignInRequest(input: {
     readonly machine: MachineDescription;
@@ -243,7 +246,7 @@ const fakeServer = JiveServerImpl.mockLayer({
   *organizationSshPublicKey(input: { readonly organization: string }) {
     return e.Option.fromUndefinedOr(server.orgSshPublicKeys.get(input.organization));
   },
-  clearOrganizationAccessCache() {
+  clearOrganizationDirectoryCache() {
     server.cacheClears += 1;
   },
 });
@@ -924,28 +927,47 @@ describe("creating an organization as the person", () => {
   });
 });
 
-test("only the installed skill-sync daemon receives a worker grant, even when the caller is installed jive", async () => {
-  const ask = (isInstalledSkillSync: boolean) =>
+test("only the installed skill-sync daemon can proxy worker calls, even when the caller is installed jive", async () => {
+  const ask = (request: DaemonRequest, isInstalledSkillSync: boolean) =>
     e.Effect.runPromise(
       e.pipe(
         e.Effect.gen(function* () {
           return yield* (yield* modules.extensionDaemon).answerLine({
-            line: JSON.stringify({
+            line: e.Schema.encodeSync(e.Schema.fromJsonString(RequestEnvelope))({
               protocolVersion: PROTOCOL_VERSION,
               requestId: "worker",
-              request: { _tag: "GetWorkerToken", organization: "jive-sh", purpose: "work" },
+              request,
             }),
             caller: { executableNames: ["skill-sync-daemon"] },
-            isInstalled: (command) => command === "jive" || isInstalledSkillSync,
+            isInstalled: (command) => command === "jive" || (command === "skill-sync" && isInstalledSkillSync),
           });
         }),
         e.Effect.provide(daemonLayer(recordingPoster)),
       ),
     );
-  expect((await ask(false)).response).toMatchObject({ _tag: "Refused" });
-  const answer = await ask(true);
-  expect(answer.response).toMatchObject({ _tag: "WorkerToken", organization: "jive-sh", purpose: "work", token: "fixture.worker.token" });
-  expect(JSON.stringify(answer)).not.toContain(storedSessionToken());
+  const fnReq: DaemonRequest = {
+    _tag: "ProxyOrganizationWorkerFunction",
+    organization: "jive-sh",
+    kind: "query",
+    path: "workers:budgets",
+    argsJson: "{}",
+  };
+  const httpReq: DaemonRequest = {
+    _tag: "ProxyOrganizationWorkerHttp",
+    organization: "jive-sh",
+    method: "POST",
+    pathAndQuery: "/worker/feedback",
+    contentType: e.Option.some("application/json"),
+    bodyBase64: e.Option.some(Buffer.from('{"item":"i1","text":"hi"}').toString("base64")),
+  };
+  expect((await ask(fnReq, false)).response).toMatchObject({ _tag: "Refused" });
+  expect((await ask(httpReq, false)).response).toMatchObject({ _tag: "Refused" });
+  const fnAnswer = await ask(fnReq, true);
+  expect(fnAnswer.response).toMatchObject({ _tag: "ProxiedWorkerFunction", status: 200 });
+  expect(JSON.stringify(fnAnswer)).not.toContain(storedSessionToken());
+  const httpAnswer = await ask(httpReq, true);
+  expect(httpAnswer.response).toMatchObject({ _tag: "ProxiedWorkerHttp", status: 200 });
+  expect(JSON.stringify(httpAnswer)).not.toContain(storedSessionToken());
 });
 
 describe("signing as this machine for skill-sync", () => {

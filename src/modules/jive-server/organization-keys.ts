@@ -4,7 +4,7 @@ import * as e from "effect";
 /**
  * Function references and decoders for each organization's own Convex `keys` module
  * (`jive-abstract-organization/app/keys/functions.ts`). Every call goes to the organization's deployment URL from
- * `organizations:list` authenticated with a 10-minute bearer token from `@jive-sh/server`'s `organizations:accessToken`.
+ * `organizations:list`, authenticated with a locally derived per-organization `sessionToken` (`jive_org_...`).
  */
 
 export const OrganizationPasskey = e.Schema.Struct({
@@ -40,8 +40,8 @@ const MANAGED_DEPLOYMENT_URL = /^https:\/\/[a-z0-9-]+\.convex\.cloud$/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /**
- * Validates and normalizes an organization's Convex deployment URL from `organizations:list` before sending it an
- * `organizations:accessToken` bearer. Managed deployments must be `https://<slug>.convex.cloud`; self-hosted
+ * Validates and normalizes an organization's Convex deployment URL from `organizations:list` before sending it a
+ * locally derived per-organization `sessionToken`. Managed deployments must be `https://<slug>.convex.cloud`; self-hosted
  * deployments must be clean `https:` origins (or loopback `http:` for local development) with no credentials, query
  * string, or fragment.
  */

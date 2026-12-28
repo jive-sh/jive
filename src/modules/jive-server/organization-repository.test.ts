@@ -5,6 +5,7 @@ import * as e from "effect";
 import { modules } from "@/modules";
 import { convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
+import { deriveOrgSessionToken } from "./org-session-token";
 import { type ConnectorGroups, type RepositoryChoices, type RequiredResource } from "./organization-repository";
 
 const required = {
@@ -78,10 +79,8 @@ async function choose(servers: Servers) {
         return convexSuccess([{ name: named.name, convexServer: { hosting: servers.hosting, url: servers.url }, codeRepositories: [] }]);
       case "organizationMemberships:list":
         return convexSuccess({ role: servers.role, users: [] });
-      case "organizations:accessToken":
-        return convexSuccess(servers.access());
       case "connectors:groups":
-        return servers.groupResponse(e.Option.isSome(maybeAuthorization), servers.groups);
+        return servers.groupResponse(typeof args["sessionToken"] === "string" && args["sessionToken"].startsWith("jive_org_"), servers.groups);
       case "connectors:repositoryChoices":
         return convexSuccess(servers.choices(e.Option.getOrThrow(e.Record.get(args, "connection"))));
       case "organizations:chooseRequiredResource":
@@ -134,22 +133,17 @@ test("only an eligible connection sees the scoped token and Jive records the ins
           }
         : listed,
   });
+  const expectedOrgToken = await deriveOrgSessionToken(named.sessionToken, named.name);
   expect(result).toEqual(e.Result.succeed({ ...recorded, remaining: e.Option.none() }));
   expect(calls).toEqual([
     { url: convexUrl + "/api/query", path: "organizations:requiredResources", args: named, maybeAuthorization: e.Option.none() },
     { url: convexUrl + "/api/query", path: "organizations:list", args: { sessionToken: named.sessionToken }, maybeAuthorization: e.Option.none() },
-    {
-      url: convexUrl + "/api/action",
-      path: "organizations:accessToken",
-      args: { sessionToken: named.sessionToken, organization: named.name },
-      maybeAuthorization: e.Option.none(),
-    },
-    { url: deployment + "/api/query", path: "connectors:groups", args: {}, maybeAuthorization: e.Option.some("Bearer organization-token") },
+    { url: deployment + "/api/query", path: "connectors:groups", args: { sessionToken: expectedOrgToken }, maybeAuthorization: e.Option.none() },
     ...[other, account].map(({ connectionId }) => ({
       url: deployment + "/api/action",
       path: "connectors:repositoryChoices",
-      maybeAuthorization: e.Option.some("Bearer organization-token"),
-      args: { resource: required.name, connection: connectionId },
+      maybeAuthorization: e.Option.none(),
+      args: { resource: required.name, connection: connectionId, sessionToken: expectedOrgToken },
     })),
     {
       url: convexUrl + "/api/action",
@@ -242,9 +236,10 @@ test.each([
     ...SERVERS,
     groupResponse: (authenticated) => (authenticated ? Response.json(auth, { status: 401 }) : Response.json(body, { status })),
   });
+  const expectedOrgToken = await deriveOrgSessionToken(named.sessionToken, named.name);
   expect(result).toEqual(e.Result.succeed(pending));
-  expect(calls.slice(3)).toEqual([
-    { url: deployment + "/api/query", path: "connectors:groups", args: {}, maybeAuthorization: e.Option.some("Bearer organization-token") },
+  expect(calls.slice(2)).toEqual([
+    { url: deployment + "/api/query", path: "connectors:groups", args: { sessionToken: expectedOrgToken }, maybeAuthorization: e.Option.none() },
     { url: deployment + "/api/query", path: "connectors:groups", args: {}, maybeAuthorization: e.Option.none() },
     { url: convexUrl + "/api/query", path: "organizationMemberships:list", args: named, maybeAuthorization: e.Option.none() },
   ]);
@@ -255,7 +250,7 @@ test("a missing query after successful authentication still requires the owner's
   expect((await choose({ ...SERVERS, groupResponse })).result).toEqual(e.Result.succeed(pending));
   const { result, calls } = await choose({ ...SERVERS, groupResponse, role: "member" });
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ call: "organizationMemberships:list" })));
-  expect(calls).toHaveLength(5);
+  expect(calls).toHaveLength(4);
 });
 
 test.each([
@@ -272,7 +267,7 @@ test.each([
   });
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ call: "connectors:groups", reason: expect.stringContaining("HTTP 401") })));
   expect(last(calls).maybeAuthorization).toEqual(e.Option.none());
-  expect(calls).toHaveLength(5);
+  expect(calls).toHaveLength(4);
 });
 
 test.each([
@@ -284,7 +279,7 @@ test.each([
 ])("a real connector failure is never retried anonymously or accepted (%j)", async ({ status, body }) => {
   const { result, calls } = await choose({ ...SERVERS, groupResponse: () => Response.json(body, { status }) });
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ call: "connectors:groups" })));
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(3);
 });
 
 test("a lost anonymous check never becomes a deferred choice", async () => {
@@ -298,16 +293,12 @@ test("a lost anonymous check never becomes a deferred choice", async () => {
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerUnreachable", call: "connectors:groups" })));
 });
 
-test("reflected credentials stay out of refusals and an invalid token reply never reaches the tenant", async () => {
-  const tenant = await choose({ ...SERVERS, choices: () => ({ status: "refused", reason: "Rejected Bearer organization-token" }) });
+test("reflected credentials stay out of refusals", async () => {
+  const expectedOrgToken = await deriveOrgSessionToken(named.sessionToken, named.name);
+  const tenant = await choose({ ...SERVERS, choices: () => ({ status: "refused", reason: `Rejected ${expectedOrgToken}` }) });
   expect(tenant.result).toEqual(e.Result.fail(expect.objectContaining({ reason: "The server returned a credential in its reply." })));
   const core = await choose({ ...SERVERS, record: { status: "refused", reason: `Rejected ${named.sessionToken}` } });
   expect(JSON.stringify(core.result)).not.toContain(named.sessionToken);
-  for (const access of [{ token: named.sessionToken, expiresAt: Date.now() + 60_000 }, { token: "missing-expiry" }, { token: "expired", expiresAt: 0 }]) {
-    const denied = await choose({ ...SERVERS, access: () => access });
-    expect(denied.result).toEqual(e.Result.fail(expect.objectContaining({ call: "organizations:accessToken" })));
-    expect(last(denied.calls).url).toBe(convexUrl + "/api/action");
-  }
 });
 
 test("the flag satisfies only the infrastructure repository when other generic resources are pending", async () => {

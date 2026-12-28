@@ -38,7 +38,29 @@ export const OneTimeCode = e.Schema.Struct({
 export type OneTimeCode = typeof OneTimeCode.Type;
 
 export const DaemonRequest = e.Schema.Union([
-  e.Schema.TaggedStruct("GetWorkerToken", { organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]) }),
+  /**
+   * Proxies an allowlisted worker Convex function (`workers:*`, `comments:comment*`) to `organization`'s Convex
+   * deployment using a derived per-organization session token held strictly inside `jive-daemon`. Available ONLY to
+   * the installed `skill-sync` daemon/worker binary verified via `peer-program.ts`.
+   */
+  e.Schema.TaggedStruct("ProxyOrganizationWorkerFunction", {
+    organization: e.Schema.NonEmptyString,
+    kind: e.Schema.Literals(["query", "mutation", "action"]),
+    path: e.Schema.NonEmptyString,
+    argsJson: e.Schema.String,
+  }),
+  /**
+   * Proxies an allowlisted worker HTTP request (`/worker/files`, `/worker/feedback`, `/worker/feedback/retract`) to
+   * `organization`'s `.convex.site` deployment with `Authorization: Bearer <derivedOrgToken>`. Available ONLY to the
+   * installed `skill-sync` daemon/worker binary verified via `peer-program.ts`.
+   */
+  e.Schema.TaggedStruct("ProxyOrganizationWorkerHttp", {
+    organization: e.Schema.NonEmptyString,
+    method: e.Schema.Literals(["GET", "POST"]),
+    pathAndQuery: e.Schema.NonEmptyString,
+    contentType: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    bodyBase64: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  }),
   /**
    * Whether this machine is signed in to Jive and as whom, checked with the server, or waiting for a sign-in. Never
    * returns the token.
@@ -210,12 +232,14 @@ export const CreateOrganizationOutcome = e.Schema.Union([
 export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
 
 export const DaemonResponse = e.Schema.Union([
-  e.Schema.TaggedStruct("WorkerToken", {
-    organization: e.Schema.Literal("jive-sh"),
-    purpose: e.Schema.Literals(["work", "intake"]),
-    deployment: e.Schema.String,
-    token: e.Schema.String,
-    expiresAt: e.Schema.Number,
+  e.Schema.TaggedStruct("ProxiedWorkerFunction", {
+    status: e.Schema.Number,
+    bodyJson: e.Schema.String,
+  }),
+  e.Schema.TaggedStruct("ProxiedWorkerHttp", {
+    status: e.Schema.Number,
+    contentType: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    bodyBase64: e.Schema.String,
   }),
   ...SessionStatus.members,
   e.Schema.TaggedStruct("SessionRemoved", { sshKeyCacheCleared: e.Schema.Literal(true) }),

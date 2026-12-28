@@ -4,7 +4,6 @@ import { modules } from "@/modules";
 import { organizationKeyFailure } from "@/modules/organization-key/interface";
 import {
   jiveServerFailure,
-  JiveServerRefused,
   ProvisionAnswer,
   SystemConnection,
   type JiveServerError,
@@ -82,28 +81,51 @@ export class ExtensionDaemonImpl
   }): EffectGen<DaemonResponse> {
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
-      case "GetWorkerToken": {
-        if (!isInstalled("skill-sync")) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
+      case "ProxyOrganizationWorkerFunction": {
+        if (!isInstalled("skill-sync")) {
+          return { _tag: "Refused", reason: "worker proxy requests are available only to the installed skill-sync daemon" };
+        }
         const maybeSession = yield* session.current();
-        if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "worker grants are unavailable" };
-        const { jiveServer, machineIdentity: identity } = this.dependencies;
-        const grant = yield* e.Effect.result(
+        if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "this machine is not signed in to Jive" };
+        const answer = yield* e.Effect.result(
           e.Effect.gen(() =>
-            jiveServer.workerToken({
+            this.dependencies.jiveServer.proxyOrganizationWorkerFunction({
               session: maybeSession.value,
               organization: request.organization,
-              purpose: request.purpose,
-              *sign(message) {
-                return yield* e.pipe(
-                  e.Effect.gen(() => identity.sign(message)),
-                  e.Effect.mapError(() => new JiveServerRefused({ call: "/worker/token", reason: "This machine could not sign its worker request." })),
-                );
-              },
+              kind: request.kind,
+              path: request.path,
+              argsJson: request.argsJson,
             }),
           ),
         );
-        if (e.Result.isFailure(grant)) return { _tag: "Refused", reason: "worker grants are unavailable" };
-        return { _tag: "WorkerToken", organization: request.organization, purpose: request.purpose, ...grant.success };
+        if (e.Result.isFailure(answer)) return { _tag: "Refused", reason: jiveServerFailure(answer.failure) };
+        return { _tag: "ProxiedWorkerFunction", status: answer.success.status, bodyJson: answer.success.bodyJson };
+      }
+      case "ProxyOrganizationWorkerHttp": {
+        if (!isInstalled("skill-sync")) {
+          return { _tag: "Refused", reason: "worker proxy requests are available only to the installed skill-sync daemon" };
+        }
+        const maybeSession = yield* session.current();
+        if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "this machine is not signed in to Jive" };
+        const answer = yield* e.Effect.result(
+          e.Effect.gen(() =>
+            this.dependencies.jiveServer.proxyOrganizationWorkerHttp({
+              session: maybeSession.value,
+              organization: request.organization,
+              method: request.method,
+              pathAndQuery: request.pathAndQuery,
+              maybeContentType: request.contentType,
+              maybeBodyBase64: request.bodyBase64,
+            }),
+          ),
+        );
+        if (e.Result.isFailure(answer)) return { _tag: "Refused", reason: jiveServerFailure(answer.failure) };
+        return {
+          _tag: "ProxiedWorkerHttp",
+          status: answer.success.status,
+          contentType: answer.success.maybeContentType,
+          bodyBase64: answer.success.bodyBase64,
+        };
       }
       case "GetSession":
       case "WhoAmI": {
@@ -178,7 +200,7 @@ export class ExtensionDaemonImpl
         }
         // The legacy socket request never granted arbitrary clients permission to remove cached SSH keys.
         const removed = yield* e.Effect.result(e.Effect.gen(() => machineSignIn.signOut({ clearKeys })));
-        this.dependencies.jiveServer.clearOrganizationAccessCache();
+        this.dependencies.jiveServer.clearOrganizationDirectoryCache();
         if (e.Result.isFailure(removed)) return { _tag: "Failed", message: removed.failure.reason };
         return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved", sshKeyCacheCleared: true };
       }
@@ -263,7 +285,7 @@ export class ExtensionDaemonImpl
 
   /**
    * Answers one WebAuthn create or get using `request.organization`'s passkey on that organization's Convex server
-   * (authenticated via `organizations:accessToken`). On `create`, calls `keys:createPasskey` only (`fmt: "none"`
+   * (authenticated via a locally derived per-organization `sessionToken`). On `create`, calls `keys:createPasskey` only (`fmt: "none"`
    * needs no signing). On `get`, calls `keys:lookupPasskey` first, refuses when unregistered or excluded by
    * `allowCredentials` (so personal passkeys fall through), and signs `authenticatorData || sha256(clientDataJSON)`
    * through `keys:signPasskeyAssertion`. A refusal never leaks the challenge.

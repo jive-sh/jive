@@ -128,12 +128,31 @@ export interface IJiveServer {
     readonly maybeRepositoryOwner: e.Option.Option<string>;
     readonly idToken: (audience: string) => EffectGen<string, string>;
   }): EffectGen<ProvisionAnswer, JiveServerError>;
-  workerToken(input: {
+  /**
+   * Proxies an allowlisted worker Convex function (`workers:*`, `comments:comment*`) to `organization`'s Convex
+   * deployment using a locally derived per-organization session token (`jive_org_...`). Never returns any session
+   * token or derived token to the caller.
+   */
+  proxyOrganizationWorkerFunction(input: {
     readonly session: Session;
-    readonly organization: "jive-sh";
-    readonly purpose: "work" | "intake";
-    readonly sign: (message: string) => EffectGen<string, JiveServerError>;
-  }): EffectGen<{ readonly deployment: string; readonly token: string; readonly expiresAt: number }, JiveServerError>;
+    readonly organization: string;
+    readonly kind: "query" | "mutation" | "action";
+    readonly path: string;
+    readonly argsJson: string;
+  }): EffectGen<{ readonly status: number; readonly bodyJson: string }, JiveServerError>;
+  /**
+   * Proxies an allowlisted worker HTTP request (`/worker/files`, `/worker/feedback`, `/worker/feedback/retract`) to
+   * `organization`'s `.convex.site` deployment with `Authorization: Bearer <derivedOrgToken>`. Never returns any
+   * session token or derived token to the caller.
+   */
+  proxyOrganizationWorkerHttp(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly method: "GET" | "POST";
+    readonly pathAndQuery: string;
+    readonly maybeContentType: e.Option.Option<string>;
+    readonly maybeBodyBase64: e.Option.Option<string>;
+  }): EffectGen<{ readonly status: number; readonly maybeContentType: e.Option.Option<string>; readonly bodyBase64: string }, JiveServerError>;
   /**
    * Opens this machine's sign-in request (`POST <site>/sign-in-requests`), naming the machine and the programs asking.
    * `signature` is the machine key's signature of `jive-sign-in-open\n<publicKey>\n<signedAt>`. Given the session this
@@ -176,7 +195,7 @@ export interface IJiveServer {
   gitIdentityOf(session: Session): EffectGen<e.Option.Option<GitIdentity>, JiveServerError>;
   /**
    * Registers or returns `organization`'s WebAuthn passkey for `rpId` on the organization's own Convex server
-   * (`keys:createPasskey`), authenticated via `organizations:accessToken`. WebAuthn `fmt: "none"` needs no signing.
+   * (`keys:createPasskey`), authenticated via locally derived per-organization session token. WebAuthn `fmt: "none"` needs no signing.
    */
   createOrganizationPasskey(input: {
     readonly session: Session;
@@ -215,8 +234,8 @@ export interface IJiveServer {
     readonly organization: string;
     readonly data: Uint8Array;
   }): EffectGen<Uint8Array, JiveServerError>;
-  /** Clears cached `organizations:accessToken` entries, e.g. when the machine signs out. */
-  clearOrganizationAccessCache(): void;
+  /** Clears cached organization deployment URL entries, e.g. when the machine signs out. */
+  clearOrganizationDirectoryCache(): void;
   /** Lists organization names accessible to `session` (`organizations:list`). */
   listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
