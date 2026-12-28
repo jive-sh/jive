@@ -281,7 +281,7 @@ describe("the repositories in a workspace", () => {
       return yield* e.Effect.flip(e.Effect.gen(() => git.checkOutSubmodulesOverHttps(root, { includeUnconfiguredNested: true }, resolve)));
     });
     expect(failure._tag).toBe("BadPreconditionsError");
-    expect(asked).toEqual(owners);
+    expect(asked).toEqual([...owners]);
     expect(echoed).toEqual([]);
   });
 
