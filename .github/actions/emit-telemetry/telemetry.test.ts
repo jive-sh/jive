@@ -6,11 +6,14 @@ import {
   buildCliEnv,
   buildTelemetryPayload,
   classifyRefCategory,
+  detectAbstractionFromPackageJson,
   emitTelemetry,
+  normalizeAbstraction,
   normalizeEventName,
   normalizeOutcome,
   organizationOf,
   parseStepOutcomes,
+  parseStepTimings,
   redactSensitiveText,
   startedAtMsIn,
 } from "./telemetry";
@@ -62,7 +65,119 @@ describe("CI telemetry payload builder and helpers", () => {
     ).toBe(expected);
   });
 
-  test("normalizes event names, outcomes, startedAtMs, and step outcomes", () => {
+  test.each([
+    {
+      name: "explicit jive.extends",
+      manifest: { jive: { extends: "Jive-Abstract-Library", cicd: {} } },
+      expected: e.Option.some("jive-abstract-library"),
+    },
+    {
+      name: "jive.abstract block takes precedence over library hooks",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "jive-library cicd get-config", "jive:cicd:build": "jive-library cicd build && jive-abstraction build-template" },
+        devDependencies: { "jive-abstract-abstraction": "0.8.0" },
+        jive: { cicd: {}, library: {}, abstract: { replacements: { example: "packageName" } } },
+      },
+      expected: e.Option.some("jive-abstract-abstraction"),
+    },
+    {
+      name: "library hooks ignore secondary non-cicd CLIs like jive-backend-convex lint-scans",
+      manifest: {
+        scripts: {
+          "jive:cicd:get-config": "jive-library cicd get-config",
+          "jive:cicd:build": "jive-library cicd build",
+          "jive:cicd:audit": "jive-library cicd audit && jive-backend-convex lint-scans",
+        },
+        devDependencies: { "jive-abstract-backend-convex": "0.13.0", "jive-abstract-library": "0.22.0", "jive-abstract-organization": "0.33.3" },
+        jive: { cicd: {}, library: {} },
+      },
+      expected: e.Option.some("jive-abstract-library"),
+    },
+    {
+      name: "backend-convex hooks resolve even with multiple abstract dependencies",
+      manifest: {
+        scripts: {
+          "jive:cicd:get-config": "jive-backend-convex cicd get-config",
+          "jive:cicd:build": "jive-backend-convex cicd build",
+          "jive:cicd:audit": "jive-backend-convex cicd audit && git diff --exit-code convex/_generated",
+        },
+        dependencies: { "jive-abstract-connector": "0.14.0", "jive-abstract-organization": "0.39.0" },
+        devDependencies: { "jive-abstract-backend-convex": "0.9.2" },
+      },
+      expected: e.Option.some("jive-abstract-backend-convex"),
+    },
+    {
+      name: "connector hooks resolve to jive-abstract-connector",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "jive-connector cicd get-config", "jive:cicd:build": "jive-connector cicd build" },
+        dependencies: { "jive-abstract-connector": "0.14.0" },
+      },
+      expected: e.Option.some("jive-abstract-connector"),
+    },
+    {
+      name: "organization hooks with pre-command prefix resolve to jive-abstract-organization",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "jive-organization cicd get-config", "jive:cicd:build": "bun run prepare:legacy && jive-organization cicd build" },
+        dependencies: { "jive-abstract-organization": "0.33.1", "jive-abstract-resource-provider-compute": "0.3.0" },
+      },
+      expected: e.Option.some("jive-abstract-organization"),
+    },
+    {
+      name: "app-expo hooks resolve to jive-abstract-app-expo",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "jive-app-expo cicd get-config", "jive:cicd:build": "jive-app-expo cicd build" },
+      },
+      expected: e.Option.some("jive-abstract-app-expo"),
+    },
+    {
+      name: "resource-provider hooks resolve to jive-abstract-resource-provider",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "jive-resource-provider cicd get-config" },
+      },
+      expected: e.Option.some("jive-abstract-resource-provider"),
+    },
+    {
+      name: "bootstrapped source entrypoint hook resolves to jive-abstract-abstraction",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "bun src/entrypoints/jive-abstraction.ts cicd get-config" },
+      },
+      expected: e.Option.some("jive-abstract-abstraction"),
+    },
+    {
+      name: "jive.<kind> block matched against dependencies when hooks are custom",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "bun custom-config.ts" },
+        devDependencies: { "jive-abstract-app-expo": "0.14.0", "jive-abstract-library": "0.27.0" },
+        jive: { cicd: {}, "app-expo": {} },
+      },
+      expected: e.Option.some("jive-abstract-app-expo"),
+    },
+    {
+      name: "single jive-abstract-* dependency fallback",
+      manifest: {
+        scripts: { "jive:cicd:get-config": "bun custom-config.ts" },
+        devDependencies: { "jive-abstract-library": "0.27.0" },
+      },
+      expected: e.Option.some("jive-abstract-library"),
+    },
+    {
+      name: "ambiguous multiple abstract dependencies without hooks returns none",
+      manifest: {
+        devDependencies: { "jive-abstract-library": "0.27.0", "jive-abstract-connector": "0.20.0" },
+      },
+      expected: e.Option.none(),
+    },
+  ])("detectAbstractionFromPackageJson: $name", ({ manifest, expected }) => {
+    expect(detectAbstractionFromPackageJson(JSON.stringify(manifest))).toEqual(expected);
+  });
+
+  test("detectAbstractionFromPackageJson and normalizeAbstraction handle invalid inputs safely", () => {
+    expect(detectAbstractionFromPackageJson("not json")).toEqual(e.Option.none());
+    expect(normalizeAbstraction(e.Option.some("  @Acme/Jive-Abstract-Custom  "))).toEqual(e.Option.some("@acme/jive-abstract-custom"));
+    expect(normalizeAbstraction(e.Option.some("bad name with spaces"))).toEqual(e.Option.none());
+  });
+
+  test("normalizes event names, outcomes, startedAtMs, step outcomes, and step timings", () => {
     expect(normalizeEventName(e.Option.some("push"))).toBe("push");
     expect(normalizeEventName(e.Option.some("pull_request"))).toBe("pull_request");
     expect(normalizeEventName(e.Option.some("workflow_dispatch"))).toBe("workflow_dispatch");
@@ -76,39 +191,66 @@ describe("CI telemetry payload builder and helpers", () => {
     expect(startedAtMsIn(e.Option.some("1735200000000"))).toEqual(e.Option.some(1735200000000));
     for (const raw of ["not-a-number", "", "0", "-1", "1.5", "9".repeat(20)]) expect(startedAtMsIn(e.Option.some(raw))).toEqual(e.Option.none());
 
-    expect(parseStepOutcomes("checkout=success,setup-bun=success,install=skipped,build=failure,audit=,bad!name=success")).toEqual([
+    expect(parseStepOutcomes("checkout=success,setup-bun=success,install=skipped,build=failure,audit:tsc=success,audit=,bad!name=success")).toEqual([
       { step: "checkout", outcome: "success" },
       { step: "setup-bun", outcome: "success" },
       { step: "build", outcome: "failure" },
+      { step: "audit:tsc", outcome: "success" },
+    ]);
+
+    const ndjson = [
+      JSON.stringify({ step: "install", startedAtMs: 1_735_200_002_000, durationMs: 1450.4, outcome: "success" }),
+      "not valid json",
+      JSON.stringify({ step: "audit:tsc", durationMs: 3100, outcome: "failure" }),
+      JSON.stringify({ step: "audit:lint-scans", durationMs: -5, outcome: "success" }),
+      JSON.stringify({ step: "bad!step", durationMs: 100, outcome: "success" }),
+      JSON.stringify({ step: "deploy:plan", startedAtMs: 1_735_200_009_000, durationMs: 420, outcome: "success" }),
+    ].join("\n");
+    expect(parseStepTimings(ndjson)).toEqual([
+      { step: "install", outcome: "success", durationMs: 1450, maybeStartedAtMs: e.Option.some(1_735_200_002_000) },
+      { step: "audit:tsc", outcome: "failure", durationMs: 3100, maybeStartedAtMs: e.Option.none() },
+      { step: "deploy:plan", outcome: "success", durationMs: 420, maybeStartedAtMs: e.Option.some(1_735_200_009_000) },
     ]);
   });
 
-  test("buildTelemetryPayload produces valid observability.metric ingestBatch input accepted by CLI v2 schema validation", () => {
+  test("buildTelemetryPayload emits ci.job.* and ci.step.duration with abstraction, setup synthesis, and sub-step merge", () => {
     const payload = buildTelemetryPayload({
       repository: "jive-sh/jive",
-      job: "deploy",
+      maybeAbstraction: e.Option.some("jive-abstract-library"),
+      job: "build",
       maybeStatus: e.Option.some("success"),
       maybeEventName: e.Option.some("push"),
       maybeRef: e.Option.some("refs/heads/main"),
       maybeDefaultBranch: e.Option.some("main"),
-      maybeEnvironment: e.Option.some("latest"),
+      maybeEnvironment: e.Option.none(),
       maybeStartedAtMs: e.Option.some(1_735_200_000_000),
       nowMs: 1_735_200_012_500,
       stepOutcomes: [
-        { step: "download-artifacts", outcome: "success" },
+        { step: "checkout", outcome: "success" },
         { step: "setup-bun", outcome: "success" },
-        { step: "deploy", outcome: "success" },
+        { step: "build", outcome: "success" },
+        { step: "audit", outcome: "success" },
+      ],
+      stepTimings: [
+        { step: "build", outcome: "success", durationMs: 2_500, maybeStartedAtMs: e.Option.some(1_735_200_003_000) },
+        { step: "audit:tsc", outcome: "success", durationMs: 1_200, maybeStartedAtMs: e.Option.some(1_735_200_006_000) },
+        { step: "audit:fmt", outcome: "success", durationMs: 300, maybeStartedAtMs: e.Option.some(1_735_200_007_500) },
+        { step: "audit", outcome: "success", durationMs: 4_000, maybeStartedAtMs: e.Option.some(1_735_200_005_800) },
+        { step: "deploy:plan", outcome: "success", durationMs: 120, maybeStartedAtMs: e.Option.some(1_735_200_010_000) },
+        { step: "deploy:plan", outcome: "success", durationMs: 150, maybeStartedAtMs: e.Option.some(1_735_200_010_000) },
       ],
     });
 
     expect(NAMESPACE_ID_PATTERN.test(TELEMETRY_NAMESPACE)).toBe(true);
-    expect(payload.metrics.map((metric) => metric.name)).toEqual(["ci.job.runs", "ci.job.duration", "ci.step.runs"]);
+    expect(payload.metrics.map((metric) => metric.name)).toEqual(["ci.job.runs", "ci.job.duration", "ci.step.runs", "ci.step.duration"]);
     for (const metric of payload.metrics) {
       expect(METRIC_NAME_PATTERN.test(metric.name)).toBe(true);
       expect(metric.samples.length).toBeGreaterThan(0);
       for (const sample of metric.samples) {
         expect(Number.isFinite(sample.timestamp)).toBe(true);
         expect(Number.isFinite(sample.value)).toBe(true);
+        expect(e.Record.get(sample.attributes, "abstraction")).toEqual(e.Option.some("jive-abstract-library"));
+        expect(e.Record.get(sample.attributes, "repository")).toEqual(e.Option.some("jive-sh/jive"));
         // Low-cardinality check: never commit SHAs, branch names, or secrets in attributes.
         expect(Object.keys(sample.attributes)).not.toContain("sha");
         expect(Object.keys(sample.attributes)).not.toContain("commit");
@@ -116,21 +258,48 @@ describe("CI telemetry payload builder and helpers", () => {
         expect(Object.keys(sample.attributes)).not.toContain("run_id");
       }
     }
-    expect(payload.metrics.filter(({ name }) => name === "ci.job.duration")).toMatchObject([
-      {
-        samples: [
-          {
-            value: 12_500,
-            attributes: { repository: "jive-sh/jive", job: "deploy", outcome: "success", event: "push", ref_category: "default_branch", environment: "latest" },
-          },
-        ],
-      },
+
+    const stepRuns = e.Option.getOrThrow(e.Array.findFirst(payload.metrics, ({ name }) => name === "ci.step.runs"));
+    expect(stepRuns.samples.map(({ attributes }) => e.Record.get(attributes, "step"))).toEqual([
+      e.Option.some("checkout"),
+      e.Option.some("setup-bun"),
+      e.Option.some("build"),
+      e.Option.some("audit"),
+      e.Option.some("audit:tsc"),
+      e.Option.some("audit:fmt"),
+      e.Option.some("deploy:plan"),
+      e.Option.some("deploy:plan"),
     ]);
+
+    const stepDurations = e.Option.getOrThrow(e.Array.findFirst(payload.metrics, ({ name }) => name === "ci.step.duration"));
+    expect(stepDurations.unit).toBe("ms");
+    expect(
+      stepDurations.samples.map(({ value, kind, attributes }) => ({
+        step: e.Record.get(attributes, "step"),
+        outcome: e.Record.get(attributes, "outcome"),
+        value,
+        kind,
+      })),
+    ).toEqual([
+      { step: e.Option.some("setup"), outcome: e.Option.some("success"), value: 3_000, kind: "histogram" },
+      { step: e.Option.some("build"), outcome: e.Option.some("success"), value: 2_500, kind: "histogram" },
+      { step: e.Option.some("audit:tsc"), outcome: e.Option.some("success"), value: 1_200, kind: "histogram" },
+      { step: e.Option.some("audit:fmt"), outcome: e.Option.some("success"), value: 300, kind: "histogram" },
+      { step: e.Option.some("audit"), outcome: e.Option.some("success"), value: 4_000, kind: "histogram" },
+      { step: e.Option.some("deploy:plan"), outcome: e.Option.some("success"), value: 120, kind: "histogram" },
+      { step: e.Option.some("deploy:plan"), outcome: e.Option.some("success"), value: 150, kind: "histogram" },
+    ]);
+    // Repeated deploy:plan samples get distinct timestamps so neither observation overwrites the other.
+    const deployPlanTimestamps = stepDurations.samples
+      .filter(({ attributes }) => e.Option.contains(e.Record.get(attributes, "step"), "deploy:plan"))
+      .map(({ timestamp }) => timestamp);
+    expect(deployPlanTimestamps).toEqual([1_735_200_010_120, 1_735_200_010_150]);
   });
 
-  test("buildTelemetryPayload omits duration when startedAtMs is missing and never passes --connector", () => {
+  test("buildTelemetryPayload omits durations when timing data is missing and never passes --connector", () => {
     const payload = buildTelemetryPayload({
       repository: "jive-sh/example",
+      maybeAbstraction: e.Option.none(),
       job: "context",
       maybeStatus: e.Option.some("failure"),
       maybeEventName: e.Option.some("pull_request"),
@@ -140,10 +309,11 @@ describe("CI telemetry payload builder and helpers", () => {
       maybeStartedAtMs: e.Option.none(),
       nowMs: 1_735_200_005_000,
       stepOutcomes: [],
+      stepTimings: [],
     });
     expect(payload.metrics).toMatchObject([{ name: "ci.job.runs", samples: [{ value: 1 }] }]);
     expect(payload.metrics.flatMap(({ samples }) => samples.map(({ attributes }) => attributes))).toEqual([
-      { repository: "jive-sh/example", job: "context", outcome: "failure", event: "pull_request", ref_category: "pull_request" },
+      { repository: "jive-sh/example", abstraction: "unknown", job: "context", outcome: "failure", event: "pull_request", ref_category: "pull_request" },
     ]);
 
     const fallbackCmd = buildCliCommand({ organization: "jive-sh", maybeJiveBin: e.Option.none() });
@@ -162,6 +332,7 @@ describe("CI telemetry payload builder and helpers", () => {
       NPM_TOKEN: "npm-super-secret",
       CLOUDFLARE_API_TOKEN: "cf-super-secret",
       CUSTOM_SECRET: "do-not-pass",
+      JIVE_CI_STEP_TIMINGS_FILE: "/runner/temp/timings.jsonl",
     });
     expect(env).toEqual({
       PATH: "/usr/bin",
@@ -207,6 +378,8 @@ describe("emitTelemetry non-fatal behavior and OIDC token safety", () => {
         nowMs: 1_735_200_005_000,
         maybeJiveBin: e.Option.some("jive"),
         timeoutMs: 50,
+        maybePackageJsonText: e.Option.none(),
+        maybeStepTimingsText: e.Option.none(),
       },
     );
     expect(called).toBe(false);
@@ -232,6 +405,8 @@ describe("emitTelemetry non-fatal behavior and OIDC token safety", () => {
       nowMs: 1_735_200_005_000,
       maybeJiveBin: e.Option.some("jive"),
       timeoutMs: 50,
+      maybePackageJsonText: e.Option.none(),
+      maybeStepTimingsText: e.Option.none(),
       runner: async () => ({
         exitCode: 1,
         stderr: `no active connection provides observability.metric on jive-sh (Bearer ${fakeOidcToken} ${fakeOidcUrl})`,
@@ -247,6 +422,8 @@ describe("emitTelemetry non-fatal behavior and OIDC token safety", () => {
       nowMs: 1_735_200_005_000,
       maybeJiveBin: e.Option.some("jive"),
       timeoutMs: 50,
+      maybePackageJsonText: e.Option.none(),
+      maybeStepTimingsText: e.Option.none(),
       runner: async () => ({ exitCode: 137, stderr: "", timedOut: true }),
     });
     expect(timedOut.status).toBe("skipped");

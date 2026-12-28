@@ -130,7 +130,9 @@ pipeline, and Jive supplies what a monorepo would:
   organization's connector credential (`NPM_TOKEN` today) only to the shared pipeline's deploy job on `main` in a
   repository of an organization registered with Jive ([Secret setup](CICD_API.md#secret-setup)).
 - **Zero-secret CI observability:** the reusable pipeline's `context`, `build`, and `deploy` jobs emit low-cardinality
-  job and step metrics (`ci.job.runs`, `ci.job.duration`, `ci.step.runs`) through
+  job and step metrics (`ci.job.runs`, `ci.job.duration`, `ci.step.runs`, `ci.step.duration`) tagged with
+  `repository`, `abstraction` (automatically discovered from `package.json`), `job`, `step`, `outcome`, `event`,
+  `ref_category`, and `environment` through
   `jive org <org> on observability.metric ingestBatch --id cicd --input -` using only `id-token: write` and
   organization-side connector binding/default resolution, with zero GitHub Actions secrets and non-fatal handling when
   no observability connector or grant is configured ([CI observability](CICD_API.md#ci-observability)).

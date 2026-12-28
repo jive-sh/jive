@@ -7,6 +7,8 @@ import { buildOnPayload, parseOnRawArgs, resolveActionSchema } from "@/modules/o
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const REUSABLE_PIPELINE_PATH = resolve(REPO_ROOT, ".github/workflows/reusable-pipeline.yml");
+const START_ACTION_PATH = resolve(REPO_ROOT, ".github/actions/start-telemetry/action.yml");
+const TIME_STEP_SCRIPT_PATH = resolve(REPO_ROOT, ".github/actions/start-telemetry/time-step.ts");
 const EMIT_ACTION_PATH = resolve(REPO_ROOT, ".github/actions/emit-telemetry/action.yml");
 const EMIT_SCRIPT_PATH = resolve(REPO_ROOT, ".github/actions/emit-telemetry/emit-telemetry.ts");
 const TELEMETRY_MODULE_PATH = resolve(REPO_ROOT, ".github/actions/emit-telemetry/telemetry.ts");
@@ -187,6 +189,22 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
     const envOut = join(dir, "env.json");
     const fakeJivePath = join(binDir, "jive");
     writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "@jive-sh/jive",
+        scripts: { "jive:cicd:get-config": "jive-library cicd get-config", "jive:cicd:build": "jive-library cicd build" },
+      }),
+    );
+    const timingsFile = join(dir, "step-timings.jsonl");
+    writeFileSync(
+      timingsFile,
+      [
+        JSON.stringify({ step: "build", startedAtMs: 1_735_200_002_000, durationMs: 1200, outcome: "success" }),
+        JSON.stringify({ step: "audit:tsc", startedAtMs: 1_735_200_003_500, durationMs: 850, outcome: "success" }),
+        JSON.stringify({ step: "audit", startedAtMs: 1_735_200_003_300, durationMs: 1400, outcome: "success" }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
       fakeJivePath,
       [
         "#!/usr/bin/env bun",
@@ -210,6 +228,7 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
         TELEMETRY_STATUS: "success",
         TELEMETRY_STARTED_AT_MS: "1735200000000",
         TELEMETRY_STEP_OUTCOMES: "checkout=success,build=success,audit=success",
+        TELEMETRY_STEP_TIMINGS_FILE: timingsFile,
         GITHUB_REPOSITORY: "jive-sh/jive",
         GITHUB_REPOSITORY_OWNER: "jive-sh",
         GITHUB_EVENT_NAME: "push",
@@ -239,11 +258,11 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
     const result = await runSubprocess(0);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("jive telemetry: emitted 5 sample(s) for build (success) to jive-sh");
+    expect(result.stderr).toContain("jive telemetry: emitted 10 sample(s) for build (success) to jive-sh");
     expect(result.stderr).not.toContain(fakeOidcToken);
     expect(result.stderr).not.toContain(fakeOidcUrl);
     expect(result.args).toEqual(["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "cicd", "--input", "-"]);
-    expect(result.stdin.metrics.map((m) => m.name)).toEqual(["ci.job.runs", "ci.job.duration", "ci.step.runs"]);
+    expect(result.stdin.metrics.map((m) => m.name)).toEqual(["ci.job.runs", "ci.job.duration", "ci.step.runs", "ci.step.duration"]);
     expect(result.childEnv).toEqual({ hasNpmToken: false, ci: "true" });
   });
 
@@ -284,6 +303,8 @@ describe("subprocess execution of emit-telemetry.ts with a fake jive binary", ()
 
 describe("reusable-pipeline.yml workflow contract", () => {
   const workflowText = readFileSync(REUSABLE_PIPELINE_PATH, "utf8");
+  const startActionText = readFileSync(START_ACTION_PATH, "utf8");
+  const timeStepScriptText = readFileSync(TIME_STEP_SCRIPT_PATH, "utf8");
   const actionText = readFileSync(EMIT_ACTION_PATH, "utf8");
   const scriptText = readFileSync(EMIT_SCRIPT_PATH, "utf8");
   const telemetryModuleText = readFileSync(TELEMETRY_MODULE_PATH, "utf8");
@@ -338,6 +359,7 @@ describe("reusable-pipeline.yml workflow contract", () => {
         job: trackedJob,
         status: "${{ job.status }}",
         "started-at-ms": "${{ steps.telemetry-start.outputs['started-at-ms'] }}",
+        "step-timings-file": "${{ steps.telemetry-start.outputs['step-timings-file'] }}",
         ...(trackedJob === "deploy" ? { environment: "${{ matrix.environment.name }}" } : {}),
       });
     }
@@ -351,15 +373,22 @@ describe("reusable-pipeline.yml workflow contract", () => {
     for (const [inputName, inputDef] of Object.entries(actionManifest.inputs)) {
       expect(inputDef.description, `input ${inputName} description must not contain GitHub expression syntax`).not.toContain("${{");
     }
+    const startManifest = e.Schema.decodeUnknownSync(e.Schema.Struct({ description: e.Schema.String, outputs: e.Schema.Record(e.Schema.String, Described) }))(
+      Bun.YAML.parse(startActionText),
+    );
+    expect(startManifest.description).not.toContain("${{");
+    for (const [outputName, outputDef] of Object.entries(startManifest.outputs)) {
+      expect(outputDef.description, `output ${outputName} description must not contain GitHub expression syntax`).not.toContain("${{");
+    }
   });
 
   test("contains zero bespoke HTTP/curl glue, zero vendor names/URLs, and zero package.json selectors", () => {
-    const combinedTelemetryFiles = `${workflowText}\n${actionText}\n${scriptText}\n${telemetryModuleText}`;
+    const combinedTelemetryFiles = `${workflowText}\n${startActionText}\n${timeStepScriptText}\n${actionText}\n${scriptText}\n${telemetryModuleText}`;
     const forbiddenVendors = [/\bmaple\b/i, /\bdatadog\b/i, /\bgrafana\b/i, /\bhoneycomb\b/i, /\bsentry\b/i, /\bnewrelic\b/i, /\bprometheus\b/i, /\botlp\b/i];
     for (const pattern of forbiddenVendors) {
       expect(combinedTelemetryFiles).not.toMatch(pattern);
     }
-    expect(`${actionText}\n${scriptText}\n${telemetryModuleText}`).not.toMatch(/\b(curl|wget|fetch)\b/i);
+    expect(`${startActionText}\n${timeStepScriptText}\n${actionText}\n${scriptText}\n${telemetryModuleText}`).not.toMatch(/\b(curl|wget|fetch)\b/i);
     expect(workflowText).not.toMatch(/\b(curl|wget)\b/i);
 
     const Manifest = e.Schema.fromJsonString(e.Schema.Struct({ jive: e.Schema.Record(e.Schema.String, e.Schema.Unknown) }));

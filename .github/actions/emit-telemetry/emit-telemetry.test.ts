@@ -111,7 +111,7 @@ describe("a job of a repository whose owner is an organization", () => {
     const [timestamp = 0] = [...stdin.matchAll(/"timestamp":(\d+)/g)].map(([, digits = ""]) => Number(digits));
     expect(timestamp).toBeGreaterThanOrEqual(before);
     expect(timestamp).toBeLessThanOrEqual(Date.now());
-    const about = { event: "push", ref_category: "default_branch", environment: "latest" };
+    const about = { abstraction: "unknown", event: "push", ref_category: "default_branch", environment: "latest" };
     const job = { repository: "Acme/widget", job: "deploy", outcome: "success", ...about };
     const step = (name: string, stepOutcome: string) => ({
       timestamp,
@@ -123,6 +123,89 @@ describe("a job of a repository whose owner is an organization", () => {
       { name: "ci.job.runs", unit: "1", samples: [{ timestamp, value: 1, kind: "counter", attributes: job }] },
       { name: "ci.job.duration", unit: "ms", samples: [{ timestamp, value: timestamp - STARTED_AT, kind: "histogram", attributes: job }] },
       { name: "ci.step.runs", unit: "1", samples: [step("setup-bun", "success"), step("deploy", "failure")] },
+    ]);
+  });
+
+  test("discovers abstraction from package.json and emits ci.step.duration from recorded step timings", async () => {
+    const folder = mkdtempSync(join(scratch, "timed-"));
+    writeFileSync(
+      join(folder, "package.json"),
+      JSON.stringify({
+        name: "acme-connector",
+        scripts: { "jive:cicd:get-config": "jive-connector cicd get-config", "jive:cicd:build": "jive-connector cicd build" },
+      }),
+    );
+    const timingsFile = join(folder, "timings.jsonl");
+    const timeStepScript = join(import.meta.dir, "..", "start-telemetry", "time-step.ts");
+
+    // Prove time-step.ts keeps stdout 100% pure (vital for stdout-parsed hooks like get-config / deploy:plan).
+    const okRun = Bun.spawnSync([process.execPath, timeStepScript, "get-config", "--", process.execPath, "-e", 'process.stdout.write("{\\"cicd\\":{}}\\n")'], {
+      cwd: folder,
+      env: { ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)), JIVE_CI_STEP_TIMINGS_FILE: timingsFile },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(okRun.exitCode).toBe(0);
+    expect(okRun.stdout.toString()).toBe('{"cicd":{}}\n');
+    expect(okRun.stderr.toString()).toBe("");
+
+    // Prove time-step.ts preserves nonzero exit codes and still records a failure timing.
+    const failRun = Bun.spawnSync([process.execPath, timeStepScript, "audit:lint", "--", process.execPath, "-e", "process.exit(2)"], {
+      cwd: folder,
+      env: { ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)), JIVE_CI_STEP_TIMINGS_FILE: timingsFile },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(failRun.exitCode).toBe(2);
+
+    // Prove time-step.ts fails open when JIVE_CI_STEP_TIMINGS_FILE cannot be written.
+    const unwritableRun = Bun.spawnSync([process.execPath, timeStepScript, "build", "--", process.execPath, "-e", 'process.stdout.write("pure-stdout")'], {
+      cwd: folder,
+      env: {
+        ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)),
+        JIVE_CI_STEP_TIMINGS_FILE: join(folder, "no-such-dir", "timings.jsonl"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(unwritableRun.exitCode).toBe(0);
+    expect(unwritableRun.stdout.toString()).toBe("pure-stdout");
+
+    const { lines, stderr, exitCode, stdout } = await run({
+      ...DEPLOY,
+      TELEMETRY_JOB: "build",
+      TELEMETRY_ENVIRONMENT: "",
+      TELEMETRY_PACKAGE_DIR: folder,
+      TELEMETRY_STEP_TIMINGS_FILE: timingsFile,
+      TELEMETRY_STEP_OUTCOMES: "checkout=success,setup-bun=success,audit=failure",
+    });
+    expect({ exitCode, stdout }).toEqual({ exitCode: 0, stdout: "" });
+    expect(stderr).toBe("jive telemetry: emitted 10 sample(s) for build (success) to acme\n");
+    const Metrics = e.Schema.fromJsonString(
+      e.Schema.Struct({
+        metrics: e.Schema.Array(
+          e.Schema.Struct({
+            name: e.Schema.String,
+            unit: e.Schema.String,
+            samples: e.Schema.Array(
+              e.Schema.Struct({ value: e.Schema.Number, kind: e.Schema.String, attributes: e.Schema.Record(e.Schema.String, e.Schema.String) }),
+            ),
+          }),
+        ),
+      }),
+    );
+    const decoded = e.Schema.decodeSync(Metrics)(lines("jive.stdin").join(""));
+    expect(decoded.metrics.map(({ name }) => name)).toEqual(["ci.job.runs", "ci.job.duration", "ci.step.runs", "ci.step.duration"]);
+    for (const metric of decoded.metrics) {
+      for (const sample of metric.samples) {
+        expect(e.Record.get(sample.attributes, "abstraction")).toEqual(e.Option.some("jive-abstract-connector"));
+      }
+    }
+    const durations = e.Option.getOrThrow(e.Array.findFirst(decoded.metrics, ({ name }) => name === "ci.step.duration"));
+    expect(durations.samples.map(({ attributes }) => [e.Record.get(attributes, "step"), e.Record.get(attributes, "outcome")])).toEqual([
+      [e.Option.some("setup"), e.Option.some("success")],
+      [e.Option.some("get-config"), e.Option.some("success")],
+      [e.Option.some("audit:lint"), e.Option.some("failure")],
     ]);
   });
 
@@ -146,7 +229,7 @@ describe("a job of a repository whose owner is an organization", () => {
               timestamp: expect.any(Number),
               value: 1,
               kind: "counter",
-              attributes: { repository: "unknown", job: "build", outcome: "unknown", event: "other", ref_category: "other" },
+              attributes: { repository: "unknown", abstraction: "unknown", job: "build", outcome: "unknown", event: "other", ref_category: "other" },
             },
           ],
         },

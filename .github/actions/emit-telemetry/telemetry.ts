@@ -15,6 +15,7 @@ import * as e from "effect";
 export const TELEMETRY_NAMESPACE = "cicd";
 export const TELEMETRY_RESOURCE_TARGET = "observability.metric";
 export const TELEMETRY_ACTION = "ingestBatch";
+export const CI_STEP_TIMINGS_ENV = "JIVE_CI_STEP_TIMINGS_FILE";
 export const DEFAULT_CLI_TIMEOUT_MS = 30_000;
 
 const TrackedJob = e.Schema.Literals(["context", "build", "deploy"]);
@@ -54,8 +55,16 @@ export interface StepOutcomeEntry {
   readonly outcome: ExecutedStepOutcome;
 }
 
+export interface StepTimingEntry {
+  readonly step: string;
+  readonly outcome: ExecutedStepOutcome;
+  readonly durationMs: number;
+  readonly maybeStartedAtMs: e.Option.Option<number>;
+}
+
 export interface TelemetryJobInput {
   readonly repository: string;
+  readonly maybeAbstraction: e.Option.Option<string>;
   readonly job: TrackedJob;
   readonly maybeStatus: e.Option.Option<string>;
   readonly maybeEventName: e.Option.Option<string>;
@@ -65,13 +74,45 @@ export interface TelemetryJobInput {
   readonly maybeStartedAtMs: e.Option.Option<number>;
   readonly nowMs: number;
   readonly stepOutcomes: ReadonlyArray<StepOutcomeEntry>;
+  readonly stepTimings: ReadonlyArray<StepTimingEntry>;
 }
 
 const ORGANIZATION_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const STEP_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const STEP_NAME_PATTERN = /^[a-z0-9][a-z0-9_:-]{0,63}$/;
 const ENVIRONMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+const ABSTRACTION_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
+
+const CICD_HOOK_SCRIPTS: ReadonlyArray<string> = [
+  "jive:cicd:get-config",
+  "jive:cicd:build",
+  "jive:cicd:audit",
+  "jive:cicd:deploy:plan",
+  "jive:cicd:upload-artifacts",
+  "jive:cicd:deploy",
+];
+const SETUP_STEP_NAMES: ReadonlySet<string> = new Set(["checkout", "download-artifacts", "setup-bun"]);
+
+const PackageManifest = e.Schema.fromJsonString(
+  e.Schema.Struct({
+    scripts: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
+    dependencies: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
+    devDependencies: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
+    jive: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.Unknown)),
+  }),
+);
+
+const UnknownObject = e.Schema.Record(e.Schema.String, e.Schema.Unknown);
+
+const RawStepTiming = e.Schema.fromJsonString(
+  e.Schema.Struct({
+    step: e.Schema.String,
+    durationMs: e.Schema.Number,
+    outcome: e.Schema.String,
+    startedAtMs: e.Schema.OptionFromOptionalKey(e.Schema.Number),
+  }),
+);
 
 /** What an environment variable holds without the spaces around it; none when that is nothing. */
 const trimmed = (maybeRaw: e.Option.Option<string>): e.Option.Option<string> =>
@@ -80,6 +121,92 @@ const trimmed = (maybeRaw: e.Option.Option<string>): e.Option.Option<string> =>
     e.Option.map((raw) => raw.trim()),
     e.Option.filter((text) => text !== ""),
   );
+
+/** Normalizes a candidate abstract package name; none when empty or invalid. */
+export function normalizeAbstraction(maybeRaw: e.Option.Option<string>): e.Option.Option<string> {
+  return e.pipe(
+    trimmed(maybeRaw),
+    e.Option.map((name) => name.toLowerCase()),
+    e.Option.filter((name) => ABSTRACTION_PATTERN.test(name)),
+  );
+}
+
+/**
+ * Automatically discovers the Jive abstract package name (for example `jive-abstract-library` or
+ * `jive-abstract-connector`) from a repository's `package.json` with zero hand-configuration:
+ *
+ * 1. Explicit `jive.extends` string when present.
+ * 2. `jive.abstract` object block -> `jive-abstract-abstraction` (every abstract extends it).
+ * 3. `jive-<kind>` CLI calls in the six `jive:cicd:*` hook scripts -> `jive-abstract-<kind>`.
+ * 4. A `jive.<kind>` block whose matching `jive-abstract-<kind>` appears in dependencies.
+ * 5. A single `jive-abstract-*` dependency across `dependencies` and `devDependencies`.
+ */
+export function detectAbstractionFromPackageJson(rawJson: string): e.Option.Option<string> {
+  const maybeManifest = e.Schema.decodeUnknownOption(PackageManifest)(rawJson);
+  if (e.Option.isNone(maybeManifest)) return e.Option.none();
+  const manifest = maybeManifest.value;
+
+  if (e.Option.isSome(manifest.jive)) {
+    const jiveBlock = manifest.jive.value;
+    const maybeExplicitExtends = e.pipe(e.Record.get(jiveBlock, "extends"), e.Option.filter(e.Schema.is(e.Schema.String)), normalizeAbstraction);
+    if (e.Option.isSome(maybeExplicitExtends)) return maybeExplicitExtends;
+
+    const maybeAbstractBlock = e.pipe(e.Record.get(jiveBlock, "abstract"), e.Option.filter(e.Schema.is(UnknownObject)));
+    if (e.Option.isSome(maybeAbstractBlock)) return e.Option.some("jive-abstract-abstraction");
+  }
+
+  if (e.Option.isSome(manifest.scripts)) {
+    const counts = new Map<string, { readonly count: number; readonly firstHookIndex: number }>();
+    for (const [hookIndex, hookName] of CICD_HOOK_SCRIPTS.entries()) {
+      const maybeCommand = e.Record.get(manifest.scripts.value, hookName);
+      if (e.Option.isNone(maybeCommand)) continue;
+      const matcher = /(?:^|[\s&|;/(])jive-([a-z0-9][a-z0-9-]*)(?:\.ts)?\s+cicd\b/gi;
+      for (const match of maybeCommand.value.matchAll(matcher)) {
+        const maybeKind = e.Option.fromUndefinedOr(match[1]);
+        if (e.Option.isNone(maybeKind)) continue;
+        const maybeCandidate = normalizeAbstraction(e.Option.some(`jive-abstract-${maybeKind.value}`));
+        if (e.Option.isNone(maybeCandidate)) continue;
+        const candidate = maybeCandidate.value;
+        const maybePrev = e.Option.fromUndefinedOr(counts.get(candidate));
+        counts.set(
+          candidate,
+          e.Option.match(maybePrev, {
+            onNone: () => ({ count: 1, firstHookIndex: hookIndex }),
+            onSome: (prev) => ({ count: prev.count + 1, firstHookIndex: prev.firstHookIndex }),
+          }),
+        );
+      }
+    }
+    const ranked = [...counts.entries()].toSorted(
+      ([leftName, left], [rightName, right]) => right.count - left.count || left.firstHookIndex - right.firstHookIndex || leftName.localeCompare(rightName),
+    );
+    const maybeTop = e.Array.head(ranked);
+    if (e.Option.isSome(maybeTop)) return e.Option.some(maybeTop.value[0]);
+  }
+
+  const allDeps = new Set<string>(
+    [
+      ...e.Option.match(manifest.dependencies, { onNone: () => [], onSome: (deps) => Object.keys(deps) }),
+      ...e.Option.match(manifest.devDependencies, { onNone: () => [], onSome: (deps) => Object.keys(deps) }),
+    ].map((dep) => dep.toLowerCase()),
+  );
+
+  if (e.Option.isSome(manifest.jive)) {
+    for (const key of Object.keys(manifest.jive.value)) {
+      const lowered = key.toLowerCase();
+      if (lowered === "cicd" || lowered === "extends") continue;
+      const candidate = `jive-abstract-${lowered}`;
+      if (allDeps.has(candidate) && ABSTRACTION_PATTERN.test(candidate)) {
+        return e.Option.some(candidate);
+      }
+    }
+  }
+
+  const abstractDeps = [...allDeps].filter((dep) => dep.startsWith("jive-abstract-") && ABSTRACTION_PATTERN.test(dep));
+  if (abstractDeps.length === 1) return e.Array.head(abstractDeps);
+
+  return e.Option.none();
+}
 
 /** The organization a run reports to: the one it names, else its repository's owner; none when that is no organization's name. */
 export function organizationOf(input: {
@@ -171,14 +298,74 @@ export function parseStepOutcomes(raw: string): ReadonlyArray<StepOutcomeEntry> 
 }
 
 /**
+ * Parses NDJSON step timing records written by pipeline steps and abstract hooks, ignoring blank
+ * or malformed lines so a partial or corrupted timing log never blocks telemetry emission.
+ */
+export function parseStepTimings(rawText: string): ReadonlyArray<StepTimingEntry> {
+  const entries: Array<StepTimingEntry> = [];
+  for (const line of rawText.split(/\r?\n/)) {
+    const text = line.trim();
+    if (text === "") continue;
+    const maybeDecoded = e.Schema.decodeUnknownOption(RawStepTiming)(text);
+    if (e.Option.isNone(maybeDecoded)) continue;
+    const raw = maybeDecoded.value;
+    const step = raw.step.trim().toLowerCase();
+    const outcome = raw.outcome.trim().toLowerCase();
+    if (!STEP_NAME_PATTERN.test(step) || !e.Schema.is(ExecutedOutcome)(outcome)) continue;
+    if (!Number.isFinite(raw.durationMs) || raw.durationMs < 0) continue;
+    const maybeStartedAtMs = e.pipe(
+      raw.startedAtMs,
+      e.Option.map(Math.round),
+      e.Option.filter((moment) => Number.isSafeInteger(moment) && moment > 0),
+    );
+    entries.push({
+      step,
+      outcome,
+      durationMs: Math.round(raw.durationMs),
+      maybeStartedAtMs,
+    });
+  }
+  return entries;
+}
+
+function synthesizeSetupTiming(input: {
+  readonly maybeStartedAtMs: e.Option.Option<number>;
+  readonly stepOutcomes: ReadonlyArray<StepOutcomeEntry>;
+  readonly stepTimings: ReadonlyArray<StepTimingEntry>;
+}): e.Option.Option<StepTimingEntry> {
+  if (e.Option.isNone(input.maybeStartedAtMs)) return e.Option.none();
+  if (input.stepTimings.some(({ step }) => step === "setup")) return e.Option.none();
+  const setupSteps = input.stepOutcomes.filter(({ step }) => SETUP_STEP_NAMES.has(step));
+  if (setupSteps.length === 0) return e.Option.none();
+  const recordedStarts = e.Array.getSomes(input.stepTimings.map(({ maybeStartedAtMs }) => maybeStartedAtMs));
+  if (recordedStarts.length === 0) return e.Option.none();
+
+  const earliestStartMs = Math.min(...recordedStarts);
+  const jobStartedAtMs = input.maybeStartedAtMs.value;
+  const outcome: ExecutedStepOutcome = setupSteps.some((entry) => entry.outcome === "failure")
+    ? "failure"
+    : setupSteps.some((entry) => entry.outcome === "cancelled")
+      ? "cancelled"
+      : "success";
+  return e.Option.some({
+    step: "setup",
+    outcome,
+    durationMs: Math.max(0, Math.round(earliestStartMs - jobStartedAtMs)),
+    maybeStartedAtMs: e.Option.some(jobStartedAtMs),
+  });
+}
+
+/**
  * Builds a low-cardinality `observability.metric` `ingestBatch` input matching
  * `jive-resource-provider-observability`'s `metricBatchItem` schema.
  */
 export function buildTelemetryPayload(input: TelemetryJobInput): IngestBatchInput {
   const timestamp = Number.isFinite(input.nowMs) && input.nowMs > 0 ? Math.round(input.nowMs) : Date.now();
   const repository = input.repository.trim() || "unknown";
+  const abstraction = e.Option.getOrElse(normalizeAbstraction(input.maybeAbstraction), () => "unknown");
   const attributesOf = (own: Readonly<Record<string, string>>): Readonly<Record<string, string>> => ({
     repository,
+    abstraction,
     job: input.job,
     ...own,
     event: normalizeEventName(input.maybeEventName),
@@ -222,16 +409,62 @@ export function buildTelemetryPayload(input: TelemetryJobInput): IngestBatchInpu
     });
   }
 
-  if (input.stepOutcomes.length > 0) {
+  const outcomeStepNames = new Set(input.stepOutcomes.map(({ step }) => step));
+  const subStepRuns: Array<StepOutcomeEntry> = [];
+  for (const timing of input.stepTimings) {
+    if (!outcomeStepNames.has(timing.step)) {
+      subStepRuns.push({ step: timing.step, outcome: timing.outcome });
+    }
+  }
+  const allStepRuns = [...input.stepOutcomes, ...subStepRuns];
+
+  if (allStepRuns.length > 0) {
+    const lastRunTsByKey = new Map<string, number>();
     metrics.push({
       name: "ci.step.runs",
       unit: "1",
-      samples: input.stepOutcomes.map(({ step, outcome }) => ({
-        timestamp,
-        value: 1,
-        kind: "counter",
-        attributes: attributesOf({ step, outcome }),
-      })),
+      samples: allStepRuns.map(({ step, outcome }) => {
+        const key = `${step}\0${outcome}`;
+        const sampleTs = e.Option.match(e.Option.fromUndefinedOr(lastRunTsByKey.get(key)), {
+          onNone: () => timestamp,
+          onSome: (prev) => prev + 1,
+        });
+        lastRunTsByKey.set(key, sampleTs);
+        return {
+          timestamp: sampleTs,
+          value: 1,
+          kind: "counter",
+          attributes: attributesOf({ step, outcome }),
+        };
+      }),
+    });
+  }
+
+  const maybeSetupTiming = synthesizeSetupTiming(input);
+  const resolvedStepTimings: ReadonlyArray<StepTimingEntry> = [...e.Option.toArray(maybeSetupTiming), ...input.stepTimings];
+  if (resolvedStepTimings.length > 0) {
+    const lastDurationTsByKey = new Map<string, number>();
+    metrics.push({
+      name: "ci.step.duration",
+      unit: "ms",
+      samples: resolvedStepTimings.map(({ step, outcome, durationMs, maybeStartedAtMs }) => {
+        const baseTs = e.Option.match(maybeStartedAtMs, {
+          onNone: () => timestamp,
+          onSome: (startedAtMs) => Math.min(timestamp, Math.max(startedAtMs, Math.round(startedAtMs + durationMs))),
+        });
+        const key = `${step}\0${outcome}`;
+        const sampleTs = e.Option.match(e.Option.fromUndefinedOr(lastDurationTsByKey.get(key)), {
+          onNone: () => baseTs,
+          onSome: (prev) => (baseTs <= prev ? prev + 1 : baseTs),
+        });
+        lastDurationTsByKey.set(key, sampleTs);
+        return {
+          timestamp: sampleTs,
+          value: durationMs,
+          kind: "histogram",
+          attributes: attributesOf({ step, outcome }),
+        };
+      }),
     });
   }
 
@@ -383,6 +616,8 @@ export async function emitTelemetry(
     readonly maybeJiveBin: e.Option.Option<string>;
     readonly timeoutMs: number;
     readonly runner: CliRunner;
+    readonly maybePackageJsonText: e.Option.Option<string>;
+    readonly maybeStepTimingsText: e.Option.Option<string>;
   },
 ): Promise<EmitTelemetryResult> {
   const maybeSet = (name: string) => e.Record.get(env, name);
@@ -416,8 +651,17 @@ export async function emitTelemetry(
   }
   const organization = maybeOrganization.value;
 
+  const maybeAbstraction = e.Option.orElse(e.Option.flatMap(options.maybePackageJsonText, detectAbstractionFromPackageJson), () =>
+    normalizeAbstraction(maybeSet("TELEMETRY_ABSTRACTION")),
+  );
+  const stepTimings = e.Option.match(options.maybeStepTimingsText, {
+    onNone: () => [],
+    onSome: parseStepTimings,
+  });
+
   const payload = buildTelemetryPayload({
     repository: e.Option.getOrElse(maybeSet("GITHUB_REPOSITORY"), () => ""),
+    maybeAbstraction,
     job,
     maybeStatus: maybeSet("TELEMETRY_STATUS"),
     maybeEventName: maybeSet("GITHUB_EVENT_NAME"),
@@ -427,6 +671,7 @@ export async function emitTelemetry(
     maybeStartedAtMs: startedAtMsIn(maybeSet("TELEMETRY_STARTED_AT_MS")),
     nowMs: options.nowMs,
     stepOutcomes: parseStepOutcomes(e.Option.getOrElse(maybeSet("TELEMETRY_STEP_OUTCOMES"), () => "")),
+    stepTimings,
   });
 
   const sampleCount = payload.metrics.reduce((sum, metric) => sum + metric.samples.length, 0);

@@ -54,11 +54,11 @@ jobs:
     outputs:
       pipeline-context: ${{ steps.load.outputs.pipeline-context }}
       package-config: ${{ steps.load.outputs.package-config }}
+      abstraction: ${{ steps.load.outputs.abstraction }}
     steps:
       - name: Record Job Start
         id: telemetry-start
-        shell: bash
-        run: printf 'started-at-ms=%s000\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
+        uses: jive-sh/jive/.github/actions/start-telemetry@main
       - name: Checkout Repo
         id: checkout
         uses: actions/checkout@v7
@@ -69,7 +69,7 @@ jobs:
         id: install
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
-        run: bun install --frozen-lockfile
+        run: bun "$JIVE_CI_TIME_STEP" install -- bun install --frozen-lockfile
       - name: Load Context
         id: load
         uses: jive-sh/jive/.github/actions/load-context@main
@@ -81,6 +81,8 @@ jobs:
           job: context
           status: ${{ job.status }}
           started-at-ms: ${{ steps.telemetry-start.outputs['started-at-ms'] }}
+          abstraction: ${{ steps.load.outputs.abstraction }}
+          step-timings-file: ${{ steps.telemetry-start.outputs['step-timings-file'] }}
           step-outcomes: >-
             checkout=${{ steps.checkout.outcome }},setup-bun=${{ steps.setup-bun.outcome }},install=${{ steps.install.outcome }},load-context=${{ steps.load.outcome }}
 
@@ -102,8 +104,7 @@ jobs:
     steps:
       - name: Record Job Start
         id: telemetry-start
-        shell: bash
-        run: printf 'started-at-ms=%s000\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
+        uses: jive-sh/jive/.github/actions/start-telemetry@main
       - name: Checkout Repo
         id: checkout
         uses: actions/checkout@v7
@@ -121,12 +122,12 @@ jobs:
         id: install
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
-        run: bun install --frozen-lockfile
+        run: bun "$JIVE_CI_TIME_STEP" install -- bun install --frozen-lockfile
       - name: Build
         id: build
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
-        run: bun run jive:cicd:build
+        run: bun "$JIVE_CI_TIME_STEP" build -- bun run jive:cicd:build
       - name: Audit
         id: audit
         if: ${{ !inputs.prepare_workspace_in_deploy }}
@@ -135,7 +136,7 @@ jobs:
         # branch's run history and test only what changed since its last passed run.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bun run jive:cicd:audit
+        run: bun "$JIVE_CI_TIME_STEP" audit -- bun run jive:cicd:audit
       - name: Sequence Deploys
         id: sequence-deploys
         uses: jive-sh/jive/.github/actions/sequence-deploys@main
@@ -164,8 +165,10 @@ jobs:
           ENVIRONMENTS: ${{ steps.sequence-deploys.outputs.environments }}
           WILL_DEPLOY: ${{ steps.sequence-deploys.outputs['will-deploy'] }}
         run: |
-          echo "environments=$(printf '%s' "$ENVIRONMENTS" | base64 -w0)" >> "$GITHUB_OUTPUT"
-          echo "will-deploy=$(printf '%s' "$WILL_DEPLOY" | base64 -w0)" >> "$GITHUB_OUTPUT"
+          bun "$JIVE_CI_TIME_STEP" encode-outputs -- bash -c '
+            echo "environments=$(printf "%s" "$ENVIRONMENTS" | base64 -w0)" >> "$GITHUB_OUTPUT"
+            echo "will-deploy=$(printf "%s" "$WILL_DEPLOY" | base64 -w0)" >> "$GITHUB_OUTPUT"
+          '
       - name: Emit Telemetry
         if: always()
         continue-on-error: true
@@ -174,6 +177,8 @@ jobs:
           job: build
           status: ${{ job.status }}
           started-at-ms: ${{ steps.telemetry-start.outputs['started-at-ms'] }}
+          abstraction: ${{ needs.context.outputs.abstraction }}
+          step-timings-file: ${{ steps.telemetry-start.outputs['step-timings-file'] }}
           step-outcomes: >-
             checkout=${{ steps.checkout.outcome }},setup-bun=${{ steps.setup-bun.outcome }},setup-secrets=${{ steps.setup-secrets.outcome }},install=${{ steps.install.outcome }},build=${{ steps.build.outcome }},audit=${{ steps.audit.outcome }},sequence-deploys=${{ steps.sequence-deploys.outcome }},upload-artifacts=${{ steps.upload-artifacts.outcome }},encode-outputs=${{ steps.encode-outputs.outcome }}
 
@@ -224,8 +229,7 @@ jobs:
     steps:
       - name: Record Job Start
         id: telemetry-start
-        shell: bash
-        run: printf 'started-at-ms=%s000\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
+        uses: jive-sh/jive/.github/actions/start-telemetry@main
       # TODO: In the future, use Jive-controlled runner with persistent state per workflow
       #       such that there is no need to upload or download artifacts.
       - name: Checkout Deploy Commit
@@ -250,7 +254,7 @@ jobs:
         id: install
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
-        run: bun install --frozen-lockfile
+        run: bun "$JIVE_CI_TIME_STEP" install -- bun install --frozen-lockfile
       - name: Prepare Workspace
         if: ${{ inputs.prepare_workspace_in_deploy }}
         id: workspace
@@ -258,23 +262,27 @@ jobs:
         env:
           JIVE_WORKSPACE_DEPLOYMENT_URL: ${{ matrix.environment.url }}
         run: |
-          runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
-          package_dir="$(python3 ci/prepare-workspace.py)"
-          package_dir="$(realpath -e -- "$package_dir")"
-          case "$package_dir" in
-            "$runner_temp"/*) ;;
-            *) echo "Workspace package must be inside the runner temp directory" >&2; exit 1 ;;
-          esac
-          test -f "$package_dir/package.json"
-          printf 'package_dir=%s\n' "$package_dir" >> "$GITHUB_OUTPUT"
+          bun "$JIVE_CI_TIME_STEP" prepare-workspace -- bash -ec '
+            runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
+            package_dir="$(python3 ci/prepare-workspace.py)"
+            package_dir="$(realpath -e -- "$package_dir")"
+            case "$package_dir" in
+              "$runner_temp"/*) ;;
+              *) echo "Workspace package must be inside the runner temp directory" >&2; exit 1 ;;
+            esac
+            test -f "$package_dir/package.json"
+            printf "package_dir=%s\n" "$package_dir" >> "$GITHUB_OUTPUT"
+          '
       - name: Build and Audit Workspace
         id: build-and-audit
         if: ${{ inputs.prepare_workspace_in_deploy }}
         working-directory: ${{ steps.workspace.outputs.package_dir }}
         shell: bash
         run: |
-          bun run jive:cicd:build
-          bun run jive:cicd:audit
+          bun "$JIVE_CI_TIME_STEP" build-and-audit -- bash -ec '
+            bun "$JIVE_CI_TIME_STEP" build -- bun run jive:cicd:build
+            bun "$JIVE_CI_TIME_STEP" audit -- bun run jive:cicd:audit
+          '
       # Every secret package.json requires that the repository doesn't set, the deploy job asks Jive for, signing in with
       # the ID token below: Jive hands over a connector's credential (NPM_TOKEN) only to this job of this workflow, on
       # main, in a repository of an organization registered with Jive.
@@ -291,7 +299,7 @@ jobs:
         env:
           JIVE_DEPLOY_ENVIRONMENT: ${{ matrix.environment.name }}
           JIVE_PIPELINE_CONTEXT: ${{ needs.context.outputs.pipeline-context }}
-        run: bun run jive:cicd:deploy
+        run: bun "$JIVE_CI_TIME_STEP" deploy -- bun run jive:cicd:deploy
       - name: Emit Telemetry
         if: always()
         continue-on-error: true
@@ -301,5 +309,8 @@ jobs:
           status: ${{ job.status }}
           started-at-ms: ${{ steps.telemetry-start.outputs['started-at-ms'] }}
           environment: ${{ matrix.environment.name }}
+          abstraction: ${{ needs.context.outputs.abstraction }}
+          package-dir: ${{ steps.workspace.outputs.package_dir }}
+          step-timings-file: ${{ steps.telemetry-start.outputs['step-timings-file'] }}
           step-outcomes: >-
             checkout=${{ steps.checkout.outcome }},download-artifacts=${{ steps.download-artifacts.outcome }},setup-bun=${{ steps.setup-bun.outcome }},install=${{ steps.install.outcome }},prepare-workspace=${{ steps.workspace.outcome }},build-and-audit=${{ steps.build-and-audit.outcome }},setup-secrets=${{ steps.setup-secrets.outcome }},deploy=${{ steps.deploy.outcome }}

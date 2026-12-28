@@ -97,6 +97,13 @@ secret the repository leaves to Jive.
 
 ### CI observability
 
+At the start of the `context`, `build`, and `deploy` jobs, `.github/actions/start-telemetry` records
+the job start timestamp and creates a job-private NDJSON step timings file (`JIVE_CI_STEP_TIMINGS_FILE`
+in `RUNNER_TEMP`) plus a stdout-pure timing wrapper (`JIVE_CI_TIME_STEP`). Pipeline steps, composite
+actions (`load-context`, `setup-secrets`, `sequence-deploys`, `upload-artifacts`), and abstract hooks
+(via `withCiStepTiming` from `jive-abstract-library`) append per-step and sub-step duration entries
+to `JIVE_CI_STEP_TIMINGS_FILE` without writing anything to stdout.
+
 At the end of the `context`, `build`, and `deploy` jobs (`if: always()`), the reusable pipeline
 emits low-cardinality job and step metrics through `.github/actions/emit-telemetry` by invoking
 the vendor-agnostic CLI v2 command:
@@ -112,14 +119,26 @@ jive org <org> on observability.metric ingestBatch --id cicd --input -
   or the lowercased `github.repository_owner`. Package manifests (`package.json`) carry no
   `selectors` or connector names; the organization server resolves the target observability
   connector from its repository/workflow binding or default `observability` connector.
+- **Automatic abstraction discovery:** `emit-telemetry` discovers the package's `abstraction`
+  automatically from `package.json` (`jive.extends`, `jive.abstract` → `jive-abstract-abstraction`,
+  the `jive-<kind> cicd` CLI invoked by the six `jive:cicd:*` hooks, a `jive.<kind>` block matching a
+  `jive-abstract-<kind>` dependency, or a single `jive-abstract-*` dependency; `unknown` otherwise),
+  with `load-context`'s output as a fallback for downstream jobs.
 - **Metrics emitted (namespace `cicd`):**
-  - `ci.job.runs` (`counter`, unit `1`): job conclusion count tagged with `repository`, `job`,
-    `outcome`, `event`, `ref_category` (`default_branch`, `branch`, `pull_request`, `tag`,
-    `other`), and `environment` on `deploy` jobs.
+  - `ci.job.runs` (`counter`, unit `1`): job conclusion count tagged with `repository`,
+    `abstraction`, `job`, `outcome`, `event`, `ref_category` (`default_branch`, `branch`,
+    `pull_request`, `tag`, `other`), and `environment` on `deploy` jobs.
   - `ci.job.duration` (`histogram`, unit `ms`): wall-clock job duration from job start to
     telemetry emission with the same low-cardinality tags.
-  - `ci.step.runs` (`counter`, unit `1`): executed step outcomes (`success`, `failure`,
-    `cancelled`), tagged with the job attributes plus `step`.
+  - `ci.step.runs` (`counter`, unit `1`): executed step and recorded hook sub-step outcomes
+    (`success`, `failure`, `cancelled`), tagged with the job attributes plus `step`.
+  - `ci.step.duration` (`histogram`, unit `ms`): wall-clock duration for each timed pipeline step
+    (`setup`, `install`, `load-context`, `get-config`, `setup-secrets`, `build`, `audit`,
+    `sequence-deploys`, `deploy:plan`, `upload-artifacts`, `upload-artifacts:hook`,
+    `upload-artifacts:archive`, `encode-outputs`, `prepare-workspace`, `build-and-audit`, `deploy`)
+    and recorded hook sub-step (such as `audit:tsc`, `audit:test`, `audit:lint`,
+    `audit:type-aware-lint`, `audit:fmt`, `audit:lint-scans`, `build:compile`, `build:install-local`,
+    `build:template`), tagged with the job attributes plus `step` and `outcome`.
 - **Non-fatal and credential-safe:** telemetry runs with `continue-on-error: true` and exits
   non-fatally when OIDC is unavailable (such as fork pull requests), when the organization has no
   active observability connector or grant, or on transient network/timeout errors. Deploy-phase

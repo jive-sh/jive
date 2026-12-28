@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import * as e from "effect";
@@ -288,5 +288,30 @@ describe("the action's script", () => {
     const { exitCode, stdout, stderr } = runAction(printPlan("https://www.npmjs.com/package/x"));
     expect({ exitCode, stdout }).toEqual({ exitCode: 1, stdout: "" });
     expect(stderr).toContain("✗ jive:cicd:deploy:plan printed an invalid plan for latest");
+  });
+
+  test("records deploy:plan timings without polluting stdout and fails open on unwritable paths", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sequence-deploys-timing-"));
+    const timingsFile = join(dir, "timings.jsonl");
+    const ok = runAction(printPlan('{"deploy":false}'), { JIVE_CI_STEP_TIMINGS_FILE: timingsFile });
+    expect({ exitCode: ok.exitCode, stdout: ok.stdout }).toEqual({ exitCode: 0, stdout: "environments=[]\nwill-deploy=false\n" });
+
+    const fail = runAction("exit 2", { JIVE_CI_STEP_TIMINGS_FILE: timingsFile });
+    expect({ exitCode: fail.exitCode, stdout: fail.stdout }).toEqual({ exitCode: 1, stdout: "" });
+
+    const Entry = e.Schema.fromJsonString(
+      e.Schema.Struct({ step: e.Schema.String, startedAtMs: e.Schema.Number, durationMs: e.Schema.Number, outcome: e.Schema.String }),
+    );
+    const entries = readFileSync(timingsFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => e.Schema.decodeSync(Entry)(line));
+    expect(entries.map(({ step, outcome }) => ({ step, outcome }))).toEqual([
+      { step: "deploy:plan", outcome: "success" },
+      { step: "deploy:plan", outcome: "failure" },
+    ]);
+
+    const unwritable = runAction(printPlan('{"deploy":false}'), { JIVE_CI_STEP_TIMINGS_FILE: join(dir, "missing-dir", "timings.jsonl") });
+    expect({ exitCode: unwritable.exitCode, stdout: unwritable.stdout }).toEqual({ exitCode: 0, stdout: "environments=[]\nwill-deploy=false\n" });
   });
 });

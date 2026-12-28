@@ -1,8 +1,9 @@
 name: Jive Emit CI Telemetry
 description: >-
-  Emits low-cardinality CI job and step observability metrics to the organization's bound
-  observability connector using `jive org <org> on observability.metric ingestBatch --id cicd --input -`
-  with GitHub Actions OIDC (`id-token: write`) and zero GitHub Actions secrets. Non-fatal on any error.
+  Emits low-cardinality CI job and step observability metrics (including per-step durations and
+  package abstraction) to the organization's bound observability connector using
+  `jive org <org> on observability.metric ingestBatch --id cicd --input -` with GitHub Actions
+  OIDC (`id-token: write`) and zero GitHub Actions secrets. Non-fatal on any error.
 
 inputs:
   job:
@@ -23,6 +24,18 @@ inputs:
     description: Comma-separated `step=outcome` entries for executed steps in the job.
     required: false
     default: ""
+  abstraction:
+    description: Optional fallback abstract package name resolved during the context job.
+    required: false
+    default: ""
+  package-dir:
+    description: Optional directory holding the package's `package.json` for automatic abstraction discovery.
+    required: false
+    default: ""
+  step-timings-file:
+    description: Optional path to the NDJSON step timings file recorded during the job.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -35,6 +48,9 @@ runs:
         TELEMETRY_STARTED_AT_MS: ${{ inputs['started-at-ms'] }}
         TELEMETRY_ENVIRONMENT: ${{ inputs.environment }}
         TELEMETRY_STEP_OUTCOMES: ${{ inputs['step-outcomes'] }}
+        TELEMETRY_ABSTRACTION: ${{ inputs.abstraction }}
+        TELEMETRY_PACKAGE_DIR: ${{ inputs['package-dir'] }}
+        TELEMETRY_STEP_TIMINGS_FILE: ${{ inputs['step-timings-file'] }}
         GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
         if ! command -v bun >/dev/null 2>&1; then

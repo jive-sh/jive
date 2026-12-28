@@ -13,11 +13,20 @@ runs:
   using: composite
   steps:
     - name: Upload Artifacts Script
+      id: hook
       shell: bash
       env:
         JIVE_PIPELINE_CONTEXT: ${{ inputs['pipeline-context'] }}
-      run: bun run jive:cicd:upload-artifacts
+      run: |
+        bun -e 'console.log(`started-at-ms=${Date.now()}`)' >> "$GITHUB_OUTPUT"
+        if [ -n "${JIVE_CI_TIME_STEP:-}" ] && [ -f "$JIVE_CI_TIME_STEP" ]; then
+          bun "$JIVE_CI_TIME_STEP" upload-artifacts:hook -- bun run jive:cicd:upload-artifacts
+        else
+          bun run jive:cicd:upload-artifacts
+        fi
+        bun -e 'console.log(`archive-started-at-ms=${Date.now()}`)' >> "$GITHUB_OUTPUT"
     - name: Upload Artifacts
+      id: archive
       if: ${{ inputs['will-deploy'] == 'true' }}
       uses: actions/upload-artifact@v7
       with:
@@ -31,3 +40,31 @@ runs:
           !node_modules/**
         # Build output is sometimes a hidden directory (.next, .output), which is skipped by default.
         include-hidden-files: true
+    - name: Record Upload Artifacts Timing
+      if: always()
+      shell: bash
+      env:
+        STEP_STARTED_AT_MS: ${{ steps.hook.outputs['started-at-ms'] }}
+        ARCHIVE_STARTED_AT_MS: ${{ steps.hook.outputs['archive-started-at-ms'] }}
+        HOOK_OUTCOME: ${{ steps.hook.outcome }}
+        ARCHIVE_OUTCOME: ${{ steps.archive.outcome }}
+      run: |
+        if [ -z "${JIVE_CI_STEP_TIMINGS_FILE:-}" ] || [ -z "${STEP_STARTED_AT_MS:-}" ]; then
+          exit 0
+        fi
+        bun run - <<'BUN' || true
+          import { appendFileSync } from "node:fs";
+          const file = process.env.JIVE_CI_STEP_TIMINGS_FILE ?? "";
+          const now = Date.now();
+          const startedAtMs = Number(process.env.STEP_STARTED_AT_MS);
+          const archiveStartedAtMs = Number(process.env.ARCHIVE_STARTED_AT_MS);
+          const archiveOutcome = process.env.ARCHIVE_OUTCOME ?? "";
+          if (file !== "" && Number.isSafeInteger(archiveStartedAtMs) && archiveStartedAtMs > 0 && ["success", "failure", "cancelled"].includes(archiveOutcome)) {
+            appendFileSync(file, `${JSON.stringify({ step: "upload-artifacts:archive", startedAtMs: archiveStartedAtMs, durationMs: Math.max(0, now - archiveStartedAtMs), outcome: archiveOutcome })}\n`);
+          }
+          if (file !== "" && Number.isSafeInteger(startedAtMs) && startedAtMs > 0) {
+            const outcomes = [process.env.HOOK_OUTCOME, archiveOutcome];
+            const outcome = outcomes.includes("failure") ? "failure" : outcomes.includes("cancelled") ? "cancelled" : "success";
+            appendFileSync(file, `${JSON.stringify({ step: "upload-artifacts", startedAtMs, durationMs: Math.max(0, now - startedAtMs), outcome })}\n`);
+          }
+        BUN
