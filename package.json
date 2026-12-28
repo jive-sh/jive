@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
-    "jive:cicd:build": "/bin/bash upgrade-acceptance.sh 0.36.0 && bun native/secure-enclave/build.ts && jive-library cicd build",
+    "jive:cicd:build": "/bin/bash check-web.sh && bun native/secure-enclave/build.ts && jive-library cicd build",
     "jive:cicd:audit": "jive-library cicd audit",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
