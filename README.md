@@ -89,7 +89,28 @@ for one outside system. An organization chooses the connector that provides each
 For example, a package registry connector can create a package on the registry the organization uses.
 Public *ecosystem* packages (abstracts, connectors) are shared. A *usage* package consumes them.
 
-### Creating an organization
+### Initializing an organization
+
+```sh
+jive org init
+```
+
+`jive org init` walks you interactively through initializing a new repository-backed Jive organization:
+
+1. Choose a `git-host` connector (e.g. `github`) and complete its sign-in flow (reusing an active pending connection if one is already open).
+2. Choose a writable repository from the connected account (`--repo <owner>/<name>`).
+3. Choose the organization name (`--name <org-name>`, defaulting to the repository's `<owner>-<name>` slug).
+4. Choose Convex Hosting (`--hosting managed` or `--hosting self-hosted`; self-hosted prompts for `--self-hosted-url` and reads `--admin-key` silently without echoing or logging it).
+
+Every input can be preset as a flag for non-interactive/scripted runs (requiring no TTY):
+
+```sh
+jive org init --connector github --repo acme/platform --name acme-labs --hosting managed
+```
+
+If stdin is not a TTY and any required flag is omitted, `jive org init` exits with a message listing the missing flags before making server calls.
+
+To render a local organization package template under `packages/` in a workspace, you can also run:
 
 ```sh
 jive pkg create organization --name acme-infra --organization acme-labs --hosting managed --repository acme/platform
@@ -213,11 +234,12 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive user whoami` | Print your handle, a blank line and `Organizations`, followed by each organization name once in alphabetical order, indented by two spaces. An empty list reads `No organizations`. If Jive cannot confirm membership, it prints `Organizations unavailable`. A confirmed session extends by one day. Offline, Jive prints the saved handle followed by `(not confirmed: can't reach Jive's server)`. The exit code is 0 for a session, 3 when signed out and 1 during sign-in or if the check fails. |
 | `jive init` | [Initialize a workspace](#initializing-a-workspace). Set the [Git identity](#git-identity), configure SSH and signing for each GitHub origin, update submodule URLs, check out missing submodules and [link packages](#workspace-links). A fresh workspace without an origin gets only the Git identity. |
 | `jive pkg load <owner> <repo>` | [Load a GitHub repository](#loading-a-repository) with the key of the Jive organization that declares `<owner>`. In a workspace, add it as a submodule under `packages/`. Elsewhere, clone it into `./<repo>`. |
-| `jive pkg create [<kind…>] [--repository <owner>/<repo>] [--<input> <value>…]` | Create a package from an abstraction under `packages/<package name>`. Omit the kind to choose one. Jive asks for missing inputs, pins the abstraction's version and refuses to overwrite an existing directory. See [package kinds](#a-marketplace-of-package-kinds) and [creating an organization](#creating-an-organization). |
+| `jive pkg create [<kind…>] [--repository <owner>/<repo>] [--<input> <value>…]` | Create a package from an abstraction under `packages/<package name>`. Omit the kind to choose one. Jive asks for missing inputs, pins the abstraction's version and refuses to overwrite an existing directory. See [package kinds](#a-marketplace-of-package-kinds) and [initializing an organization](#initializing-an-organization). |
 | `jive pkg unload <owner> <repo>` | Remove links to the package, run `bun install` in its dependents to restore their registry copies and delete the checkout and its Git directory. Save local changes first. |
 | `jive pkg on <owner> <repo> <command> [-- <args…>]` | Run a command in a loaded checkout and return its exit code. Put `--` before the command's own flags. Tab completes loaded GitHub owners and repositories for `on` and `unload`. |
 | `jive daemons` | List Jive-based daemons registered on this machine, including each daemon's status, executable and log. Jive first removes broken registrations and orphaned daemon logs from `~/.jive/logs/`. If a package with a broken registration is still installed, Jive names the package to reinstall. |
 | `jive upgrade` | Install `@jive-sh/jive@latest` with the package manager that installed Jive. |
+| `jive org init [--connector <system>] [--repo <owner>/<name>] [--name <org-name>] [--hosting <managed\|self-hosted>] [--self-hosted-url <url>] [--admin-key <key>]` | [Initialize a new Jive organization](#initializing-an-organization) backed by a `git-host` repository. Prompts interactively for any omitted input (reading self-hosted admin keys without echoing); pass all required flags to run non-interactively without a TTY. |
 | [`jive org <organization> ssh [options] <destination> [command…]`](#using-an-organization-key-outside-git) | Connect over SSH with the organization's key. Git uses this command for fetches and pushes. |
 | `jive org <organization> connectors [--json]` | List installed connectors, their active `<connector>.<id>` connections and the default connection for each provider. Pass `--json` to print the full `connectors:discover` response on stdout. |
 | `jive org <organization> connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]` | Connect an account as `<connector>.<id>`. The default ID is `default`. If installation is needed, `connectors:connect` queues `jive-connector-<connector>` and reports the package, version, commit and repository. Run the command again after deployment. For device sign-in, Jive prints the verification URL and user code and polls `connectors:pollConnect` for approval. Only owners can connect accounts. |

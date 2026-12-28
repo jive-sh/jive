@@ -63,6 +63,25 @@ import {
 } from "./organization-connectors";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import {
+  encodeListRepositoriesArguments,
+  encodeStartSignInArguments,
+  organizationsCreateWithRepository,
+  pendingGitHostList,
+  pendingGitHostListRepositories,
+  pendingGitHostOptions,
+  pendingGitHostPollSignIn,
+  pendingGitHostStartSignIn,
+  PendingGitHostConnectionsValue,
+  PendingGitHostConnectorsValue,
+  PendingGitHostRepositoriesValue,
+  PendingGitHostSignInValue,
+  type DeployingRepository,
+  type PendingGitHostConnectionSummary,
+  type PendingGitHostConnector,
+  type PendingGitHostRepositoriesResult,
+  type PendingGitHostSignInResult,
+} from "./org-init";
+import {
   ChosenResource,
   ConnectorGroups,
   OrganizationAccess,
@@ -649,6 +668,93 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       });
     }
     return { url: created.convexServer.url };
+  }
+
+  *listPendingGitHostConnectors(session: Session): EffectGen<ReadonlyArray<PendingGitHostConnector>, JiveServerError> {
+    return yield* this.call("query", pendingGitHostOptions, { sessionToken: session.sessionToken }, PendingGitHostConnectorsValue);
+  }
+
+  *listPendingGitHostConnections(session: Session): EffectGen<ReadonlyArray<PendingGitHostConnectionSummary>, JiveServerError> {
+    return yield* this.call("query", pendingGitHostList, { sessionToken: session.sessionToken }, PendingGitHostConnectionsValue);
+  }
+
+  *startPendingGitHostSignIn({
+    session,
+    system,
+    inputs,
+  }: {
+    readonly session: Session;
+    readonly system: string;
+    readonly inputs: Readonly<Record<string, string>>;
+  }): EffectGen<PendingGitHostSignInResult, JiveServerError> {
+    const args = encodeStartSignInArguments({
+      sessionToken: session.sessionToken,
+      system,
+      inputs: e.Option.liftPredicate(inputs, (given) => Object.keys(given).length > 0),
+    });
+    return yield* this.call("action", pendingGitHostStartSignIn, args, PendingGitHostSignInValue);
+  }
+
+  *pollPendingGitHostSignIn({
+    session,
+    system,
+    requestId,
+  }: {
+    readonly session: Session;
+    readonly system: string;
+    readonly requestId: string;
+  }): EffectGen<PendingGitHostSignInResult, JiveServerError> {
+    return yield* this.call("action", pendingGitHostPollSignIn, { sessionToken: session.sessionToken, system, requestId }, PendingGitHostSignInValue);
+  }
+
+  *listPendingGitHostRepositories({
+    session,
+    pendingConnectionId,
+    maybeOwner,
+  }: {
+    readonly session: Session;
+    readonly pendingConnectionId: string;
+    readonly maybeOwner: e.Option.Option<string>;
+  }): EffectGen<PendingGitHostRepositoriesResult, JiveServerError> {
+    const args = encodeListRepositoriesArguments({
+      sessionToken: session.sessionToken,
+      pendingConnectionId,
+      owner: maybeOwner,
+    });
+    return yield* this.call("action", pendingGitHostListRepositories, args, PendingGitHostRepositoriesValue);
+  }
+
+  *createOrganizationWithRepository({
+    session,
+    name,
+    convexServer,
+    repository,
+    pendingConnectionId,
+  }: NewOrganization & {
+    readonly session: Session;
+    readonly repository: DeployingRepository;
+    readonly pendingConnectionId: string;
+  }): EffectGen<
+    {
+      readonly url: string;
+      readonly maybeRepository: e.Option.Option<{ readonly owner: string; readonly name: string }>;
+      readonly maybeStarterCommitSha: e.Option.Option<string>;
+    },
+    JiveServerError
+  > {
+    const created = yield* this.call(
+      "action",
+      organizationsCreateWithRepository,
+      { sessionToken: session.sessionToken, name, convexServer, repository, pendingConnectionId },
+      CreatedOrganizationValue,
+    );
+    if (created.name !== name || created.convexServer.hosting !== convexServer.hosting) {
+      return yield* new JiveServerRefused({
+        call: getFunctionName(organizationsCreateWithRepository),
+        reason: "Jive did not confirm the requested organization and hosting.",
+      });
+    }
+    return { url: created.convexServer.url, maybeRepository: created.repository, maybeStarterCommitSha: created.starterCommitSha };
   }
 
   *chooseOrganizationRepository({

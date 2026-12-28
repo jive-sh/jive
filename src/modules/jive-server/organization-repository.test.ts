@@ -18,7 +18,7 @@ const grant = { provider: required.provider, resourceType: required.type };
 const account = { connectionId: "forge:account-7", enabled: [grant] };
 const connector = {
   mount: "forge",
-  offers: [grant],
+  resourceTypes: [grant.resourceType],
   connectHosts: ["app"],
   connect: { steps: [{ kind: "device-code" }] },
   connections: [account],
@@ -117,7 +117,7 @@ test("only an eligible connection sees the scoped token and Jive records the ins
         {
           kind: "git-host",
           connectors: [
-            { ...connector, offers: [] },
+            { ...connector, resourceTypes: [] },
             { ...connector, connections: [other, { connectionId: "forge:disabled", enabled: [] }, { ...account, connectionId: "another:account-7" }, account] },
           ],
         },
@@ -163,7 +163,7 @@ test("only an eligible connection sees the scoped token and Jive records the ins
 test.each([
   { label: "no connector", connectors: [] },
   { label: "no connection", connectors: [{ ...connector, connections: [] }] },
-  { label: "another provider's type", connectors: [{ ...connector, offers: [{ ...grant, provider: "other" }] }] },
+  { label: "another resource type", connectors: [{ ...connector, resourceTypes: ["organization"] }] },
   { label: "no repository grant", connectors: [{ ...connector, connections: [{ ...account, enabled: [{ ...grant, resourceType: "organization" }] }] }] },
   { label: "an extension-only connector", connectors: [{ ...connector, connectHosts: ["extension"] }] },
 ])("$label leaves the choice to the owner", async ({ connectors }) => {

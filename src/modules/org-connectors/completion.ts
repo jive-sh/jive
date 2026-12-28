@@ -182,14 +182,11 @@ export function completeConnectWords(input: {
   const maybeConnector = e.Array.findFirst(catalog.connectors, (c) => c.connector === name || c.mount === name);
   const maybeLast = e.Array.last(typed);
   if (e.Option.contains(maybeLast, "--resource")) {
-    const offers = e.Option.match(maybeConnector, {
+    const resources = e.Option.match(maybeConnector, {
       onNone: () => [],
-      onSome: (connector) =>
-        connector.offers.length > 0
-          ? connector.offers.map((o) => `${o.provider}.${o.resourceType}`)
-          : connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`)),
+      onSome: (connector) => connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`)),
     });
-    return [...new Set(offers)].sort();
+    return [...new Set(resources)].sort();
   }
   if (e.Option.contains(maybeLast, "--input")) {
     return e.Option.match(

@@ -960,7 +960,7 @@ exports[`chooses a repository from one that starts with a form 1`] = `
 }
 `;
 
-exports[`chooses a repository from one that offers nothing 1`] = `
+exports[`chooses a repository from one that provides no resource types 1`] = `
 {
   "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
   "sent": [
@@ -1008,7 +1008,7 @@ exports[`chooses a repository from one of another connector 1`] = `
 }
 `;
 
-exports[`chooses a repository from a connector that doesn't say what it offers 1`] = `
+exports[`chooses a repository from a connector that doesn't list its resource types 1`] = `
 {
   "outcome": "{"_id":"Result","_tag":"Success","success":{"status":"needsChoice","reason":"No git host connection has repositories enabled for this organization."}}",
   "sent": [

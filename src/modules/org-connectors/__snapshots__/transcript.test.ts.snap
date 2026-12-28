@@ -433,17 +433,6 @@ stdout {
           ]
         }
       ],
-      "offers": [
-        {
-          "provider": "things",
-          "resourceType": "thing",
-          "label": "Thing",
-          "description": "Things",
-          "permissions": [
-            "read"
-          ]
-        }
-      ],
       "connections": [
         {
           "ref": "demo.prod",
@@ -532,7 +521,6 @@ stdout {
           ]
         }
       ],
-      "offers": [],
       "connections": [
         {
           "ref": "other.default",
@@ -586,7 +574,6 @@ stdout {
           ]
         }
       ],
-      "offers": [],
       "connections": [
         {
           "ref": "old.default",
@@ -649,7 +636,6 @@ stdout {
           ]
         }
       ],
-      "offers": [],
       "connections": []
     }
   ],
@@ -3163,7 +3149,8 @@ exit 1"
 `;
 
 exports[`"--compgen" "org" "" 1`] = `
-"stdout acme
+"stdout init
+acme
 unhosted
 
 exit 0"
@@ -3585,14 +3572,18 @@ exit 0"
 
 exports[`"--compgen" "org" "acme" "connect" "demo" "--resource" "" 1`] = `
 "sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
-stdout things.thing
+stdout things.loose
+things.metric
+things.thing
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "demoMount" "--resource" "" 1`] = `
 "sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
-stdout things.thing
+stdout things.loose
+things.metric
+things.thing
 
 exit 0"
 `;
@@ -3656,295 +3647,6 @@ exit 0"
 exports[`"--compgen" "org" "acme" "disconnect" "demo.prod" "--forget-unreadable" "" 1`] = `
 "sent POST https://acme-org.convex.cloud/api/query as Bearer org-token: {"path":"connectors:discover","args":{},"format":"convex_encoded_json"}
 stdout 
-exit 0"
-`;
-
-exports[`as job 1`] = `
-""org" "acme" "connector" "list"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-Info demo (Demo) [things]
-  demo.prod — Acme Prod (things.thing) [default: things]
-  demo.staging — Acme Staging
-other (Other) [things]
-  other.default — Other (things.thing)
-old (Old) [ancient]
-  old.default — Old
-idle (Idle) [sleep]
-  (no active connections)
-exit 0"
-`;
-
-exports[`as job 2`] = `
-""org" "nowhere" "connector" "list"
-Error Jive returned no organization deployment URL for nowhere for this CI job
-exit 1"
-`;
-
-exports[`as job 3`] = `
-""org" "acme" "connect" "demo"
-Error Connecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive user login\` as an organization owner.
-exit 1"
-`;
-
-exports[`as job 4`] = `
-""org" "acme" "disconnect" "demo.prod"
-Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive user login\` as an organization owner.
-exit 1"
-`;
-
-exports[`as job 5`] = `
-""org" "acme" "disconnect" "demo"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
-exit 1"
-`;
-
-exports[`as job 6`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","args":{"id":"t1"}}
-stdout null
-
-exit 0"
-`;
-
-exports[`as job 7`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","connector":"demo.staging","args":{"id":"t1"}}
-stdout null
-
-exit 0"
-`;
-
-exports[`as job 8`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-Error CI jobs may not pass --workflow; organization repository bindings apply automatically
-exit 1"
-`;
-
-exports[`as job 9`] = `
-""org" "acme" "on" "things.thing" "poke" "--id" "t1"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"poke","args":{"id":"t1"}}
-Error This repository may not poke
-exit 1"
-`;
-
-exports[`as job 10`] = `
-""org" "acme" "on" "things.metric" "list"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"metric","action":"list","args":{"parent":null}}
-stdout null
-
-exit 0"
-`;
-
-exports[`as job 11`] = `
-""--compgen" "org" ""
-stdout 
-exit 0"
-`;
-
-exports[`as job 12`] = `
-""--compgen" "org" "acme" "on" ""
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-stdout ancient.relic
-sleep.nap
-things.loose
-things.metric
-things.thing
-
-exit 0"
-`;
-
-exports[`as job not signed in 1`] = `
-""org" "acme" "connector" "list"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-Info demo (Demo) [things]
-  demo.prod — Acme Prod (things.thing) [default: things]
-  demo.staging — Acme Staging
-other (Other) [things]
-  other.default — Other (things.thing)
-old (Old) [ancient]
-  old.default — Old
-idle (Idle) [sleep]
-  (no active connections)
-exit 0"
-`;
-
-exports[`as job not signed in 2`] = `
-""org" "nowhere" "connector" "list"
-Error Jive returned no organization deployment URL for nowhere for this CI job
-exit 1"
-`;
-
-exports[`as job not signed in 3`] = `
-""org" "acme" "connect" "demo"
-Error Connecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive user login\` as an organization owner.
-exit 1"
-`;
-
-exports[`as job not signed in 4`] = `
-""org" "acme" "disconnect" "demo.prod"
-Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive user login\` as an organization owner.
-exit 1"
-`;
-
-exports[`as job not signed in 5`] = `
-""org" "acme" "disconnect" "demo"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
-exit 1"
-`;
-
-exports[`as job not signed in 6`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","args":{"id":"t1"}}
-stdout null
-
-exit 0"
-`;
-
-exports[`as job not signed in 7`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","connector":"demo.staging","args":{"id":"t1"}}
-stdout null
-
-exit 0"
-`;
-
-exports[`as job not signed in 8`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-Error CI jobs may not pass --workflow; organization repository bindings apply automatically
-exit 1"
-`;
-
-exports[`as job not signed in 9`] = `
-""org" "acme" "on" "things.thing" "poke" "--id" "t1"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"poke","args":{"id":"t1"}}
-Error This repository may not poke
-exit 1"
-`;
-
-exports[`as job not signed in 10`] = `
-""org" "acme" "on" "things.metric" "list"
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"metric","action":"list","args":{"parent":null}}
-stdout null
-
-exit 0"
-`;
-
-exports[`as job not signed in 11`] = `
-""--compgen" "org" ""
-stdout 
-exit 0"
-`;
-
-exports[`as job not signed in 12`] = `
-""--compgen" "org" "acme" "on" ""
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-stdout ancient.relic
-sleep.nap
-things.loose
-things.metric
-things.thing
-
-exit 0"
-`;
-
-exports[`as nobody 1`] = `
-""org" "acme" "connector" "list"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 2`] = `
-""org" "nowhere" "connector" "list"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 3`] = `
-""org" "acme" "connect" "demo"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 4`] = `
-""org" "acme" "disconnect" "demo.prod"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 5`] = `
-""org" "acme" "disconnect" "demo"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 6`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 7`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 8`] = `
-""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 9`] = `
-""org" "acme" "on" "things.thing" "poke" "--id" "t1"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 10`] = `
-""org" "acme" "on" "things.metric" "list"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
-`;
-
-exports[`as nobody 11`] = `
-""--compgen" "org" ""
-stdout 
-exit 0"
-`;
-
-exports[`as nobody 12`] = `
-""--compgen" "org" "acme" "on" ""
-stdout 
-stderr 
-jive: could not list choices: not logged in
-
 exit 0"
 `;
 
@@ -4107,7 +3809,8 @@ exit 1"
 
 exports[`as user of another organization 11`] = `
 ""--compgen" "org" ""
-stdout acme
+stdout init
+acme
 unhosted
 
 exit 0"
@@ -4119,6 +3822,298 @@ sent POST https://acme-org.convex.cloud/api/query as Bearer another-token: {"pat
 stdout 
 stderr 
 jive: could not list choices: Only members see its connectors
+
+exit 0"
+`;
+
+exports[`as job 1`] = `
+""org" "acme" "connector" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Info demo (Demo) [things]
+  demo.prod — Acme Prod (things.thing) [default: things]
+  demo.staging — Acme Staging
+other (Other) [things]
+  other.default — Other (things.thing)
+old (Old) [ancient]
+  old.default — Old
+idle (Idle) [sleep]
+  (no active connections)
+exit 0"
+`;
+
+exports[`as job 2`] = `
+""org" "nowhere" "connector" "list"
+Error Jive returned no organization deployment URL for nowhere for this CI job
+exit 1"
+`;
+
+exports[`as job 3`] = `
+""org" "acme" "connect" "demo"
+Error Connecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job 5`] = `
+""org" "acme" "disconnect" "demo"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+exit 1"
+`;
+
+exports[`as job 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","connector":"demo.staging","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error CI jobs may not pass --workflow; organization repository bindings apply automatically
+exit 1"
+`;
+
+exports[`as job 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"poke","args":{"id":"t1"}}
+Error This repository may not poke
+exit 1"
+`;
+
+exports[`as job 10`] = `
+""org" "acme" "on" "things.metric" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"metric","action":"list","args":{"parent":null}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job 11`] = `
+""--compgen" "org" ""
+stdout init
+
+exit 0"
+`;
+
+exports[`as job 12`] = `
+""--compgen" "org" "acme" "on" ""
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+stdout ancient.relic
+sleep.nap
+things.loose
+things.metric
+things.thing
+
+exit 0"
+`;
+
+exports[`as job not signed in 1`] = `
+""org" "acme" "connector" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Info demo (Demo) [things]
+  demo.prod — Acme Prod (things.thing) [default: things]
+  demo.staging — Acme Staging
+other (Other) [things]
+  other.default — Other (things.thing)
+old (Old) [ancient]
+  old.default — Old
+idle (Idle) [sleep]
+  (no active connections)
+exit 0"
+`;
+
+exports[`as job not signed in 2`] = `
+""org" "nowhere" "connector" "list"
+Error Jive returned no organization deployment URL for nowhere for this CI job
+exit 1"
+`;
+
+exports[`as job not signed in 3`] = `
+""org" "acme" "connect" "demo"
+Error Connecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job not signed in 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
+exit 1"
+`;
+
+exports[`as job not signed in 5`] = `
+""org" "acme" "disconnect" "demo"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+exit 1"
+`;
+
+exports[`as job not signed in 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job not signed in 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"get","connector":"demo.staging","args":{"id":"t1"}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job not signed in 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+Error CI jobs may not pass --workflow; organization repository bindings apply automatically
+exit 1"
+`;
+
+exports[`as job not signed in 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"thing","action":"poke","args":{"id":"t1"}}
+Error This repository may not poke
+exit 1"
+`;
+
+exports[`as job not signed in 10`] = `
+""org" "acme" "on" "things.metric" "list"
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+sent POST https://acme-org.convex.site/ci/connectors/on as Bearer id-token-for-jive-organization:acme: {"provider":"things","resource":"metric","action":"list","args":{"parent":null}}
+stdout null
+
+exit 0"
+`;
+
+exports[`as job not signed in 11`] = `
+""--compgen" "org" ""
+stdout init
+
+exit 0"
+`;
+
+exports[`as job not signed in 12`] = `
+""--compgen" "org" "acme" "on" ""
+sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
+stdout ancient.relic
+sleep.nap
+things.loose
+things.metric
+things.thing
+
+exit 0"
+`;
+
+exports[`as nobody 1`] = `
+""org" "acme" "connector" "list"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 2`] = `
+""org" "nowhere" "connector" "list"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 3`] = `
+""org" "acme" "connect" "demo"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 4`] = `
+""org" "acme" "disconnect" "demo.prod"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 5`] = `
+""org" "acme" "disconnect" "demo"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 6`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 7`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 8`] = `
+""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 9`] = `
+""org" "acme" "on" "things.thing" "poke" "--id" "t1"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 10`] = `
+""org" "acme" "on" "things.metric" "list"
+Error You are not logged in
+Fix: Run \`jive user login\`
+exit 3"
+`;
+
+exports[`as nobody 11`] = `
+""--compgen" "org" ""
+stdout init
+
+exit 0"
+`;
+
+exports[`as nobody 12`] = `
+""--compgen" "org" "acme" "on" ""
+stdout 
+stderr 
+jive: could not list choices: not logged in
 
 exit 0"
 `;

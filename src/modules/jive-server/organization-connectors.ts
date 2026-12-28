@@ -35,15 +35,6 @@ export const ConnectDeclaration = e.Schema.Struct({
 });
 export type ConnectDeclaration = typeof ConnectDeclaration.Type;
 
-export const ConnectorOffer = e.Schema.Struct({
-  provider: e.Schema.String,
-  resourceType: e.Schema.String,
-  label: e.Schema.String,
-  description: e.Schema.String,
-  permissions: e.Schema.Array(e.Schema.String),
-});
-export type ConnectorOffer = typeof ConnectorOffer.Type;
-
 export const SerializedIdArgument = e.Schema.Struct({
   argument: e.Schema.String,
   resourceType: e.Schema.String,
@@ -114,7 +105,6 @@ export const DiscoveredConnector = e.Schema.Struct({
   connect: e.Schema.OptionFromNullOr(ConnectDeclaration),
   schemaAvailable: e.Schema.Boolean,
   providers: e.Schema.Array(ConnectorProviderSchema),
-  offers: e.Schema.Array(ConnectorOffer),
   connections: e.Schema.Array(DiscoveredConnection),
 });
 export type DiscoveredConnector = typeof DiscoveredConnector.Type;

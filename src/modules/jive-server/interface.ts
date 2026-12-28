@@ -7,6 +7,13 @@ import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { OrganizationPasskey } from "./organization-keys";
 import type { ConnectRequest, ConnectResult, DisconnectResult, DiscoverResult, OnRequest, OnResult } from "./organization-connectors";
+import type {
+  DeployingRepository,
+  PendingGitHostConnectionSummary,
+  PendingGitHostConnector,
+  PendingGitHostRepositoriesResult,
+  PendingGitHostSignInResult,
+} from "./org-init";
 
 /**
  * The calls jive makes to `@jive-sh/server`, Jive's Convex backend. Every call that acts for a person takes a session
@@ -289,6 +296,46 @@ export interface IJiveServer {
    * with the server's address. The server decides whether that account may; a refusal fails with its reason.
    */
   createOrganization(input: NewOrganization & { readonly session: Session }): EffectGen<{ readonly url: string }, JiveServerError>;
+  /** Lists `git-host` connectors available before an organization exists (`pendingGitHostConnections:options`). */
+  listPendingGitHostConnectors(session: Session): EffectGen<ReadonlyArray<PendingGitHostConnector>, JiveServerError>;
+  /** Lists live pending `git-host` connections owned by `session` (`pendingGitHostConnections:list`). */
+  listPendingGitHostConnections(session: Session): EffectGen<ReadonlyArray<PendingGitHostConnectionSummary>, JiveServerError>;
+  /** Starts a pending `git-host` connector sign-in before organization creation (`pendingGitHostConnections:startSignIn`). */
+  startPendingGitHostSignIn(input: {
+    readonly session: Session;
+    readonly system: string;
+    readonly inputs: Readonly<Record<string, string>>;
+  }): EffectGen<PendingGitHostSignInResult, JiveServerError>;
+  /** Polls an in-flight pending `git-host` connector sign-in (`pendingGitHostConnections:pollSignIn`). */
+  pollPendingGitHostSignIn(input: {
+    readonly session: Session;
+    readonly system: string;
+    readonly requestId: string;
+  }): EffectGen<PendingGitHostSignInResult, JiveServerError>;
+  /** Lists repositories accessible through a completed pending `git-host` connection (`pendingGitHostConnections:listRepositories`). */
+  listPendingGitHostRepositories(input: {
+    readonly session: Session;
+    readonly pendingConnectionId: string;
+    readonly maybeOwner: e.Option.Option<string>;
+  }): EffectGen<PendingGitHostRepositoriesResult, JiveServerError>;
+  /**
+   * Creates an organization bound to `repository` using `pendingConnectionId` (`organizations:create`). The server
+   * atomically binds the repository and hands off the pending connection; any credential is never logged or echoed.
+   */
+  createOrganizationWithRepository(
+    input: NewOrganization & {
+      readonly session: Session;
+      readonly repository: DeployingRepository;
+      readonly pendingConnectionId: string;
+    },
+  ): EffectGen<
+    {
+      readonly url: string;
+      readonly maybeRepository: e.Option.Option<{ readonly owner: string; readonly name: string }>;
+      readonly maybeStarterCommitSha: e.Option.Option<string>;
+    },
+    JiveServerError
+  >;
   /** Records the requested infrastructure repository only when one authorized connection lists one matching instance. */
   chooseOrganizationRepository(input: OrganizationRepositoryRequest & { readonly session: Session }): EffectGen<RepositorySelection, JiveServerError>;
 }

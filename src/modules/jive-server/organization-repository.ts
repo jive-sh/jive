@@ -31,7 +31,7 @@ export const ChosenResource = e.Schema.Union([
   Refusal,
 ]);
 
-// These two functions live on each organization's deployment. Like the app, read its connector offers, enabled
+// These two functions live on each organization's deployment. Like the app, read its connector resource types, enabled
 // resources and opaque instance IDs there. Only the core server accepts a session token or records a verified choice.
 const Grant = e.Schema.Struct({ provider: e.Schema.String, resourceType: e.Schema.String });
 export const ConnectorGroups = e.Schema.Struct({
@@ -44,7 +44,7 @@ export const ConnectorGroups = e.Schema.Struct({
           mount: e.Schema.NonEmptyString,
           connectHosts: e.Schema.Array(e.Schema.String),
           connect: e.Schema.OptionFromNullOr(e.Schema.Struct({ steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })) })),
-          offers: e.Schema.OptionFromOptionalKey(e.Schema.Array(Grant)),
+          resourceTypes: e.Schema.OptionFromOptionalKey(e.Schema.Array(e.Schema.String)),
           connections: e.Schema.Array(
             e.Schema.Struct({
               connectionId: e.Schema.NonEmptyString,
@@ -117,7 +117,7 @@ const missingQuery = e.Schema.decodeUnknownOption(
 export const groupsFunctionMissing = ({ status, body }: { status: number; body: unknown }): boolean =>
   (status === 404 && e.Option.isSome(missingPath(body))) || (status === 200 && e.Option.isSome(missingQuery(body)));
 
-/** The app lists a connector for this requirement only if it offers the type and supports the app's sign-in. */
+/** The app lists a connector for this requirement only if it provides the type and supports the app's sign-in. */
 export function eligibleConnections({
   groups,
   resource,
@@ -133,8 +133,8 @@ export function eligibleConnections({
       const startsWithDeviceCode = e.Option.exists(connector.connect, ({ steps }) =>
         e.Option.exists(e.Array.head(steps), ({ kind }) => kind === "device-code"),
       );
-      const offered = e.Option.exists(connector.offers, (offers) => offers.some(provides));
-      if (!connector.connectHosts.includes("app") || !startsWithDeviceCode || !offered) continue;
+      const providesType = e.Option.exists(connector.resourceTypes, (types) => types.includes(resource.type));
+      if (!connector.connectHosts.includes("app") || !startsWithDeviceCode || !providesType) continue;
       const prefix = `${connector.mount}:`;
       for (const account of connector.connections) {
         const maybeEnabled = e.Option.orElse(account.enabled, () =>

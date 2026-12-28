@@ -134,7 +134,6 @@ const liveObservabilityCatalog: DiscoveredCatalog = {
           ],
         },
       ],
-      offers: [],
       connections: [
         {
           ref: "obs.default",

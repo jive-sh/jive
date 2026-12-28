@@ -74,6 +74,9 @@ export const connectGitHub = makeFunctionReference<"action", GitHubConnectionArg
 export const CreatedOrganizationValue = e.Schema.Struct({
   name: e.Schema.String,
   convexServer: e.Schema.Struct({ hosting: e.Schema.Literals(["managed", "selfHosted"]), url: e.Schema.String }),
+  repository: e.Schema.OptionFromOptionalKey(e.Schema.Struct({ owner: e.Schema.String, name: e.Schema.String })),
+  awaitingFirstDeploy: e.Schema.OptionFromOptionalKey(e.Schema.Boolean),
+  starterCommitSha: e.Schema.OptionFromOptionalKey(e.Schema.String),
 });
 
 export const AccountValue = e.Schema.OptionFromNullOr(e.Schema.Struct({ username: e.Schema.String, sessionExpiresAt: e.Schema.Number }));

@@ -131,10 +131,6 @@ const catalog: DiscoveredCatalog = {
           ],
         },
       ],
-      offers: [
-        { provider: "observability", resourceType: "monitor", label: "Monitor", description: "Monitors", permissions: ["read", "write"] },
-        { provider: "observability", resourceType: "metric", label: "Metric", description: "Metrics", permissions: ["read", "write"] },
-      ],
       connections: [
         {
           ref: "maple.prod",
@@ -188,7 +184,6 @@ const catalog: DiscoveredCatalog = {
           ],
         },
       ],
-      offers: [],
       connections: [
         {
           ref: "datadog.staging",
@@ -232,7 +227,6 @@ const catalog: DiscoveredCatalog = {
           ],
         },
       ],
-      offers: [{ provider: "git-host", resourceType: "repository", label: "Repository", description: "Repos", permissions: ["read", "write"] }],
       connections: [
         {
           ref: "github.default",
@@ -854,7 +848,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
   });
 
   test("compgen dynamically completes orgs, targets, actions, flags, and provider-filtered --connector values", async () => {
-    expect((await runOrgCli(["--compgen", "org", ""], SIGNED_IN)).stdout).toBe("jive-sh\n");
+    expect((await runOrgCli(["--compgen", "org", ""], SIGNED_IN)).stdout).toBe("init\njive-sh\n");
     expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", ""], SIGNED_IN)).stdout).toBe(
       "git-host.repository\nobservability.metric\nobservability.monitor\n",
     );

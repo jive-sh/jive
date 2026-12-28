@@ -43,7 +43,6 @@ const sampleCatalog = {
           ],
         },
       ],
-      offers: [{ provider: "observability", resourceType: "monitor", label: "Monitor", description: "Monitors", permissions: ["read", "write"] }],
       connections: [
         {
           ref: "maple.prod",

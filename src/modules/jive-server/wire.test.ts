@@ -40,7 +40,7 @@ const idToken = function* (audience: string): EffectGen<string, string> {
 
 const grant = { provider: "git-host", resourceType: "repository" };
 const infrastructure = { name: "infrastructureRepository", provider: "git-host", type: "repository", label: "Infrastructure repository", chosen: false };
-const forge = { mount: "forge", offers: [grant], connectHosts: ["app"], connect: { steps: [{ kind: "device-code" }] } };
+const forge = { mount: "forge", resourceTypes: [grant.resourceType], connectHosts: ["app"], connect: { steps: [{ kind: "device-code" }] } };
 
 /** The choice as the daemon writes it for the command that asked. */
 const chooses = function* (server: IJiveServer): EffectGen<unknown, JiveServerError> {
@@ -350,7 +350,7 @@ const cases: ReadonlyArray<Case> = [
       connector: { connect: { steps: [{ kind: "form" }, { kind: "device-code" }] } },
       connection: { enabled: [grant] },
     },
-    { name: "one that offers nothing", eligible: false, connector: { offers: [] }, connection: { enabled: [grant] } },
+    { name: "one that provides no resource types", eligible: false, connector: { resourceTypes: [] }, connection: { enabled: [grant] } },
     { name: "one of another connector", eligible: false, connector: { mount: "other" }, connection: { enabled: [grant] } },
   ].map(({ name, eligible, connector, connection }): Case => ({
     name: `chooses a repository from ${name}`,
@@ -372,7 +372,7 @@ const cases: ReadonlyArray<Case> = [
     ask: chooses,
   })),
   {
-    name: "chooses a repository from a connector that doesn't say what it offers",
+    name: "chooses a repository from a connector that doesn't list its resource types",
     answers: [
       convexSuccess([infrastructure]),
       servers(managed),

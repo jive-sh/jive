@@ -84,7 +84,6 @@
           ]
         }
       ],
-      "offers": [{ "provider": "things", "resourceType": "thing", "label": "Thing", "description": "Things", "permissions": ["read"] }],
       "connections": [
         { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "account": { "id": "a1", "name": "Acme Prod" }, "expiresAt": null, "enabled": [{ "provider": "things", "resourceType": "thing" }] },
         { "ref": "demo.staging", "connector": "demo", "id": "staging", "mount": "demoMount", "connectionId": "demoMount:c2", "account": { "id": "a2", "name": "Acme Staging" }, "expiresAt": 1900000000000, "enabled": [] }
@@ -104,7 +103,6 @@
           ]
         }
       ],
-      "offers": [],
       "connections": [{ "ref": "other.default", "connector": "other", "id": "default", "mount": "other", "connectionId": "other:c1", "account": { "id": "o1", "name": "Other" }, "expiresAt": null, "enabled": [{ "provider": "things", "resourceType": "thing" }] }]
     },
     {
@@ -114,7 +112,6 @@
       "connect": null,
       "schemaAvailable": false,
       "providers": [{ "provider": "ancient", "resourceTypes": [{ "name": "relic", "module": "relics", "label": "Relic", "description": "", "permissions": [], "requires": { "create": "", "get": "", "list": "", "update": "", "remove": "" }, "spec": {}, "resource": {}, "changes": {}, "parent": {}, "operations": [] }] }],
-      "offers": [],
       "connections": [{ "ref": "old.default", "connector": "old", "id": "default", "mount": "old", "connectionId": "old:c1", "account": { "id": "x1", "name": "Old" }, "expiresAt": null, "enabled": [] }]
     },
     {
@@ -124,7 +121,6 @@
       "connect": { "inputs": [], "steps": [] },
       "schemaAvailable": true,
       "providers": [{ "provider": "sleep", "resourceTypes": [{ "name": "nap", "module": "naps", "label": "Nap", "description": "", "permissions": [], "requires": { "create": "", "get": "", "list": "", "update": "", "remove": "" }, "spec": { "type": "object", "value": { "minutes": { "fieldType": { "type": "literal", "value": 20 }, "optional": false } } }, "resource": {}, "changes": {}, "parent": {}, "operations": [] }] }],
-      "offers": [],
       "connections": []
     }
   ],

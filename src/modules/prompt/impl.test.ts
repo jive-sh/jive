@@ -81,3 +81,67 @@ describe("choose", () => {
     expect(shown).toBe("");
   });
 });
+
+function askSecret(events: ReadonlyArray<e.Terminal.UserInput>) {
+  const shown: Array<string> = [];
+  const terminal = e.Terminal.make({
+    columns: e.Effect.succeed(80),
+    rows: e.Effect.succeed(24),
+    size: e.Effect.die("unused"),
+    readLine: e.Effect.die("askSecret uses readInput, never readLine"),
+    readInput: e.Effect.gen(function* () {
+      const queue = yield* e.Queue.unbounded<e.Terminal.UserInput, e.Cause.Done>();
+      for (const event of events) yield* e.Queue.offer(queue, event);
+      yield* e.Queue.end(queue);
+      return queue;
+    }),
+    display: (text) =>
+      e.Effect.sync(() => {
+        shown.push(text);
+      }),
+  });
+  return e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const prompt = yield* modules.prompt;
+        const interactive = yield* prompt.isInteractive();
+        const secret = yield* prompt.askSecret("Admin key:");
+        return { interactive, secret };
+      }),
+      e.Effect.result,
+      e.Effect.provide(TerminalPromptImpl.Layer),
+      e.Effect.provideService(e.Terminal.Terminal, terminal),
+    ),
+  ).then((result) => ({ result, shown: shown.join("") }));
+}
+
+const key = (name: string, maybeInput: e.Option.Option<string> = e.Option.none(), ctrl = false): e.Terminal.UserInput => ({
+  input: maybeInput,
+  key: { name, ctrl, meta: false, shift: false },
+});
+
+describe("askSecret and isInteractive", () => {
+  test("reads characters without echoing them, supports backspace, and ends on return", async () => {
+    const { result, shown } = await askSecret([
+      key("a", e.Option.some("s")),
+      key("b", e.Option.some("e")),
+      key("x", e.Option.some("x")),
+      key("backspace"),
+      key("c", e.Option.some("c")),
+      key("return"),
+    ]);
+    expect(result).toEqual(e.Result.succeed({ interactive: true, secret: "sec" }));
+    expect(shown).toBe("Admin key: \n");
+    expect(shown).not.toContain("sec");
+  });
+
+  test("cancels to empty string on Ctrl-C and refuses without displaying when non-TTY", async () => {
+    const cancelled = await askSecret([key("a", e.Option.some("a")), key("c", e.Option.none(), true)]);
+    expect(cancelled.result).toEqual(e.Result.succeed({ interactive: true, secret: "" }));
+
+    stdinIsTerminal = false;
+    const nonTty = await askSecret([]);
+    expect(e.Result.isFailure(nonTty.result) && nonTty.result.failure._tag).toBe("NoTerminalToAsk");
+    expect(nonTty.shown).toBe("");
+  });
+});

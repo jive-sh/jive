@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
 import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
 import { userLogout, userWhoami } from "@/user-commands";
+import { orgInitCommand } from "@/org-init-command";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
@@ -446,6 +447,7 @@ Jive uses the package manager that installed it.`,
   org: Cli.choose({
     description: `Manage your organizations
 
+${TOOL_NAME} org init [--connector <system>] [--repo <owner>/<name>] [--name <org-name>] [--hosting <managed|self-hosted>] [--self-hosted-url <url>] [--admin-key <key>]
 ${TOOL_NAME} org <organization> connectors
 ${TOOL_NAME} org <organization> connect <connector> [<id>]
 ${TOOL_NAME} org <organization> disconnect <connector>[.<id>]
@@ -453,12 +455,13 @@ ${TOOL_NAME} org <organization> on <provider>.<resource> <action>
 ${TOOL_NAME} org <organization> ssh [options] <destination> [command...]`,
     *choices() {
       const orgConnectors = yield* modules.orgConnectors;
-      return yield* e.pipe(
+      const organizations = yield* e.pipe(
         e.Effect.gen(() => orgConnectors.listOrganizations()),
         e.Effect.mapError(({ reason }) => new Error(reason)),
       );
+      return ["init", ...organizations.filter((organization) => organization !== "init")];
     },
-    next: organizationCommands,
+    next: (organization) => (organization === "init" ? orgInitCommand : organizationCommands(organization)),
   }),
 };
 

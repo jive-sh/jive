@@ -63,8 +63,19 @@ test("package and user menus keep summaries separate from instructions", async (
   await menu(["user"], ["login", "logout", "whoami"]);
 });
 
-test("org offers SSH and lists connectors without a subcommand", async () => {
+test("org offers init, SSH and lists connectors without a subcommand", async () => {
   await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on", "ssh"]);
+  const orgHelp = await jive("org", "--help");
+  expect(orgHelp.exitCode).toBe(0);
+  expect(orgHelp.stdout).toContain("jive org init [--connector <system>]");
+  const initHelp = await jive("org", "init", "--help");
+  expect(initHelp.exitCode).toBe(0);
+  expect(initHelp.stdout).toContain("--connector <value>");
+  expect(initHelp.stdout).toContain("--repo <value>");
+  expect(initHelp.stdout).toContain("--name <value>");
+  expect(initHelp.stdout).toContain("--hosting <value>");
+  expect(initHelp.stdout).toContain("--self-hosted-url <value>");
+  expect(initHelp.stdout).toContain("--admin-key <value>");
   const help = await jive("org", "acme", "ssh", "--help");
   expect(help.exitCode).toBe(0);
   expect(help.stdout).toContain("jive org acme ssh user@host");
