@@ -10,7 +10,15 @@ import { shellQuote } from "@/modules/command-echo/shell-command";
 import { GITHUB_HTTPS, GITHUB_SSH, githubHttpsUrl, repoOfGitHubRemote } from "./github-remote";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
-import { LoadOutcome, type IGit, type LoadedRepository, type LoadedSubmodule, type RepositorySettings, type ResolveGitHostOrganization, type WorkspaceRepositoryScope } from "./interface";
+import {
+  LoadOutcome,
+  type IGit,
+  type LoadedRepository,
+  type LoadedSubmodule,
+  type RepositorySettings,
+  type ResolveGitHostOrganization,
+  type WorkspaceRepositoryScope,
+} from "./interface";
 
 /** The line of `git submodule status` for a submodule not checked out: `-` (others have a space, + or U), the commit, then the path to its end. */
 const MISSING_SUBMODULE_LINE = /^-[0-9a-f]+ (.+)$/;

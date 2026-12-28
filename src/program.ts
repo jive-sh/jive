@@ -1077,12 +1077,13 @@ function workspaceKeys() {
         ? maybeOrganization.value
         : yield* e.pipe(
             e.Effect.gen(() => daemon.resolveGitHostOrganization(owner)),
-            e.Effect.mapError((error) =>
-              new BadPreconditionsError(
-                error._tag === "DaemonRefused"
-                  ? { cause: error.message, fix: `Check your sign-in and the Git host organization declaration for ${owner}, then try again` }
-                  : daemonProblem(error),
-              ),
+            e.Effect.mapError(
+              (error) =>
+                new BadPreconditionsError(
+                  error._tag === "DaemonRefused"
+                    ? { cause: error.message, fix: `Check your sign-in and the Git host organization declaration for ${owner}, then try again` }
+                    : daemonProblem(error),
+                ),
             ),
           );
       owners.set(login, organization);

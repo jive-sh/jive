@@ -698,7 +698,10 @@ describe("jive in the nearest git repository", () => {
     } finally {
       delete process.env["JIVE_SSH_ORGANIZATION"];
     }
-    for (const [repo, org] of [[root, "studio"], [game, "games"]] as const) {
+    for (const [repo, org] of [
+      [root, "studio"],
+      [game, "games"],
+    ] as const) {
       expect(gitConfigIn(repo, "user.signingKey")).toBe(path.join(scratch, `${org}.pub`));
       expect(gitConfigIn(repo, "core.sshCommand")).toStartWith(`JIVE_SSH_ORGANIZATION=${org} `);
       expect(sh(["git", "config", "--local", "--list"], repo)).not.toContain("jive.organization=");

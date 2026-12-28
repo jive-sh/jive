@@ -109,13 +109,14 @@ export class SessionImpl
     });
     // A delayed account check must never put a signed-out session back or turn a job into a personal session.
     const files = yield* this.files();
-    const self = this;
+    const readStored = () => this.stored();
+    const writeStored = (value: typeof StoredSession.Type) => this.store(value);
     yield* e.pipe(
       e.Effect.gen(() =>
         files.locked(function* () {
-          const maybeStored = yield* self.stored();
+          const maybeStored = yield* readStored();
           if (e.Option.isSome(maybeStored) && isLive(maybeStored.value) && maybeStored.value.sessionToken === session.sessionToken) {
-            yield* self.store({ ...checked, pipeline: maybeStored.value.pipeline });
+            yield* writeStored({ ...checked, pipeline: maybeStored.value.pipeline });
           }
         }),
       ),

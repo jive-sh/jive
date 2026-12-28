@@ -43,7 +43,7 @@ async function menu(path: ReadonlyArray<string>, commands: ReadonlyArray<string>
   expect(stdout).toStartWith(`Usage: ${["jive", ...path].join(" ")} <command>\n\nCommands:\n`);
   expect(rows.map((row) => e.Option.getOrThrow(e.Array.head(row.trim().split(" "))))).toEqual([...commands]);
   for (const row of rows) {
-    expect(row).toMatch(/^  \S+ {2,}\S/);
+    expect(row).toMatch(/^ {2}\S+ {2,}\S/);
     expect(row.length).toBeLessThanOrEqual(64);
   }
   const completion = await jive("--compgen", ...path, "");

@@ -292,6 +292,7 @@ describe("the repositories in a workspace", () => {
     commitIn(outer);
     git(outer, "submodule", "add", "-q", inner, "nested one");
     git(outer, "config", "-f", ".gitmodules", "submodule.nested one.url", "https://github.com/second-owner/inner");
+    git(outer, "add", ".gitmodules");
     git(outer, "commit", "-q", "-m", "second");
     git(root, "submodule", "add", "-q", outer, "here");
     git(root, "submodule", "add", "-q", inner, "gone");
@@ -327,7 +328,10 @@ describe("the repositories in a workspace", () => {
     expect(git(path.join(root, "here/nested one"), "rev-parse", "HEAD")).toBe(git(inner, "rev-parse", "HEAD"));
     const fetches = echoed.filter((command) => command.arguments.includes("update"));
     expect(fetches).toHaveLength(2);
-    for (const { child, organization } of [{ child: "gone", organization: "acme" }, { child: "nested one", organization: "second" }]) {
+    for (const { child, organization } of [
+      { child: "gone", organization: "acme" },
+      { child: "nested one", organization: "second" },
+    ]) {
       const fetch = e.Option.getOrThrow(e.Array.findFirst(fetches, (command) => command.arguments.includes(child)));
       expect(fetch.optionLines).toContainEqual(["-c", `core.sshCommand=JIVE_SSH_ORGANIZATION=${organization} '/opt/a b/bin/jive-ssh'`]);
     }
@@ -352,7 +356,11 @@ test("repository settings retain the selected organization for SSH and signing w
 
 test("a clone uses the resolved Jive organization even when it differs from the GitHub owner", async () => {
   await use((git) => git.clone({ repo: new RepoIdentifier("acme", "widget"), directory: path.join(scratch, "elsewhere", "widget") }, "team"), recorded);
-  const settings = ["core.sshCommand=JIVE_SSH_ORGANIZATION=team '/opt/a b/bin/jive-ssh'", "ssh.variant=ssh", "url.git@github.com:.insteadOf=https://github.com/"];
+  const settings = [
+    "core.sshCommand=JIVE_SSH_ORGANIZATION=team '/opt/a b/bin/jive-ssh'",
+    "ssh.variant=ssh",
+    "url.git@github.com:.insteadOf=https://github.com/",
+  ];
   const words = ["clone", "https://github.com/acme/widget", path.join(scratch, "elsewhere", "widget")];
   expect(ran).toEqual([{ args: [...settings.flatMap((setting) => ["-c", setting]), ...words], directory: path.join(scratch, "elsewhere") }]);
   expect(echoed).toEqual([
