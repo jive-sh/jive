@@ -118,10 +118,14 @@ const ALLOWED_WORKER_FUNCTIONS: ReadonlySet<string> = new Set([
   "workers:findTasks",
   "workers:budgets",
   "workers:resourceCall",
-  "comments:commentGet",
-  "comments:commentReact",
-  "comments:commentReply",
-  "comments:commentEdit",
+  "workers:commentGet",
+  "workers:commentReact",
+  "workers:commentReply",
+  "workers:commentEdit",
+  "workflowComments:commentGet",
+  "workflowComments:commentReact",
+  "workflowComments:commentReply",
+  "workflowComments:commentEdit",
 ]);
 
 /** Exact `.convex.site` HTTP routes local background workers (`skill-sync-daemon`) may invoke via `jive-daemon`. */
@@ -359,12 +363,13 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     } catch {
       return yield* refused("Worker proxy arguments must be valid JSON.");
     }
-    if (!e.Predicate.isObject(parsedArgs) || Array.isArray(parsedArgs)) {
+    const unwrappedArgs = Array.isArray(parsedArgs) ? (parsedArgs.length === 1 ? parsedArgs[0] : undefined) : parsedArgs;
+    if (!e.Predicate.isObject(unwrappedArgs) || Array.isArray(unwrappedArgs)) {
       return yield* refused("Worker proxy arguments must be a JSON object.");
     }
     const { url } = yield* this.resolveOrganizationUrl({ session, organization });
     const orgToken = yield* e.Effect.promise(() => deriveOrgSessionToken(session.sessionToken, organization));
-    const argsWithToken = { ...parsedArgs, sessionToken: orgToken };
+    const argsWithToken = { ...unwrappedArgs, sessionToken: orgToken };
     const request = e.pipe(
       HttpClientRequest.post(`${url}/api/${kind}`),
       HttpClientRequest.bodyJsonUnsafe({ path, args: argsWithToken, format: "convex_encoded_json" }),

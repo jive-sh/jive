@@ -62,27 +62,76 @@ describe("deriveOrgSessionToken and worker proxy", () => {
     expect(ok.bodyJson).not.toContain(expectedOrgToken);
     expect(seenOrgArgs).toEqual([{ path: "workers:budgets", sessionToken: expectedOrgToken }]);
 
-    // Non-allowlisted org functions (e.g. keys:signWithSshKey, teams:setMemberTeams) MUST be refused
-    const forbidden = await e.Effect.runPromise(
+    // Defensively accepts ConvexHttpClient's 1-element array argsJson (`[{ ... }]`) and unwraps to a plain object with sessionToken.
+    const arrayOk = await e.Effect.runPromise(
       e.pipe(
         e.Effect.gen(function* () {
           const server = yield* modules.jiveServer;
-          return yield* e.Effect.result(
-            e.Effect.gen(() =>
-              server.proxyOrganizationWorkerFunction({
-                session,
-                organization: "jive-sh",
-                kind: "action",
-                path: "keys:signWithSshKey",
-                argsJson: "{}",
-              }),
-            ),
-          );
+          return yield* server.proxyOrganizationWorkerFunction({
+            session,
+            organization: "jive-sh",
+            kind: "mutation",
+            path: "workers:take",
+            argsJson: JSON.stringify([{ steps: [{ workflow: "skillRefinement", step: "draft" }], leaseMs: 60_000 }]),
+          });
         }),
         e.Effect.provide(fullLayer),
       ),
     );
-    expect(e.Result.isFailure(forbidden)).toBe(true);
+    expect(arrayOk.status).toBe(200);
+    expect(seenOrgArgs[1]).toEqual({
+      path: "workers:take",
+      steps: [{ workflow: "skillRefinement", step: "draft" }],
+      leaseMs: 60_000,
+      sessionToken: expectedOrgToken,
+    });
+
+    // Workflow comment endpoints are allowed under both `workers:comment*` (jive-sh/organization) and `workflowComments:comment*`.
+    for (const commentPath of ["workers:commentGet", "workflowComments:commentReply"] as const) {
+      const commentOk = await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const server = yield* modules.jiveServer;
+            return yield* server.proxyOrganizationWorkerFunction({
+              session,
+              organization: "jive-sh",
+              kind: commentPath === "workers:commentGet" ? "query" : "mutation",
+              path: commentPath,
+              argsJson: JSON.stringify({ run: "r1" }),
+            });
+          }),
+          e.Effect.provide(fullLayer),
+        ),
+      );
+      expect(commentOk.status).toBe(200);
+    }
+
+    // Empty/multi-element arrays and non-allowlisted org functions (keys:*, teams:*, unmounted comments:*) MUST be refused.
+    for (const badCase of [
+      { kind: "action" as const, path: "keys:signWithSshKey", argsJson: "{}" },
+      { kind: "query" as const, path: "comments:commentGet", argsJson: "{}" },
+      { kind: "mutation" as const, path: "workers:take", argsJson: "[]" },
+      { kind: "mutation" as const, path: "workers:take", argsJson: "[{},{}]" },
+    ]) {
+      const forbidden = await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const server = yield* modules.jiveServer;
+            return yield* e.Effect.result(
+              e.Effect.gen(() =>
+                server.proxyOrganizationWorkerFunction({
+                  session,
+                  organization: "jive-sh",
+                  ...badCase,
+                }),
+              ),
+            );
+          }),
+          e.Effect.provide(fullLayer),
+        ),
+      );
+      expect(e.Result.isFailure(forbidden)).toBe(true);
+    }
   });
 
   test("proxyOrganizationWorkerHttp enforces route allowlist and sends derived orgToken as Bearer", async () => {

@@ -129,7 +129,7 @@ export interface IJiveServer {
     readonly idToken: (audience: string) => EffectGen<string, string>;
   }): EffectGen<ProvisionAnswer, JiveServerError>;
   /**
-   * Proxies an allowlisted worker Convex function (`workers:*`, `comments:comment*`) to `organization`'s Convex
+   * Proxies an allowlisted worker Convex function (`workers:*`, `workflowComments:comment*`) to `organization`'s Convex
    * deployment using a locally derived per-organization session token (`jive_org_...`). Never returns any session
    * token or derived token to the caller.
    */

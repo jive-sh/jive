@@ -39,7 +39,7 @@ export type OneTimeCode = typeof OneTimeCode.Type;
 
 export const DaemonRequest = e.Schema.Union([
   /**
-   * Proxies an allowlisted worker Convex function (`workers:*`, `comments:comment*`) to `organization`'s Convex
+   * Proxies an allowlisted worker Convex function (`workers:*`, `workflowComments:comment*`) to `organization`'s Convex
    * deployment using a derived per-organization session token held strictly inside `jive-daemon`. Available ONLY to
    * the installed `skill-sync` daemon/worker binary verified via `peer-program.ts`.
    */
