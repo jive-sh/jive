@@ -10,7 +10,7 @@ import { TerminalSignInPromptImpl } from "@/modules/session/sign-in-prompt";
 import { ThroughDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 
 /**
- * A program signing in the way \`jive login\` does, for \`extension-daemon.test.ts\` to start as processes of their own:
+ * A program signing in the way \`jive user login\` does, for \`extension-daemon.test.ts\` to start as processes of their own:
  * it asks \`jive-daemon\` on the socket in \`$HOME/.jive\`, prints the page instead of opening it, and prints the session
  * token it ends with. It never reaches a server: signing in goes through the daemon only.
  */

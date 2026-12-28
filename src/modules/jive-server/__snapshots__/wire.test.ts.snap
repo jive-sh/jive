@@ -216,30 +216,6 @@ exports[`the account's Git name nobody could commit with 1`] = `
 }
 `;
 
-exports[`the account's SSH key 1`] = `
-{
-  "outcome": "{"_id":"Result","_tag":"Success","success":"ssh-ed25519 AAAA jive.sh"}",
-  "sent": [
-    
-"POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-  ],
-}
-`;
-
-exports[`signs with the account's SSH key 1`] = `
-{
-  "outcome": "{"_id":"Result","_tag":"Success","success":{"0":0,"1":1,"2":254,"3":255}}",
-  "sent": [
-    
-"POST https://api.jive.sh/api/action no token error
-{"path":"ssh:sign","args":{"data":{"$bytes":"AQID"},"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-  ],
-}
-`;
-
 exports[`the account's organizations 1`] = `
 {
   "outcome": "{"_id":"Result","_tag":"Success","success":["a","b"]}",
@@ -1442,11 +1418,11 @@ exports[`npm answered with an error that reads as ready 1`] = `
 
 exports[`answered with an error 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Server Error","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1454,11 +1430,11 @@ exports[`answered with an error 1`] = `
 
 exports[`answered with an error with its own words 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"not on this plan","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"not on this plan","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1466,11 +1442,11 @@ exports[`answered with an error with its own words 1`] = `
 
 exports[`answered with an error with a message 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"not on this plan","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"not on this plan","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1478,11 +1454,11 @@ exports[`answered with an error with a message 1`] = `
 
 exports[`answered with an error whose message is no text 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Server Error","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1490,11 +1466,11 @@ exports[`answered with an error whose message is no text 1`] = `
 
 exports[`answered with an error with null for data 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Server Error","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1502,11 +1478,11 @@ exports[`answered with an error with null for data 1`] = `
 
 exports[`answered with an error with a list for data 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Server Error","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Server Error","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1514,11 +1490,11 @@ exports[`answered with an error with a list for data 1`] = `
 
 exports[`answered with a code 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Convex returned HTTP 401: who?","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Convex returned HTTP 401: who?","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1526,11 +1502,11 @@ exports[`answered with a code 1`] = `
 
 exports[`answered with success with HTTP 500 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"Convex returned HTTP 500.","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"Convex returned HTTP 500.","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1538,11 +1514,11 @@ exports[`answered with success with HTTP 500 1`] = `
 
 exports[`answered with null 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"https://api.jive.sh answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"https://api.jive.sh answered in an unexpected shape","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1550,11 +1526,11 @@ exports[`answered with null 1`] = `
 
 exports[`answered with null for a value 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"organizations:list answered in an unexpected shape","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1562,11 +1538,11 @@ exports[`answered with null for a value 1`] = `
 
 exports[`answered with a value of another shape 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"organizations:list answered in an unexpected shape","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1574,11 +1550,11 @@ exports[`answered with a value of another shape 1`] = `
 
 exports[`answered with a value nobody can decode 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected encoding","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"organizations:list answered in an unexpected encoding","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1586,11 +1562,11 @@ exports[`answered with a value nobody can decode 1`] = `
 
 exports[`answered with a field Convex doesn't allow 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"ssh:publicKey answered in an unexpected encoding","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"organizations:list answered in an unexpected encoding","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1598,11 +1574,11 @@ exports[`answered with a field Convex doesn't allow 1`] = `
 
 exports[`answered with no JSON 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","url":"https://api.jive.sh","transportFailure":"DecodeError","_tag":"JiveServerUnreachable"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","url":"https://api.jive.sh","transportFailure":"DecodeError","_tag":"JiveServerUnreachable"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1610,11 +1586,11 @@ exports[`answered with no JSON 1`] = `
 
 exports[`no answer 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"https://api.jive.sh answered in an unexpected shape","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"https://api.jive.sh answered in an unexpected shape","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1622,11 +1598,11 @@ exports[`no answer 1`] = `
 
 exports[`the session token in a value 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1634,11 +1610,11 @@ exports[`the session token in a value 1`] = `
 
 exports[`the session token in a list in an object 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1646,11 +1622,11 @@ exports[`the session token in a list in an object 1`] = `
 
 exports[`the session token in an error 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1658,11 +1634,11 @@ exports[`the session token in an error 1`] = `
 
 exports[`the session token in an error's data 1`] = `
 {
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"ssh:publicKey","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
+  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:list","reason":"The server returned a credential in its reply.","_tag":"JiveServerRefused"}}",
   "sent": [
     
 "POST https://api.jive.sh/api/query no token error
-{"path":"ssh:publicKey","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
   ],
 }

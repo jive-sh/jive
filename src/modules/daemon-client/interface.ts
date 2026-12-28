@@ -1,7 +1,7 @@
 import * as e from "effect";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { EffectGen } from "effective-modules";
-import type { OrganizationSshKey } from "@/modules/account-key/interface";
+import type { OrganizationSshKey } from "@/modules/organization-key/interface";
 import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/jive-server/interface";
 import type { DaemonRequest, DaemonResponse, SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { SignInFailed, SignInPage } from "@/modules/session/interface";
@@ -27,7 +27,9 @@ export interface IDaemonClient {
   /** The daemon's `GetSession` answer: signed out, waiting for a sign-in, or signed in and as whom. */
   getSession(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** As `getSession`, for a person asking (`WhoAmI`): a session the server confirms then lasts a day from now. */
-  whoAmI(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  whoAmI(input: { readonly includeOrganizations: boolean }): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /** Succeeds only after the installed daemon confirms personal sign-out and SSH public key cleanup. */
+  signOut(): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this
    * program to the one waiting. Answers with the page to approve it on and when it expires (epoch milliseconds).
@@ -50,6 +52,8 @@ export interface IDaemonClient {
    */
   createOrganization(organization: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /** The one Jive organization whose server declares this Git host owner for the signed-in user. */
+  resolveGitHostOrganization(owner: string): EffectGen<string, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */

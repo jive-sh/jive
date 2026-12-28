@@ -2,8 +2,8 @@ import * as path from "node:path";
 
 /**
  * What jive keeps in the person's home directory, shared by every process that reads it: the CLI writes the session
- * and the account's public key, and `jive-daemon` reads both. Git and ssh are pointed at the public key and the
- * agent socket per repository by `jive init` and `jive load` (never through `~/.ssh`). The same daemon serves
+ * and organization public keys, and `jive-daemon` reads both. Git and ssh are pointed at the public key and the
+ * agent socket per repository by `jive init` and `jive pkg load` (never through `~/.ssh`). The same daemon serves
  * `jive`, `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools on its API socket.
  *
  * One daemon serves a person however many copies of jive are installed: a second copy finds the pidfile names a
@@ -24,8 +24,8 @@ export const jiveHomePaths = (homeDirectory: string) => {
     secureEnclaveHelper: path.join(jiveHome, "bin", "jive-secure-enclave"),
     /** A Linux machine's key, as the blobs its TPM wrapped (`key.pub`, `key.priv`), useless off that TPM. Owner-only. */
     tpmKeyDirectory: path.join(jiveHome, "machine-key-tpm"),
-    /** The account's OpenSSH public key, as the server returned it; the private key never leaves the server. */
-    accountPublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
+    /** Removed on logout when upgrading an older installation. */
+    obsoletePublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
     /** Cached organization OpenSSH public keys (`<organization>.pub`); private keys stay on each organization's server. */
     organizationPublicKeyDirectory: path.join(jiveHome, "ssh", "orgs"),
     agentSocket: path.join(jiveHome, "signing-agent.sock"),

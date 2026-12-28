@@ -23,7 +23,7 @@ export type SigningSession = e.Data.TaggedEnum<{
 }>;
 export const SigningSession = e.Data.taggedEnum<SigningSession>();
 
-export const notSignedIn: SigningProblem = { cause: "not signed in to Jive", fix: `run \`${TOOL_NAME} login\`` };
+export const notSignedIn: SigningProblem = { cause: "not signed in to Jive", fix: `run \`${TOOL_NAME} user login\`` };
 
 export function daemonProblem(error: DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused): SigningProblem {
   switch (error._tag) {
@@ -41,10 +41,10 @@ export function daemonProblem(error: DaemonNotRunning | DaemonDidNotAnswer | Dae
   }
 }
 
-/** The server at `url` can't be reached, so nothing can sign as the account the daemon last saw confirmed. */
+/** The daemon must confirm the user session before requesting an organization key. */
 export function serverUnreachable({ url, maybeUsername }: { readonly url: string; readonly maybeUsername: e.Option.Option<string> }): SigningProblem {
   const account = e.Option.getOrElse(maybeUsername, () => "your Jive account");
-  return { cause: `your computer can't reach Jive's server (${url}) to sign as ${account}`, fix: "reconnect and run the command again" };
+  return { cause: `your computer can't reach Jive's server (${url}) to confirm the session for ${account}`, fix: "reconnect and run the command again" };
 }
 
 export function signingSessionOf(answer: e.Result.Result<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>): SigningSession {

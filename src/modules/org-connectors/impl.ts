@@ -108,7 +108,7 @@ export class OrgConnectorsImpl
     if (mode._tag === "Ci") {
       return yield* new OrgConnectorFailed({
         reason: `${action} requires a signed-in organization owner, not a CI job.`,
-        maybeFix: e.Option.some("Run this command interactively after `jive login` as an organization owner."),
+        maybeFix: e.Option.some("Run this command interactively after `jive user login` as an organization owner."),
       });
     }
     return mode.session;

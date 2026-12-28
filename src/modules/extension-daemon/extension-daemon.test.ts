@@ -6,11 +6,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { installedCommandPath, TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { currentEnvironment } from "jive-abstract-library";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
-import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import {
   JiveServerRefused,
@@ -100,7 +101,7 @@ const server = {
   /** What `connectSystem` was asked, and what it answers next. */
   connected: list<{ readonly sessionToken: string; readonly oneTimeCode: unknown }>(),
   connection: e.identity<SystemConnection>(SystemConnection.Connected({ account: "octocat", maybePreviousNotEnded: e.Option.none() })),
-  /** Sessions the server honours besides the ones it issued here, such as one `jive login` stored. */
+  /** Sessions the server honours besides the ones it issued here, such as one `jive user login` stored. */
   honoured: new Set<string>(),
   /** When the server says every live session now ends: each use has moved it past what the session file holds. */
   sessionEndsAt: Date.now() + 24 * 3_600_000,
@@ -171,6 +172,14 @@ const fakeServer = JiveServerImpl.mockLayer({
       return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
     const live = server.issuedTokens.includes(session.sessionToken) || server.honoured.has(session.sessionToken);
     return live ? e.Option.some({ username: "tester", sessionExpiresAt: server.sessionEndsAt }) : e.Option.none();
+  },
+  *listOrganizations(session) {
+    if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected directory session");
+    return ["acme", "studio"];
+  },
+  *declaredGitHostOrganizations({ session, organization }) {
+    if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected Git host session");
+    return organization === "studio" ? ["acme-labs"] : [];
   },
   *provision({
     session,
@@ -272,7 +281,7 @@ const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
 const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) =>
   e.pipe(
     ExtensionDaemonImpl.Layer,
-    e.Layer.provideMerge(AccountKeyImpl.Layer),
+    e.Layer.provideMerge(OrganizationKeyImpl.Layer),
     e.Layer.provideMerge(heldCreateCache),
     e.Layer.provideMerge(poster),
     e.Layer.provideMerge(MachineSignInImpl.Layer),
@@ -383,7 +392,7 @@ async function waitFor<A>(input: { readonly probe: () => Promise<e.Option.Option
   throw new Error(`timed out waiting for ${input.what}`);
 }
 
-/** A program that signs in through the daemon's socket the way `jive login` does. */
+/** A program that signs in through the daemon's socket the way `jive user login` does. */
 const SIGN_IN_FIXTURE = path.join(import.meta.dir, "sign-in-through-daemon.fixture.ts");
 
 /** The caller a request answered in this process names: there is no socket peer to read. */
@@ -576,7 +585,7 @@ describe("signing in", () => {
     expect(JSON.parse(readFileSync(paths.sessionFile, "utf8"))).toMatchObject({ sessionToken: "jive_session_ended", endedByServer: true });
   });
 
-  test("a session `jive login` stored is visible on the daemon socket, past its saved end, with the end the server gives", async () => {
+  test("a session `jive user login` stored is visible on the daemon socket, past its saved end, with the end the server gives", async () => {
     server.honoured.add("jive_session_from_jive_login");
     writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "jive_session_from_jive_login", expiresAt: Date.now() - 1000 })}\n`, { mode: 0o600 });
     expect(await client.request({ _tag: "GetSession" })).toEqual({
@@ -615,6 +624,35 @@ describe("signing in", () => {
       server.reachable = true;
     }
   });
+});
+
+test("user whoami and logout use the daemon socket and the same personal session", { timeout: 30_000 }, async () => {
+  // Paired CI puts the compiled CLI beside a private copy of Bun so the daemon can check the real peer.
+  const installed = e.Option.contains(e.Option.fromUndefinedOr(process.env["JIVE_TEST_INSTALLED_CLI"]), "1");
+  const program = installed
+    ? [installedCommandPath(process.execPath, TOOL_NAME)]
+    : [process.execPath, path.join(import.meta.dir, "..", "..", "entrypoints", "jive.ts")];
+  const run = async (command: string) => {
+    const child = Bun.spawn([...program, "user", command], { env: { ...currentEnvironment(), HOME: scratch }, stdout: "pipe", stderr: "pipe" });
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { exitCode, stdout, stderr };
+  };
+  const sessionToken = "jive_session_user_commands";
+  const maybeOriginal = existsSync(paths.sessionFile) ? e.Option.some(readFileSync(paths.sessionFile)) : e.Option.none();
+  const maybePreviousPeer = peer.maybeIsJive;
+  if (installed) peer.maybeIsJive = e.Option.none();
+  server.honoured.add(sessionToken);
+  try {
+    writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: server.sessionEndsAt }), { mode: 0o600 });
+    expect(await run("whoami")).toEqual({ exitCode: 0, stdout: "tester\n\nOrganizations\n  acme\n  studio\n", stderr: "" });
+    expect(await run("logout")).toEqual({ exitCode: 0, stdout: "Signed out of Jive on this machine\n", stderr: "" });
+    expect(await onSocket({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
+  } finally {
+    peer.maybeIsJive = maybePreviousPeer;
+    server.honoured.delete(sessionToken);
+    if (e.Option.isSome(maybeOriginal)) writeFileSync(paths.sessionFile, maybeOriginal.value, { mode: 0o600 });
+    else rmSync(paths.sessionFile, { force: true });
+  }
 });
 
 describe("two programs signing in at once", () => {
@@ -789,7 +827,7 @@ describe("provisioning as the person", () => {
     const asked = server.provisioned.length;
     rmSync(paths.sessionFile);
     try {
-      expect(await ask()).toEqual(ProvisionAnswer.Refused({ reason: "this machine is not signed in to Jive; run `jive login` first" }));
+      expect(await ask()).toEqual(ProvisionAnswer.Refused({ reason: "this machine is not signed in to Jive; run `jive user login` first" }));
     } finally {
       writeFileSync(paths.sessionFile, stored, { mode: 0o600 });
     }
@@ -878,7 +916,7 @@ describe("creating an organization as the person", () => {
     const asked = server.organizationsAsked.length;
     rmSync(paths.sessionFile);
     try {
-      expect(await ask(managed)).toEqual(refusal("this machine is not signed in to Jive; run `jive login` first"));
+      expect(await ask(managed)).toEqual(refusal("this machine is not signed in to Jive; run `jive user login` first"));
     } finally {
       writeFileSync(paths.sessionFile, stored, { mode: 0o600 });
     }
@@ -1224,6 +1262,22 @@ describe("the organization passkey and SSH key", () => {
       ),
     );
     expect(response._tag).toBe("SecurityKeyAnswer");
+  });
+
+  test("the daemon client receives the declaring organization or a refusal over the socket", async () => {
+    remember();
+    const resolve = (owner: string) =>
+      e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            return yield* (yield* modules.daemonClient).resolveGitHostOrganization(owner);
+          }),
+          e.Effect.result,
+          e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
+        ),
+      );
+    expect(await resolve("ACME-LABS")).toEqual(e.Result.succeed("studio"));
+    expect(await resolve("studio")).toEqual(e.Result.fail(expect.objectContaining({ _tag: "DaemonRefused" })));
   });
 
   test("GetOrganizationSshPublicKey caches the org SSH key on the local socket", async () => {

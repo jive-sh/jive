@@ -1,25 +1,15 @@
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { OSPlatform, OSPlatformImpl, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
-import * as path from "node:path";
 import { SSH_COMMAND_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { sshConfigOption, sshOptions } from "@/modules/ssh-wrappers/command-line";
-import { namedOrganization, organizationKeyProblem } from "@/modules/ssh-wrappers/organization";
+import { organizationKey, organizationKeyProblem, SELECT_ORGANIZATION } from "@/modules/ssh-wrappers/organization";
 import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { shownPath, sshArgumentsThroughAgent } from "@/modules/ssh-wrappers/through-agent";
-
-/**
- * ssh, logging in with the Jive account key (or, when `JIVE_SSH_ORGANIZATION` is set, that organization's SSH key)
- * through jive's agent and no other key: git's `core.sshCommand`, and a drop-in for ssh by hand. Before ssh runs it
- * asks `jive-daemon` whether the key can sign, because the agent can only refuse a sign request with one byte that ssh
- * reports as `agent refused operation`. Then it runs stock ssh with jive's options first and the caller's arguments
- * after them; ssh keeps the first value of an option, so a caller's `-o` for the same option has no effect, and each
- * such one is named on stderr. Its exit code is ssh's.
- */
 
 /** ssh's own exit code for its failures; jive-ssh stands in for ssh, so its refusals use it too. */
 const REFUSED = 255;
@@ -29,59 +19,49 @@ const program = e.Effect.gen(function* () {
   const osPlatform = yield* OSPlatform;
   const daemonClient = yield* modules.daemonClient;
   const homeDirectory = yield* osPlatform.getHomeDirectory();
-  const { accountPublicKeyFile, organizationPublicKeyDirectory, agentSocket } = jiveHomePaths(homeDirectory);
-  const named = namedOrganization();
-  if (e.Result.isFailure(named)) {
-    yield* e.Effect.logError(named.failure);
-    return REFUSED;
-  }
-  const maybeOrganization = named.success;
-  let publicKeyFile = e.Option.match(maybeOrganization, {
-    onNone: () => accountPublicKeyFile,
-    onSome: (organization) => path.join(organizationPublicKeyDirectory, `${organization}.pub`),
-  });
-  const keyDescription = e.Option.match(maybeOrganization, {
-    onNone: () => "your Jive account key",
-    onSome: (organization) => `organization ${organization}'s Jive SSH key`,
-  });
+  const { agentSocket } = jiveHomePaths(homeDirectory);
   const shown = (file: string) => shownPath({ homeDirectory, file });
   const options = sshOptions(args);
-  const askDaemon = () => e.Effect.map(e.Effect.result(e.Effect.gen(() => daemonClient.getSession())), signingSessionOf);
-
-  const maybeIdentityFile = e.Array.findFirst(options, (option) => option.letter === "i");
-  if (e.Option.isSome(maybeIdentityFile)) {
-    const { maybeUsername } = yield* askDaemon();
-    const signedInAs = e.Option.match(maybeUsername, { onNone: () => "", onSome: (username) => `, signed in as ${username}` });
-    const key = e.Option.getOrElse(maybeIdentityFile.value.maybeValue, () => "<key>");
-    yield* e.Effect.logError(
-      `-i is not accepted. ${SSH_COMMAND_NAME} always logs in with ${keyDescription}, ${shown(publicKeyFile)}${signedInAs}. ` +
-        `To log in with another key, use plain ssh -i ${key}. If you need -i with ${SSH_COMMAND_NAME}, tell us what for.`,
-    );
+  const showConfig = options.some(({ letter }) => letter === "G");
+  const extraKey = options.some(
+    ({ letter, maybeValue }) =>
+      letter === "i" || (letter === "o" && e.Option.exists(maybeValue, (value) => sshConfigOption(value).keyword.toLowerCase() === "identityfile")),
+  );
+  if (extraKey) {
+    yield* e.Effect.logError("Remove -i or -o IdentityFile. Set JIVE_SSH_ORGANIZATION to select the organization key");
     return REFUSED;
   }
-
-  // `-G` only prints the configuration ssh would use (git may probe with it), so nothing signs.
-  let account = "you";
-  if (!options.some((option) => option.letter === "G")) {
-    const session = yield* askDaemon();
+  const selected = organizationKey(homeDirectory, []);
+  if (e.Result.isFailure(selected)) {
+    yield* e.Effect.logError(selected.failure);
+    return REFUSED;
+  }
+  const maybeKey = selected.success;
+  // Git probes the SSH variant with -G before making a connection.
+  if (!showConfig) {
+    if (e.Option.isNone(maybeKey)) {
+      yield* e.Effect.logError(SELECT_ORGANIZATION);
+      return REFUSED;
+    }
+    const key = maybeKey.value;
+    const session = signingSessionOf(yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession())));
     if (session._tag === "Blocked") {
       yield* e.Effect.logError(problemLine(session.problem));
       return REFUSED;
     }
-    account = e.Option.getOrElse(session.maybeUsername, () => account);
-    if (e.Option.isSome(maybeOrganization)) {
-      const orgKey = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization: maybeOrganization.value })));
-      if (e.Result.isFailure(orgKey)) {
-        yield* e.Effect.logError(organizationKeyProblem(orgKey.failure));
-        return REFUSED;
-      }
-      publicKeyFile = orgKey.success.publicKeyFile;
+    const { organization } = key;
+    const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization })));
+    const maybeProblem = organizationKeyProblem(key, answer);
+    if (e.Option.isSome(maybeProblem)) {
+      yield* e.Effect.logError(maybeProblem.value);
+      return REFUSED;
     }
   }
+  const publicKeyFile = e.Option.match(maybeKey, { onNone: () => "none", onSome: (key) => key.publicKeyFile });
 
   for (const option of options) {
     if (option.letter === "A") {
-      yield* e.Effect.logWarning(`-A forwards jive's agent: while you are connected, the remote host can sign as ${account} with your Jive key`);
+      yield* e.Effect.logWarning(`-A forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys`);
     }
     if (option.letter !== "o" || e.Option.isNone(option.maybeValue)) continue;
     const written = option.maybeValue.value;
@@ -95,12 +75,11 @@ const program = e.Effect.gen(function* () {
       case "identitiesonly":
         yield* e.Effect.logWarning(`-o ${written} has no effect: ${SSH_COMMAND_NAME} passes IdentitiesOnly=yes first, and ssh keeps the first value`);
         break;
-      case "identityfile":
-        yield* e.Effect.logWarning(`-o ${written} adds a second key: ssh offers ${keyDescription}, ${shown(publicKeyFile)}, first, then ${argument}`);
-        break;
       case "forwardagent":
         if (argument.toLowerCase() !== "no") {
-          yield* e.Effect.logWarning(`-o ${written} forwards jive's agent: while you are connected, the remote host can sign as ${account} with your Jive key`);
+          yield* e.Effect.logWarning(
+            `-o ${written} forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys`,
+          );
         }
         break;
     }

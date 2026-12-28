@@ -9,7 +9,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { makeSshKey } from "@/test-ssh-key";
-import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session } from "@/modules/jive-server/interface";
 import { SessionImpl } from "@/modules/session/impl";
@@ -23,17 +23,16 @@ import { serveSigningAgent } from "./socket-server";
 
 /**
  * The signing agent end to end, with the real ssh-keygen and ssh-add as its clients: a fake server stands in for
- * `@jive-sh/server` and signs with a key made here, the way the server signs with the account's sealed key. HOME is a
+ * the organization server and signs with a key made here. HOME is a
  * scratch directory, so the session file, public key and socket are the test's own.
  */
 
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jive-agent-")));
 const paths = jiveHomePaths(scratch);
 
-const accountKey = await makeSshKey("tester@jive.sh");
-const { publicKeyLine } = accountKey;
-const organizationKey = await makeSshKey("jive.sh");
-const orgPublicKeyLine = organizationKey.publicKeyLine;
+const organizationKey = await makeSshKey("tester@jive.sh");
+const { publicKeyLine } = organizationKey;
+const keyFile = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
 
 /** What the fake server saw, so tests can say which session signed and how sign-in went. */
 const server = {
@@ -80,19 +79,8 @@ const fakeServer = JiveServerImpl.mockLayer({
     server.liveTokens.add("jive_pipeline_session");
     return { sessionToken: "jive_pipeline_session", expiresAt: Date.now() + 3_600_000 };
   },
-  *sshPublicKey() {
-    return publicKeyLine;
-  },
-  *signWithSshKey(session: Session, data: Uint8Array) {
-    if (!server.reachable) return yield* new JiveServerUnreachable({ call: "ssh:sign", url: "https://api.jive.example", transportFailure: "TransportError" });
-    if (!server.liveTokens.has(session.sessionToken)) {
-      return yield* new JiveServerRefused({ call: "ssh:sign", reason: "The session token opens no live session." });
-    }
-    server.signedWith.push(session.sessionToken);
-    return yield* accountKey.sign(data);
-  },
   *organizationSshPublicKey({ organization }: { readonly organization: string }) {
-    return organization === "acme" ? e.Option.some(orgPublicKeyLine) : e.Option.none();
+    return organization === "acme" ? e.Option.some(publicKeyLine) : e.Option.none();
   },
   *signWithOrganizationSshKey({ session, organization, data }: { readonly session: Session; readonly organization: string; readonly data: Uint8Array }) {
     if (!server.reachable)
@@ -103,6 +91,7 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (organization !== "acme") {
       return yield* new JiveServerRefused({ call: "keys:signWithSshKey", reason: `Unknown organization ${organization}` });
     }
+    server.signedWith.push(session.sessionToken);
     server.signedForOrganization.push({ organization, sessionToken: session.sessionToken });
     return yield* organizationKey.sign(data);
   },
@@ -117,7 +106,7 @@ const fakeJobIdentity = GitHubActionsIdentityImpl.mockLayer({
 
 const agentLayer = e.pipe(
   SigningAgentImpl.Layer,
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
   e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
@@ -132,8 +121,8 @@ const agentLayer = e.pipe(
 let closeAgent: () => Promise<void>;
 
 beforeAll(async () => {
-  mkdirSync(path.dirname(paths.accountPublicKeyFile), { recursive: true });
-  writeFileSync(paths.accountPublicKeyFile, `${publicKeyLine}\n`);
+  mkdirSync(path.dirname(keyFile), { recursive: true });
+  writeFileSync(keyFile, `${publicKeyLine}\n`);
   const scope = await e.Effect.runPromise(e.Scope.make());
   await e.Effect.runPromise(e.pipe(serveSigningAgent(paths.agentSocket), e.Scope.provide(scope), e.Effect.provide(agentLayer)));
   closeAgent = () => e.Effect.runPromise(e.Scope.close(scope, e.Exit.void));
@@ -162,7 +151,7 @@ async function signAndVerify(): Promise<void> {
   const message = path.join(scratch, "commit.txt");
   writeFileSync(message, `tree ${Math.random()}\n`);
   rmSync(`${message}.sig`, { force: true });
-  const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", paths.accountPublicKeyFile, message]);
+  const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", keyFile, message]);
   expect(signed.stderr).not.toContain("agent refused");
   expect(signed.exitCode).toBe(0);
   const allowedSigners = path.join(scratch, "allowed_signers");
@@ -179,7 +168,7 @@ test("the socket is the owner's only", () => {
   expect(statSync(paths.agentSocket).mode & 0o777).toBe(0o600);
 });
 
-test("lists the account's public key and nothing else", async () => {
+test("lists the organization's public key and nothing else", async () => {
   const listed = await run(["ssh-add", "-L"]);
   expect(listed.stdout.trim()).toBe(publicKeyLine);
 });
@@ -189,7 +178,7 @@ async function signRefused(): Promise<string> {
   const message = path.join(scratch, "refused.txt");
   writeFileSync(message, "refused\n");
   rmSync(`${message}.sig`, { force: true });
-  const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", paths.accountPublicKeyFile, message]);
+  const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", keyFile, message]);
   expect(signed.exitCode).not.toBe(0);
   return signed.stderr;
 }
@@ -216,6 +205,18 @@ test("a stored session signs without asking the person", async () => {
   expect(server.signedWith).toEqual(["jive_session_1", "jive_session_1"]);
 });
 
+test("a key cached for multiple organizations cannot select one by file order", async () => {
+  const duplicate = path.join(paths.organizationPublicKeyDirectory, "other.pub");
+  writeFileSync(duplicate, `${publicKeyLine}\n`);
+  const count = server.signedForOrganization.length;
+  try {
+    expect(await signRefused()).toContain("agent refused operation");
+    expect(server.signedForOrganization.length).toBe(count);
+  } finally {
+    rmSync(duplicate);
+  }
+});
+
 test("a session the server has ended (unused for a day, or revoked) is dropped, and the sign request is refused without a sign-in", async () => {
   server.liveTokens.clear();
   expect(await signRefused()).toContain("agent refused operation");
@@ -237,13 +238,10 @@ test("an unreachable server refuses the sign request at once, without asking it 
   expect(storedSession()).not.toHaveProperty("endedByServer");
 });
 
-// The Jive key beyond git and GitHub, as the README's "Using your Jive key for other SSH" shows it: jive writes nothing
-// to ~/.ssh, so the person points ssh or ssh-keygen at the agent's socket and the public key themselves.
-
 test("signs anything else with ssh-keygen -Y sign, under a namespace other than git", async () => {
   const document = path.join(scratch, "release.tar");
   writeFileSync(document, "any bytes\n");
-  const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "file", "-f", paths.accountPublicKeyFile, document]);
+  const signed = await run(["ssh-keygen", "-Y", "sign", "-n", "file", "-f", keyFile, document]);
   expect(signed.exitCode).toBe(0);
   const allowedSigners = path.join(scratch, "allowed_signers_file");
   writeFileSync(allowedSigners, `tester@jive.sh ${publicKeyLine}\n`);
@@ -255,7 +253,7 @@ test("signs anything else with ssh-keygen -Y sign, under a namespace other than 
 });
 
 test("logs in to an SSH server that is not GitHub, with the key in its authorized_keys", async () => {
-  // An sshd on this machine, running as the person running the test, accepting only the account key.
+  // An sshd on this machine, running as the person running the test, accepting only the organization key.
   const sshdDir = path.join(scratch, "sshd");
   mkdirSync(sshdDir);
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -292,7 +290,7 @@ test("logs in to an SSH server that is not GitHub, with the key in its authorize
       "-o",
       `IdentityAgent=${paths.agentSocket}`,
       "-o",
-      `IdentityFile=${paths.accountPublicKeyFile}`,
+      `IdentityFile=${keyFile}`,
       "-o",
       "IdentitiesOnly=yes",
       "-o",
@@ -338,6 +336,8 @@ test("a CI/CD job signs in by exchanging its ID token for Jive's audience, and t
   expect(server.pipelineIdTokens).toEqual(["github-id-token"]);
   expect(session.sessionToken).toBe("jive_pipeline_session");
   expect(storedSession()).toMatchObject({ sessionToken: "jive_pipeline_session", pipeline: true });
+  expect(await signRefused()).toContain("agent refused operation");
+  expect(server.signedWith).not.toContain("jive_pipeline_session");
   expect(server.promptsShown).toBe(0);
 });
 
@@ -394,21 +394,23 @@ test("a sign-in after the server ended the stored session names that session, so
   expect(server.signedWith.slice(-1)).toEqual([session.sessionToken]);
 });
 
-test("organization SSH keys coexist with the personal account key and route signatures to the org server", async () => {
+test("only the organization key is listed and signing routes to the organization server", async () => {
   const cached = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
-        return yield* (yield* modules.accountKey).ensureOrganization("acme");
+        return yield* (yield* modules.organizationKey).ensureOrganization("acme");
       }),
       e.Effect.provide(agentLayer),
     ),
   );
-  expect(cached.publicKey).toBe(orgPublicKeyLine);
+  expect(cached.publicKey).toBe(publicKeyLine);
   expect(cached.publicKeyFile).toBe(path.join(paths.organizationPublicKeyDirectory, "acme.pub"));
 
-  // Both personal and org keys are listed, personal first.
+  const legacyFile = path.join(path.dirname(paths.organizationPublicKeyDirectory), "account.pub");
+  const legacyKey = await makeSshKey("personal");
+  writeFileSync(legacyFile, `${legacyKey.publicKeyLine}\n`);
   const listed = await run(["ssh-add", "-L"]);
-  expect(listed.stdout.trim().split("\n")).toEqual([publicKeyLine, orgPublicKeyLine]);
+  expect(listed.stdout.trim().split("\n")).toEqual([publicKeyLine]);
 
   // Signing with the org public key routes to keys:signWithSshKey on the org server and verifies.
   const message = path.join(scratch, "org-commit.txt");
@@ -417,7 +419,7 @@ test("organization SSH keys coexist with the personal account key and route sign
   const orgSigned = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", cached.publicKeyFile, message]);
   expect(orgSigned.exitCode).toBe(0);
   const allowedSigners = path.join(scratch, "org_allowed_signers");
-  writeFileSync(allowedSigners, `acme@jive.sh ${orgPublicKeyLine}\n`);
+  writeFileSync(allowedSigners, `acme@jive.sh ${publicKeyLine}\n`);
   const verified = await run(
     ["ssh-keygen", "-Y", "verify", "-f", allowedSigners, "-I", "acme@jive.sh", "-n", "git", "-s", `${message}.sig`],
     readFileSync(message, "utf8"),
@@ -425,8 +427,6 @@ test("organization SSH keys coexist with the personal account key and route sign
   expect(verified.stdout).toContain('Good "git" signature for acme@jive.sh');
   expect(server.signedForOrganization.slice(-1)).toMatchObject([{ organization: "acme" }]);
 
-  // Personal account key signing still works unchanged alongside the cached org key.
-  const personalCountBefore = server.signedWith.length;
-  await signAndVerify();
-  expect(server.signedWith.length).toBe(personalCountBefore + 1);
+  const personal = await run(["ssh-keygen", "-Y", "sign", "-n", "git", "-f", legacyFile], "refuse this");
+  expect(personal.exitCode).not.toBe(0);
 });

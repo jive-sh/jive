@@ -10,7 +10,15 @@ import { shellQuote } from "@/modules/command-echo/shell-command";
 import { GITHUB_HTTPS, GITHUB_SSH, githubHttpsUrl, repoOfGitHubRemote } from "./github-remote";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
-import { LoadOutcome, type IGit, type LoadedRepository, type LoadedSubmodule, type RepositorySettings, type WorkspaceRepositoryScope } from "./interface";
+import {
+  LoadOutcome,
+  type IGit,
+  type LoadedRepository,
+  type LoadedSubmodule,
+  type RepositorySettings,
+  type ResolveGitHostOrganization,
+  type WorkspaceRepositoryScope,
+} from "./interface";
 
 /** The line of `git submodule status` for a submodule not checked out: `-` (others have a space, + or U), the commit, then the path to its end. */
 const MISSING_SUBMODULE_LINE = /^-[0-9a-f]+ (.+)$/;
@@ -25,6 +33,7 @@ const LOAD_STAGING_DIRECTORY = "jive-load";
 /** Under the workspace's git directory: the copy of the index's .gitmodules that `load` adds its entry to. */
 const STAGED_GITMODULES_FILE = "jive-load-gitmodules";
 const GITLINK_MODE = "160000";
+const ORGANIZATION_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 /** One entry of a .gitmodules. */
 interface SubmoduleEntry {
@@ -82,12 +91,12 @@ export class GitImpl
     return maybeLoaded.value;
   }
 
-  *loadAsSubmodule(repo: RepoIdentifier): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
+  *loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
     const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
     const staging = path.join(gitDirectory, LOAD_STAGING_DIRECTORY, repo.org, repo.repo);
     return yield* e.pipe(
-      e.Effect.gen(() => this.placeAsSubmodule({ repo, workspaceRoot, gitDirectory, staging })),
+      e.Effect.gen(() => this.placeAsSubmodule({ repo, organization, workspaceRoot, gitDirectory, staging })),
       // The staging clone is gone on every path: moved into place, or removed here.
       e.Effect.ensuring(
         e.pipe(
@@ -98,8 +107,8 @@ export class GitImpl
     );
   }
 
-  *clone({ repo, directory }: { readonly repo: RepoIdentifier; readonly directory: string }): EffectGen<void, BadPreconditionsError> {
-    yield* this.git([...(yield* this.fetchConfig()), "clone", githubHttpsUrl(repo), directory], path.dirname(directory));
+  *clone({ repo, directory }: { readonly repo: RepoIdentifier; readonly directory: string }, organization: string): EffectGen<void, BadPreconditionsError> {
+    yield* this.git([...(yield* this.fetchConfig(organization)), "clone", githubHttpsUrl(repo), directory], path.dirname(directory));
   }
 
   *repositoryRoot(directory: string): EffectGen<string, BadPreconditionsError> {
@@ -112,6 +121,36 @@ export class GitImpl
     const { stdout: name } = yield* this.gitAllowingFailure(["config", "--local", "--get", "user.name"], repository);
     const { stdout: email } = yield* this.gitAllowingFailure(["config", "--local", "--get", "user.email"], repository);
     return name.trim() !== "" && email.trim() !== "" ? e.Option.some({ name: name.trim(), email: email.trim() }) : e.Option.none();
+  }
+
+  *gitHostOrganization(repository: string): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
+    const { exitCode, stdout, stderr } = yield* this.gitAllowingFailure(
+      ["config", "--local", "--no-includes", "--null", "--get-all", "remote.origin.url"],
+      repository,
+    );
+    if (exitCode === 1 && stderr === "") return e.Option.none();
+    if (exitCode !== 0) {
+      return yield* new BadPreconditionsError({
+        cause: `Git could not read the origin in ${repository}`,
+        fix: "Check that this is a Git repository and its local configuration is readable",
+      });
+    }
+    // --get-all terminates each value with NUL. Multiple origins cannot select one organization key.
+    const url = stdout.slice(0, -1);
+    const maybeRepo = repoOfGitHubRemote(url);
+    if (!stdout.endsWith("\0") || /[\0\r\n]/.test(url) || e.Option.isNone(maybeRepo)) {
+      return yield* new BadPreconditionsError({
+        cause: `The origin in ${repository} must name one GitHub repository`,
+        fix: "Set a single GitHub URL for the origin remote and try again",
+      });
+    }
+    return e.Option.some(maybeRepo.value.org);
+  }
+
+  *configureIdentity(repository: string, gitIdentity: GitIdentity): EffectGen<void, BadPreconditionsError> {
+    for (const [key, value] of Object.entries({ "user.name": gitIdentity.name, "user.email": gitIdentity.email })) {
+      yield* this.git(["config", "--local", "--replace-all", "--", key, value], repository, "capture");
+    }
   }
 
   *createRepository(directory: string): EffectGen<void, BadPreconditionsError> {
@@ -138,11 +177,13 @@ export class GitImpl
    */
   private *placeAsSubmodule({
     repo,
+    organization,
     workspaceRoot,
     gitDirectory,
     staging,
   }: {
     readonly repo: RepoIdentifier;
+    readonly organization: string;
     readonly workspaceRoot: string;
     readonly gitDirectory: string;
     readonly staging: string;
@@ -154,7 +195,7 @@ export class GitImpl
     if (e.Option.isSome(maybeRegistered) && (yield* this.isGitlink({ workspaceRoot, relativePath: maybeRegistered.value.path }))) {
       const registered = location(maybeRegistered.value.path);
       if (!(yield* this.pathExists(path.join(registered.absolutePath, ".git")))) {
-        yield* this.git([...(yield* this.fetchConfig()), "submodule", "update", "--init", "--", registered.relativePath], workspaceRoot);
+        yield* this.git([...(yield* this.fetchConfig(organization)), "submodule", "update", "--init", "--", registered.relativePath], workspaceRoot);
       }
       const packageName = yield* this.packageNameIn({ repo, directory: registered.absolutePath });
       yield* this.assertInPlace({ repo, packageName, relativePath: registered.relativePath });
@@ -179,7 +220,7 @@ export class GitImpl
         BadPreconditionsError.fromInternalError(what, message);
     yield* e.pipe(fs.remove(staging, { recursive: true, force: true }), e.Effect.mapError(failToMove(`Failed to clear ${staging}`)));
     yield* e.pipe(fs.makeDirectory(path.dirname(staging), { recursive: true }), e.Effect.mapError(failToMove(`Failed to create ${path.dirname(staging)}`)));
-    yield* this.git([...(yield* this.fetchConfig()), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
+    yield* this.git([...(yield* this.fetchConfig(organization)), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
     const packageName = yield* this.packageNameIn({ repo, directory: staging });
     const cloned = location(packageRelativePath(packageName));
     yield* logLoading({ repo, workspaceRoot, destination: cloned.absolutePath });
@@ -426,26 +467,29 @@ export class GitImpl
     );
   }
 
-  /** Returns how many submodules it checked out. */
-  private *fetchSubmodules(root: string): EffectGen<number, BadPreconditionsError> {
-    const fetchConfig = yield* this.fetchConfig();
-    yield* this.git([...fetchConfig, "submodule", "sync", "--recursive"], root, "capture");
-    let checkedOut = 0;
-    for (let depth = 0; depth < MAX_SUBMODULE_DEPTH; depth += 1) {
-      // Only submodules not checked out (status "-"): `submodule update` on one already checked out would move its HEAD.
-      const { stdout } = yield* this.git(["submodule", "status", "--recursive"], root, "capture");
-      const missing = e.Array.getSomes(
-        stdout.split("\n").map((line) => e.Option.map(e.Option.fromNullOr(MISSING_SUBMODULE_LINE.exec(line)), ([, relativePath = ""]) => relativePath)),
-      );
-      if (missing.length === 0) return checkedOut;
-      checkedOut += missing.length;
-      for (const relativePath of missing) {
-        const parent = path.join(root, path.dirname(relativePath));
-        const parentRoot = yield* this.repositoryRoot(parent);
-        yield* this.git([...fetchConfig, "submodule", "update", "--init", "--", path.relative(parentRoot, path.join(root, relativePath))], parentRoot);
+  /** A recursive update would pass one organization's SSH key to every descendant. */
+  private *fetchSubmodules(repository: string, resolve: ResolveGitHostOrganization): EffectGen<number, BadPreconditionsError> {
+    yield* this.git(["submodule", "sync"], repository, "capture");
+    const { stdout } = yield* this.git(["submodule", "status"], repository, "capture");
+    const missing = e.Array.getSomes(
+      stdout.split("\n").map((line) => e.Option.map(e.Option.fromNullOr(MISSING_SUBMODULE_LINE.exec(line)), ([, relativePath = ""]) => relativePath)),
+    );
+    if (missing.length === 0) return 0;
+    const entries = yield* this.submoduleEntries(repository);
+    for (const relativePath of missing) {
+      const matches = entries.filter((entry) => entry.path === relativePath);
+      const maybeRepo = e.Option.flatMap(e.Array.head(matches), (entry) => repoOfGitHubRemote(entry.url));
+      if (matches.length !== 1 || e.Option.isNone(maybeRepo)) {
+        return yield* new BadPreconditionsError({
+          cause: `Cannot identify one GitHub repository for ${relativePath} in ${repository}`,
+          fix: "Check the submodule path and GitHub URL in .gitmodules and try again",
+        });
       }
+      const organization = yield* resolve(maybeRepo.value.org);
+      const fetchConfig = yield* this.fetchConfig(organization);
+      yield* this.git([...fetchConfig, "submodule", "update", "--init", "--", relativePath], repository);
     }
-    return yield* BadPreconditionsError.withoutFix(`Submodules under ${root} nest more than ${MAX_SUBMODULE_DEPTH} deep`);
+    return missing.length;
   }
 
   *configureRepository({
@@ -455,9 +499,10 @@ export class GitImpl
     readonly repository: string;
     readonly settings: RepositorySettings;
   }): EffectGen<void, BadPreconditionsError> {
-    for (const [key, value] of Object.entries(yield* this.repositoryConfig(settings))) {
-      const options = key === "user.name" || key === "user.email" ? ["--replace-all"] : [];
-      yield* this.git(["config", "--local", ...options, "--", key, value], repository, "capture");
+    const config = yield* this.repositoryConfig(settings);
+    yield* this.configureIdentity(repository, settings.gitIdentity);
+    for (const [key, value] of Object.entries(config)) {
+      yield* this.git(["config", "--local", "--", key, value], repository, "capture");
     }
   }
 
@@ -468,6 +513,7 @@ export class GitImpl
   *checkOutSubmodulesOverHttps(
     root: string,
     scope: WorkspaceRepositoryScope,
+    resolve: ResolveGitHostOrganization,
   ): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError> {
     let rewritten = 0;
     let checkedOut = 0;
@@ -479,7 +525,7 @@ export class GitImpl
       }
       let checkedOutThisPass = 0;
       for (const repository of repositories) {
-        checkedOutThisPass += yield* this.fetchSubmodules(repository);
+        checkedOutThisPass += yield* this.fetchSubmodules(repository, resolve);
       }
       rewritten += rewrittenThisPass;
       checkedOut += checkedOutThisPass;
@@ -491,30 +537,28 @@ export class GitImpl
   /**
    * Everything jive sets in a repository, and nothing else (the design Alex aligned on, 2026-11-01: "the agent talks
    * to the jive server and forwards the ssh signature request and the jive server does it"). Commits are signed by
-   * `jive-ssh-sign`, which runs ssh-keygen through the agent, with the account key's public half as `user.signingKey`;
+   * `jive-ssh-sign`, which runs ssh-keygen through the agent, with the organization key's public half as `user.signingKey`;
    * fetches and pushes go over SSH through `jive-ssh`, the https URLs being rewritten to SSH ones. Both ask
    * `jive-daemon` first, so a missing session or an unreachable server is named before ssh or ssh-keygen runs. No
    * GitHub sign-in or token is involved. Commits carry the workspace's git identity, so a machine without a global one
    * commits as the person too (Alex, 2026-11-19: "I think jive init can actually, for now, have an interactvie flow
    * where it asks for an email and username").
    */
-  private *repositoryConfig({ accountKey, gitIdentity }: RepositorySettings): EffectGen<Record<string, string>> {
+  private *repositoryConfig({ organizationKey }: RepositorySettings): EffectGen<Record<string, string>, BadPreconditionsError> {
     return {
-      "user.name": gitIdentity.name,
-      "user.email": gitIdentity.email,
       "gpg.format": "ssh",
-      "user.signingKey": accountKey.publicKeyFile,
+      "user.signingKey": organizationKey.publicKeyFile,
       "commit.gpgSign": "true",
       "gpg.ssh.program": yield* this.installedCommand(SIGNING_COMMAND_NAME),
-      ...(yield* this.sshConfig()),
+      ...(yield* this.sshConfig(organizationKey.organization)),
       [`url.${GITHUB_SSH}.insteadOf`]: GITHUB_HTTPS,
     };
   }
 
   /** For one git command that fetches a submodule not yet configured: over SSH, through `jive-ssh`. */
-  private *fetchConfig(): EffectGen<ReadonlyArray<string>> {
+  private *fetchConfig(organization: string): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
     return [
-      ...Object.entries(yield* this.sshConfig()).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+      ...Object.entries(yield* this.sshConfig(organization)).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
       "-c",
       `url.${GITHUB_SSH}.insteadOf=${GITHUB_HTTPS}`,
     ];
@@ -525,10 +569,16 @@ export class GitImpl
    * command echo uses too): a path like `/opt/bun-global/node_modules/@jive-sh/jive/bin/jive-ssh` stays bare. `ssh.variant=ssh` tells git it is OpenSSH, so git passes `-o SendEnv=GIT_PROTOCOL` and keeps protocol
    * v2; `simple` would drop git to protocol v0, and the default makes git guess from the command's name.
    */
-  private *sshConfig(): EffectGen<Record<string, string>> {
+  private *sshConfig(organization: string): EffectGen<Record<string, string>, BadPreconditionsError> {
+    if (!ORGANIZATION_NAME.test(organization)) {
+      return yield* new BadPreconditionsError({
+        cause: "Jive could not identify the organization for this repository",
+        fix: "Check the repository owner and your Jive organization access",
+      });
+    }
     const command = yield* this.installedCommand(SSH_COMMAND_NAME);
     return {
-      "core.sshCommand": shellQuote(command),
+      "core.sshCommand": `JIVE_SSH_ORGANIZATION=${shellQuote(organization)} ${shellQuote(command)}`,
       "ssh.variant": "ssh",
     };
   }
@@ -575,7 +625,10 @@ export class GitImpl
   }
 
   /** For a git query whose nonzero exit means "nothing found" (`config --get` of an unset key): its output, empty then. */
-  private *gitAllowingFailure(args: ReadonlyArray<string>, cwd: string): EffectGen<{ stdout: string }, BadPreconditionsError> {
+  private *gitAllowingFailure(
+    args: ReadonlyArray<string>,
+    cwd: string,
+  ): EffectGen<{ stdout: string; stderr: string; exitCode: number }, BadPreconditionsError> {
     const result = yield* e.pipe(
       e.Effect.gen(() =>
         this.dependencies.OSPlatform.spawnProcess({
@@ -589,7 +642,7 @@ export class GitImpl
       ),
       e.Effect.mapError((message) => BadPreconditionsError.fromInternalError(`Failed to run git ${args.join(" ")}`, message)),
     );
-    return { stdout: result.exitCode === 0 ? result.stdout : "" };
+    return { stdout: result.exitCode === 0 ? result.stdout : "", stderr: result.stderr, exitCode: result.exitCode };
   }
 
   private *workspaceRoot(): EffectGen<string, BadPreconditionsError> {

@@ -6,8 +6,8 @@ import { OrganizationRepositoryRequest, RepositorySelection } from "../organizat
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). `jive`, `jive-ssh`, `jive-ssh-sign`,
  * `jive whoami`, `jive create`, `jive org`, `skill-sync`, and local automated browser processes talk to the daemon
  * directly over this owner-only UNIX socket. `jive-ssh`, `jive-ssh-sign`, and `jive whoami` send `GetSession` /
- * `WhoAmI` (`modules/daemon-client`), and `jive-ssh` asks for `GetOrganizationSshPublicKey` when
- * `JIVE_SSH_ORGANIZATION` selects an organization SSH key. `jive create` asks for the create cache
+ * `WhoAmI` (`modules/daemon-client`). The installed CLI resolves a Git host owner with `ResolveGitHostOrganization`.
+ * `jive-ssh` asks for `GetOrganizationSshPublicKey` for the selected organization. `jive pkg create` asks for the create cache
  * (`modules/create-cache`). Automated browsers can send `AnswerSecurityKey` on the daemon socket directly. The
  * skill-sync daemon asks for this machine's key (`DescribeMachine`) and its signatures (`SignAsMachine`), which name
  * the machine to skill-sync's service.
@@ -45,7 +45,7 @@ export const DaemonRequest = e.Schema.Union([
    */
   e.Schema.TaggedStruct("GetSession", {}),
   /** A direct whoami command counts as foreground use and renews a confirmed session by one day. */
-  e.Schema.TaggedStruct("WhoAmI", {}),
+  e.Schema.TaggedStruct("WhoAmI", { includeOrganizations: e.Schema.optionalKey(e.Schema.Literal(true)) }),
   /**
    * Starts signing this machine in for the program asking: the daemon opens a sign-in request signed with the
    * machine's key, or adds that program to the request already waiting, and answers with the jive.sh page, where the
@@ -55,8 +55,10 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("StartSignIn", {}),
   /** Answers when the sign-in under way ends: `SignInFinished` once the session is stored, or `SignInFailed`. */
   e.Schema.TaggedStruct("AwaitSignIn", {}),
-  /** Signs this machine out of Jive: the session `jive login` stores is forgotten. */
+  /** Signs this machine out of Jive: the session `jive user login` stores is forgotten. */
   e.Schema.TaggedStruct("SignOut", {}),
+  /** Older daemons cannot confirm that they removed the cached public keys. */
+  e.Schema.TaggedStruct("SignOutAndConfirm", {}),
   /** Whether a collected npm credential could be posted now; asked before anything on npm changes. */
   e.Schema.TaggedStruct("GetNpmConnectionReadiness", {}),
   /** Posts the credential to Jive with this machine's session. The daemon keeps no copy. */
@@ -92,6 +94,8 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("GetOrganizationSshPublicKey", {
     organization: e.Schema.NonEmptyString,
   }),
+  /** Only the installed CLI can ask which Jive organization declares this Git host owner. */
+  e.Schema.TaggedStruct("ResolveGitHostOrganization", { owner: e.Schema.NonEmptyString }),
   /**
    * Provisions with this machine's session for the pipeline named, as `jive provision` asks. The answer may carry a
    * credential, so the daemon answers it only to the `jive` installed beside it.
@@ -141,6 +145,7 @@ export const RequestEnvelope = e.Schema.Struct({
 });
 export type RequestEnvelope = typeof RequestEnvelope.Type;
 
+export const OrganizationNames = e.Schema.Array(e.Schema.NonEmptyString.check(e.Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)));
 export const SessionStatus = e.Schema.Union([
   e.Schema.TaggedStruct("SignedOut", {}),
   /**
@@ -163,6 +168,7 @@ export const SessionStatus = e.Schema.Union([
     expiresAt: e.Schema.String,
     confirmedByServer: e.Schema.Boolean,
     unreachableServerUrl: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    organizations: e.Schema.optionalKey(OrganizationNames),
   }),
 ]);
 export type SessionStatus = typeof SessionStatus.Type;
@@ -212,6 +218,7 @@ export const DaemonResponse = e.Schema.Union([
     expiresAt: e.Schema.Number,
   }),
   ...SessionStatus.members,
+  e.Schema.TaggedStruct("SessionRemoved", { sshKeyCacheCleared: e.Schema.Literal(true) }),
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),
   /** The sign-in finished: the session is stored. */
@@ -238,6 +245,7 @@ export const DaemonResponse = e.Schema.Union([
     attestationObject: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
   }),
   e.Schema.TaggedStruct("SecurityKeyRefused", { reason: e.Schema.String }),
+  e.Schema.TaggedStruct("GitHostOrganization", { organization: e.Schema.NonEmptyString }),
   /** `GetOrganizationSshPublicKey`'s answer: the organization's OpenSSH public key and its cached file path. */
   e.Schema.TaggedStruct("OrganizationSshPublicKey", {
     organization: e.Schema.NonEmptyString,

@@ -66,7 +66,7 @@ export class BadPreconditionsError extends e.Data.TaggedError("BadPreconditionsE
   public static fromNotLoggedInError(err: NotLoggedInError) {
     return new BadPreconditionsError({
       cause: `You are not logged in${e.Option.match(err.maybeReason, { onNone: () => "", onSome: (reason) => ` (${reason})` })}`,
-      fix: `Run \`${TOOL_NAME} login\``,
+      fix: `Run \`${TOOL_NAME} user login\``,
     });
   }
   public static commandNotFound(command: string) {

@@ -15,7 +15,7 @@ import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { parsePublicKeyLine, sshString } from "@/modules/signing-agent/protocol";
 import { platformWithHome } from "@/test-platform";
 import { makeSshKey } from "@/test-ssh-key";
-import { AccountKeyImpl } from "./impl";
+import { OrganizationKeyImpl } from "./impl";
 
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jak-")));
 const paths = jiveHomePaths(scratch);
@@ -23,18 +23,11 @@ const paths = jiveHomePaths(scratch);
 const personal = await makeSshKey("tester@jive.sh");
 const org = await makeSshKey("jive.sh");
 
-const calls = { personalSign: 0, orgSign: e.Array.empty<string>() };
+const calls = { orgSign: e.Array.empty<string>() };
 
 const fakeServer = JiveServerImpl.mockLayer({
   *accountOf(session: Session) {
     return session.sessionToken === "live-session" ? e.Option.some({ username: "tester", sessionExpiresAt: Date.now() + 3_600_000 }) : e.Option.none();
-  },
-  *sshPublicKey() {
-    return personal.publicKeyLine;
-  },
-  *signWithSshKey(_session: Session, data: Uint8Array) {
-    calls.personalSign += 1;
-    return yield* personal.sign(data);
   },
   *organizationSshPublicKey({ organization }: { readonly organization: string }) {
     return organization === "acme" ? e.Option.some(org.publicKeyLine) : e.Option.none();
@@ -48,7 +41,7 @@ const fakeServer = JiveServerImpl.mockLayer({
 
 const layer = e.pipe(
   SigningAgentImpl.Layer,
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
@@ -74,32 +67,32 @@ const signRequestMessage = (keyBlob: Uint8Array, data: Uint8Array): Uint8Array =
   return payload;
 };
 
-test("personal account SSH key and organization SSH keys coexist cleanly and dispatch by keyBlob", async () => {
-  mkdirSync(path.dirname(paths.sessionFile), { recursive: true });
+test("the agent ignores an obsolete file and signs only for a matching organization key", async () => {
+  const legacyFile = path.join(path.dirname(paths.organizationPublicKeyDirectory), "account.pub");
+  mkdirSync(path.dirname(legacyFile), { recursive: true });
+  writeFileSync(legacyFile, `${personal.publicKeyLine}\n`);
   writeFileSync(paths.sessionFile, `${JSON.stringify({ sessionToken: "live-session", expiresAt: Date.now() + 3_600_000 })}\n`, { mode: 0o600 });
 
   const outcome = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
-        const accountKey = yield* modules.accountKey;
+        const organizationKey = yield* modules.organizationKey;
         const agent = yield* modules.signingAgent;
-        const ensuredPersonal = yield* accountKey.ensure();
-        const ensuredOrg = yield* accountKey.ensureOrganization("acme");
-        const missingOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("missing")));
-        const invalidOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("../account")));
-        const cachedOrgs = yield* accountKey.cachedOrganizations();
+        const ensuredOrg = yield* organizationKey.ensureOrganization("acme");
+        const missingOrg = yield* e.Effect.result(e.Effect.gen(() => organizationKey.ensureOrganization("missing")));
+        const invalidOrg = yield* e.Effect.result(e.Effect.gen(() => organizationKey.ensureOrganization("../account")));
+        const cachedOrgs = yield* organizationKey.cachedOrganizations();
 
         const data = new TextEncoder().encode("sign-me");
-        const personalAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(ensuredPersonal.publicKey).keyBlob, data));
+        const personalAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(personal.publicKeyLine).keyBlob, data));
         const orgAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(ensuredOrg.publicKey).keyBlob, data));
         const unknownAnswer = yield* agent.answer(signRequestMessage(new Uint8Array([1, 2, 3]), data));
-        return { ensuredPersonal, ensuredOrg, missingOrg, invalidOrg, cachedOrgs, personalAnswer, orgAnswer, unknownAnswer };
+        return { ensuredOrg, missingOrg, invalidOrg, cachedOrgs, personalAnswer, orgAnswer, unknownAnswer };
       }),
       e.Effect.provide(layer),
     ),
   );
 
-  expect(outcome.ensuredPersonal.publicKey).toBe(personal.publicKeyLine);
   expect(outcome.ensuredOrg).toEqual({
     organization: "acme",
     publicKey: org.publicKeyLine,
@@ -115,7 +108,6 @@ test("personal account SSH key and organization SSH keys coexist cleanly and dis
   );
 
   // SSH_AGENT_SIGN_RESPONSE = 14, SSH_AGENT_FAILURE = 5
-  expect([outcome.personalAnswer, outcome.orgAnswer, outcome.unknownAnswer].map((answer) => [...answer.subarray(0, 1)])).toEqual([[14], [14], [5]]);
-  expect(calls.personalSign).toBe(1);
+  expect([outcome.personalAnswer, outcome.orgAnswer, outcome.unknownAnswer].map((answer) => [...answer.subarray(0, 1)])).toEqual([[5], [14], [5]]);
   expect(calls.orgSign).toEqual(["acme"]);
 });

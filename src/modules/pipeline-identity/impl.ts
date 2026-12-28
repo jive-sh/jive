@@ -22,7 +22,7 @@ export class GitHubActionsIdentityImpl extends implementing(modules.pipelineIden
     const maybeRequestToken = yield* osPlatform.readEnv(REQUEST_TOKEN_VARIABLE);
     if (e.Option.isNone(maybeRequestUrl) || e.Option.isNone(maybeRequestToken)) {
       return yield* e.Effect.fail(
-        `${REQUEST_URL_VARIABLE} and ${REQUEST_TOKEN_VARIABLE} are not set: \`jive login --cicd\` runs in a GitHub Actions job` +
+        `${REQUEST_URL_VARIABLE} and ${REQUEST_TOKEN_VARIABLE} are not set: \`jive user login --cicd\` runs in a GitHub Actions job` +
           " with the `id-token: write` permission, which Jive's reusable pipeline grants its deploy job",
       );
     }

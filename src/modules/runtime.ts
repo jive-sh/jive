@@ -3,7 +3,7 @@ import { FetchHttpClient } from "effect/http";
 import { AbstractCreateCodeImpl } from "./abstract-create-code/impl";
 import { AbstractReleasesImpl } from "./abstract-releases/impl";
 import { AbstractsImpl } from "./abstracts/impl";
-import { AccountKeyImpl } from "./account-key/impl";
+import { OrganizationKeyImpl } from "./organization-key/impl";
 import { BrowserImpl } from "./browser/impl";
 import { BunImpl } from "./bun/impl";
 import { CommandEchoImpl } from "./command-echo/impl";
@@ -54,7 +54,7 @@ export const ModulesLayer = e.pipe(
   e.Layer.provideMerge(ProvisioningImpl.Layer),
   e.Layer.provideMerge(StandardOutputImpl.Layer),
   e.Layer.provideMerge(TerminalPromptImpl.Layer),
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(ThroughDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(DaemonClientImpl.Layer),
@@ -76,7 +76,7 @@ export const DaemonLayer = e.pipe(
   e.Layer.provideMerge(AbstractCreateCodeImpl.Layer),
   e.Layer.provideMerge(BunImpl.Layer),
   e.Layer.provideMerge(CommandEchoImpl.Layer),
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
   e.Layer.provideMerge(MachineCheckInImpl.Layer),
   e.Layer.provideMerge(MachineSignInImpl.Layer),

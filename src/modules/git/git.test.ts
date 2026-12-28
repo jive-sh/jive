@@ -177,6 +177,55 @@ describe("the workspace's .gitmodules", () => {
   });
 });
 
+describe("the GitHub owner of a repository", () => {
+  test("uses the repository's own origin, ignoring other remotes and inherited configuration", async () => {
+    const config = path.join(scratch, "shared.gitconfig");
+    writeFileSync(config, '[remote "origin"]\n\turl = https://github.com/shared/widget\n');
+    const maybeOriginal = e.Option.fromUndefinedOr(process.env["GIT_CONFIG_GLOBAL"]);
+    process.env["GIT_CONFIG_GLOBAL"] = config;
+    try {
+      git(root, "config", "--local", "remote.upstream.url", "git@github.com:upstream/widget");
+      git(root, "config", "--local", "include.path", config);
+      expect(await use((git) => git.gitHostOrganization(root))).toEqual(e.Option.none());
+      git(root, "config", "--local", "remote.origin.url", "git@github.com:owner/widget.git");
+      expect(await use((git) => git.gitHostOrganization(root))).toEqual(e.Option.some("owner"));
+    } finally {
+      if (e.Option.isSome(maybeOriginal)) process.env["GIT_CONFIG_GLOBAL"] = maybeOriginal.value;
+      else delete process.env["GIT_CONFIG_GLOBAL"];
+    }
+  });
+
+  test.each([
+    { urls: [""] },
+    { urls: ["https://gitlab.com/acme/widget"] },
+    { urls: ["https://github.com/acme"] },
+    { urls: ["https://github.com/owner/name?token=hidden"] },
+    { urls: ["git@github.com:one/widget", "git@github.com:two/widget"] },
+    { urls: ["git@github.com:one/widget", "git@github.com:one/widget"] },
+  ])("refuses invalid or repeated origin URLs $urls", async ({ urls }) => {
+    for (const url of urls) git(root, "config", "--local", "--add", "remote.origin.url", url);
+    const failure = await use(function* (git) {
+      return yield* e.Effect.flip(e.Effect.gen(() => git.gitHostOrganization(root)));
+    });
+    expect(failure.cause).toBe(`The origin in ${root} must name one GitHub repository`);
+  });
+
+  test("a Git failure cannot look like an empty repository", async () => {
+    const failure = await use(function* (git) {
+      return yield* e.Effect.flip(e.Effect.gen(() => git.gitHostOrganization(scratch)));
+    });
+    expect(failure.cause).toContain("Git could not read the origin");
+  });
+
+  test("a repository without an origin gets only the local author identity", async () => {
+    const identity = { name: "Ada", email: "ada@example.com" };
+    const before = git(root, "config", "--local", "--list");
+    await use((git) => git.configureIdentity(root, identity));
+    expect(await use((git) => git.localIdentity(root))).toEqual(e.Option.some(identity));
+    expect(git(root, "config", "--local", "--list")).toBe(`${before}\nuser.name=Ada\nuser.email=ada@example.com`);
+  });
+});
+
 describe("the repositories in a workspace", () => {
   const commitIn = (directory: string) => {
     mkdirSync(directory, { recursive: true });
@@ -213,31 +262,105 @@ describe("the repositories in a workspace", () => {
     ]);
   });
 
-  test("have every submodule that is missing checked out, and those that are there left as they are", async () => {
+  test.each([
+    { name: "an unsupported Git host", url: "https://gitlab.com/owner/child", owners: [] },
+    { name: "an unresolved GitHub owner", url: "https://github.com/owner/child", owners: ["owner"] },
+  ])("stops before fetching a missing child with $name", async ({ url, owners }) => {
+    const source = path.join(scratch, "missing-source");
+    rmSync(source, { recursive: true, force: true });
+    commitIn(source);
+    git(root, "submodule", "add", "-q", source, "child");
+    git(root, "submodule", "deinit", "-f", "child");
+    git(root, "config", "-f", ".gitmodules", "submodule.child.url", url);
+    const asked = e.Array.empty<string>();
+    function* resolve(owner: string): EffectGen<string, BadPreconditionsError> {
+      asked.push(owner);
+      return yield* new BadPreconditionsError({ cause: "No organization grants access", fix: "Check membership" });
+    }
+    const failure = await use(function* (git) {
+      return yield* e.Effect.flip(e.Effect.gen(() => git.checkOutSubmodulesOverHttps(root, { includeUnconfiguredNested: true }, resolve)));
+    });
+    expect(failure._tag).toBe("BadPreconditionsError");
+    expect(asked).toEqual([...owners]);
+    expect(echoed).toEqual([]);
+  });
+
+  test("each missing child resolves its own GitHub owner, including under a checked-out submodule", async () => {
     const inner = path.join(scratch, "inner");
     const outer = path.join(scratch, "outer");
     commitIn(inner);
     commitIn(outer);
     git(outer, "submodule", "add", "-q", inner, "nested one");
+    git(outer, "config", "-f", ".gitmodules", "submodule.nested one.url", "https://github.com/second-owner/inner");
+    git(outer, "add", ".gitmodules");
     git(outer, "commit", "-q", "-m", "second");
     git(root, "submodule", "add", "-q", outer, "here");
     git(root, "submodule", "add", "-q", inner, "gone");
     git(root, "submodule", "deinit", "-f", "gone");
-    const allowed = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always" };
+    git(root, "config", "-f", ".gitmodules", "submodule.gone.url", "https://github.com/first-owner/inner");
+    const allowed = {
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_0: "protocol.file.allow",
+      GIT_CONFIG_VALUE_0: "always",
+      GIT_CONFIG_KEY_1: `url.file://${scratch}/.insteadOf`,
+      GIT_CONFIG_VALUE_1: "https://github.com/first-owner/",
+      GIT_CONFIG_KEY_2: `url.file://${scratch}/.insteadOf`,
+      GIT_CONFIG_VALUE_2: "https://github.com/second-owner/",
+    };
+    const owners = e.Array.empty<string>();
+    function* resolve(owner: string): EffectGen<string, BadPreconditionsError> {
+      owners.push(owner);
+      return owner === "first-owner" ? "acme" : "second";
+    }
+    const original = currentEnvironment();
     Object.assign(process.env, allowed);
     try {
-      expect(await use((git) => git.checkOutSubmodulesOverHttps(root, { includeUnconfiguredNested: true }))).toEqual({ rewritten: 0, checkedOut: 2 });
-      expect(await use((git) => git.checkOutSubmodulesOverHttps(root, { includeUnconfiguredNested: true }))).toEqual({ rewritten: 0, checkedOut: 0 });
+      expect(await use((git) => git.checkOutSubmodulesOverHttps(root, { includeUnconfiguredNested: true }, resolve))).toEqual({ rewritten: 0, checkedOut: 2 });
+      expect(await use((git) => git.checkOutSubmodulesOverHttps(root, { includeUnconfiguredNested: true }, resolve))).toEqual({ rewritten: 0, checkedOut: 0 });
+      expect(owners).toEqual(["first-owner", "second-owner"]);
     } finally {
-      for (const name of Object.keys(allowed)) delete process.env[name];
+      for (const name of Object.keys(allowed)) {
+        const maybeOriginal = e.Record.get(original, name);
+        if (e.Option.isSome(maybeOriginal)) process.env[name] = maybeOriginal.value;
+        else delete process.env[name];
+      }
     }
     expect(git(path.join(root, "here/nested one"), "rev-parse", "HEAD")).toBe(git(inner, "rev-parse", "HEAD"));
+    const fetches = echoed.filter((command) => command.arguments.includes("update"));
+    expect(fetches).toHaveLength(2);
+    for (const { child, organization } of [
+      { child: "gone", organization: "acme" },
+      { child: "nested one", organization: "second" },
+    ]) {
+      const fetch = e.Option.getOrThrow(e.Array.findFirst(fetches, (command) => command.arguments.includes(child)));
+      expect(fetch.optionLines).toContainEqual(["-c", `core.sshCommand=JIVE_SSH_ORGANIZATION=${organization} '/opt/a b/bin/jive-ssh'`]);
+    }
   });
 });
 
-test("a clone goes over jive's SSH, and is echoed with its settings on lines of their own", async () => {
-  await use((git) => git.clone({ repo: new RepoIdentifier("acme", "widget"), directory: path.join(scratch, "elsewhere", "widget") }), recorded);
-  const settings = ["core.sshCommand='/opt/a b/bin/jive-ssh'", "ssh.variant=ssh", "url.git@github.com:.insteadOf=https://github.com/"];
+test("repository settings retain the selected organization for SSH and signing when the command path has spaces", async () => {
+  const publicKeyFile = path.join(scratch, ".jive", "ssh", "orgs", "acme.pub");
+  await use((git) =>
+    git.configureRepository({
+      repository: root,
+      settings: {
+        organizationKey: { organization: "acme", publicKey: "ssh-ed25519 AAAA jive.sh", publicKeyFile },
+        gitIdentity: { name: "Ada", email: "ada@example.com" },
+      },
+    }),
+  );
+  expect(git(root, "config", "--local", "--get", "core.sshCommand")).toBe("JIVE_SSH_ORGANIZATION=acme '/opt/a b/bin/jive-ssh'");
+  expect(git(root, "config", "--local", "--get", "gpg.ssh.program")).toBe("/opt/a b/bin/jive-ssh-sign");
+  expect(git(root, "config", "--local", "--get", "user.signingKey")).toBe(publicKeyFile);
+});
+
+test("a clone uses the resolved Jive organization even when it differs from the GitHub owner", async () => {
+  await use((git) => git.clone({ repo: new RepoIdentifier("acme", "widget"), directory: path.join(scratch, "elsewhere", "widget") }, "team"), recorded);
+  const settings = [
+    "core.sshCommand=JIVE_SSH_ORGANIZATION=team '/opt/a b/bin/jive-ssh'",
+    "ssh.variant=ssh",
+    "url.git@github.com:.insteadOf=https://github.com/",
+  ];
   const words = ["clone", "https://github.com/acme/widget", path.join(scratch, "elsewhere", "widget")];
   expect(ran).toEqual([{ args: [...settings.flatMap((setting) => ["-c", setting]), ...words], directory: path.join(scratch, "elsewhere") }]);
   expect(echoed).toEqual([
@@ -251,6 +374,9 @@ test.each([
   { url: "git@github.com:acme/widget.git", names: "@acme/widget" },
   { url: "ssh://git@github.com/acme/wid.get", names: "@acme/wid.get" },
   { url: "https://github.com/acme", names: "none" },
+  { url: "https://github.com/../widget", names: "none" },
+  { url: "https://github.com/acme/..", names: "none" },
+  { url: "git@github.com:bad owner/widget", names: "none" },
   { url: "https://github.com/acme/widget/tree", names: "none" },
   { url: "https://github.com.example/acme/widget", names: "none" },
   { url: "http://github.com/acme/widget", names: "none" },

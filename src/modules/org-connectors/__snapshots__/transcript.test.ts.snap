@@ -3683,14 +3683,14 @@ exit 1"
 exports[`as job 3`] = `
 ""org" "acme" "connect" "demo"
 Error Connecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive login\` as an organization owner.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
 exit 1"
 `;
 
 exports[`as job 4`] = `
 ""org" "acme" "disconnect" "demo.prod"
 Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive login\` as an organization owner.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
 exit 1"
 `;
 
@@ -3785,14 +3785,14 @@ exit 1"
 exports[`as job not signed in 3`] = `
 ""org" "acme" "connect" "demo"
 Error Connecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive login\` as an organization owner.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
 exit 1"
 `;
 
 exports[`as job not signed in 4`] = `
 ""org" "acme" "disconnect" "demo.prod"
 Error Disconnecting connectors requires a signed-in organization owner, not a CI job.
-Fix: Run this command interactively after \`jive login\` as an organization owner.
+Fix: Run this command interactively after \`jive user login\` as an organization owner.
 exit 1"
 `;
 
@@ -3866,70 +3866,70 @@ exit 0"
 exports[`as nobody 1`] = `
 ""org" "acme" "connector" "list"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 2`] = `
 ""org" "nowhere" "connector" "list"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 3`] = `
 ""org" "acme" "connect" "demo"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 4`] = `
 ""org" "acme" "disconnect" "demo.prod"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 5`] = `
 ""org" "acme" "disconnect" "demo"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 6`] = `
 ""org" "acme" "on" "things.thing" "get" "--id" "t1"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 7`] = `
 ""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 8`] = `
 ""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 9`] = `
 ""org" "acme" "on" "things.thing" "poke" "--id" "t1"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as nobody 10`] = `
 ""org" "acme" "on" "things.metric" "list"
 Error You are not logged in
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
@@ -3951,70 +3951,70 @@ exit 0"
 exports[`as user whose session ended 1`] = `
 ""org" "acme" "connector" "list"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 2`] = `
 ""org" "nowhere" "connector" "list"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 3`] = `
 ""org" "acme" "connect" "demo"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 4`] = `
 ""org" "acme" "disconnect" "demo.prod"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 5`] = `
 ""org" "acme" "disconnect" "demo"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 6`] = `
 ""org" "acme" "on" "things.thing" "get" "--id" "t1"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 7`] = `
 ""org" "acme" "on" "things.thing" "get" "--id" "t1" "--connector" "demo.staging"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 8`] = `
 ""org" "acme" "on" "things.thing" "get" "--id" "t1" "--workflow" "deploy"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 9`] = `
 ""org" "acme" "on" "things.thing" "poke" "--id" "t1"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 
 exports[`as user whose session ended 10`] = `
 ""org" "acme" "on" "things.metric" "list"
 Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive login\`
+Fix: Run \`jive user login\`
 exit 3"
 `;
 

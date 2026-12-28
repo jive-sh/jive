@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import type { OrganizationSshKey } from "@/modules/account-key/interface";
+import type { OrganizationSshKey } from "@/modules/organization-key/interface";
 import {
   PROTOCOL_VERSION,
   ResponseEnvelope,
@@ -41,8 +41,16 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     return yield* this.sessionStatus({ _tag: "GetSession" });
   }
 
-  *whoAmI(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    return yield* this.sessionStatus({ _tag: "WhoAmI" });
+  *whoAmI(input: { readonly includeOrganizations: boolean }): ReturnType<IDaemonClient["whoAmI"]> {
+    return yield* this.sessionStatus(input.includeOrganizations ? { _tag: "WhoAmI", includeOrganizations: true } : { _tag: "WhoAmI" });
+  }
+
+  *signOut(): ReturnType<IDaemonClient["signOut"]> {
+    const response = yield* this.ask({ _tag: "SignOutAndConfirm" });
+    if (response._tag === "SessionRemoved") return;
+    if (response._tag === "Refused") return yield* new DaemonRefused({ message: response.reason });
+    if (response._tag === "Failed") return yield* new DaemonRefused({ message: response.message });
+    return yield* new DaemonDidNotAnswer({ detail: "logout was not confirmed. Upgrade and restart jive-daemon, then retry `jive user logout`" });
   }
 
   private *sessionStatus(
@@ -160,6 +168,20 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: response.message });
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered ChooseOrganizationRepository with ${response._tag}` });
+    }
+  }
+
+  *resolveGitHostOrganization(owner: string): ReturnType<IDaemonClient["resolveGitHostOrganization"]> {
+    const response = yield* this.ask({ _tag: "ResolveGitHostOrganization", owner });
+    switch (response._tag) {
+      case "GitHostOrganization":
+        return response.organization;
+      case "Refused":
+        return yield* new DaemonRefused({ message: response.reason });
+      case "Failed":
+        return yield* new DaemonRefused({ message: response.message });
+      default:
+        return yield* new DaemonDidNotAnswer({ detail: `it answered ResolveGitHostOrganization with ${response._tag}` });
     }
   }
 

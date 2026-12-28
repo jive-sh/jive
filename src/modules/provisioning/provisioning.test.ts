@@ -161,7 +161,7 @@ test("a passkey approval fails naming the organization's passkey, without asking
 test("with no session it calls nothing and says to sign the job in", async () => {
   const { outcome, calls } = run([ProvisionAnswer.Ready({ instanceId: "x", outputs: {} })], e.Option.none());
   const result = await outcome;
-  expect(e.Result.isFailure(result) && result.failure.reason).toContain("jive login --cicd");
+  expect(e.Result.isFailure(result) && result.failure.reason).toContain("jive user login --cicd");
   expect(calls.length).toBe(0);
 });
 

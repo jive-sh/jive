@@ -5,20 +5,10 @@ import { SIGNING_COMMAND_NAME } from "@/constants";
 import { modules } from "@/modules";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { sshKeygenOptions } from "@/modules/ssh-wrappers/command-line";
-import { namedOrganization, organizationKeyProblem } from "@/modules/ssh-wrappers/organization";
+import { organizationKey, organizationKeyProblem, SELECT_ORGANIZATION } from "@/modules/ssh-wrappers/organization";
 import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { sshKeygenEnvironmentThroughAgent } from "@/modules/ssh-wrappers/through-agent";
-
-/**
- * What git runs for SSH signatures (`gpg.ssh.program`): stock ssh-keygen with every argument unchanged and jive's
- * agent as SSH_AUTH_SOCK, so `-Y sign -f ~/.jive/ssh/account.pub` signs with the personal account key (and
- * `-f ~/.jive/ssh/orgs/<org>.pub` signs with that organization's SSH key) through the agent, while git's other uses of
- * the program (`-Y verify`, `-Y find-principals`, `-Y check-novalidate`, `-l`) run as they would with ssh-keygen.
- * Before `-Y sign` it asks `jive-daemon` whether the key can sign, because the agent can only refuse with one byte
- * that ssh-keygen reports as `agent refused operation`. Setting `JIVE_SSH_ORGANIZATION` also ensures that
- * organization's public key is cached before signing. Its exit code is ssh-keygen's.
- */
 
 /** ssh-keygen's own exit code for its failures, which this program's refusals share. */
 const REFUSED = 255;
@@ -26,30 +16,33 @@ const REFUSED = 255;
 const program = e.Effect.gen(function* () {
   const args = process.argv.slice(2);
   const osPlatform = yield* OSPlatform;
+  const homeDirectory = yield* osPlatform.getHomeDirectory();
+  const options = sshKeygenOptions(args);
   // ssh-keygen keeps the last -Y it is given.
-  const maybeMode = e.Array.findLast(sshKeygenOptions(args), (option) => option.letter === "Y");
+  const maybeMode = e.Array.findLast(options, (option) => option.letter === "Y");
   if (e.Option.exists(maybeMode, ({ maybeValue }) => e.Option.contains(maybeValue, "sign"))) {
     const daemonClient = yield* modules.daemonClient;
+    const keyOptions = options.filter(({ letter }) => letter === "f");
+    const selected = organizationKey(homeDirectory, keyOptions);
+    if (e.Result.isFailure(selected) || e.Option.isNone(selected.success)) {
+      yield* e.Effect.logError(e.Result.isFailure(selected) ? selected.failure : SELECT_ORGANIZATION);
+      return REFUSED;
+    }
+    const key = selected.success.value;
     const session = signingSessionOf(yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession())));
     if (session._tag === "Blocked") {
       yield* e.Effect.logError(problemLine(session.problem));
       return REFUSED;
     }
-    const named = namedOrganization();
-    if (e.Result.isFailure(named)) {
-      yield* e.Effect.logError(named.failure);
+    const { organization } = key;
+    const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization })));
+    const maybeProblem = organizationKeyProblem(key, answer);
+    if (e.Option.isSome(maybeProblem)) {
+      yield* e.Effect.logError(maybeProblem.value);
       return REFUSED;
     }
-    const maybeOrganization = named.success;
-    if (e.Option.isSome(maybeOrganization)) {
-      const orgKey = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization: maybeOrganization.value })));
-      if (e.Result.isFailure(orgKey)) {
-        yield* e.Effect.logError(organizationKeyProblem(orgKey.failure));
-        return REFUSED;
-      }
-    }
+    if (keyOptions.length === 0) args.unshift("-f", key.publicKeyFile);
   }
-  const homeDirectory = yield* osPlatform.getHomeDirectory();
   const ran = yield* e.Effect.result(
     e.Effect.gen(() =>
       osPlatform.spawnProcess({

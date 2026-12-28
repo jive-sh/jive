@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import * as e from "effect";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -123,6 +123,7 @@ test.skipIf(!built)(
     copyFileSync(installer, path.join(packageDir, "postinstall.cjs"));
     copyFileSync(path.join(path.dirname(installer), "package.json"), path.join(packageDir, "package.json"));
     copyFileSync(path.join(path.dirname(installer), "bin", "package.json"), path.join(packageDir, "bin", "package.json"));
+    cpSync(path.join(path.dirname(installer), "commands"), path.join(packageDir, "commands"), { recursive: true });
     const builtPackages = path.join(import.meta.dir, "..", "node_modules", "@jive-sh");
     for (const entry of readdirSync(builtPackages).filter((name) => /^jive-(darwin|linux|windows)-/.test(name))) {
       symlinkSync(path.join(builtPackages, entry), path.join(path.dirname(packageDir), entry));
