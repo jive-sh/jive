@@ -67,8 +67,6 @@ const contract: {
   organizationConnectorGroups: true,
   organizationRepositoryChoices: true,
   account: true,
-  publicKey: true,
-  sign: true,
 };
 
 /** A value as Convex writes it in an answer. */

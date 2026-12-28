@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
 import { AccountKeyImpl } from "@/modules/account-key/impl";
-import type { AccountKey } from "@/modules/account-key/interface";
+import type { OrganizationSshKey } from "@/modules/account-key/interface";
 import { formatShellCommand, shellQuote } from "@/modules/command-echo/shell-command";
 import type { GitIdentity } from "@/modules/git/identity";
 import { GitHubImpl } from "@/modules/github/impl";
@@ -119,7 +119,7 @@ function setWorkspaceIdentity(root: string) {
   sh(["git", "config", "--local", "user.email", persona.email], root);
 }
 
-const fakeAccountKey = (): AccountKey => {
+const fakeAccountKey = (): OrganizationSshKey => {
   const publicKeyFile = path.join(scratch, "acme.pub");
   const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl jive-test@jive.sh";
   writeFileSync(publicKeyFile, `${publicKey}\n`);
