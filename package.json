@@ -1,7 +1,7 @@
 {
   "$schema": "./package.schema.json",
   "name": "@jive-sh/jive",
-  "version": "0.36.0",
+  "version": "0.36.1",
   "license": "MIT",
   "description": "Manage Jive packages, workspaces, accounts and organizations. Sign Git commits and push over SSH with an organization key.",
   "type": "module",

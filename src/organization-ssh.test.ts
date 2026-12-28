@@ -88,6 +88,29 @@ for (const environment of [{}, { JIVE_SSH_ORGANIZATION: "" }, { JIVE_SSH_ORGANIZ
   });
 }
 
+test.each([
+  { flag: "-i", args: ["host", "-i", orgKeyFile, "true"] },
+  { flag: "-o IdentityFile", args: ["-o", `identityfile=${orgKeyFile}`, "host"] },
+  { flag: "-o IdentityAgent", args: ["host", "-o", `  iDentityAgent = ${paths.agentSocket}`, "true"] },
+  { flag: "-o IdentitiesOnly", args: ["-o", "IDENTITIESONLY yes", "host"] },
+  { flag: "-o IdentityAgent", args: ["-G", "-oIdentityAgent=none", "host"] },
+  { flag: "-o IdentitiesOnly", args: ["-G", "host", "-oidentitiesonly=no"] },
+])("jive-ssh refuses $args before contacting the daemon or running ssh", async ({ flag, args }) => {
+  expect(await run("jive-ssh", { JIVE_SSH_ORGANIZATION: "acme" }, ...args)).toEqual(
+    refused(`jive-ssh: Remove ${flag}. Jive selects the SSH identity for your organization\n`),
+  );
+});
+
+test("jive-ssh passes identity options in the remote command through unchanged", async () => {
+  const args = ["host", "ssh", "-i", "key", "-o", "IdentityFile=other", "-oIdentityAgent=none", "-oIdentitiesOnly=no", "second-host"];
+  expect(await run("jive-ssh", { JIVE_SSH_ORGANIZATION: "acme" }, ...args)).toEqual({
+    exitCode: 7,
+    stdout: ssh(orgKeyFile, ...args),
+    stderr: "",
+    asked: [SESSION_ASKED, KEY_ASKED],
+  });
+});
+
 test("Git can select the organization by its managed signing key without an environment variable", async () => {
   const args = ["-Y", "sign", "-n", "git", "-f", orgKeyFile, "commit"];
   expect(await run("jive-ssh-sign", {}, ...args)).toEqual({

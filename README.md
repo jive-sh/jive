@@ -445,8 +445,10 @@ JIVE_SSH_ORGANIZATION=studio jive-ssh user@host
 ```
 
 Jive passes `IdentityAgent=~/.jive/signing-agent.sock`, `IdentityFile=~/.jive/ssh/orgs/studio.pub` and
-`IdentitiesOnly=yes` to `ssh` before your arguments. It refuses `-i` and `-o IdentityFile` and warns when
-your options try to override `IdentityAgent` or `IdentitiesOnly`. Forwarding the agent with `-A` or
+`IdentitiesOnly=yes` to `ssh` before your arguments. If you pass `-i`, `-o IdentityFile`, `-o IdentityAgent` or
+`-o IdentitiesOnly`, Jive exits with status 255 before contacting the daemon or starting `ssh`.
+
+Forwarding the agent with `-A` or
 `-o ForwardAgent=yes` lets the remote host request signatures with any organization key the agent lists.
 `-G` prints the SSH configuration without contacting the daemon.
 

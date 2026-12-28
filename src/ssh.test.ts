@@ -264,41 +264,38 @@ describe("signed in, with the server reachable", () => {
     expect(existsSync(newKey)).toBe(true);
   });
 
-  test("ssh options jive-ssh's own override, or that forward the agent, are each named on stderr, and ssh still logs in", async () => {
-    const loggedIn = await runWrapper("jive-ssh", ["-o", "IdentityAgent=/elsewhere.sock", "-oIdentitiesOnly=no", "-A", ...toLocalSshd("true")]);
+  test("jive-ssh warns about agent forwarding and still logs in", async () => {
+    const loggedIn = await runWrapper("jive-ssh", ["-A", ...toLocalSshd("true")]);
     expect(loggedIn).toEqual({
       exitCode: 0,
       stdout: "",
-      stderr: [
-        "jive-ssh: warning: -o IdentityAgent=/elsewhere.sock has no effect: jive-ssh passes IdentityAgent=~/.jive/signing-agent.sock first, and ssh keeps the first value",
-        "jive-ssh: warning: -o IdentitiesOnly=no has no effect: jive-ssh passes IdentitiesOnly=yes first, and ssh keeps the first value",
-        "jive-ssh: warning: -A forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys",
-        "",
-      ].join("\n"),
+      stderr: "jive-ssh: warning: -A forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys\n",
     });
     const forwarded = await runWrapper("jive-ssh", [...toLocalSshd(), "-o", "ForwardAgent=yes", "true"]);
-    expect(forwarded.stderr).toBe(
-      "jive-ssh: warning: -o ForwardAgent=yes forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys\n",
-    );
+    expect(forwarded).toEqual({
+      exitCode: 0,
+      stdout: "",
+      stderr:
+        "jive-ssh: warning: -o ForwardAgent=yes forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys\n",
+    });
   }, 30_000);
 });
 
 describe("refusals, each before ssh or ssh-keygen runs", () => {
-  test("explicit identity files are refused, including those after the destination", async () => {
+  test.each([
+    { flag: "-o IdentityFile", args: ["-o", "IdentityFile /nowhere/key"] },
+    { flag: "-o IdentityFile", args: ["-oIdentityFile=/nowhere/key"] },
+    { flag: "-i", args: ["-i", organizationKeyFile(home)] },
+    { flag: "-i", args: [`-i${organizationKeyFile(home)}`] },
+    { flag: "-o IdentityAgent", args: ["-o", "IdentityAgent=/elsewhere.sock"] },
+    { flag: "-o IdentitiesOnly", args: ["-oIdentitiesOnly=no"] },
+  ])("jive-ssh refuses $args before signing", async ({ flag, args }) => {
     const signatures = server.signatures;
-    for (const args of [
-      ["-o", "IdentityFile /nowhere/key", ...toLocalSshd("true")],
-      ["-oIdentityFile=/nowhere/key", ...toLocalSshd("true")],
-      ["-i", organizationKeyFile(home), ...toLocalSshd("true")],
-      [`-i${organizationKeyFile(home)}`, ...toLocalSshd("true")],
-      [`${user}@127.0.0.1`, "-i", organizationKeyFile(home), "true"],
-    ]) {
-      expect(await runWrapper("jive-ssh", args)).toEqual({
-        exitCode: 255,
-        stdout: "",
-        stderr: "jive-ssh: Remove -i or -o IdentityFile. Set JIVE_SSH_ORGANIZATION to select the organization key\n",
-      });
-    }
+    expect(await runWrapper("jive-ssh", [...args, ...toLocalSshd("true")])).toEqual({
+      exitCode: 255,
+      stdout: "",
+      stderr: `jive-ssh: Remove ${flag}. Jive selects the SSH identity for your organization\n`,
+    });
     expect(server.signatures).toBe(signatures);
   });
 
