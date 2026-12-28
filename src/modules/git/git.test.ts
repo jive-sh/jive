@@ -356,11 +356,7 @@ test("repository settings retain the selected organization for SSH and signing w
 
 test("a clone uses the resolved Jive organization even when it differs from the GitHub owner", async () => {
   await use((git) => git.clone({ repo: new RepoIdentifier("acme", "widget"), directory: path.join(scratch, "elsewhere", "widget") }, "team"), recorded);
-  const settings = [
-    "core.sshCommand='/opt/a b/bin/jive' org team ssh",
-    "ssh.variant=ssh",
-    "url.git@github.com:.insteadOf=https://github.com/",
-  ];
+  const settings = ["core.sshCommand='/opt/a b/bin/jive' org team ssh", "ssh.variant=ssh", "url.git@github.com:.insteadOf=https://github.com/"];
   const words = ["clone", "https://github.com/acme/widget", path.join(scratch, "elsewhere", "widget")];
   expect(ran).toEqual([{ args: [...settings.flatMap((setting) => ["-c", setting]), ...words], directory: path.join(scratch, "elsewhere") }]);
   expect(echoed).toEqual([
