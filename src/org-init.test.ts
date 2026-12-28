@@ -237,19 +237,13 @@ async function runOrgInit(args: ReadonlyArray<string>, state: HarnessState = DEF
 
   const fakeSession = SessionImpl.mockLayer({
     *current() {
-      return mode === "signedOut"
-        ? e.Option.none()
-        : e.Option.some({ sessionToken: "user-session-secret-xyz", expiresAt: Date.now() + 3_600_000 });
+      return mode === "signedOut" ? e.Option.none() : e.Option.some({ sessionToken: "user-session-secret-xyz", expiresAt: Date.now() + 3_600_000 });
     },
     *currentUser() {
-      return mode === "user"
-        ? e.Option.some({ sessionToken: "user-session-secret-xyz", expiresAt: Date.now() + 3_600_000 })
-        : e.Option.none();
+      return mode === "user" ? e.Option.some({ sessionToken: "user-session-secret-xyz", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
     },
     *currentPipeline() {
-      return mode === "ci"
-        ? e.Option.some({ sessionToken: "ci-session-secret-xyz", expiresAt: Date.now() + 3_600_000 })
-        : e.Option.none();
+      return mode === "ci" ? e.Option.some({ sessionToken: "ci-session-secret-xyz", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
     },
     *checkWithServer(session) {
       return e.Option.some({ username: "alex", session });
@@ -553,9 +547,7 @@ describe("jive org init CLI flow", () => {
     const noFlags = await runOrgInit(["org", "init"], { ...DEFAULT_HARNESS, interactive: false });
     const err1 = errorOf(noFlags.exit);
     expect(err1).toBeInstanceOf(BadArgumentError);
-    expect(err1 instanceof BadArgumentError && err1.reason).toBe(
-      "missing required flags in non-interactive mode: --connector, --repo, --name, --hosting",
-    );
+    expect(err1 instanceof BadArgumentError && err1.reason).toBe("missing required flags in non-interactive mode: --connector, --repo, --name, --hosting");
     expect(noFlags.optionsCalls).toBe(0);
 
     const selfHostedPartial = await runOrgInit(
@@ -564,46 +556,43 @@ describe("jive org init CLI flow", () => {
     );
     const err2 = errorOf(selfHostedPartial.exit);
     expect(err2).toBeInstanceOf(BadArgumentError);
-    expect(err2 instanceof BadArgumentError && err2.reason).toBe(
-      "missing required flags in non-interactive mode: --self-hosted-url, --admin-key",
-    );
+    expect(err2 instanceof BadArgumentError && err2.reason).toBe("missing required flags in non-interactive mode: --self-hosted-url, --admin-key");
     expect(selfHostedPartial.optionsCalls).toBe(0);
   });
 
   test("refuses signed-out users, CI jobs, read-only repos, and older servers lacking pendingGitHostConnections", async () => {
-    const signedOut = await runOrgInit(
-      ["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"],
-      { ...DEFAULT_HARNESS, mode: "signedOut", interactive: false },
-    );
+    const signedOut = await runOrgInit(["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"], {
+      ...DEFAULT_HARNESS,
+      mode: "signedOut",
+      interactive: false,
+    });
     expect(errorOf(signedOut.exit)).toBeInstanceOf(NotLoggedInError);
 
-    const ci = await runOrgInit(
-      ["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"],
-      { ...DEFAULT_HARNESS, mode: "ci", interactive: false },
-    );
+    const ci = await runOrgInit(["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"], {
+      ...DEFAULT_HARNESS,
+      mode: "ci",
+      interactive: false,
+    });
     expect(errorOf(ci.exit)).toBeInstanceOf(BadPreconditionsError);
 
-    const readOnly = await runOrgInit(
-      ["org", "init", "--connector", "github", "--repo", "Acme-Labs/Archived", "--name", "acme", "--hosting", "managed"],
-      { ...DEFAULT_HARNESS, interactive: false },
-    );
+    const readOnly = await runOrgInit(["org", "init", "--connector", "github", "--repo", "Acme-Labs/Archived", "--name", "acme", "--hosting", "managed"], {
+      ...DEFAULT_HARNESS,
+      interactive: false,
+    });
     const readOnlyErr = errorOf(readOnly.exit);
     expect(readOnlyErr).toBeInstanceOf(BadPreconditionsError);
     expect(readOnlyErr instanceof BadPreconditionsError && readOnlyErr.cause).toContain("push access");
 
-    const oldServer = await runOrgInit(
-      ["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"],
-      {
-        ...DEFAULT_HARNESS,
-        interactive: false,
-        maybeFailOptionsWith: e.Option.some(
-          new JiveServerRefused({
-            call: "pendingGitHostConnections:options",
-            reason: "Could not find public function for 'pendingGitHostConnections:options'.",
-          }),
-        ),
-      },
-    );
+    const oldServer = await runOrgInit(["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"], {
+      ...DEFAULT_HARNESS,
+      interactive: false,
+      maybeFailOptionsWith: e.Option.some(
+        new JiveServerRefused({
+          call: "pendingGitHostConnections:options",
+          reason: "Could not find public function for 'pendingGitHostConnections:options'.",
+        }),
+      ),
+    });
     const oldServerErr = errorOf(oldServer.exit);
     expect(oldServerErr).toBeInstanceOf(BadPreconditionsError);
     expect(oldServerErr instanceof BadPreconditionsError && oldServerErr.cause).toContain("does not support pendingGitHostConnections:options yet");

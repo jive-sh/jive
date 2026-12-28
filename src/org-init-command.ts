@@ -5,12 +5,7 @@ import { TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/errors";
 import { modules } from "@/modules";
 import { jiveServerFailure, type ConvexServerChoice, type IJiveServer, type JiveServerError, type Session } from "@/modules/jive-server/interface";
-import {
-  isMissingServerFunction,
-  type DeployingRepository,
-  type PendingGitHostConnector,
-  type PendingGitHostRepository,
-} from "@/modules/jive-server/org-init";
+import { isMissingServerFunction, type DeployingRepository, type PendingGitHostConnector, type PendingGitHostRepository } from "@/modules/jive-server/org-init";
 import {
   defaultOrgNameFromRepo,
   HOSTING_CHOICES,
@@ -166,11 +161,7 @@ function* requireUserSession() {
   return maybeUser.value;
 }
 
-function* callServer<A>(
-  session: Session,
-  functionName: string,
-  invoke: (server: IJiveServer, session: Session) => EffectGen<A, JiveServerError>,
-) {
+function* callServer<A>(session: Session, functionName: string, invoke: (server: IJiveServer, session: Session) => EffectGen<A, JiveServerError>) {
   const jiveServer = yield* modules.jiveServer;
   const sessions = yield* modules.session;
   const attempt = yield* e.Effect.result(e.Effect.gen(() => invoke(jiveServer, session)));
@@ -191,10 +182,7 @@ function* callServer<A>(
   return yield* new BadPreconditionsError({ cause: jiveServerFailure(failure), fix: "" });
 }
 
-function* selectConnector(input: {
-  readonly connectors: ReadonlyArray<PendingGitHostConnector>;
-  readonly maybePreset: e.Option.Option<string>;
-}) {
+function* selectConnector(input: { readonly connectors: ReadonlyArray<PendingGitHostConnector>; readonly maybePreset: e.Option.Option<string> }) {
   const { connectors, maybePreset } = input;
   if (connectors.length === 0) {
     return yield* new BadPreconditionsError({
@@ -226,22 +214,13 @@ function* selectConnector(input: {
   return maybeSelected.value;
 }
 
-function* resolvePendingConnection(input: {
-  readonly session: Session;
-  readonly connector: PendingGitHostConnector;
-  readonly interactive: boolean;
-}) {
+function* resolvePendingConnection(input: { readonly session: Session; readonly connector: PendingGitHostConnector; readonly interactive: boolean }) {
   const { session, connector, interactive } = input;
-  const existing = yield* callServer(session, "pendingGitHostConnections:list", (server, liveSession) =>
-    server.listPendingGitHostConnections(liveSession),
-  );
+  const existing = yield* callServer(session, "pendingGitHostConnections:list", (server, liveSession) => server.listPendingGitHostConnections(liveSession));
   const now = yield* e.Clock.currentTimeMillis;
   const maybeReusable = e.Array.findFirst(
     existing,
-    (entry) =>
-      entry.system.toLowerCase() === connector.system.toLowerCase() &&
-      e.Option.isNone(entry.attachedOrganizationId) &&
-      entry.expiresAt > now,
+    (entry) => entry.system.toLowerCase() === connector.system.toLowerCase() && e.Option.isNone(entry.attachedOrganizationId) && entry.expiresAt > now,
   );
   if (e.Option.isSome(maybeReusable)) {
     yield* e.Effect.log(`Using existing ${connector.name} connection (${maybeReusable.value.account.name}).`);
@@ -252,10 +231,7 @@ function* resolvePendingConnection(input: {
   return yield* completePendingSignIn({ session, connector, inputs: connectorInputs });
 }
 
-function* collectConnectorInputs(input: {
-  readonly connector: PendingGitHostConnector;
-  readonly interactive: boolean;
-}) {
+function* collectConnectorInputs(input: { readonly connector: PendingGitHostConnector; readonly interactive: boolean }) {
   const { connector, interactive } = input;
   const fields = connector.connect.inputs;
   const collected: Record<string, string> = {};
@@ -377,19 +353,14 @@ function* selectRepository(input: {
     e.Effect.gen(() => prompt.choose({ question: "Repository:", options: labels })),
     e.Effect.mapError(() => new BadArgumentError({ argument: "--repo", reason: "missing required flag in non-interactive mode: --repo" })),
   );
-  const maybeSelected = e.Option.flatMap(maybeChosen, (label) =>
-    e.Array.findFirst(sorted, (repo) => `${repo.owner}/${repo.name}` === label),
-  );
+  const maybeSelected = e.Option.flatMap(maybeChosen, (label) => e.Array.findFirst(sorted, (repo) => `${repo.owner}/${repo.name}` === label));
   if (e.Option.isNone(maybeSelected)) {
     return yield* new BadArgumentError({ argument: "--repo", reason: "no repository was chosen" });
   }
   return maybeSelected.value;
 }
 
-function* resolveOrganizationName(input: {
-  readonly repository: PendingGitHostRepository;
-  readonly maybePreset: e.Option.Option<string>;
-}) {
+function* resolveOrganizationName(input: { readonly repository: PendingGitHostRepository; readonly maybePreset: e.Option.Option<string> }) {
   if (e.Option.isSome(input.maybePreset)) return input.maybePreset.value;
   const maybeDefault = defaultOrgNameFromRepo(input.repository);
   const question = e.Option.match(maybeDefault, {
@@ -409,10 +380,7 @@ function* resolveOrganizationName(input: {
   return checked.success;
 }
 
-function* resolveHosting(input: {
-  readonly maybePreset: e.Option.Option<HostingChoice>;
-  readonly hasSelfHostedPresets: boolean;
-}) {
+function* resolveHosting(input: { readonly maybePreset: e.Option.Option<HostingChoice>; readonly hasSelfHostedPresets: boolean }) {
   if (e.Option.isSome(input.maybePreset)) return input.maybePreset.value;
   const prompt = yield* modules.prompt;
   const maybeChosen = yield* e.pipe(
@@ -444,7 +412,9 @@ function* resolveConvexServer(input: {
     : yield* e.Effect.gen(function* () {
         const answer = yield* e.pipe(
           e.Effect.gen(() => prompt.ask("Self-hosted Convex URL:")),
-          e.Effect.mapError(() => new BadArgumentError({ argument: "--self-hosted-url", reason: "missing required flag in non-interactive mode: --self-hosted-url" })),
+          e.Effect.mapError(
+            () => new BadArgumentError({ argument: "--self-hosted-url", reason: "missing required flag in non-interactive mode: --self-hosted-url" }),
+          ),
         );
         const checked = validateSelfHostedUrl(answer);
         if (e.Result.isFailure(checked)) return yield* new BadArgumentError({ argument: "--self-hosted-url", reason: checked.failure });

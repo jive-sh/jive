@@ -145,11 +145,9 @@ type CreateOrganizationWithRepositoryArgs = {
   pendingConnectionId: string;
 };
 
-export const organizationsCreateWithRepository = makeFunctionReference<
-  "action",
-  CreateOrganizationWithRepositoryArgs,
-  typeof CreatedOrganizationValue.Encoded
->("organizations:create");
+export const organizationsCreateWithRepository = makeFunctionReference<"action", CreateOrganizationWithRepositoryArgs, typeof CreatedOrganizationValue.Encoded>(
+  "organizations:create",
+);
 
 /** Whether Convex refused a call because the server deployment does not define `functionName` yet. */
 export const isMissingServerFunction = (reason: string, functionName: string): boolean =>

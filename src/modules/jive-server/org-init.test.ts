@@ -113,9 +113,7 @@ test("pendingGitHostConnections:* and organizations:create round-trip cleanly ov
   );
 
   expect(outcome.connectors).toHaveLength(1);
-  expect(outcome.listed).toEqual([
-    expect.objectContaining({ id: "pending-1", system: "github", attachedOrganizationId: e.Option.none() }),
-  ]);
+  expect(outcome.listed).toEqual([expect.objectContaining({ id: "pending-1", system: "github", attachedOrganizationId: e.Option.none() })]);
   expect(outcome.started).toMatchObject({ status: "waiting", requestId: "req-abc" });
   expect(outcome.polled).toEqual({ status: "completed", step: { kind: "done", connectionId: "pending-2" } });
   expect(outcome.repos).toMatchObject({ status: "ok", repositories: [{ fullName: "acme/org", canPush: true }] });
@@ -136,9 +134,7 @@ test("pendingGitHostConnections:* and organizations:create round-trip cleanly ov
 
 test("createOrganizationWithRepository refuses if the server echoes the self-hosted admin key or session token", async () => {
   const adminKey = "ultra-secret-admin-key-777";
-  const { layer } = fakeServers(() =>
-    Response.json({ status: "error", errorMessage: `rejected key ${adminKey}` }),
-  );
+  const { layer } = fakeServers(() => Response.json({ status: "error", errorMessage: `rejected key ${adminKey}` }));
   const result = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
@@ -155,8 +151,6 @@ test("createOrganizationWithRepository refuses if the server echoes the self-hos
     ),
   );
 
-  expect(result).toEqual(
-    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })),
-  );
+  expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })));
   expect(JSON.stringify(result)).not.toContain(adminKey);
 });
