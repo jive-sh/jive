@@ -7,7 +7,7 @@ import { formatShellCommand, type ShellCommand } from "./shell-command";
 const clone: ShellCommand = {
   program: "git",
   optionLines: [
-    ["-c", "core.sshCommand=/opt/bun-global/node_modules/@jive-sh/jive/bin/jive-ssh"],
+    ["-c", "core.sshCommand=/opt/bun-global/node_modules/@jive-sh/jive/bin/jive org studio ssh"],
     ["-c", "ssh.variant=ssh"],
     ["-c", "url.git@github.com:.insteadOf=https://github.com/"],
   ],
@@ -15,7 +15,7 @@ const clone: ShellCommand = {
 };
 const cloneText = [
   "git \\",
-  "  -c core.sshCommand=/opt/bun-global/node_modules/@jive-sh/jive/bin/jive-ssh \\",
+  "  -c 'core.sshCommand=/opt/bun-global/node_modules/@jive-sh/jive/bin/jive org studio ssh' \\",
   "  -c ssh.variant=ssh \\",
   "  -c url.git@github.com:.insteadOf=https://github.com/ \\",
   "  clone https://github.com/ozyman42/workspace /Users/alex/github.com/ozyman42/workspace",
@@ -27,10 +27,10 @@ test.each([
     name: "a path with @, which a shell passes as it is, bare",
     command: {
       program: "git",
-      optionLines: [["-c", "core.sshCommand=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh"]],
+      optionLines: [["-c", "gpg.ssh.program=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh-sign"]],
       arguments: ["fetch"],
     },
-    text: "git \\\n  -c core.sshCommand=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh \\\n  fetch",
+    text: "git \\\n  -c gpg.ssh.program=/Users/alex/.bun/install/global/node_modules/@jive-sh/jive/bin/jive-ssh-sign \\\n  fetch",
   },
   {
     name: "a command with no options, on one line",
@@ -42,12 +42,12 @@ test.each([
     command: {
       program: "git",
       optionLines: [
-        ["-c", "core.sshCommand='/Users/a b/jive-ssh'"],
+        ["-c", "core.sshCommand='/Users/a b/jive' org studio ssh"],
         ["-C", "/Users/a b/repo"],
       ],
       arguments: ["clone", "https://github.com/o/r", "", "it's"],
     },
-    text: "git \\\n  -c 'core.sshCommand='\\''/Users/a b/jive-ssh'\\''' \\\n  -C '/Users/a b/repo' \\\n  clone https://github.com/o/r '' 'it'\\''s'",
+    text: "git \\\n  -c 'core.sshCommand='\\''/Users/a b/jive'\\'' org studio ssh' \\\n  -C '/Users/a b/repo' \\\n  clone https://github.com/o/r '' 'it'\\''s'",
   },
 ])("formats $name", ({ command, text }) => {
   expect(formatShellCommand(command)).toBe(text);
@@ -56,11 +56,11 @@ test.each([
 test("the quoted text is what a shell hands the program, word for word", () => {
   const command: ShellCommand = {
     program: "printf",
-    optionLines: [["%s|", "core.sshCommand='/Users/a b/jive-ssh'"]],
+    optionLines: [["%s|", "core.sshCommand='/Users/a b/jive' org studio ssh"]],
     arguments: ["", "it's", "$HOME", "a\\b"],
   };
   const run = Bun.spawnSync(["sh", "-c", formatShellCommand(command)], { stdout: "pipe" });
-  expect(run.stdout.toString()).toBe("core.sshCommand='/Users/a b/jive-ssh'||it's|$HOME|a\\b|");
+  expect(run.stdout.toString()).toBe("core.sshCommand='/Users/a b/jive' org studio ssh||it's|$HOME|a\\b|");
 });
 
 const setNoColor = (maybeNoColor: e.Option.Option<string>) => {

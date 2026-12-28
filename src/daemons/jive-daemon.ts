@@ -12,7 +12,7 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
 
 /**
  * The one Jive daemon. It serves the SSH agent socket (`~/.jive/signing-agent.sock`) and its own API socket
- * (`~/.jive/jive-daemon.sock`), which `jive`, `jive-ssh`, `jive-ssh-sign`, `skill-sync`, and local tools ask, in
+ * (`~/.jive/jive-daemon.sock`), which `jive`, `jive-ssh-sign`, `skill-sync`, and local tools ask, in
  * this process, on one session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. It
  * also watches npm for new versions of the abstracts `jive create` can use and keeps each one's create options in the
  * create cache, which its API socket answers (`modules/abstract-releases`). It tells the server which computer this

@@ -2,7 +2,7 @@ import * as e from "effect";
 import * as path from "node:path";
 import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
-import { SIGNING_COMMAND_NAME, SSH_COMMAND_NAME, TOOL_NAME, installedCommandPath } from "@/constants";
+import { SIGNING_COMMAND_NAME, TOOL_NAME, installedCommandPath } from "@/constants";
 import { BadArgumentError, BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { PACKAGES_DIRECTORY, isPackageName, packageRelativePath } from "@/modules/tool-state/workspace-layout";
@@ -535,14 +535,8 @@ export class GitImpl
   }
 
   /**
-   * Everything jive sets in a repository, and nothing else (the design Alex aligned on, 2026-11-01: "the agent talks
-   * to the jive server and forwards the ssh signature request and the jive server does it"). Commits are signed by
-   * `jive-ssh-sign`, which runs ssh-keygen through the agent, with the organization key's public half as `user.signingKey`;
-   * fetches and pushes go over SSH through `jive-ssh`, the https URLs being rewritten to SSH ones. Both ask
-   * `jive-daemon` first, so a missing session or an unreachable server is named before ssh or ssh-keygen runs. No
-   * GitHub sign-in or token is involved. Commits carry the workspace's git identity, so a machine without a global one
-   * commits as the person too (Alex, 2026-11-19: "I think jive init can actually, for now, have an interactvie flow
-   * where it asks for an email and username").
+   * Git passes the organization's public key to `jive-ssh-sign` for commits and calls
+   * `jive org <organization> ssh` for fetches and pushes. Both settings come from the same resolved organization.
    */
   private *repositoryConfig({ organizationKey }: RepositorySettings): EffectGen<Record<string, string>, BadPreconditionsError> {
     return {
@@ -555,7 +549,7 @@ export class GitImpl
     };
   }
 
-  /** For one git command that fetches a submodule not yet configured: over SSH, through `jive-ssh`. */
+  /** A clone or missing submodule needs the same transport before it has local Git settings. */
   private *fetchConfig(organization: string): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
     return [
       ...Object.entries(yield* this.sshConfig(organization)).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
@@ -565,9 +559,8 @@ export class GitImpl
   }
 
   /**
-   * git runs `core.sshCommand` through a shell, so the path is quoted as a shell needs it (`shellQuote`, the rule the
-   * command echo uses too): a path like `/opt/bun-global/node_modules/@jive-sh/jive/bin/jive-ssh` stays bare. `ssh.variant=ssh` tells git it is OpenSSH, so git passes `-o SendEnv=GIT_PROTOCOL` and keeps protocol
-   * v2; `simple` would drop git to protocol v0, and the default makes git guess from the command's name.
+   * Git runs `core.sshCommand` through a shell, so each argument needs its own quoting.
+   * `ssh.variant=ssh` tells Git to pass OpenSSH options, including `-o SendEnv=GIT_PROTOCOL` for protocol v2.
    */
   private *sshConfig(organization: string): EffectGen<Record<string, string>, BadPreconditionsError> {
     if (!ORGANIZATION_NAME.test(organization)) {
@@ -576,9 +569,9 @@ export class GitImpl
         fix: "Check the repository owner and your Jive organization access",
       });
     }
-    const command = yield* this.installedCommand(SSH_COMMAND_NAME);
+    const command = yield* this.installedCommand(TOOL_NAME);
     return {
-      "core.sshCommand": `JIVE_SSH_ORGANIZATION=${shellQuote(organization)} ${shellQuote(command)}`,
+      "core.sshCommand": `${shellQuote(command)} org ${shellQuote(organization)} ssh`,
       "ssh.variant": "ssh",
     };
   }

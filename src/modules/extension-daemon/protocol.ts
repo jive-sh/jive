@@ -3,11 +3,11 @@ import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schem
 import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
 
 /**
- * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). `jive`, `jive-ssh`, `jive-ssh-sign`,
- * `jive whoami`, `jive create`, `jive org`, `skill-sync`, and local automated browser processes talk to the daemon
- * directly over this owner-only UNIX socket. `jive-ssh`, `jive-ssh-sign`, and `jive whoami` send `GetSession` /
+ * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). `jive`, `jive-ssh-sign`,
+ * `jive user whoami`, `jive create`, `jive org`, `skill-sync`, and local automated browser processes talk to the daemon
+ * directly over this owner-only UNIX socket. `jive org <organization> ssh`, `jive-ssh-sign`, and `jive user whoami` send `GetSession` /
  * `WhoAmI` (`modules/daemon-client`). The installed CLI resolves a Git host owner with `ResolveGitHostOrganization`.
- * `jive-ssh` asks for `GetOrganizationSshPublicKey` for the selected organization. `jive pkg create` asks for the create cache
+ * `jive org <organization> ssh` asks for `GetOrganizationSshPublicKey` for the selected organization. `jive pkg create` asks for the create cache
  * (`modules/create-cache`). Automated browsers can send `AnswerSecurityKey` on the daemon socket directly. The
  * skill-sync daemon asks for this machine's key (`DescribeMachine`) and its signatures (`SignAsMachine`), which name
  * the machine to skill-sync's service.
@@ -88,7 +88,7 @@ export const DaemonRequest = e.Schema.Union([
   }),
   /**
    * Fetches and caches `organization`'s OpenSSH public key (`keys:sshPublicKey` on the organization's Convex server)
-   * at `~/.jive/ssh/orgs/<organization>.pub` so `jive-ssh` / `jive-ssh-sign` and the signing agent can authenticate
+   * at `~/.jive/ssh/orgs/<organization>.pub` so `jive org <organization> ssh` / `jive-ssh-sign` and the signing agent can authenticate
    * with it.
    */
   e.Schema.TaggedStruct("GetOrganizationSshPublicKey", {

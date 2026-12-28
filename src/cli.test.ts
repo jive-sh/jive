@@ -20,11 +20,9 @@ afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
 async function jive(...args: ReadonlyArray<string>) {
   // Async spawn, so the test process stays responsive while the child runs.
-  const env = currentEnvironment();
-  delete env["JIVE_SSH_ORGANIZATION"];
   const proc = Bun.spawn(["bun", entrypoint, ...args], {
     cwd: workspace,
-    env,
+    env: currentEnvironment(),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -65,8 +63,11 @@ test("package and user menus keep summaries separate from instructions", async (
   await menu(["user"], ["login", "logout", "whoami"]);
 });
 
-test("org offers connectors without a list subcommand", async () => {
-  await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on"]);
+test("org offers SSH and lists connectors without a subcommand", async () => {
+  await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on", "ssh"]);
+  const help = await jive("org", "acme", "ssh", "--help");
+  expect(help.exitCode).toBe(0);
+  expect(help.stdout).toContain("jive org acme ssh user@host");
 });
 
 test("the overview stays compact with no arguments, -h and unknown commands", async () => {

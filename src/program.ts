@@ -41,6 +41,8 @@ import { LoadOutcome } from "@/modules/git/interface";
 import { organizationKeyFailure, type OrganizationSshKey } from "@/modules/organization-key/interface";
 import { jiveServerFailure } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
+import { runSsh } from "@/modules/ssh-wrappers/ssh";
+import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { packageRelativePath } from "@/modules/tool-state/workspace-layout";
 
@@ -447,7 +449,8 @@ Jive uses the package manager that installed it.`,
 ${TOOL_NAME} org <organization> connectors
 ${TOOL_NAME} org <organization> connect <connector> [<id>]
 ${TOOL_NAME} org <organization> disconnect <connector>[.<id>]
-${TOOL_NAME} org <organization> on <provider>.<resource> <action>`,
+${TOOL_NAME} org <organization> on <provider>.<resource> <action>
+${TOOL_NAME} org <organization> ssh [options] <destination> [command...]`,
     *choices() {
       const orgConnectors = yield* modules.orgConnectors;
       return yield* e.pipe(
@@ -477,6 +480,23 @@ function organizationCommands(organization: string) {
   });
   const commands = {
     connectors,
+    ssh: Cli.passThroughCommand({
+      description: `Connect over SSH with the organization's key
+
+${TOOL_NAME} org ${organization} ssh user@host
+
+Jive selects the organization's key and signing agent. Omit -i,
+-o IdentityFile, -o IdentityAgent and -o IdentitiesOnly.
+Use -G to print the SSH configuration without connecting.`,
+      maybeComplete: e.Option.none(),
+      *run({ args }) {
+        const exitCode = yield* e.pipe(
+          e.Effect.gen(() => runSsh(organization, args)),
+          e.Effect.provide(wrapperLogger(`${TOOL_NAME} org ${organization} ssh`)),
+        );
+        if (exitCode !== 0) return yield* new Cli.CliError({ message: `ssh exited with code ${exitCode}`, exitCode });
+      },
+    }),
     connect: Cli.passThroughCommand({
       description: `Connect an account to a connector
 

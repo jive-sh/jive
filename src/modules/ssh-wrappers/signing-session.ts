@@ -5,8 +5,8 @@ import type { SessionStatus } from "@/modules/extension-daemon/protocol";
 
 /**
  * Whether the Jive key can sign right now, from `jive-daemon`'s `GetSession` answer, and the words for when it can't.
- * The SSH agent protocol answers a refused sign request with one byte and no text, so `jive-ssh` and `jive-ssh-sign`
- * ask first and say why before ssh or ssh-keygen runs; `jive whoami` says the same about the daemon.
+ * The SSH agent protocol answers a refused sign request with one byte and no text, so `jive org <organization> ssh` and `jive-ssh-sign`
+ * ask first and say why before ssh or ssh-keygen runs; `jive user whoami` says the same about the daemon.
  */
 
 /** Why the key can't sign, and what the person does about it. */

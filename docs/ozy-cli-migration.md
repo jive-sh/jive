@@ -1,5 +1,7 @@
 # From `@ozyman42/ozy-cli` to `@jive-sh/jive`
 
+For current SSH and signing instructions, see [How signing works](../README.md#how-signing-works). The original migration notes below describe earlier versions.
+
 **Status (2026-11-01):** `@jive-sh/jive` 0.2.0 is on npm; this document describes the tree after the change that
 removes `jive git setup` (released as 0.3.0). `@ozyman42/ozy-cli` 0.5.4 is still installed and running on Alex's
 machine (its `ozy-signing-agent` signs his commits); its npm deprecation waits on an npm sign-in as `ozyman42`, the
@@ -131,12 +133,12 @@ Expect the new version, then `jive-daemon — @jive-sh/jive: running`.
 ### 2. Sign in to Jive (one passkey approval)
 
 ```sh
-jive login
+jive user login
+jive user whoami
 ```
 
-The jive.sh sign-in page opens; approve with the jive.sh passkey. It prints `Signed in to Jive as <handle>; the session ends …` and where the
-account's public key went (`~/.jive/ssh/account.pub`); the server creates the key on this first call.
-
+Approve the sign-in with your jive.sh passkey. Check that your organizations appear in the list.
+Each organization's server keeps its SSH private key.
 
 ### 3. Set up the workspace with Jive
 
@@ -157,10 +159,10 @@ to each repository, and the command leaves existing commits as they are.
 user.name           Git username
 user.email          Git email
 gpg.format          ssh
-user.signingkey     ~/.jive/ssh/account.pub
+user.signingkey     ~/.jive/ssh/orgs/<organization>.pub
 commit.gpgsign      true
 gpg.ssh.program     …/@jive-sh/jive/bin/jive-ssh-sign
-core.sshCommand     …/@jive-sh/jive/bin/jive-ssh
+core.sshCommand     …/@jive-sh/jive/bin/jive org <organization> ssh
 ssh.variant         ssh
 url.git@github.com:.insteadOf   https://github.com/
 ```
@@ -170,16 +172,15 @@ url.git@github.com:.insteadOf   https://github.com/
 ```sh
 cd /Users/alex/github.com/chaine-dance/chaine
 jive daemons | grep jive-daemon
-jive whoami
-SSH_AUTH_SOCK=$HOME/.jive/signing-agent.sock ssh-add -L | diff - $HOME/.jive/ssh/account.pub && echo "agent holds the account key"
-jive-ssh -T git@github.com
-for d in . $(git submodule foreach --quiet --recursive pwd) $(git ls-files --others --exclude-standard --directory | sed -n 's#/$##p'); do [ -e "$d/.git" ] || continue; p=$(git -C "$d" config gpg.ssh.program); s=$(git -C "$d" config core.sshCommand); v=$(git -C "$d" config ssh.variant); u=$(git -C "$d" config url.git@github.com:.insteadOf); case "$p,$s,$v,$u" in */jive-ssh-sign,*/jive-ssh,ssh,https://github.com/) ;; *) echo "NOT ON JIVE: $d";; esac; done; echo "repo check done"
+jive user whoami
+jive org jive-sh ssh -T git@github.com
+for d in . $(git submodule foreach --quiet --recursive pwd) $(git ls-files --others --exclude-standard --directory | sed -n 's#/$##p'); do [ -e "$d/.git" ] || continue; p=$(git -C "$d" config gpg.ssh.program); s=$(git -C "$d" config core.sshCommand); v=$(git -C "$d" config ssh.variant); u=$(git -C "$d" config url.git@github.com:.insteadOf); case "$p,$s,$v,$u" in */jive-ssh-sign,*/jive" org "*" ssh",ssh,https://github.com/) ;; *) echo "NOT ON JIVE: $d";; esac; done; echo "repo check done"
 for f in .gitmodules $(git submodule foreach --quiet --recursive 'test -f .gitmodules && echo "$toplevel/$sm_path/.gitmodules"'); do grep -H "url = git@" "$f"; done; echo ".gitmodules check done"
 ```
 
-Expect: the agent `running`; the account's handle; `agent holds the account key`; `Hi ozyman42! You've successfully
-authenticated` (GitHub knows the account key; `Permission denied (publickey)` means it doesn't, and jive adds no
-GitHub sign-in to fix that); no `NOT ON JIVE` line before `repo check done`; no `url = git@` line before
+Expect the daemon to be running, your handle and organizations to appear, and GitHub to acknowledge
+the organization's SSH key. Use the Jive organization that declares the GitHub owner for each repository.
+Expect no `NOT ON JIVE` line before `repo check done` and no `url = git@` line before
 `.gitmodules check done`. Then a signed commit in a scratch repository verifies with `ssh-keygen -Y verify`, and
 `git ls-remote` and a push of a scratch branch (deleted afterwards) to a jive-sh repository go through the agent.
 

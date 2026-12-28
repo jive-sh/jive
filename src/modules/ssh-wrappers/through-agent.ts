@@ -1,7 +1,7 @@
 import { jiveHomePaths } from "@/jive-home";
 
 /**
- * How ssh and ssh-keygen are pointed at the signing agent: `jive-ssh` passes ssh these options ahead of the caller's,
+ * `jive org <organization> ssh` passes these options to ssh ahead of the caller's,
  * and `jive-ssh-sign` gives ssh-keygen the agent's socket as SSH_AUTH_SOCK.
  */
 

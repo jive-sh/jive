@@ -10,7 +10,7 @@ import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create
 
 /**
  * Asks `jive-daemon` on its API socket (`~/.jive/jive-daemon.sock`), for the commands that run outside it:
- * `jive-ssh`, `jive-ssh-sign` and `jive whoami` all learn who this machine is signed in as here, so they say the
+ * `jive org <organization> ssh`, `jive-ssh-sign` and `jive user whoami` all learn who this machine is signed in as here, so they say the
  * same thing and none of them reaches the server itself. `jive create` asks it for the create cache it holds.
  */
 
@@ -67,7 +67,7 @@ export interface IDaemonClient {
   ): EffectGen<Extract<DaemonResponse, { readonly _tag: "SecurityKeyAnswer" | "SecurityKeyRefused" }>, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Fetches and caches `organization`'s OpenSSH public key (`GetOrganizationSshPublicKey`) via `jive-daemon`'s saved
-   * session so `jive-ssh`, `jive-ssh-sign`, and the signing agent can sign with it.
+   * session so `jive org <organization> ssh`, `jive-ssh-sign`, and the signing agent can sign with it.
    */
   getOrganizationSshPublicKey(input: { readonly organization: string }): EffectGen<OrganizationSshKey, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
 }

@@ -22,6 +22,14 @@ const installer = path.join(import.meta.dir, "..", "dist", "base", "postinstall.
 const built = existsSync(installer);
 if (!built && "CI" in process.env) throw new Error(`${installer} is missing: CI runs the build before this test`);
 
+test.skipIf(!built)("the installed CLI includes the signing helper and no standalone SSH transport", () => {
+  const manifest = readFileSync(path.join(path.dirname(installer), "package.json"), "utf8");
+  const { bin } = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Struct({ bin: e.Schema.Record(e.Schema.String, e.Schema.String) })))(manifest);
+  expect(bin).toHaveProperty("jive");
+  expect(bin).toHaveProperty("jive-ssh-sign");
+  expect(bin).not.toHaveProperty("jive-ssh");
+});
+
 // Short: the daemon's socket paths must stay under macOS's 104-byte limit.
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "ju-")));
 const home = path.join(scratch, "h");

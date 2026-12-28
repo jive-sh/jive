@@ -1,16 +1,12 @@
 import * as e from "effect";
-import { BunServices } from "@effect/platform-bun";
-import { OSPlatform, OSPlatformImpl, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
-import { SSH_COMMAND_NAME } from "@/constants";
+import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { modules } from "@/modules";
-import { DaemonClientImpl } from "@/modules/daemon-client/impl";
-import { sshConfigOption, sshOptions, type CommandLineOption } from "@/modules/ssh-wrappers/command-line";
-import { organizationKey, organizationKeyProblem, SELECT_ORGANIZATION } from "@/modules/ssh-wrappers/organization";
-import { problemLine, signingSessionOf } from "@/modules/ssh-wrappers/signing-session";
-import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
-import { sshArgumentsThroughAgent } from "@/modules/ssh-wrappers/through-agent";
+import { sshConfigOption, sshOptions, type CommandLineOption } from "./command-line";
+import { organizationKey, organizationKeyProblem } from "./organization";
+import { problemLine, signingSessionOf } from "./signing-session";
+import { sshArgumentsThroughAgent } from "./through-agent";
 
-/** ssh's own exit code for its failures; jive-ssh stands in for ssh, so its refusals use it too. */
+/** Git expects OpenSSH's exit code when the connection fails. */
 const REFUSED = 255;
 
 /** Report the option name without printing the caller's path or socket. */
@@ -31,8 +27,7 @@ function identityFlag(options: ReadonlyArray<CommandLineOption>): e.Option.Optio
   return e.Option.none();
 }
 
-const program = e.Effect.gen(function* () {
-  const args = process.argv.slice(2);
+export function* runSsh(organization: string, args: ReadonlyArray<string>) {
   const options = sshOptions(args);
   const maybeIdentityFlag = identityFlag(options);
   if (e.Option.isSome(maybeIdentityFlag)) {
@@ -40,28 +35,21 @@ const program = e.Effect.gen(function* () {
     return REFUSED;
   }
   const osPlatform = yield* OSPlatform;
-  const daemonClient = yield* modules.daemonClient;
   const homeDirectory = yield* osPlatform.getHomeDirectory();
-  const showConfig = options.some(({ letter }) => letter === "G");
-  const selected = organizationKey(homeDirectory, []);
+  const selected = organizationKey(homeDirectory, organization);
   if (e.Result.isFailure(selected)) {
     yield* e.Effect.logError(selected.failure);
     return REFUSED;
   }
-  const maybeKey = selected.success;
+  const key = selected.success;
   // Git probes the SSH variant with -G before making a connection.
-  if (!showConfig) {
-    if (e.Option.isNone(maybeKey)) {
-      yield* e.Effect.logError(SELECT_ORGANIZATION);
-      return REFUSED;
-    }
-    const key = maybeKey.value;
+  if (!options.some(({ letter }) => letter === "G")) {
+    const daemonClient = yield* modules.daemonClient;
     const session = signingSessionOf(yield* e.Effect.result(e.Effect.gen(() => daemonClient.getSession())));
     if (session._tag === "Blocked") {
       yield* e.Effect.logError(problemLine(session.problem));
       return REFUSED;
     }
-    const { organization } = key;
     const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.getOrganizationSshPublicKey({ organization })));
     const maybeProblem = organizationKeyProblem(key, answer);
     if (e.Option.isSome(maybeProblem)) {
@@ -69,7 +57,6 @@ const program = e.Effect.gen(function* () {
       return REFUSED;
     }
   }
-  const publicKeyFile = e.Option.match(maybeKey, { onNone: () => "none", onSome: (key) => key.publicKeyFile });
 
   for (const option of options) {
     if (option.letter === "A") {
@@ -90,7 +77,7 @@ const program = e.Effect.gen(function* () {
       osPlatform.spawnProcess({
         ...SPAWN_PROCESS_DEFAULTS,
         command: "ssh",
-        args: [...sshArgumentsThroughAgent({ homeDirectory, publicKeyFile }), ...args],
+        args: [...sshArgumentsThroughAgent({ homeDirectory, publicKeyFile: key.publicKeyFile }), ...args],
         stdin: "inherit",
         stdout: "inherit",
         stderr: "inherit",
@@ -102,14 +89,4 @@ const program = e.Effect.gen(function* () {
     return REFUSED;
   }
   return ran.success.exitCode;
-});
-
-e.Effect.runPromise(
-  e.pipe(
-    program,
-    e.Effect.provide(DaemonClientImpl.Layer),
-    e.Effect.provide(OSPlatformImpl.Layer),
-    e.Effect.provide(wrapperLogger(SSH_COMMAND_NAME)),
-    e.Effect.provide(BunServices.layer),
-  ),
-).then((exitCode) => process.exit(exitCode));
+}
