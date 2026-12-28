@@ -27,7 +27,9 @@ export interface IDaemonClient {
   /** The daemon's `GetSession` answer: signed out, waiting for a sign-in, or signed in and as whom. */
   getSession(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** As `getSession`, for a person asking (`WhoAmI`): a session the server confirms then lasts a day from now. */
-  whoAmI(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  whoAmI(input?: { readonly includeOrganizations: true }): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /** Succeeds only after the installed daemon confirms personal sign-out and SSH public key cleanup. */
+  signOut(): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /**
    * Asks the daemon to sign this machine in for this program (`StartSignIn`): it opens the request, or adds this
    * program to the one waiting. Answers with the page to approve it on and when it expires (epoch milliseconds).

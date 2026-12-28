@@ -30,7 +30,7 @@ import { makeSshKey } from "@/test-ssh-key";
  * has a submodule of its own, every .gitmodules naming `git@github.com:` URLs, the nested one not checked out yet.
  * `jive init` runs as the CLI does. Then a commit in the nested submodule is signed through the real `jive-ssh-sign`
  * entrypoint and the signing agent, `ssh-keygen -Y verify` accepts it, and it is pushed over SSH, through the agent,
- * to an sshd on this machine that accepts only the account key.
+ * to an sshd on this machine that accepts only the organization key.
  *
  * Nothing reaches GitHub or Jive: https://github.com/ resolves to local bare repositories, git@github.com: to the
  * local sshd serving them, and the Jive server is a fake that signs with a key made here. HOME, the agent's socket and
@@ -48,8 +48,9 @@ const originalEnv = currentEnvironment();
 const originalDirectory = process.cwd();
 const user = userInfo().username;
 
-const accountKey = await makeSshKey("tester@jive.sh");
-const { publicKeyLine } = accountKey;
+const organizationKey = await makeSshKey("tester@jive.sh");
+const { publicKeyLine } = organizationKey;
+const publicKeyFile = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
 
 function sh(command: ReadonlyArray<string>, cwd: string): string {
   const result = Bun.spawnSync([...command], { cwd, env: currentEnvironment(), stdout: "pipe", stderr: "pipe" });
@@ -88,22 +89,27 @@ const scratchHost = e.Layer.effect(
   }),
 ).pipe(e.Layer.provide(OSPlatformImpl.Layer));
 
-/** The Jive server, signing with the key made here as the server signs with the account's sealed key. */
 const fakeServer = JiveServerImpl.mockLayer({
-  *sshPublicKey(requestSession: Session) {
+  *organizationSshPublicKey({ session: requestSession, organization }) {
     expect(requestSession).toEqual(session);
-    return publicKeyLine;
+    expect(organization).toBe("acme");
+    return e.Option.some(publicKeyLine);
   },
   *gitIdentityOf(requestSession: Session) {
     expect(requestSession).toEqual(session);
     return yield* new JiveServerUnreachable({ call: "accounts:gitIdentity", url: "https://example.invalid", transportFailure: "offline" });
   },
-  *signWithSshKey(_session: Session, data: Uint8Array) {
-    return yield* accountKey.sign(data);
+  *signWithOrganizationSshKey({ session: requestSession, organization, data }) {
+    expect(requestSession).toEqual(session);
+    expect(organization).toBe("acme");
+    return yield* organizationKey.sign(data);
   },
 });
 const session = { sessionToken: "jive_session", expiresAt: Date.now() + 3_600_000 };
 const signedIn = SessionImpl.mockLayer({
+  *currentUser() {
+    return e.Option.some(session);
+  },
   *current() {
     return e.Option.some(session);
   },
@@ -127,11 +133,14 @@ const answeringPersona = TerminalPromptImpl.mockLayer({
 /** `jive init` in this process in `directory`, as the CLI runs it, its questions answered as `persona`. */
 async function initIn(directory: string) {
   process.chdir(directory);
+  process.env["JIVE_SSH_ORGANIZATION"] = "acme";
   const exit = await e.Effect.runPromise(
     e.pipe(
       Cli.run(jive, { version: "0.0.0-test" }),
       e.Effect.provide(answeringPersona),
       e.Effect.provide(accountKeys),
+      e.Effect.provide(signedIn),
+      e.Effect.provide(fakeServer),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(scratchHost),
       e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["init"]) })),
@@ -139,10 +148,11 @@ async function initIn(directory: string) {
       e.Effect.exit,
     ),
   );
+  delete process.env["JIVE_SSH_ORGANIZATION"];
   if (e.Exit.isFailure(exit)) throw new Error(`jive init failed: ${JSON.stringify(e.Cause.squash(exit.cause))}`);
 }
 
-/** The signature on HEAD in `repository`, checked by `ssh-keygen -Y verify` against the account key. */
+/** The signature on HEAD in `repository`, checked by `ssh-keygen -Y verify` against the organization key. */
 async function verifyHeadSignature(repository: string) {
   const allowedSigners = path.join(scratch, "allowed_signers");
   writeFileSync(allowedSigners, `tester@example.com ${publicKeyLine}\n`);
@@ -175,8 +185,7 @@ function freePort(): number {
 }
 
 beforeAll(async () => {
-  mkdirSync(path.dirname(paths.accountPublicKeyFile), { recursive: true });
-  writeFileSync(paths.accountPublicKeyFile, `${publicKeyLine}\n`);
+  mkdirSync(path.dirname(paths.agentSocket), { recursive: true });
 
   // jive's installed jive-ssh and jive-ssh-sign, run from source with the scratch home.
   mkdirSync(installedBin);
@@ -189,7 +198,7 @@ beforeAll(async () => {
     chmodSync(path.join(installedBin, command), 0o755);
   }
 
-  // An sshd on this machine serving the bare repositories, accepting only the account key.
+  // An sshd on this machine serving the bare repositories, accepting only the organization key.
   mkdirSync(sshdDir);
   const port = freePort();
   sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path.join(sshdDir, "host_key")], scratch);
@@ -313,6 +322,7 @@ const gadget = () => path.join(widget(), "gadget");
 
 test("jive init moves every .gitmodules to https, checks out the nested submodule, and points every repository at jive, untracked ones included", async () => {
   await initIn(checkout);
+  expect(readFileSync(publicKeyFile, "utf8").trim()).toBe(publicKeyLine);
 
   expect(readFileSync(path.join(checkout, ".gitmodules"), "utf8")).toContain("url = https://github.com/acme/widget\n");
   expect(readFileSync(path.join(widget(), ".gitmodules"), "utf8")).toContain("url = https://github.com/acme/gadget\n");
@@ -329,9 +339,9 @@ test("jive init moves every .gitmodules to https, checks out the nested submodul
     expect(gitConfigIn(repository, "user.email")).toBe(persona.email);
     expect(gitConfigIn(repository, "gpg.format")).toBe("ssh");
     expect(gitConfigIn(repository, "gpg.ssh.program")).toBe(path.join(installedBin, "jive-ssh-sign"));
-    expect(gitConfigIn(repository, "user.signingKey")).toBe(paths.accountPublicKeyFile);
+    expect(gitConfigIn(repository, "user.signingKey")).toBe(publicKeyFile);
     expect(gitConfigIn(repository, "commit.gpgSign")).toBe("true");
-    expect(gitConfigIn(repository, "core.sshCommand")).toBe(path.join(installedBin, "jive-ssh"));
+    expect(gitConfigIn(repository, "core.sshCommand")).toBe(`JIVE_SSH_ORGANIZATION=acme ${path.join(installedBin, "jive-ssh")}`);
     expect(gitConfigIn(repository, "ssh.variant")).toBe("ssh");
     expect(gitConfigIn(repository, "url.git@github.com:.insteadOf")).toBe("https://github.com/");
     expect(Bun.spawnSync(["git", "config", "--local", "--get", "remote.origin.pushurl"], { cwd: repository, env: currentEnvironment() }).exitCode).toBe(1);
@@ -345,6 +355,8 @@ test("jive init moves every .gitmodules to https, checks out the nested submodul
 }, 60_000);
 
 test("a commit in the nested submodule is signed through jive, ssh-keygen -Y verify accepts it, and it pushes over jive's SSH connection", async () => {
+  // Git must use only the repository settings written by init, even after the shell selector is gone.
+  expect("JIVE_SSH_ORGANIZATION" in process.env).toBe(false);
   writeFileSync(path.join(gadget(), "signed.txt"), "signed by jive\n");
   sh(["git", "add", "signed.txt"], gadget());
   const committed = await run(["git", "commit", "-m", "signed by jive"], gadget());

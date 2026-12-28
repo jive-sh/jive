@@ -1,13 +1,13 @@
 {
   "$schema": "./package.schema.json",
   "name": "@jive-sh/jive",
-  "version": "0.35.8",
+  "version": "0.36.0",
   "license": "MIT",
-  "description": "The Jive CLI: signs you in to Jive, signs your git commits and GitHub pushes with your account's key on the Jive server, loads repos into a workspace, and creates packages from abstracts' templates.",
+  "description": "Manage Jive packages, workspaces, accounts and organizations. Sign Git commits and push over SSH with an organization key.",
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
-    "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
+    "jive:cicd:build": "bun native/secure-enclave/build.ts && bash check-pair.sh && jive-library cicd build",
     "jive:cicd:audit": "jive-library cicd audit",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",

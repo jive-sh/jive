@@ -6,7 +6,7 @@ export type CheckInstalledPeer = (command: "jive" | "skill-sync") => boolean;
 
 /**
  * What `jive-daemon` answers on its local UNIX socket (`./protocol`): this machine's Jive session (shared with
- * `jive login`, `jive whoami`, `jive-ssh`, and `jive-ssh-sign`), signing in and out, organization passkey/SSH
+ * `jive user login`, `jive whoami`, `jive-ssh`, and `jive-ssh-sign`), signing in and out, organization passkey/SSH
  * requests, provisioning, organization creation, `skill-sync` machine signatures, and the `jive create` cache
  * (`modules/create-cache`). No response carries the session token, and nothing logs a request's contents.
  */

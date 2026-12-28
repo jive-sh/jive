@@ -161,12 +161,6 @@ const cases: ReadonlyArray<Case> = [
     answers: [convexSuccess({ gitUsername: "Ada\nEve", gitEmail: "ada@example.com" })],
     ask: (server) => server.gitIdentityOf(session),
   },
-  { name: "the account's SSH key", answers: [convexSuccess({ publicKey: "ssh-ed25519 AAAA jive.sh" })], ask: (server) => server.sshPublicKey(session) },
-  {
-    name: "signs with the account's SSH key",
-    answers: [convexSuccess({ signature: { $bytes: "AAH+/w==" } })],
-    ask: (server) => server.signWithSshKey(session, middle),
-  },
   {
     name: "the account's organizations",
     answers: [convexSuccess([{ name: "b" }, { name: "a", convexServer: managed }, { name: "b" }])],
@@ -497,8 +491,8 @@ const cases: ReadonlyArray<Case> = [
     { name: "a value nobody can decode", answer: convexSuccess({ publicKey: { $bytes: 5 } }) },
     { name: "a field Convex doesn't allow", answer: convexSuccess({ $other: 5 }) },
     { name: "no JSON", answer: new Response("<html>") },
-  ].map(({ name, answer }): Case => ({ name: `answered with ${name}`, answers: [answer], ask: (server) => server.sshPublicKey(session) })),
-  { name: "no answer", answers: [], ask: (server) => server.sshPublicKey(session) },
+  ].map(({ name, answer }): Case => ({ name: `answered with ${name}`, answers: [answer], ask: (server) => server.listOrganizations(session) })),
+  { name: "no answer", answers: [], ask: (server) => server.listOrganizations(session) },
 
   // ---- an answer that repeats a credential it was sent
   ...[
@@ -506,7 +500,7 @@ const cases: ReadonlyArray<Case> = [
     { name: "a list in an object", answer: convexSuccess({ publicKey: "k", seen: [nothing, { by: session.sessionToken }] }) },
     { name: "an error", answer: refusal(`refused ${session.sessionToken}`) },
     { name: "an error's data", answer: refusal("refused", { errorData: { message: nothing, sent: [session.sessionToken] } }) },
-  ].map(({ name, answer }): Case => ({ name: `the session token in ${name}`, answers: [answer], ask: (server) => server.sshPublicKey(session) })),
+  ].map(({ name, answer }): Case => ({ name: `the session token in ${name}`, answers: [answer], ask: (server) => server.listOrganizations(session) })),
   {
     name: "the admin key in an answer",
     answers: [refusal("can't deploy with admin-key-0123456789")],

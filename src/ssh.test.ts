@@ -30,21 +30,22 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
  * ssh-keygen behind them. jive-daemon's two sockets run in this process, the API socket answering `GetSession` and the
  * signing agent, both on a fake Jive server that signs with a key made here and can be made unreachable. ssh logs in
  * to an sshd on this machine that accepts only that key. Every process gets HOME in the scratch directory, so the
- * session file, account.pub and sockets are the test's own; ssh reads no ~/.ssh (`-F /dev/null`).
+ * session file, organization public key and sockets are the test's own; ssh reads no ~/.ssh (`-F /dev/null`).
  */
 
 // Short: the sockets' paths must stay under macOS's 104-byte limit.
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "js-")));
 const home = path.join(scratch, "h");
-/** A home with an account key whose daemon never started. */
+/** A home with an organization key whose daemon never started. */
 const homeWithoutDaemon = path.join(scratch, "n");
 const sshdDir = path.join(scratch, "sshd");
 const paths = jiveHomePaths(home);
 const user = userInfo().username;
 const SERVER_URL = "https://api.jive.example";
 
-const accountKey = await makeSshKey("tester@jive.sh");
-const { publicKeyLine } = accountKey;
+const organizationKey = await makeSshKey("tester@jive.sh");
+const { publicKeyLine } = organizationKey;
+const organizationKeyFile = (directory: string) => path.join(jiveHomePaths(directory).organizationPublicKeyDirectory, "acme.pub");
 
 /** What the fake server was asked, and whether it can be reached. */
 const server = { reachable: true, signatures: 0 };
@@ -54,10 +55,14 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (!server.reachable) return yield* unreachable("accounts:me");
     return session.sessionToken === "jive_session" ? e.Option.some({ username: "tester", sessionExpiresAt: Date.now() + 86_400_000 }) : e.Option.none();
   },
-  *signWithSshKey(_session: Session, data: Uint8Array) {
-    if (!server.reachable) return yield* unreachable("ssh:sign");
+  *organizationSshPublicKey({ organization }) {
+    return organization === "acme" ? e.Option.some(publicKeyLine) : e.Option.none();
+  },
+  *signWithOrganizationSshKey({ organization, data }) {
+    expect(organization).toBe("acme");
+    if (!server.reachable) return yield* unreachable("keys:signWithSshKey");
     server.signatures += 1;
-    return yield* accountKey.sign(data);
+    return yield* organizationKey.sign(data);
   },
 });
 /** A sign-in would show the person a page; no case here may start one. */
@@ -101,7 +106,7 @@ let port = 0;
 
 beforeAll(async () => {
   for (const directory of [home, homeWithoutDaemon]) {
-    const keyFile = jiveHomePaths(directory).accountPublicKeyFile;
+    const keyFile = organizationKeyFile(directory);
     mkdirSync(path.dirname(keyFile), { recursive: true });
     writeFileSync(keyFile, `${publicKeyLine}\n`);
   }
@@ -170,7 +175,7 @@ async function runWrapper(
   // serves, so a child that missed jive's agent fails rather than reaching a real one.
   const child = Bun.spawn(["bun", path.join(import.meta.dir, "entrypoints", `${command}.ts`), ...args], {
     cwd: scratch,
-    env: { ...currentEnvironment(), HOME: homeDirectory, SSH_AUTH_SOCK: path.join(scratch, "no-agent.sock") },
+    env: { ...currentEnvironment(), HOME: homeDirectory, JIVE_SSH_ORGANIZATION: "acme", SSH_AUTH_SOCK: path.join(scratch, "no-agent.sock") },
     stdin: new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
@@ -210,7 +215,7 @@ const allowedSigners = () => {
 };
 
 describe("signed in, with the server reachable", () => {
-  test("jive-ssh logs in with the account key, passes git's -o SendEnv and ssh's exit code on, and says nothing itself", async () => {
+  test("jive-ssh logs in with the organization key, passes git's -o SendEnv and ssh's exit code on, and says nothing itself", async () => {
     const ran = path.join(scratch, "ran-over-ssh.txt");
     const signatures = server.signatures;
     // `-i` in the remote command is the command's, not ssh's.
@@ -228,7 +233,7 @@ describe("signed in, with the server reachable", () => {
 
   test("jive-ssh-sign signs git's -Y sign through the agent, and passes -Y verify to ssh-keygen, which accepts the signature", async () => {
     const file = fileToSign();
-    const signed = await runWrapper("jive-ssh-sign", ["-Y", "sign", "-n", "git", "-f", paths.accountPublicKeyFile, file]);
+    const signed = await runWrapper("jive-ssh-sign", ["-Y", "sign", "-n", "git", "-f", organizationKeyFile(home), file]);
     expect(signed.exitCode).toBe(0);
     expect(signed.stderr).not.toContain("jive-ssh-sign:");
     const verified = await runWrapper("jive-ssh-sign", ["-Y", "verify", "-f", allowedSigners(), "-I", "tester@jive.sh", "-n", "git", "-s", `${file}.sig`], {
@@ -241,7 +246,7 @@ describe("signed in, with the server reachable", () => {
 
   test("jive-ssh-sign passes everything but -Y sign to ssh-keygen unchanged, without asking the daemon: git's checks, -l, even making a key", async () => {
     const file = fileToSign();
-    expect((await runWrapper("jive-ssh-sign", ["-Y", "sign", "-n", "git", "-f", paths.accountPublicKeyFile, file])).exitCode).toBe(0);
+    expect((await runWrapper("jive-ssh-sign", ["-Y", "sign", "-n", "git", "-f", organizationKeyFile(home), file])).exitCode).toBe(0);
     // The home whose daemon never started: none of these asks it.
     const withoutDaemon = { homeDirectory: homeWithoutDaemon, stdin: "" };
     const principals = await runWrapper("jive-ssh-sign", ["-Y", "find-principals", "-f", allowedSigners(), "-s", `${file}.sig`], withoutDaemon);
@@ -251,21 +256,19 @@ describe("signed in, with the server reachable", () => {
       stdin: readFileSync(file, "utf8"),
     });
     expect(checked.exitCode).toBe(0);
-    const fingerprint = await runWrapper("jive-ssh-sign", ["-l", "-f", paths.accountPublicKeyFile], withoutDaemon);
-    const plainFingerprint = Bun.spawnSync(["ssh-keygen", "-l", "-f", paths.accountPublicKeyFile], { stdout: "pipe", stderr: "pipe" });
+    const fingerprint = await runWrapper("jive-ssh-sign", ["-l", "-f", organizationKeyFile(home)], withoutDaemon);
+    const plainFingerprint = Bun.spawnSync(["ssh-keygen", "-l", "-f", organizationKeyFile(home)], { stdout: "pipe", stderr: "pipe" });
     expect(fingerprint).toEqual({ exitCode: 0, stdout: plainFingerprint.stdout.toString(), stderr: "" });
     const newKey = path.join(scratch, "new-key");
     expect((await runWrapper("jive-ssh-sign", ["-q", "-t", "ed25519", "-N", "", "-f", newKey], withoutDaemon)).exitCode).toBe(0);
     expect(existsSync(newKey)).toBe(true);
   });
 
-  test("ssh options jive-ssh's own override, or that add a key or forward the agent, are each named on stderr, and ssh still logs in", async () => {
+  test("ssh options jive-ssh's own override, or that forward the agent, are each named on stderr, and ssh still logs in", async () => {
     const loggedIn = await runWrapper("jive-ssh", [
       "-o",
       "IdentityAgent=/elsewhere.sock",
       "-oIdentitiesOnly=no",
-      "-o",
-      "IdentityFile /nowhere/key",
       "-A",
       ...toLocalSshd("true"),
     ]);
@@ -275,30 +278,31 @@ describe("signed in, with the server reachable", () => {
       stderr: [
         "jive-ssh: warning: -o IdentityAgent=/elsewhere.sock has no effect: jive-ssh passes IdentityAgent=~/.jive/signing-agent.sock first, and ssh keeps the first value",
         "jive-ssh: warning: -o IdentitiesOnly=no has no effect: jive-ssh passes IdentitiesOnly=yes first, and ssh keeps the first value",
-        "jive-ssh: warning: -o IdentityFile /nowhere/key adds a second key: ssh offers your Jive account key, ~/.jive/ssh/account.pub, first, then /nowhere/key",
-        "jive-ssh: warning: -A forwards jive's agent: while you are connected, the remote host can sign as tester with your Jive key",
+        "jive-ssh: warning: -A forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys",
         "",
       ].join("\n"),
     });
     const forwarded = await runWrapper("jive-ssh", [...toLocalSshd(), "-o", "ForwardAgent=yes", "true"]);
     expect(forwarded.stderr).toBe(
-      "jive-ssh: warning: -o ForwardAgent=yes forwards jive's agent: while you are connected, the remote host can sign as tester with your Jive key\n",
+      "jive-ssh: warning: -o ForwardAgent=yes forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys\n",
     );
   }, 30_000);
 });
 
 describe("refusals, each before ssh or ssh-keygen runs", () => {
-  test("-i is refused, even naming the Jive key itself, in either spelling and after the destination", async () => {
+  test("explicit identity files are refused, including those after the destination", async () => {
     const signatures = server.signatures;
     for (const args of [
-      ["-i", paths.accountPublicKeyFile, ...toLocalSshd("true")],
-      [`-i${paths.accountPublicKeyFile}`, ...toLocalSshd("true")],
-      [`${user}@127.0.0.1`, "-i", paths.accountPublicKeyFile, "true"],
+      ["-o", "IdentityFile /nowhere/key", ...toLocalSshd("true")],
+      ["-oIdentityFile=/nowhere/key", ...toLocalSshd("true")],
+      ["-i", organizationKeyFile(home), ...toLocalSshd("true")],
+      [`-i${organizationKeyFile(home)}`, ...toLocalSshd("true")],
+      [`${user}@127.0.0.1`, "-i", organizationKeyFile(home), "true"],
     ]) {
       expect(await runWrapper("jive-ssh", args)).toEqual({
         exitCode: 255,
         stdout: "",
-        stderr: `jive-ssh: -i is not accepted. jive-ssh always logs in with your Jive account key, ~/.jive/ssh/account.pub, signed in as tester. To log in with another key, use plain ssh -i ${paths.accountPublicKeyFile}. If you need -i with jive-ssh, tell us what for.\n`,
+        stderr: "jive-ssh: Remove -i or -o IdentityFile. Set JIVE_SSH_ORGANIZATION to select the organization key\n",
       });
     }
     expect(server.signatures).toBe(signatures);
@@ -309,7 +313,7 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
       name: "not signed in",
       arrange: () => rmSync(paths.sessionFile, { force: true }),
       homeDirectory: home,
-      message: "not signed in to Jive; run `jive login`",
+      message: "not signed in to Jive; run `jive user login`",
     },
     {
       name: "the server unreachable",
@@ -317,7 +321,7 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
         server.reachable = false;
       },
       homeDirectory: home,
-      message: `your computer can't reach Jive's server (${SERVER_URL}) to sign as tester; reconnect and run the command again`,
+      message: `your computer can't reach Jive's server (${SERVER_URL}) to confirm the session for tester; reconnect and run the command again`,
     },
     {
       name: "the daemon not running",
@@ -340,7 +344,7 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
         });
         const file = fileToSign();
         expect(
-          await runWrapper("jive-ssh-sign", ["-Y", "sign", "-n", "git", "-f", jiveHomePaths(homeDirectory).accountPublicKeyFile, file], {
+          await runWrapper("jive-ssh-sign", ["-Y", "sign", "-n", "git", "-f", organizationKeyFile(homeDirectory), file], {
             homeDirectory,
             stdin: "",
           }),
@@ -365,7 +369,7 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
         "-o",
         `IdentityAgent=${withoutDaemon.agentSocket}`,
         "-o",
-        `IdentityFile=${withoutDaemon.accountPublicKeyFile}`,
+        `IdentityFile=${organizationKeyFile(homeWithoutDaemon)}`,
         "-o",
         "IdentitiesOnly=yes",
         "-G",
@@ -410,7 +414,7 @@ describe("jive whoami asks the same daemon", () => {
   test("exits 3 when signed out and prints the sign-in command", async () => {
     rmSync(paths.sessionFile);
     try {
-      expect(await whoami()).toEqual({ exitCode: 3, stdout: "", stderr: "ERROR: You are not logged in\nERROR: Fix: Run `jive login`\n" });
+      expect(await whoami()).toEqual({ exitCode: 3, stdout: "", stderr: "ERROR: You are not logged in\nERROR: Fix: Run `jive user login`\n" });
     } finally {
       signIn();
     }

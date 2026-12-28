@@ -235,7 +235,23 @@ describe("the repositories in a workspace", () => {
   });
 });
 
-test("a clone goes over jive's SSH, and is echoed with its settings on lines of their own", async () => {
+test("repository settings retain the selected organization for SSH and signing when the command path has spaces", async () => {
+  const publicKeyFile = path.join(scratch, ".jive", "ssh", "orgs", "acme.pub");
+  await use((git) =>
+    git.configureRepository({
+      repository: root,
+      settings: {
+        accountKey: { organization: "acme", publicKey: "ssh-ed25519 AAAA jive.sh", publicKeyFile },
+        gitIdentity: { name: "Ada", email: "ada@example.com" },
+      },
+    }),
+  );
+  expect(git(root, "config", "--local", "--get", "core.sshCommand")).toBe("JIVE_SSH_ORGANIZATION=acme '/opt/a b/bin/jive-ssh'");
+  expect(git(root, "config", "--local", "--get", "gpg.ssh.program")).toBe("/opt/a b/bin/jive-ssh-sign");
+  expect(git(root, "config", "--local", "--get", "user.signingKey")).toBe(publicKeyFile);
+});
+
+test("a clone inherits the selected organization and quotes the SSH command path", async () => {
   await use((git) => git.clone({ repo: new RepoIdentifier("acme", "widget"), directory: path.join(scratch, "elsewhere", "widget") }), recorded);
   const settings = ["core.sshCommand='/opt/a b/bin/jive-ssh'", "ssh.variant=ssh", "url.git@github.com:.insteadOf=https://github.com/"];
   const words = ["clone", "https://github.com/acme/widget", path.join(scratch, "elsewhere", "widget")];

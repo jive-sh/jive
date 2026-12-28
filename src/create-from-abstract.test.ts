@@ -286,7 +286,7 @@ async function create(input: {
       e.Effect.provide(pickApache),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(scratchHost),
-      e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["create", ...input.args, "--repository", "acme/widgets"]) })),
+      e.Effect.provide(e.Stdio.layerTest({ args: e.Effect.succeed(["pkg", "create", ...input.args, "--repository", "acme/widgets"]) })),
       e.Effect.provide(BunServices.layer),
       e.Effect.exit,
     ),
@@ -655,10 +655,10 @@ describe("from npm, through jive-daemon's create cache", () => {
     await cacheFileHolds("jive-abstract-plain", "3.0.0");
   }, 120_000);
 
-  test("a name npm has no package of is refused, naming the packages jive create can use", async () => {
+  test("a name npm has no package of is refused, naming the packages jive pkg create can use", async () => {
     const { maybeError } = await createThroughDaemon("missing", "--packageName", "cam");
     expect(badPreconditions(maybeError).cause).toStartWith(
-      `Cannot create a package from jive-abstract-missing: npm has no package named jive-abstract-missing; jive create can use ${LICENSED}, jive-abstract-plain`,
+      `Cannot create a package from jive-abstract-missing: npm has no package named jive-abstract-missing; jive pkg create can use ${LICENSED}, jive-abstract-plain`,
     );
   }, 120_000);
 

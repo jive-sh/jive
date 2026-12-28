@@ -22,7 +22,6 @@ import {
   MachineOpenValue,
   PipelineSignInValue,
   ProvisionValue,
-  PublicKeyValue,
   SignatureValue,
 } from "./contract";
 import {
@@ -469,11 +468,6 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return e.Option.flatMap(e.Option.all({ name: maybeName, email: maybeEmail }), (identity) => e.Result.getSuccess(parseGitIdentity(identity)));
   }
 
-  *sshPublicKey(session: Session): EffectGen<string, JiveServerError> {
-    const { publicKey } = yield* this.call("query", api.ssh.publicKey, { sessionToken: session.sessionToken }, PublicKeyValue);
-    return publicKey;
-  }
-
   *createOrganizationPasskey(input: {
     readonly session: Session;
     readonly organization: string;
@@ -567,11 +561,6 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       args: { data: Uint8Array.from(input.data).buffer },
       value: SignatureValue,
     });
-    return new Uint8Array(signature);
-  }
-
-  *signWithSshKey(session: Session, data: Uint8Array): EffectGen<Uint8Array, JiveServerError> {
-    const { signature } = yield* this.call("action", api.ssh.sign, { sessionToken: session.sessionToken, data: Uint8Array.from(data).buffer }, SignatureValue);
     return new Uint8Array(signature);
   }
 

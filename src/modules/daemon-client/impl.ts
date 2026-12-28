@@ -41,8 +41,16 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     return yield* this.sessionStatus({ _tag: "GetSession" });
   }
 
-  *whoAmI(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    return yield* this.sessionStatus({ _tag: "WhoAmI" });
+  *whoAmI(input?: { readonly includeOrganizations: true }): ReturnType<IDaemonClient["whoAmI"]> {
+    return yield* this.sessionStatus({ _tag: "WhoAmI", ...input });
+  }
+
+  *signOut(): ReturnType<IDaemonClient["signOut"]> {
+    const response = yield* this.ask({ _tag: "SignOutAndConfirm" });
+    if (response._tag === "SessionRemoved") return;
+    if (response._tag === "Refused") return yield* new DaemonRefused({ message: response.reason });
+    if (response._tag === "Failed") return yield* new DaemonRefused({ message: response.message });
+    return yield* new DaemonDidNotAnswer({ detail: "logout was not confirmed. Upgrade and restart jive-daemon, then retry `jive user logout`" });
   }
 
   private *sessionStatus(

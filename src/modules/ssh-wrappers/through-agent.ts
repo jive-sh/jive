@@ -5,7 +5,7 @@ import { jiveHomePaths } from "@/jive-home";
  * and `jive-ssh-sign` gives ssh-keygen the agent's socket as SSH_AUTH_SOCK.
  */
 
-/** ssh's options that make it authenticate with the account key through the agent, and offer no other key. */
+/** ssh's options that make it authenticate with the selected organization key through the agent, and offer no other key. */
 export function sshArgumentsThroughAgent({
   homeDirectory,
   publicKeyFile,

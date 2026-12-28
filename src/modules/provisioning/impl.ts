@@ -61,7 +61,7 @@ export class ProvisioningImpl
   }
 
   /**
-   * A deploy job, signed in with `jive login --cicd`, asks the server itself. Anything else is a person, whose session
+   * A deploy job, signed in with `jive user login --cicd`, asks the server itself. Anything else is a person, whose session
    * only `jive-daemon` uses.
    */
   private *route({ kind, instance, maybePipeline }: Request): EffectGen<Ask, ProvisionFailed> {
@@ -101,7 +101,7 @@ export class ProvisioningImpl
     }
     if (e.Option.isNone(maybePipeline)) {
       return yield* new ProvisionFailed({
-        reason: `name the pipeline that will use it with --repository <owner>/<name>; in a deploy job, run \`${TOOL_NAME} login --cicd\` first`,
+        reason: `name the pipeline that will use it with --repository <owner>/<name>; in a deploy job, run \`${TOOL_NAME} user login --cicd\` first`,
       });
     }
     if (!(yield* standardOutput.isPipe())) {

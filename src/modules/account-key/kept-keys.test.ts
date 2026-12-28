@@ -2,7 +2,7 @@ import { BunServices } from "@effect/platform-bun";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -22,8 +22,8 @@ const paths = jiveHomePaths(home);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB jive.sh";
-const refusal = new JiveServerRefused({ call: "ssh:sign", reason: "no" });
-const unreachable = new JiveServerUnreachable({ call: "ssh:sign", url: "https://api.jive.example", transportFailure: "TransportError" });
+const refusal = new JiveServerRefused({ call: "keys:signWithSshKey", reason: "no" });
+const unreachable = new JiveServerUnreachable({ call: "keys:signWithSshKey", url: "https://api.jive.example", transportFailure: "TransportError" });
 const refusedNow: () => e.Effect.Effect<Uint8Array, JiveServerError> = () => e.Effect.fail(refusal);
 
 const world = {
@@ -37,7 +37,7 @@ const world = {
   asked: e.Array.empty<string>(),
 };
 beforeEach(() => {
-  rmSync(path.dirname(paths.accountPublicKeyFile), { recursive: true, force: true });
+  rmSync(path.dirname(paths.organizationPublicKeyDirectory), { recursive: true, force: true });
   Object.assign(world, { sessions: ["first"], honours: true, sign: refusedNow, organizationKey: publicKey, maybeGitIdentity: e.Option.none(), asked: [] });
 });
 const currentSession = (): e.Option.Option<Session> => e.Option.map(e.Array.head(world.sessions), (sessionToken) => ({ sessionToken, expiresAt: 1 }));
@@ -46,11 +46,8 @@ const layer = e.pipe(
   AccountKeyImpl.Layer,
   e.Layer.provide(
     SessionImpl.mockLayer({
-      *current() {
+      *currentUser() {
         return currentSession();
-      },
-      *ensureSignedIn() {
-        return e.Option.getOrThrow(currentSession());
       },
       *checkWithServer(session) {
         world.asked.push(`does ${session.sessionToken} hold?`);
@@ -62,24 +59,18 @@ const layer = e.pipe(
   ),
   e.Layer.provide(
     JiveServerImpl.mockLayer({
-      *sshPublicKey() {
-        return publicKey;
-      },
-      *gitIdentityOf() {
+      *gitIdentityOf(session) {
+        world.asked.push(`identity as ${session.sessionToken}`);
         if (e.Option.isNone(world.maybeGitIdentity)) return yield* unreachable;
         return world.maybeGitIdentity;
       },
-      *signWithSshKey({ sessionToken }) {
-        world.asked.push(`sign as ${sessionToken}`);
-        return yield* world.sign();
-      },
-      *organizationSshPublicKey({ organization }) {
-        world.asked.push(`key of ${organization}`);
+      *organizationSshPublicKey({ session, organization }) {
+        world.asked.push(`key of ${organization} as ${session.sessionToken}`);
         return e.Option.liftPredicate(world.organizationKey, (key) => key !== "");
       },
-      *signWithOrganizationSshKey({ organization }) {
-        world.asked.push(`sign for ${organization}`);
-        return Uint8Array.of(1);
+      *signWithOrganizationSshKey({ session }) {
+        world.asked.push(`sign as ${session.sessionToken}`);
+        return yield* world.sign();
       },
     }),
   ),
@@ -102,25 +93,25 @@ const refusedFor = (reason: string) => e.Result.fail(expect.objectContaining({ _
 describe("a signature", () => {
   test("with no session is refused before the server is asked", async () => {
     world.sessions = [];
-    expect(await use((keys) => keys.sign(data))).toEqual(e.Result.fail(new NoJiveSession()));
+    expect(await use((keys) => keys.ensureOrganization("acme"))).toEqual(e.Result.fail(expect.objectContaining({ _tag: "SignInFailed" })));
     expect(await use((keys) => keys.signForOrganization("acme", data))).toEqual(e.Result.fail(new NoJiveSession()));
     expect(world.asked).toEqual([]);
   });
 
   test("the server refuses while the session holds stays refused", async () => {
-    expect(await use((keys) => keys.sign(data))).toEqual(e.Result.fail(refusal));
+    expect(await use((keys) => keys.signForOrganization("acme", data))).toEqual(e.Result.fail(refusal));
     expect(world.asked).toEqual(["sign as first", "does first hold?"]);
   });
 
-  test("refused because the session ended is asked once more with the next one", async () => {
+  test("refused after the session ended is never retried under the next session", async () => {
     Object.assign(world, { sessions: ["first", "second"], honours: false });
-    expect(await use((keys) => keys.sign(data))).toEqual(e.Result.fail(refusal));
-    expect(world.asked).toEqual(["sign as first", "does first hold?", "sign as second"]);
+    expect(await use((keys) => keys.signForOrganization("acme", data))).toEqual(e.Result.fail(refusal));
+    expect(world.asked).toEqual(["sign as first", "does first hold?"]);
   });
 
   test("no server answers is asked once", async () => {
     world.sign = () => e.Effect.fail(unreachable);
-    expect(await use((keys) => keys.sign(data))).toEqual(e.Result.fail(unreachable));
+    expect(await use((keys) => keys.signForOrganization("acme", data))).toEqual(e.Result.fail(unreachable));
     expect(world.asked).toEqual(["sign as first"]);
   });
 });
@@ -132,8 +123,17 @@ describe("an organization's key", () => {
     expect(world.asked).toEqual([]);
   });
 
+  test("uses one session for the organization's key and the optional Git author profile", async () => {
+    const key = { organization: "acme", publicKey, publicKeyFile: path.join(paths.organizationPublicKeyDirectory, "acme.pub") };
+    expect(await use((keys) => keys.forWorkspace("acme"))).toEqual(e.Result.succeed({ key, maybeGitIdentity: e.Option.none() }));
+    expect(world.asked).toEqual(["key of acme as first", "identity as first"]);
+    world.maybeGitIdentity = e.Option.some({ name: "Ada", email: "ada@example.com" });
+    expect(await use((keys) => keys.forWorkspace("acme"))).toEqual(e.Result.succeed({ key, maybeGitIdentity: world.maybeGitIdentity }));
+  });
+
   test("is kept as one line under its name", async () => {
     world.organizationKey = `${publicKey}\n`;
+    world.sign = () => e.Effect.succeed(Uint8Array.of(1));
     const publicKeyFile = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
     expect(await use((keys) => keys.ensureOrganization("acme"))).toEqual(e.Result.succeed({ organization: "acme", publicKey, publicKeyFile }));
     expect(readFileSync(publicKeyFile, "utf8")).toBe(`${publicKey}\n`);
@@ -150,6 +150,17 @@ describe("an organization's key", () => {
     expect(existsSync(paths.organizationPublicKeyDirectory)).toBe(false);
   });
 
+  test("does not follow links to a legacy account key", async () => {
+    const directory = paths.organizationPublicKeyDirectory;
+    mkdirSync(directory, { recursive: true });
+    const legacy = path.join(path.dirname(directory), "account.pub");
+    writeFileSync(legacy, publicKey);
+    symlinkSync(legacy, path.join(directory, "acme.pub"));
+    expect(await use((keys) => keys.cachedOrganizations())).toEqual(e.Result.succeed([]));
+    expect(await use((keys) => keys.ensureOrganization("acme"))).toEqual(e.Result.fail(expect.objectContaining({ _tag: "SignInFailed" })));
+    expect(readFileSync(legacy, "utf8")).toBe(publicKey);
+  });
+
   test("is offered from the files that hold one, in order", async () => {
     expect(await use((keys) => keys.cachedOrganizations())).toEqual(e.Result.succeed([]));
     mkdirSync(paths.organizationPublicKeyDirectory, { recursive: true });
@@ -157,24 +168,5 @@ describe("an organization's key", () => {
     for (const [name, contents] of Object.entries(files)) writeFileSync(path.join(paths.organizationPublicKeyDirectory, name), contents);
     const names = e.Result.map(await use((keys) => keys.cachedOrganizations()), (keys) => keys.map(({ organization }) => organization));
     expect(names).toEqual(e.Result.succeed(["acme", "zoo"]));
-  });
-});
-
-describe("the account's key", () => {
-  test("is kept as one line, and offered from the file while it holds one", async () => {
-    const key = { publicKey, publicKeyFile: paths.accountPublicKeyFile };
-    expect(await use((keys) => keys.cached())).toEqual(e.Result.succeed(e.Option.none()));
-    expect(await use((keys) => keys.ensure())).toEqual(e.Result.succeed(key));
-    expect(readFileSync(paths.accountPublicKeyFile, "utf8")).toBe(`${publicKey}\n`);
-    expect(await use((keys) => keys.cached())).toEqual(e.Result.succeed(e.Option.some(key)));
-    writeFileSync(paths.accountPublicKeyFile, "not a key\n");
-    expect(await use((keys) => keys.cached())).toEqual(e.Result.succeed(e.Option.none()));
-  });
-
-  test("comes with the account's Git name, or without when the server can't say", async () => {
-    const key = { publicKey, publicKeyFile: paths.accountPublicKeyFile };
-    expect(await use((keys) => keys.forWorkspace())).toEqual(e.Result.succeed({ key, maybeGitIdentity: e.Option.none() }));
-    world.maybeGitIdentity = e.Option.some({ name: "Ada", email: "ada@example.com" });
-    expect(await use((keys) => keys.forWorkspace())).toEqual(e.Result.succeed({ key, maybeGitIdentity: world.maybeGitIdentity }));
   });
 });

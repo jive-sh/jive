@@ -491,7 +491,7 @@ export class GitImpl
   /**
    * Everything jive sets in a repository, and nothing else (the design Alex aligned on, 2026-11-01: "the agent talks
    * to the jive server and forwards the ssh signature request and the jive server does it"). Commits are signed by
-   * `jive-ssh-sign`, which runs ssh-keygen through the agent, with the account key's public half as `user.signingKey`;
+   * `jive-ssh-sign`, which runs ssh-keygen through the agent, with the organization key's public half as `user.signingKey`;
    * fetches and pushes go over SSH through `jive-ssh`, the https URLs being rewritten to SSH ones. Both ask
    * `jive-daemon` first, so a missing session or an unreachable server is named before ssh or ssh-keygen runs. No
    * GitHub sign-in or token is involved. Commits carry the workspace's git identity, so a machine without a global one
@@ -506,7 +506,7 @@ export class GitImpl
       "user.signingKey": accountKey.publicKeyFile,
       "commit.gpgSign": "true",
       "gpg.ssh.program": yield* this.installedCommand(SIGNING_COMMAND_NAME),
-      ...(yield* this.sshConfig()),
+      ...(yield* this.sshConfig(accountKey.organization)),
       [`url.${GITHUB_SSH}.insteadOf`]: GITHUB_HTTPS,
     };
   }
@@ -525,10 +525,10 @@ export class GitImpl
    * command echo uses too): a path like `/opt/bun-global/node_modules/@jive-sh/jive/bin/jive-ssh` stays bare. `ssh.variant=ssh` tells git it is OpenSSH, so git passes `-o SendEnv=GIT_PROTOCOL` and keeps protocol
    * v2; `simple` would drop git to protocol v0, and the default makes git guess from the command's name.
    */
-  private *sshConfig(): EffectGen<Record<string, string>> {
+  private *sshConfig(organization = ""): EffectGen<Record<string, string>> {
     const command = yield* this.installedCommand(SSH_COMMAND_NAME);
     return {
-      "core.sshCommand": shellQuote(command),
+      "core.sshCommand": organization === "" ? shellQuote(command) : `JIVE_SSH_ORGANIZATION=${shellQuote(organization)} ${shellQuote(command)}`,
       "ssh.variant": "ssh",
     };
   }

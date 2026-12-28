@@ -31,7 +31,7 @@ describe("not being signed in", () => {
       cause: "You are not logged in (your Jive session has expired or was ended)",
     },
   ])("$name, with exit code 3", async ({ maybeReason, cause }) => {
-    expect(await reported(new NotLoggedInError({ maybeReason }))).toEqual({ exitCode: 3, lines: [`${cause}\nFix: Run \`jive login\``] });
+    expect(await reported(new NotLoggedInError({ maybeReason }))).toEqual({ exitCode: 3, lines: [`${cause}\nFix: Run \`jive user login\``] });
   });
 });
 

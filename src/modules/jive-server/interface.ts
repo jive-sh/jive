@@ -174,13 +174,6 @@ export interface IJiveServer {
   accountOf(session: Session, input: { readonly renew: boolean }): EffectGen<e.Option.Option<SessionAccount>, JiveServerError>;
   /** The account's complete Git commit identity, or none if either field is unset. */
   gitIdentityOf(session: Session): EffectGen<e.Option.Option<GitIdentity>, JiveServerError>;
-  /** The account's OpenSSH public key (`ssh:publicKey`); every account has one from sign-up. */
-  sshPublicKey(session: Session): EffectGen<string, JiveServerError>;
-  /**
-   * Signs `data` with the account's SSH key on the server. The signature comes back in SSH's encoding
-   * (`string "ssh-ed25519" || string <signature>`), what an SSH agent answers a sign request with.
-   */
-  signWithSshKey(session: Session, data: Uint8Array): EffectGen<Uint8Array, JiveServerError>;
   /**
    * Registers or returns `organization`'s WebAuthn passkey for `rpId` on the organization's own Convex server
    * (`keys:createPasskey`), authenticated via `organizations:accessToken`. WebAuthn `fmt: "none"` needs no signing.

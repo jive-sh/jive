@@ -665,14 +665,14 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
   const errorsOf = (exit: e.Exit.Exit<void, unknown>) => e.Option.toArray(e.Exit.findErrorOption(exit));
   const only = (kind: new (...args: Array<never>) => unknown) => [expect.any(kind)];
 
-  test("connector list prints installed connectors and active connections; connector install/uninstall do not exist", async () => {
-    const listed = await runOrgCli(["org", "jive-sh", "connector", "list"], SIGNED_IN);
+  test("connectors prints installed connectors and active connections; connector install/uninstall do not exist", async () => {
+    const listed = await runOrgCli(["org", "jive-sh", "connectors"], SIGNED_IN);
     expect(listed.exit).toEqual(e.Exit.void);
     expect(listed.logs.join("\n")).toContain("maple (Maple) [observability]");
     expect(listed.logs.join("\n")).toContain("maple.prod — Maple Prod");
     expect(listed.logs.join("\n")).toContain("[default: observability]");
 
-    const asJson = await runOrgCli(["org", "jive-sh", "connector", "list", "--json"], SIGNED_IN);
+    const asJson = await runOrgCli(["org", "jive-sh", "connectors", "--json"], SIGNED_IN);
     expect(asJson.exit).toEqual(e.Exit.void);
     expect(JSON.parse(asJson.stdout)).toMatchObject({ status: "discovered", organization: "jive-sh" });
 

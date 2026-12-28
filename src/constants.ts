@@ -3,7 +3,7 @@ import { name } from "../package.json";
 
 export const PACKAGE_NAME = name;
 export const TOOL_NAME = "jive";
-/** ssh with the account key through the signing agent (`src/entrypoints/jive-ssh.ts`): git's `core.sshCommand`. */
+/** ssh with the selected organization key through the signing agent (`src/entrypoints/jive-ssh.ts`): git's `core.sshCommand`. */
 export const SSH_COMMAND_NAME = "jive-ssh";
 /** ssh-keygen's signing through the signing agent (`src/entrypoints/jive-ssh-sign.ts`): git's `gpg.ssh.program`. */
 export const SIGNING_COMMAND_NAME = "jive-ssh-sign";

@@ -24,7 +24,6 @@ import {
   OpenedSignInRequestValue,
   PipelineSignInValue,
   ProvisionValue,
-  PublicKeyValue,
   SignatureValue,
 } from "./contract";
 import { ListPasskeysValue, LookupPasskeyValue, OrganizationPasskey, OrganizationSshPublicKeyValue } from "./organization-keys";
@@ -53,8 +52,6 @@ const contract: {
   readonly organizationConnectorGroups: Decodes<typeof ConnectorGroups, typeof connectorGroups>;
   readonly organizationRepositoryChoices: Decodes<typeof RepositoryChoices, typeof repositoryChoices>;
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
-  readonly publicKey: Decodes<typeof PublicKeyValue, typeof api.ssh.publicKey>;
-  readonly sign: Decodes<typeof SignatureValue, typeof api.ssh.sign>;
 } = {
   open: true,
   addCaller: true,

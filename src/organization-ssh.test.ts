@@ -57,6 +57,7 @@ async function run(entrypoint: "jive-ssh" | "jive-ssh-sign", environment: Readon
       PATH: [programs, ...e.Option.toArray(e.Record.get(inherited, "PATH"))].join(path.delimiter),
       HOME: home,
       SSH_AUTH_SOCK: "another-agent",
+      JIVE_SSH_ORGANIZATION: "",
       ...environment,
     },
     stdin: "ignore",
@@ -80,22 +81,47 @@ const ssh = (keyFile: string, ...args: ReadonlyArray<string>) => [
 ];
 
 for (const environment of [{}, { JIVE_SSH_ORGANIZATION: "" }, { JIVE_SSH_ORGANIZATION: "  " }]) {
-  test(`with ${JSON.stringify(environment)}, both use the account's key and ask about no organization`, async () => {
-    expect(await run("jive-ssh", environment, "host")).toEqual({
-      exitCode: 7,
-      stdout: ssh(paths.accountPublicKeyFile, "host"),
-      stderr: "",
-      asked: [SESSION_ASKED],
-    });
-    daemon.asked = [];
-    expect(await run("jive-ssh-sign", environment, "-Y", "sign", "f")).toEqual({
-      exitCode: 7,
-      stdout: [paths.agentSocket, "-Y", "sign", "f"],
-      stderr: "",
-      asked: [SESSION_ASKED],
-    });
+  test(`with ${JSON.stringify(environment)}, neither wrapper falls back to a personal key`, async () => {
+    const message = "Set JIVE_SSH_ORGANIZATION to the organization whose SSH key you want to use\n";
+    expect(await run("jive-ssh", environment, "host")).toEqual(refused(`jive-ssh: ${message}`));
+    expect(await run("jive-ssh-sign", environment, "-Y", "sign", "f")).toEqual(refused(`jive-ssh-sign: ${message}`));
   });
 }
+
+test("Git can select the organization by its managed signing key without an environment variable", async () => {
+  const args = ["-Y", "sign", "-n", "git", "-f", orgKeyFile, "commit"];
+  expect(await run("jive-ssh-sign", {}, ...args)).toEqual({
+    exitCode: 7,
+    stdout: [paths.agentSocket, ...args],
+    stderr: "",
+    asked: [SESSION_ASKED, KEY_ASKED],
+  });
+});
+
+test("a key for another organization cannot override the selected organization", async () => {
+  expect(await run("jive-ssh-sign", { JIVE_SSH_ORGANIZATION: "other" }, "-Y", "sign", `-f${orgKeyFile}`)).toEqual(
+    refused("jive-ssh-sign: The signing key is for acme. Set JIVE_SSH_ORGANIZATION to acme or select the key for other\n"),
+  );
+});
+
+test.each([
+  { args: ["-f", path.join(path.dirname(paths.organizationPublicKeyDirectory), "account.pub")] },
+  { args: ["-f", `${paths.organizationPublicKeyDirectory}/../acme.pub`] },
+  { args: ["-f", "acme.pub"] },
+  { args: ["-f", orgKeyFile, "-f", orgKeyFile] },
+  { args: ["-f"] },
+])("an unmanaged or ambiguous signing key is refused before contacting the daemon: $args", async ({ args }) => {
+  expect(await run("jive-ssh-sign", { JIVE_SSH_ORGANIZATION: "acme" }, "-Y", "sign", ...args)).toEqual(
+    refused("jive-ssh-sign: Use one -f with the public key at ~/.jive/ssh/orgs/<organization>.pub\n"),
+  );
+});
+
+test("an unexpected key file from the daemon cannot redirect signing", async () => {
+  daemon.organizationKey = ORGANIZATION_KEY.replace(orgKeyFile, "/tmp/other.pub");
+  expect(await run("jive-ssh-sign", {}, "-Y", "sign", "-f", orgKeyFile)).toEqual(
+    refused("jive-ssh-sign: The daemon returned an unexpected SSH key for acme. Run `jive daemons` to check its log\n", SESSION_ASKED, KEY_ASKED),
+  );
+});
 
 test("with an organization named, both have its key fetched first, and ssh is given its file", async () => {
   const environment = { JIVE_SSH_ORGANIZATION: " acme " };
@@ -103,7 +129,7 @@ test("with an organization named, both have its key fetched first, and ssh is gi
   daemon.asked = [];
   expect(await run("jive-ssh-sign", environment, "-Y", "sign", "f")).toEqual({
     exitCode: 7,
-    stdout: [paths.agentSocket, "-Y", "sign", "f"],
+    stdout: [paths.agentSocket, "-f", orgKeyFile, "-Y", "sign", "f"],
     stderr: "",
     asked: [SESSION_ASKED, KEY_ASKED],
   });
@@ -118,18 +144,14 @@ test("-G names the organization's key file and asks nobody", async () => {
   });
 });
 
-test("-i is refused naming the organization's key", async () => {
-  const { exitCode, stdout, stderr } = await run("jive-ssh", { JIVE_SSH_ORGANIZATION: "acme" }, "-i", "key", "host");
-  expect({ exitCode, stdout }).toEqual({ exitCode: 255, stdout: [""] });
-  expect(stderr).toStartWith(
-    "jive-ssh: -i is not accepted. jive-ssh always logs in with organization acme's Jive SSH key, ~/.jive/ssh/orgs/acme.pub, signed in as ada. To log in with another key, use plain ssh -i key.",
-  );
+test("-G with no organization probes the SSH configuration without choosing a key", async () => {
+  expect(await run("jive-ssh", {}, "-G", "host")).toEqual({ exitCode: 7, stdout: ssh("none", "-G", "host"), stderr: "", asked: [] });
 });
 
 test.each(["../account", "Acme", "-acme", "a b"])("a name no organization can have is refused: %j", async (name) => {
   const message = `JIVE_SSH_ORGANIZATION (${name}) is not a valid organization name\n`;
   expect(await run("jive-ssh", { JIVE_SSH_ORGANIZATION: name }, "host")).toEqual(refused(`jive-ssh: ${message}`));
-  expect(await run("jive-ssh-sign", { JIVE_SSH_ORGANIZATION: name }, "-Y", "sign", "f")).toEqual(refused(`jive-ssh-sign: ${message}`, SESSION_ASKED));
+  expect(await run("jive-ssh-sign", { JIVE_SSH_ORGANIZATION: name }, "-Y", "sign", "f")).toEqual(refused(`jive-ssh-sign: ${message}`));
 });
 
 test("an organization whose key the daemon won't fetch is refused with why", async () => {
@@ -148,18 +170,18 @@ test("an organization whose key the daemon won't fetch is refused with why", asy
 
 test("while a sign-in waits for the person, both refuse", async () => {
   daemon.session = '{"_tag":"SigningIn","loginUrl":"https://jive.sh/login?request=r1","expiresAt":"2100-01-01T00:00:00.000Z"}';
-  expect(await run("jive-ssh", {}, "host")).toEqual(refused("jive-ssh: not signed in to Jive; run `jive login`\n", SESSION_ASKED));
+  expect(await run("jive-ssh", { JIVE_SSH_ORGANIZATION: "acme" }, "host")).toEqual(refused("jive-ssh: not signed in to Jive; run `jive user login`\n", SESSION_ASKED));
   daemon.asked = [];
-  expect(await run("jive-ssh-sign", {}, "-Y", "sign", "f")).toEqual(refused("jive-ssh-sign: not signed in to Jive; run `jive login`\n", SESSION_ASKED));
+  expect(await run("jive-ssh-sign", { JIVE_SSH_ORGANIZATION: "acme" }, "-Y", "sign", "f")).toEqual(refused("jive-ssh-sign: not signed in to Jive; run `jive user login`\n", SESSION_ASKED));
 });
 
 test("signed out, both refuse, and jive-ssh-sign still verifies", async () => {
   daemon.session = '{"_tag":"SignedOut"}';
-  const notSignedIn = "not signed in to Jive; run `jive login`\n";
-  expect(await run("jive-ssh", {}, "host")).toEqual(refused(`jive-ssh: ${notSignedIn}`, SESSION_ASKED));
+  const notSignedIn = "not signed in to Jive; run `jive user login`\n";
+  expect(await run("jive-ssh", { JIVE_SSH_ORGANIZATION: "acme" }, "host")).toEqual(refused(`jive-ssh: ${notSignedIn}`, SESSION_ASKED));
   daemon.asked = [];
   // ssh-keygen takes the last -Y it is given.
-  expect(await run("jive-ssh-sign", {}, "-Y", "verify", "-Y", "sign", "f")).toEqual(refused(`jive-ssh-sign: ${notSignedIn}`, SESSION_ASKED));
+  expect(await run("jive-ssh-sign", { JIVE_SSH_ORGANIZATION: "acme" }, "-Y", "verify", "-Y", "sign", "f")).toEqual(refused(`jive-ssh-sign: ${notSignedIn}`, SESSION_ASKED));
   daemon.asked = [];
   expect(await run("jive-ssh-sign", {}, "-Y", "sign", "-Y", "verify", "f")).toEqual({
     exitCode: 7,

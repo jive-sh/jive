@@ -32,6 +32,8 @@ export interface ISession {
    * it has ended (`checkWithServer`, or a refused call).
    */
   current(): EffectGen<e.Option.Option<Session>>;
+  /** Reads the user session in one pass, excluding pipeline and revoked sessions. */
+  currentUser(): EffectGen<e.Option.Option<Session>>;
   /** The stored session when it is a CI/CD job's, opened with `signInAsPipeline`; none for a person's. */
   currentPipeline(): EffectGen<e.Option.Option<Session>>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
@@ -62,8 +64,8 @@ export interface ISession {
   ): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError>;
   /** The stored session checked with the server as `checkWithServer` does; an unreachable server leaves it unconfirmed. */
   whoIsSignedIn(input: { readonly renew: boolean }): EffectGen<SignedInAccount, JiveServerRefused>;
-  /** Drops the stored session: signing out. */
-  forget(): EffectGen<void>;
+  /** Drops a personal session, optionally clearing cached SSH keys. Preserves the device credential and any pipeline session. */
+  forget(input?: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed>;
 }
 
 /** The page the person approves a sign-in on, and how many of their phones were asked to. */

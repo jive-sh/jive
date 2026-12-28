@@ -1,7 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { BadArgumentError, BadPreconditionsError } from "@/errors";
-import type { AccountKey } from "@/modules/account-key/interface";
+import type { OrganizationSshKey } from "@/modules/account-key/interface";
 import type { RepoLocation } from "@/modules/tool-state/interface";
 import type { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
@@ -25,9 +25,9 @@ export type LoadOutcome = e.Data.TaggedEnum<{
 }>;
 export const LoadOutcome = e.Data.taggedEnum<LoadOutcome>();
 
-/** What `configureRepository` sets a repository up with: the account's signing key and the workspace's git identity. */
+/** What `configureRepository` sets a repository up with: the organization's signing key and the workspace's git identity. */
 export interface RepositorySettings {
-  readonly accountKey: AccountKey;
+  readonly accountKey: OrganizationSshKey;
   readonly gitIdentity: GitIdentity;
 }
 
@@ -83,7 +83,7 @@ export interface IGit {
   ): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
   /**
    * Sets exactly what jive needs in `repository`: commits made as the workspace's git identity and signed with the
-   * account key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed over SSH through `jive-ssh`.
+   * organization key through `jive-ssh-sign`, and GitHub's https URLs fetched and pushed over SSH through `jive-ssh`.
    */
   configureRepository(input: { readonly repository: string; readonly settings: RepositorySettings }): EffectGen<void, BadPreconditionsError>;
 }
