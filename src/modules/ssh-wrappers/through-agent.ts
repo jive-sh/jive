@@ -5,7 +5,7 @@ import { jiveHomePaths } from "@/jive-home";
  * and `jive-ssh-sign` gives ssh-keygen the agent's socket as SSH_AUTH_SOCK.
  */
 
-/** ssh's options that make it authenticate with the selected organization key through the agent, and offer no other key. */
+/** OpenSSH options for the selected organization key and Jive's signing agent. */
 export function sshArgumentsThroughAgent({
   homeDirectory,
   publicKeyFile,
@@ -25,9 +25,4 @@ export function sshKeygenEnvironmentThroughAgent({
   readonly homeDirectory: string;
 }): Record<string, string> {
   return { ...inherited, SSH_AUTH_SOCK: jiveHomePaths(homeDirectory).agentSocket };
-}
-
-/** `file` as a person reads it in a message: under the home directory, written with `~`. */
-export function shownPath({ homeDirectory, file }: { readonly homeDirectory: string; readonly file: string }): string {
-  return file.startsWith(`${homeDirectory}/`) ? `~${file.slice(homeDirectory.length)}` : file;
 }
