@@ -24,8 +24,8 @@ export const jiveHomePaths = (homeDirectory: string) => {
     secureEnclaveHelper: path.join(jiveHome, "bin", "jive-secure-enclave"),
     /** A Linux machine's key, as the blobs its TPM wrapped (`key.pub`, `key.priv`), useless off that TPM. Owner-only. */
     tpmKeyDirectory: path.join(jiveHome, "machine-key-tpm"),
-    /** Removed on logout for upgrades from versions that cached an account key. */
-    accountPublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
+    /** Removed on logout when upgrading an older installation. */
+    obsoletePublicKeyFile: path.join(jiveHome, "ssh", "account.pub"),
     /** Cached organization OpenSSH public keys (`<organization>.pub`); private keys stay on each organization's server. */
     organizationPublicKeyDirectory: path.join(jiveHome, "ssh", "orgs"),
     agentSocket: path.join(jiveHome, "signing-agent.sock"),

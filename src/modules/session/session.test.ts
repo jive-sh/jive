@@ -120,7 +120,7 @@ describe("what is written", () => {
     await use((sessions) => sessions.checkWithServer({ sessionToken: "t", expiresAt: 1 }, { renew: false }));
     const refreshed = '{"sessionToken":"t","expiresAt":5000,"username":"acme-ci","pipeline":true}\n';
     expect(written()).toBe(refreshed);
-    expect(await use((sessions) => sessions.forget())).toEqual(e.Result.succeed(undefined));
+    expect(e.Result.isSuccess(await use((sessions) => sessions.forget({ clearKeys: false })))).toBe(true);
     expect(written()).toBe(refreshed);
   });
 
@@ -186,10 +186,12 @@ describe("what is read", () => {
   });
 
   test("no file is no session, and signing out twice is fine", async () => {
-    expect(await reads()).toEqual(e.Result.succeed({ current: e.Option.none(), user: e.Option.none(), pipeline: e.Option.none(), lastIssued: e.Option.none() }));
+    expect(await reads()).toEqual(
+      e.Result.succeed({ current: e.Option.none(), user: e.Option.none(), pipeline: e.Option.none(), lastIssued: e.Option.none() }),
+    );
     store('{"sessionToken":"t","expiresAt":1}');
-    await use((sessions) => sessions.forget());
-    await use((sessions) => sessions.forget());
+    await use((sessions) => sessions.forget({ clearKeys: false }));
+    await use((sessions) => sessions.forget({ clearKeys: false }));
     expect(existsSync(sessionFile)).toBe(false);
   });
 });

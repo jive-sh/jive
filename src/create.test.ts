@@ -81,7 +81,7 @@ test("asks on the terminal for each input not given as a flag", async () => {
   expect(stdout).toContain("packageName: ");
   expect(stdout).toContain("repository: ");
   expect(stdout).toContain("Create the GitHub repository acme/sprocket-works.");
-  expect(stdout).toContain("Run `jive pkg load acme sprocket-works` with JIVE_SSH_ORGANIZATION set");
+  expect(stdout).toContain("Run `jive pkg load acme sprocket-works` to add the repository to this workspace.");
   expect(read("packages/sprocket/src/sprocket.ts")).toBe('export const name = "sprocket";\n');
 });
 

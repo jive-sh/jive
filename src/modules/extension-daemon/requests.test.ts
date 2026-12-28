@@ -1,12 +1,13 @@
 import { BunServices } from "@effect/platform-bun";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
+import { TestClock } from "effect/testing";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
-import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim } from "@/modules/jive-server/interface";
@@ -32,9 +33,12 @@ const paths = jiveHomePaths(home);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 const server = { reachable: true, passkeyRefusal: "", replaceSession: false, requestedMemberships: e.Array.empty<string>() };
+const declarations = new Map<string, ReadonlyArray<string>>();
+const gitHostRequests: Array<{ readonly organization: string; readonly sessionToken: string }> = [];
+let maybeStalled = e.Option.none<e.Deferred.Deferred<boolean>>();
 const layer = e.pipe(
   ExtensionDaemonImpl.Layer,
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer({})),
   e.Layer.provideMerge(
     NpmCredentialPosterNotDecidedImpl.mockLayer({
@@ -69,8 +73,19 @@ const layer = e.pipe(
       },
       *listOrganizations({ sessionToken }) {
         server.requestedMemberships.push(sessionToken);
+        if (!server.reachable) return yield* new JiveServerRefused({ call: "organizations:list", reason: "Unavailable" });
         if (server.replaceSession) writeFileSync(paths.sessionFile, '{"sessionToken":"replacement","expiresAt":2}');
         return ["acme", "studio"];
+      },
+      *declaredGitHostOrganizations({ session, organization }) {
+        gitHostRequests.push({ organization, sessionToken: session.sessionToken });
+        if (organization === "studio" && e.Option.isSome(maybeStalled)) {
+          yield* e.Deferred.succeed(maybeStalled.value, true);
+          return yield* e.Effect.never;
+        }
+        const maybeOwners = e.Option.fromUndefinedOr(declarations.get(organization));
+        if (e.Option.isNone(maybeOwners)) return yield* new JiveServerRefused({ call: "Git host lookup", reason: "Private server detail" });
+        return maybeOwners.value;
       },
       *createOrganizationPasskey() {
         return yield* new JiveServerRefused({ call: "keys:createPasskey", reason: server.passkeyRefusal });
@@ -87,7 +102,7 @@ const layer = e.pipe(
 const encodeLine = e.Schema.encodeSync(e.Schema.fromJsonString(ResponseEnvelope));
 /** The daemon's answers to `requests`, one after another, from the installed CLI unless specified otherwise. */
 const answers = (...requests: ReadonlyArray<string>) => answersFor("jive", ...requests);
-const answersFor = (peer: "jive" | "skill-sync" | "other", ...requests: ReadonlyArray<string>) =>
+const answersFor = (peer: "jive" | "jive-ssh" | "skill-sync" | "other", ...requests: ReadonlyArray<string>) =>
   e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
@@ -111,26 +126,111 @@ beforeEach(() => {
   mkdirSync(path.dirname(paths.sessionFile), { recursive: true });
   rmSync(paths.sessionFile, { force: true });
   Object.assign(server, { reachable: true, passkeyRefusal: "", replaceSession: false, requestedMemberships: [] });
+  gitHostRequests.length = 0;
+  maybeStalled = e.Option.none();
+  declarations.clear();
+  declarations.set("acme", ["Acme-Labs", "ACME-LABS"]);
+  declarations.set("studio", ["acme-labs-extra"]);
 });
 
 const userIdentity = '{"_tag":"WhoAmI","includeOrganizations":true}';
 const logout = '{"_tag":"SignOutAndConfirm"}';
 
+describe("Git host organization", () => {
+  const request = '{"_tag":"ResolveGitHostOrganization","owner":"acme-Labs"}';
+  const unconfirmed = answered(
+    '{"_tag":"Refused","reason":"Could not confirm the Git host organization. Check access to Jive and your organization servers and try again."}',
+  );
+
+  test("matches a whole owner without regard to case, counting each declaring Jive organization once", async () => {
+    signIn();
+    expect(await answers(request)).toEqual([answered('{"_tag":"GitHostOrganization","organization":"acme"}')]);
+    expect(server.requestedMemberships).toEqual(["stored-session"]);
+    expect(gitHostRequests).toHaveLength(2);
+    for (const organization of ["acme", "studio"]) expect(gitHostRequests).toContainEqual({ organization, sessionToken: "stored-session" });
+  });
+
+  test("a matching Jive organization name alone does not declare a Git host owner", async () => {
+    signIn();
+    expect(await answers('{"_tag":"ResolveGitHostOrganization","owner":"acme"}')).toEqual([
+      answered('{"_tag":"Refused","reason":"None of your Jive organizations declares this Git host owner."}'),
+    ]);
+  });
+
+  test("two declaring organizations are ambiguous", async () => {
+    signIn();
+    declarations.set("studio", ["acme-labs"]);
+    expect(await answers(request)).toEqual([answered('{"_tag":"Refused","reason":"More than one of your Jive organizations declares this Git host owner."}')]);
+  });
+
+  test("a directory failure or one missing organization answer prevents a match", async () => {
+    signIn();
+    server.reachable = false;
+    expect(await answers(request)).toEqual([unconfirmed]);
+    expect(gitHostRequests).toEqual([]);
+    server.reachable = true;
+    declarations.delete("studio");
+    expect(await answers(request)).toEqual([unconfirmed]);
+  });
+
+  test("an organization that never answers cannot hold the request open", async () => {
+    signIn();
+    const reply = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const daemon = yield* modules.extensionDaemon;
+          const stalled = yield* e.Deferred.make<boolean>();
+          maybeStalled = e.Option.some(stalled);
+          const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
+          const pending = yield* e.Effect.forkChild(
+            e.Effect.gen(() => daemon.answerLine({ line, caller: { executableNames: ["jive"] }, isInstalled: (command) => command === "jive" })),
+          );
+          yield* e.Deferred.await(stalled);
+          yield* TestClock.adjust(e.Duration.seconds(11));
+          return yield* e.Fiber.join(pending);
+        }),
+        e.Effect.provide(layer),
+        e.Effect.provide(TestClock.layer()),
+      ),
+    );
+    expect(encodeLine(reply)).toBe(unconfirmed);
+  });
+
+  test("only the installed CLI can ask, and a pipeline session cannot substitute for a user", async () => {
+    signIn();
+    for (const peer of ["other", "skill-sync", "jive-ssh"] as const) {
+      expect(await answersFor(peer, request)).toEqual([
+        answered('{"_tag":"Refused","reason":"Only the jive installed beside jive-daemon can resolve a Git host organization."}'),
+      ]);
+    }
+    writeFileSync(paths.sessionFile, '{"sessionToken":"job","expiresAt":3,"pipeline":true}');
+    expect(await answers(request)).toEqual([answered('{"_tag":"Refused","reason":"Run `jive user login` to resolve a Git host organization."}')]);
+    expect(server.requestedMemberships).toEqual([]);
+    expect(gitHostRequests).toEqual([]);
+  });
+
+  test("a session change discards the declaration", async () => {
+    signIn();
+    server.replaceSession = true;
+    expect(await answers(request)).toEqual([answered('{"_tag":"Refused","reason":"The signed-in session changed during the Git host lookup. Try again."}')]);
+  });
+});
+
 test("only installed user whoami gets memberships, and only for the session the server confirmed", async () => {
   signIn();
-  const [legacy, user] = await answers('{"_tag":"WhoAmI"}', userIdentity);
-  expect(legacy).not.toContain("organizations");
-  expect(user).toContain('"organizations":["acme","studio"]');
-  expect((await answersFor("other", userIdentity))[0]).not.toContain("organizations");
+  const replies = await answers('{"_tag":"WhoAmI"}', userIdentity);
+  expect(e.Option.getOrThrow(e.Array.get(replies, 0))).not.toContain("organizations");
+  expect(e.Option.getOrThrow(e.Array.get(replies, 1))).toContain('"organizations":["acme","studio"]');
+  expect(e.Option.getOrThrow(e.Array.head(await answersFor("other", userIdentity)))).not.toContain("organizations");
   server.reachable = false;
-  expect((await answers(userIdentity))[0]).not.toContain("organizations");
+  expect(e.Option.getOrThrow(e.Array.head(await answers(userIdentity)))).not.toContain("organizations");
   expect(server.requestedMemberships).toEqual(["stored-session"]);
 });
 
 test("membership replies from an earlier session are discarded", async () => {
   signIn();
   server.replaceSession = true;
-  expect((await answers(userIdentity))[0]).not.toContain("organizations");
+  expect(e.Option.getOrThrow(e.Array.head(await answers(userIdentity)))).not.toContain("organizations");
   expect(server.requestedMemberships).toEqual(["stored-session"]);
 });
 
@@ -139,19 +239,19 @@ test("the installed CLI can confirm logout only after the personal session and p
   mkdirSync(paths.organizationPublicKeyDirectory, { recursive: true });
   const organizationKey = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
   const other = path.join(paths.organizationPublicKeyDirectory, "notes.txt");
-  for (const file of [paths.accountPublicKeyFile, organizationKey, other]) writeFileSync(file, "cached");
-  expect((await answersFor("other", logout))[0]).toContain('"Refused"');
+  for (const file of [paths.obsoletePublicKeyFile, organizationKey, other]) writeFileSync(file, "cached");
+  expect(e.Option.getOrThrow(e.Array.head(await answersFor("other", logout)))).toContain('"Refused"');
   expect(existsSync(paths.sessionFile)).toBe(true);
   expect(await answersFor("other", '{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
   signIn();
   expect(await answers('{"_tag":"SignOut"}')).toEqual([answered('{"_tag":"SignedOut"}')]);
   expect(existsSync(paths.sessionFile)).toBe(false);
-  expect(existsSync(paths.accountPublicKeyFile)).toBe(true);
+  expect(existsSync(paths.obsoletePublicKeyFile)).toBe(true);
   expect(existsSync(organizationKey)).toBe(true);
   signIn();
   const done = answered('{"_tag":"SessionRemoved","sshKeyCacheCleared":true}');
   expect(await answers(logout, logout)).toEqual([done, done]);
-  for (const file of [paths.sessionFile, paths.accountPublicKeyFile, organizationKey]) expect(existsSync(file)).toBe(false);
+  for (const file of [paths.sessionFile, paths.obsoletePublicKeyFile, organizationKey]) expect(existsSync(file)).toBe(false);
   expect(existsSync(other)).toBe(true);
 });
 
@@ -165,7 +265,7 @@ test("an unsafe SSH cache cannot produce a successful logout or remove keys else
   rmSync(paths.organizationPublicKeyDirectory, { recursive: true, force: true });
   symlinkSync(outside, paths.organizationPublicKeyDirectory, "dir");
   try {
-    expect((await answers(logout))[0]).toContain('"Failed"');
+    expect(e.Option.getOrThrow(e.Array.head(await answers(logout)))).toContain('"Failed"');
     expect(existsSync(paths.sessionFile)).toBe(false);
     expect(existsSync(other)).toBe(true);
   } finally {
@@ -205,6 +305,10 @@ describe("signed out", () => {
       response: `{"_tag":"SystemNotConnected","reason":"${signedOut}"}`,
     },
     { request: '{"_tag":"GetOrganizationSshPublicKey","organization":"acme"}', response: `{"_tag":"Refused","reason":"${loginFirst}"}` },
+    {
+      request: '{"_tag":"ResolveGitHostOrganization","owner":"acme"}',
+      response: '{"_tag":"Refused","reason":"Run `jive user login` to resolve a Git host organization."}',
+    },
     { request: securityKey("create"), response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}` },
     { request: securityKey("get"), response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}` },
   ];

@@ -47,9 +47,11 @@ import {
   connectorsPollConnect,
   connectArguments,
   ConnectResultValue,
+  DeclaredResourcesResultValue,
   disconnectArguments,
   DisconnectResultValue,
   DiscoverResultValue,
+  isGitHubOwnerLogin,
   onArguments,
   OnResultValue,
   type ConnectRequest,
@@ -148,6 +150,32 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       args: {},
       value: DiscoverResultValue,
     });
+  }
+
+  *declaredGitHostOrganizations(input: { readonly session: Session; readonly organization: string }): EffectGen<ReadonlyArray<string>, JiveServerError> {
+    const discovered = yield* this.callOrganizationServer({
+      session: input.session,
+      organization: input.organization,
+      kind: "query",
+      fn: connectorsDiscover,
+      args: {},
+      value: DeclaredResourcesResultValue,
+    });
+    const call = getFunctionName(connectorsDiscover);
+    if (discovered.status === "refused") return yield* new JiveServerRefused({ call, reason: discovered.reason });
+    if (discovered.organization !== input.organization) {
+      return yield* new JiveServerRefused({ call, reason: "The server returned declarations for a different organization." });
+    }
+    const owners = new Map<string, string>();
+    for (const resource of discovered.declaredResources) {
+      if (resource.provider !== "git-host" || resource.resourceType !== "organization") continue;
+      if (!isGitHubOwnerLogin(resource.id)) {
+        return yield* new JiveServerRefused({ call, reason: "The organization declared an invalid GitHub owner login." });
+      }
+      const login = resource.id.toLowerCase();
+      if (!owners.has(login)) owners.set(login, resource.id);
+    }
+    return [...owners.values()];
   }
 
   *connectOrganizationConnector(

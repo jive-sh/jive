@@ -221,6 +221,8 @@ export interface IJiveServer {
   listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
+  /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */
+  declaredGitHostOrganizations(input: { readonly session: Session; readonly organization: string }): EffectGen<ReadonlyArray<string>, JiveServerError>;
   /** Starts connecting (or auto-installing) a connector on `organization` (`connectors:connect`). Owner-only. */
   connectOrganizationConnector(
     input: ConnectRequest & {

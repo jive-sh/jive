@@ -1,7 +1,7 @@
 import * as e from "effect";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
-import type { OrganizationSshKey } from "@/modules/account-key/interface";
+import type { OrganizationSshKey } from "@/modules/organization-key/interface";
 import type { DaemonDidNotAnswer, DaemonNotRunning, DaemonRefused } from "@/modules/daemon-client/interface";
 import type { CommandLineOption } from "./command-line";
 import { daemonProblem, problemLine } from "./signing-session";
@@ -33,10 +33,12 @@ export function organizationKey(
   if (e.Result.isFailure(named)) return e.Result.fail(named.failure);
   const maybeFile = e.Array.head(keyOptions);
   if (e.Option.isNone(maybeFile)) {
-    return e.Result.succeed(e.Option.map(named.success, (organization) => ({
-      organization,
-      publicKeyFile: path.join(directory, `${organization}.pub`),
-    })));
+    return e.Result.succeed(
+      e.Option.map(named.success, (organization) => ({
+        organization,
+        publicKeyFile: path.join(directory, `${organization}.pub`),
+      })),
+    );
   }
   const publicKeyFile = e.Option.getOrElse(maybeFile.value.maybeValue, () => "");
   const organization = path.basename(publicKeyFile, ".pub");

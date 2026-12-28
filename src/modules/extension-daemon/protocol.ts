@@ -6,8 +6,8 @@ import { OrganizationRepositoryRequest, RepositorySelection } from "../organizat
  * The protocol of `jive-daemon`'s API socket (`~/.jive/jive-daemon.sock`). `jive`, `jive-ssh`, `jive-ssh-sign`,
  * `jive whoami`, `jive create`, `jive org`, `skill-sync`, and local automated browser processes talk to the daemon
  * directly over this owner-only UNIX socket. `jive-ssh`, `jive-ssh-sign`, and `jive whoami` send `GetSession` /
- * `WhoAmI` (`modules/daemon-client`), and `jive-ssh` asks for `GetOrganizationSshPublicKey` when
- * `JIVE_SSH_ORGANIZATION` selects an organization SSH key. `jive create` asks for the create cache
+ * `WhoAmI` (`modules/daemon-client`). The installed CLI resolves a Git host owner with `ResolveGitHostOrganization`.
+ * `jive-ssh` asks for `GetOrganizationSshPublicKey` for the selected organization. `jive pkg create` asks for the create cache
  * (`modules/create-cache`). Automated browsers can send `AnswerSecurityKey` on the daemon socket directly. The
  * skill-sync daemon asks for this machine's key (`DescribeMachine`) and its signatures (`SignAsMachine`), which name
  * the machine to skill-sync's service.
@@ -94,6 +94,8 @@ export const DaemonRequest = e.Schema.Union([
   e.Schema.TaggedStruct("GetOrganizationSshPublicKey", {
     organization: e.Schema.NonEmptyString,
   }),
+  /** Only the installed CLI can ask which Jive organization declares this Git host owner. */
+  e.Schema.TaggedStruct("ResolveGitHostOrganization", { owner: e.Schema.NonEmptyString }),
   /**
    * Provisions with this machine's session for the pipeline named, as `jive provision` asks. The answer may carry a
    * credential, so the daemon answers it only to the `jive` installed beside it.
@@ -243,6 +245,7 @@ export const DaemonResponse = e.Schema.Union([
     attestationObject: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
   }),
   e.Schema.TaggedStruct("SecurityKeyRefused", { reason: e.Schema.String }),
+  e.Schema.TaggedStruct("GitHostOrganization", { organization: e.Schema.NonEmptyString }),
   /** `GetOrganizationSshPublicKey`'s answer: the organization's OpenSSH public key and its cached file path. */
   e.Schema.TaggedStruct("OrganizationSshPublicKey", {
     organization: e.Schema.NonEmptyString,

@@ -4,14 +4,14 @@ import { jiveServerFailure, type JiveServerError } from "@/modules/jive-server/i
 import type { GitIdentity } from "@/modules/git/identity";
 import type { SignInFailed } from "@/modules/session/interface";
 
-export interface AccountKey {
+export interface OrganizationKey {
   /** The OpenSSH public key line, `ssh-ed25519 <base64> jive.sh`. */
   readonly publicKey: string;
   /** Where the public key is kept, for `user.signingKey` and ssh's `IdentityFile`. */
   readonly publicKeyFile: string;
 }
 
-export interface OrganizationSshKey extends AccountKey {
+export interface OrganizationSshKey extends OrganizationKey {
   readonly organization: string;
 }
 
@@ -19,17 +19,17 @@ export interface OrganizationSshKey extends AccountKey {
 export class NoJiveSession extends e.Data.TaggedError("NoJiveSession") {}
 
 /** The public key came back from the server but could not be written to `publicKeyFile`. */
-export class AccountKeyNotSaved extends e.Data.TaggedError("AccountKeyNotSaved")<{
+export class OrganizationKeyNotSaved extends e.Data.TaggedError("OrganizationKeyNotSaved")<{
   readonly publicKeyFile: string;
   readonly detail: string;
 }> {}
 
 /** What went wrong with the organization key, in words for a log or a person. */
-export function accountKeyFailure(error: NoJiveSession | AccountKeyNotSaved | SignInFailed | JiveServerError): string {
+export function organizationKeyFailure(error: NoJiveSession | OrganizationKeyNotSaved | SignInFailed | JiveServerError): string {
   switch (error._tag) {
     case "NoJiveSession":
       return "this machine is not signed in to Jive";
-    case "AccountKeyNotSaved":
+    case "OrganizationKeyNotSaved":
       return `could not write ${error.publicKeyFile}: ${error.detail}`;
     case "SignInFailed":
       return error.reason;
@@ -39,17 +39,14 @@ export function accountKeyFailure(error: NoJiveSession | AccountKeyNotSaved | Si
   }
 }
 
-export interface IAccountKey {
-  /** The selected organization's key and the same signed-in person's optional Git author metadata. */
-  forWorkspace(organization: string): EffectGen<
-    { readonly key: OrganizationSshKey; readonly maybeGitIdentity: e.Option.Option<GitIdentity> },
-    SignInFailed | JiveServerError | AccountKeyNotSaved
-  >;
+export interface IOrganizationKey {
+  /** The signed-in user's Git author name and email, when available, even before the workspace has a remote. */
+  workspaceIdentity(): EffectGen<e.Option.Option<GitIdentity>>;
   /**
    * Fetches `organization`'s OpenSSH public key from the organization's Convex server (`keys:sshPublicKey`) and caches
    * it at `~/.jive/ssh/orgs/<organization>.pub`.
    */
-  ensureOrganization(organization: string): EffectGen<OrganizationSshKey, SignInFailed | JiveServerError | AccountKeyNotSaved>;
+  ensureOrganization(organization: string): EffectGen<OrganizationSshKey, SignInFailed | JiveServerError | OrganizationKeyNotSaved>;
   /** Every organization SSH public key cached on this machine, without reaching any server. */
   cachedOrganizations(): EffectGen<ReadonlyArray<OrganizationSshKey>>;
   /**

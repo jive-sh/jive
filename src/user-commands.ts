@@ -22,14 +22,15 @@ export const userWhoami = Cli.command({
     const maybeNames = status.confirmedByServer ? e.Option.fromUndefinedOr(status.organizations) : e.Option.none();
     const organizations = e.Option.match(maybeNames, {
       onNone: () => "Organizations unavailable",
-      onSome: (names) => names.length === 0 ? "No organizations" : ["Organizations", ...names.map((name) => `  ${name}`)].join("\n"),
+      onSome: (names) => (names.length === 0 ? "No organizations" : ["Organizations", ...names.map((name) => `  ${name}`)].join("\n")),
     });
     yield* e.Effect.log(`${handle}\n\n${organizations}`);
   },
 });
 
 export const userLogout = Cli.command({
-  description: "Sign out on this machine\nCancel any pending personal sign-in and remove cached SSH public keys. Keep the device credential and any CI session.",
+  description:
+    "Sign out on this machine\nCancel any pending personal sign-in and remove cached SSH public keys. Keep the device credential and any CI session.",
   flags: {},
   *run({ args }) {
     if (args.length > 0) return yield* new UsageError({ command: ["user", "logout"], problems: ["logout takes no arguments"] });

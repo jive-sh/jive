@@ -7,8 +7,8 @@
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-library cicd get-config",
-    "jive:cicd:build": "bun native/secure-enclave/build.ts && bash check-pair.sh && jive-library cicd build",
-    "jive:cicd:audit": "jive-library cicd audit",
+    "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
+    "jive:cicd:audit": "jive-library cicd audit || (bash show-format.sh && exit 1)",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
@@ -29,7 +29,7 @@
   "devDependencies": {
     "@types/bun": "^1.3.14",
     "jive-abstract-abstraction": "0.4.0",
-    "jive-abstract-library": "0.22.0",
+    "jive-abstract-library": "0.26.0",
     "jive-abstract-organization": "0.33.4",
     "typescript": "^5.9.3"
   },

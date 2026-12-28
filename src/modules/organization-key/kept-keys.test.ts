@@ -12,8 +12,8 @@ import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import { SessionImpl } from "@/modules/session/impl";
 import { platformWithHome } from "@/test-platform";
-import { AccountKeyImpl } from "./impl";
-import { NoJiveSession, type IAccountKey } from "./interface";
+import { OrganizationKeyImpl } from "./impl";
+import { NoJiveSession, type IOrganizationKey } from "./interface";
 
 /** Which public keys this machine keeps, and with which session it asks for a signature, against a server made up here. */
 
@@ -43,7 +43,7 @@ beforeEach(() => {
 const currentSession = (): e.Option.Option<Session> => e.Option.map(e.Array.head(world.sessions), (sessionToken) => ({ sessionToken, expiresAt: 1 }));
 
 const layer = e.pipe(
-  AccountKeyImpl.Layer,
+  OrganizationKeyImpl.Layer,
   e.Layer.provide(
     SessionImpl.mockLayer({
       *currentUser() {
@@ -61,7 +61,8 @@ const layer = e.pipe(
     JiveServerImpl.mockLayer({
       *gitIdentityOf(session) {
         world.asked.push(`identity as ${session.sessionToken}`);
-        if (e.Option.isNone(world.maybeGitIdentity)) return yield* unreachable;
+        if (!world.honours) return yield* new JiveServerRefused({ call: "accounts:gitIdentity", reason: "Session ended" });
+        if (world.sessions.length > 1) world.sessions.shift();
         return world.maybeGitIdentity;
       },
       *organizationSshPublicKey({ session, organization }) {
@@ -77,12 +78,12 @@ const layer = e.pipe(
   e.Layer.provideMerge(platformWithHome(home)),
   e.Layer.provideMerge(BunServices.layer),
 );
-const use = <A, E>(ask: (accountKey: IAccountKey) => EffectGen<A, E>) =>
+const use = <A, E>(ask: (organizationKey: IOrganizationKey) => EffectGen<A, E>) =>
   e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
-        const accountKey = yield* modules.accountKey;
-        return yield* e.Effect.result(e.Effect.gen(() => ask(accountKey)));
+        const organizationKey = yield* modules.organizationKey;
+        return yield* e.Effect.result(e.Effect.gen(() => ask(organizationKey)));
       }),
       e.Effect.provide(layer),
     ),
@@ -116,6 +117,35 @@ describe("a signature", () => {
   });
 });
 
+describe("workspace identity", () => {
+  test("reads a complete author profile without looking up or saving a key", async () => {
+    world.maybeGitIdentity = e.Option.some({ name: "Ada", email: "ada@example.com" });
+    expect(await use((keys) => keys.workspaceIdentity())).toEqual(e.Result.succeed(world.maybeGitIdentity));
+    expect(world.asked).toEqual(["identity as first"]);
+    expect(existsSync(paths.organizationPublicKeyDirectory)).toBe(false);
+  });
+
+  test("a missing or unavailable profile leaves the workspace free to use its local identity", async () => {
+    expect(await use((keys) => keys.workspaceIdentity())).toEqual(e.Result.succeed(e.Option.none()));
+    world.honours = false;
+    expect(await use((keys) => keys.workspaceIdentity())).toEqual(e.Result.succeed(e.Option.none()));
+    expect(world.asked).toEqual(["identity as first", "identity as first"]);
+  });
+
+  test("a signed-out workspace asks no server for an author profile", async () => {
+    world.sessions = [];
+    expect(await use((keys) => keys.workspaceIdentity())).toEqual(e.Result.succeed(e.Option.none()));
+    expect(world.asked).toEqual([]);
+  });
+
+  test("the previous user's profile is discarded when the session changes", async () => {
+    world.maybeGitIdentity = e.Option.some({ name: "Ada", email: "ada@example.com" });
+    world.sessions = ["first", "second"];
+    expect(await use((keys) => keys.workspaceIdentity())).toEqual(e.Result.succeed(e.Option.none()));
+    expect(world.asked).toEqual(["identity as first"]);
+  });
+});
+
 describe("an organization's key", () => {
   test.each(["", "../account", "Acme", "acme/x", "-acme", "acme.pub"])("is asked of no server for one named %j", async (name) => {
     expect(await use((keys) => keys.ensureOrganization(name))).toEqual(refusedFor(`invalid organization name: ${name}`));
@@ -123,19 +153,12 @@ describe("an organization's key", () => {
     expect(world.asked).toEqual([]);
   });
 
-  test("uses one session for the organization's key and the optional Git author profile", async () => {
-    const key = { organization: "acme", publicKey, publicKeyFile: path.join(paths.organizationPublicKeyDirectory, "acme.pub") };
-    expect(await use((keys) => keys.forWorkspace("acme"))).toEqual(e.Result.succeed({ key, maybeGitIdentity: e.Option.none() }));
-    expect(world.asked).toEqual(["key of acme as first", "identity as first"]);
-    world.maybeGitIdentity = e.Option.some({ name: "Ada", email: "ada@example.com" });
-    expect(await use((keys) => keys.forWorkspace("acme"))).toEqual(e.Result.succeed({ key, maybeGitIdentity: world.maybeGitIdentity }));
-  });
-
   test("is kept as one line under its name", async () => {
     world.organizationKey = `${publicKey}\n`;
     world.sign = () => e.Effect.succeed(Uint8Array.of(1));
     const publicKeyFile = path.join(paths.organizationPublicKeyDirectory, "acme.pub");
     expect(await use((keys) => keys.ensureOrganization("acme"))).toEqual(e.Result.succeed({ organization: "acme", publicKey, publicKeyFile }));
+    expect(world.asked).toEqual(["key of acme as first"]);
     expect(readFileSync(publicKeyFile, "utf8")).toBe(`${publicKey}\n`);
     expect(await use((keys) => keys.signForOrganization("acme", data))).toEqual(e.Result.succeed(Uint8Array.of(1)));
   });
@@ -150,7 +173,7 @@ describe("an organization's key", () => {
     expect(existsSync(paths.organizationPublicKeyDirectory)).toBe(false);
   });
 
-  test("does not follow links to a legacy account key", async () => {
+  test("does not follow links to an obsolete file", async () => {
     const directory = paths.organizationPublicKeyDirectory;
     mkdirSync(directory, { recursive: true });
     const legacy = path.join(path.dirname(directory), "account.pub");

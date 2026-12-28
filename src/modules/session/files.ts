@@ -10,7 +10,10 @@ const close = (db: Database) => e.Effect.sync(() => db.close());
 
 /** The daemon and CLI write the same files. Hold a cross-process lock only for local reads and writes, never for server calls. */
 export class SessionFiles {
-  constructor(private readonly fs: e.FileSystem.FileSystem, private readonly paths: ReturnType<typeof jiveHomePaths>) {}
+  constructor(
+    private readonly fs: e.FileSystem.FileSystem,
+    private readonly paths: ReturnType<typeof jiveHomePaths>,
+  ) {}
 
   *locked<A, E>(work: () => EffectGen<A, E>): EffectGen<A, E | SignInFailed> {
     const { jiveHome, sessionFile } = this.paths;
@@ -59,10 +62,10 @@ export class SessionFiles {
   }
 
   *clearKeys(): EffectGen<void, SignInFailed> {
-    const { accountPublicKeyFile, organizationPublicKeyDirectory } = this.paths;
-    if (!(yield* this.hasEntry(path.dirname(accountPublicKeyFile), "Directory"))) return;
+    const { obsoletePublicKeyFile, organizationPublicKeyDirectory } = this.paths;
+    if (!(yield* this.hasEntry(path.dirname(obsoletePublicKeyFile), "Directory"))) return;
     const failed = () => new SignInFailed({ reason: "Could not remove all cached Jive SSH public keys on this machine" });
-    const account = yield* e.Effect.result(this.fs.remove(accountPublicKeyFile, { force: true }));
+    const account = yield* e.Effect.result(this.fs.remove(obsoletePublicKeyFile, { force: true }));
     if (yield* this.hasEntry(organizationPublicKeyDirectory, "Directory")) {
       const names = yield* e.pipe(this.fs.readDirectory(organizationPublicKeyDirectory), e.Effect.mapError(failed));
       for (const name of names) {

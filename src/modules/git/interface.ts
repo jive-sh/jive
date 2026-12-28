@@ -1,7 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { BadArgumentError, BadPreconditionsError } from "@/errors";
-import type { OrganizationSshKey } from "@/modules/account-key/interface";
+import type { OrganizationSshKey } from "@/modules/organization-key/interface";
 import type { RepoLocation } from "@/modules/tool-state/interface";
 import type { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
@@ -27,7 +27,7 @@ export const LoadOutcome = e.Data.taggedEnum<LoadOutcome>();
 
 /** What `configureRepository` sets a repository up with: the organization's signing key and the workspace's git identity. */
 export interface RepositorySettings {
-  readonly accountKey: OrganizationSshKey;
+  readonly organizationKey: OrganizationSshKey;
   readonly gitIdentity: GitIdentity;
 }
 
@@ -42,6 +42,9 @@ export interface WorkspaceRepositoryScope {
   readonly includeUnconfiguredNested: boolean;
 }
 
+/** Resolve a GitHub owner through the signed-in user's Jive organization servers. */
+export type ResolveGitHostOrganization = (owner: string) => EffectGen<string, BadPreconditionsError>;
+
 export interface IGit {
   /** The GitHub orgs of the workspace's loaded repos. */
   localOrgs(): EffectGen<string[], BadPreconditionsError>;
@@ -55,14 +58,18 @@ export interface IGit {
    * leaves its submodules and its config to `jive init`, which `jive load` runs in it afterwards. On a repo already
    * loaded it changes nothing.
    */
-  loadAsSubmodule(repo: RepoIdentifier): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
+  loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
   /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive-ssh`, as `git clone` would. */
-  clone(input: { readonly repo: RepoIdentifier; readonly directory: string }): EffectGen<void, BadPreconditionsError>;
+  clone(input: { readonly repo: RepoIdentifier; readonly directory: string }, organization: string): EffectGen<void, BadPreconditionsError>;
   removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError>;
   /** The top of the git repository `directory` is in. */
   repositoryRoot(directory: string): EffectGen<string, BadPreconditionsError>;
   /** The name and email `repository`'s own git config sets (`git config --local`); none unless it sets both. */
   localIdentity(repository: string): EffectGen<e.Option.Option<GitIdentity>, BadPreconditionsError>;
+  /** The owner from the repository's origin URL, or none before an origin is set. Other hosts and ambiguous origins fail. */
+  gitHostOrganization(repository: string): EffectGen<e.Option.Option<string>, BadPreconditionsError>;
+  /** Repositories without a remote can record the author without choosing a signing key. */
+  configureIdentity(repository: string, gitIdentity: GitIdentity): EffectGen<void, BadPreconditionsError>;
   /** Makes `directory` a new git repository whose first branch is `main` (`git init -b main`). */
   createRepository(directory: string): EffectGen<void, BadPreconditionsError>;
   /** `root`, every submodule checked out under it, and every repository inside it that git doesn't track, at any depth. */
@@ -80,6 +87,7 @@ export interface IGit {
   checkOutSubmodulesOverHttps(
     root: string,
     scope: WorkspaceRepositoryScope,
+    resolve: ResolveGitHostOrganization,
   ): EffectGen<{ readonly rewritten: number; readonly checkedOut: number }, BadPreconditionsError>;
   /**
    * Sets exactly what jive needs in `repository`: commits made as the workspace's git identity and signed with the

@@ -176,27 +176,26 @@ Use `jive pkg` to work with packages, `jive user` to manage this machine's sessi
 your organizations. In package commands, `<owner>` is a GitHub user or organization. In organization commands,
 `<organization>` is a Jive organization from `jive user whoami`.
 
-The following example sets up a workspace in the current directory and loads the GitHub repository
-`acme/widget` using the Jive organization `studio`. Choose an organization from `jive user whoami` whose
-SSH key has access to the repository.
+This example sets up a workspace in the current directory and loads the GitHub repository `acme/widget`.
+The Jive organization `studio` declares `acme` as a Git host organization, and its SSH key has access
+to the repository.
 
 ```sh
 jive user login
 jive user whoami
 jive org studio connectors
-export JIVE_SSH_ORGANIZATION=studio
 jive init
 jive pkg load acme widget
 jive pkg on acme widget git -- status --short
 ```
 
-The GitHub owner and Jive organization can have different names. Selecting an organization chooses its
-SSH key. The Git host decides which repositories that key can access. If you’re upgrading a workspace that
-used a personal key, [run `jive init` again](#initializing-a-workspace) with your organization selected.
+Jive [finds the organization](#initializing-a-workspace) from the GitHub owner. GitHub decides which
+repositories its key can access. If you’re upgrading a workspace that used a personal SSH key, run
+`jive init` again from the workspace root.
 
-For `jive user whoami` to list memberships and `jive user logout` to confirm sign-out, use the CLI installed
-alongside `jive-daemon` on macOS or Linux.
-On Windows the daemon cannot verify the requesting process, so the membership list is unavailable and logout is refused.
+Use the CLI installed alongside `jive-daemon` on macOS or Linux for Git host lookups, membership lists
+and confirmed sign-out. On Windows the daemon cannot verify the requesting process, so the membership
+list is unavailable and the daemon refuses Git host lookups and logout.
 
 Existing scripts can still use the older flat package and account commands. The CLI has no public provisioning command.
 
@@ -206,8 +205,8 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive user login --cicd` | Exchange the GitHub Actions job's ID token for a pipeline session. The job needs `id-token: write`. |
 | `jive user logout` | Cancel a pending personal sign-in and remove this machine's personal session and cached SSH public keys, including any left by older versions. The device credential, any CI session and other machines' sessions stay intact. |
 | `jive user whoami` | Print your handle, a blank line and `Organizations`, followed by each organization name once in alphabetical order, indented by two spaces. An empty list reads `No organizations`. If Jive cannot confirm membership, it prints `Organizations unavailable`. A confirmed session extends by one day. Offline, Jive prints the saved handle followed by `(not confirmed: can't reach Jive's server)`. The exit code is 0 for a session, 3 when signed out and 1 during sign-in or if the check fails. |
-| `jive init` | Initialize the current folder or repository as a Jive workspace using the organization selected by `JIVE_SSH_ORGANIZATION`. Jive sets the [Git identity](#git-identity), configures [signing and SSH](#how-signing-works), updates submodule URLs, checks out missing submodules and [links packages](#workspace-links). See [Workspace layout](#workspace-layout) for what changes. |
-| `jive pkg load <owner> <repo>` | [Load a GitHub repository](#loading-a-repository) using the organization selected by `JIVE_SSH_ORGANIZATION`. In a workspace, add it as a submodule under `packages/`. Elsewhere, clone it into `./<repo>`. |
+| `jive init` | [Initialize a workspace](#initializing-a-workspace). Set the [Git identity](#git-identity), configure SSH and signing for each GitHub origin, update submodule URLs, check out missing submodules and [link packages](#workspace-links). A fresh workspace without an origin gets only the Git identity. |
+| `jive pkg load <owner> <repo>` | [Load a GitHub repository](#loading-a-repository) with the key of the Jive organization that declares `<owner>`. In a workspace, add it as a submodule under `packages/`. Elsewhere, clone it into `./<repo>`. |
 | `jive pkg create [<kind…>] [--repository <owner>/<repo>] [--<input> <value>…]` | Create a package from an abstraction under `packages/<package name>`. Omit the kind to choose one. Jive asks for missing inputs, pins the abstraction's version and refuses to overwrite an existing directory. See [package kinds](#a-marketplace-of-package-kinds) and [creating an organization](#creating-an-organization). |
 | `jive pkg unload <owner> <repo>` | Remove links to the package, run `bun install` in its dependents to restore their registry copies and delete the checkout and its Git directory. Save local changes first. |
 | `jive pkg on <owner> <repo> <command> [-- <args…>]` | Run a command in a loaded checkout and return its exit code. Put `--` before the command's own flags. Tab completes loaded GitHub owners and repositories for `on` and `unload`. |
@@ -224,10 +223,10 @@ a terminal and `NO_COLOR` is not set to a value, as a shell command you could pa
 
 ```
 git \
-  -c core.sshCommand=/home/ada/.bun/bin/jive-ssh \
+  -c 'core.sshCommand=JIVE_SSH_ORGANIZATION=studio /home/ada/.bun/bin/jive-ssh' \
   -c ssh.variant=ssh \
   -c url.git@github.com:.insteadOf=https://github.com/ \
-  clone https://github.com/ozyman42/workspace /home/ada/src/workspace
+  clone https://github.com/acme/widget /home/ada/src/widget
 ```
 
 `--help`, `--version` and Tab completion (`jive --setup-completion`) work as for every command built with
@@ -257,35 +256,47 @@ puts it in place. `jive pkg unload` and `jive pkg on` find a loaded repo by the 
 
 ### Initializing a workspace
 
-Set `JIVE_SSH_ORGANIZATION` to the Jive organization whose key you want to use. **If the workspace still
-uses a personal key after an upgrade**, run these commands from its root, substituting your organization
-for `studio`. Jive no longer uses personal SSH keys for connections or signatures.
+Run `jive init` from the workspace root. Outside a Git repository, Jive creates one on branch `main`.
+A new workspace without an `origin` gets only the [Git author name and email](#git-identity).
+After adding a GitHub origin, run `jive init` again to configure SSH and signing.
 
 ```sh
-export JIVE_SSH_ORGANIZATION=studio
+git remote add origin https://github.com/acme/workspace
 jive init
 ```
 
-Outside a repository, `jive init` first runs `git init -b main` in the current folder. It rewrites GitHub URLs in
-existing `.gitmodules` files at every depth to `https://github.com/<owner>/<repo>`, syncs them and checks out
+For each repository, Jive reads the GitHub owner from its single `origin` URL. For a missing submodule,
+Jive reads the owner from that submodule's URL in `.gitmodules`. Each checkout can use a different
+organization's key, even when one checkout is nested inside another.
+
+The daemon asks each of your Jive organizations' servers which Git host organizations it declares.
+For `acme/workspace`, exactly one server must declare a `git-host` resource of type `organization`
+with ID `acme`. The entire ID must match, ignoring case. The Jive organization itself can have a
+different name, such as `studio`. If no organization matches, more than one matches or a server
+cannot answer, Jive stops. Check your memberships with `jive user whoami` and the declarations and
+availability of those organizations' servers before retrying.
+
+Jive rewrites GitHub URLs in existing `.gitmodules` files at every depth to
+`https://github.com/<owner>/<repo>`, syncs them and checks out
 missing submodules over SSH. It leaves checked-out submodules at their current commits.
 
-Jive sets the [Git identity](#git-identity) and the following local Git settings in each workspace repository.
+For a repository whose owner resolves to `studio`, Jive sets the following local Git settings.
 
 - For commits, `user.signingKey` points to `~/.jive/ssh/orgs/studio.pub`. Git signs through `jive-ssh-sign`
   with `gpg.format=ssh`, `commit.gpgSign=true` and `gpg.ssh.program` set to that executable.
-- For fetches and pushes, `core.sshCommand` runs `jive-ssh` with the selected organization. Jive sets
+- For fetches and pushes, `core.sshCommand` runs `jive-ssh` with `JIVE_SSH_ORGANIZATION=studio`. Jive sets
   `ssh.variant=ssh` and `url."git@github.com:".insteadOf "https://github.com/"`.
 
-Git can then use those settings in a new shell. To change the organization for the workspace, select it
-and run `jive init` again.
+Git can use these settings in a new shell. To inspect them, run `git config --local --get user.signingKey`
+and `git config --local --get core.sshCommand` in the checkout.
 
 ### Loading a repository
 
-Select the Jive organization for the load and give the GitHub owner and repository as separate words.
+Give the GitHub owner and repository as separate words. Jive looks up the owner using the same
+[organization declarations](#initializing-a-workspace) as `jive init`.
 
 ```sh
-JIVE_SSH_ORGANIZATION=studio jive pkg load acme widget
+jive pkg load acme widget
 ```
 
 In a workspace, Jive checks the root's Git identity first. If it is missing, run `jive init`. Jive clones the
@@ -319,7 +330,7 @@ another, `jive pkg load` and `jive init` replace the dependent's `node_modules/<
 symlink to the dependency's checkout:
 
 ```
-$ JIVE_SSH_ORGANIZATION=studio jive init
+$ jive init
 …
 Setting up the workspace at /home/ada/monorepo
 …
@@ -483,8 +494,8 @@ return the OpenSSH command's exit code.
   sign-in; an unreachable server fails a sign request without asking the server a second time.
 - After `jive init`, a commit is signed through `jive-ssh-sign`, verifies, and is pushed through `jive-ssh` to the
   sshd.
-- With no global git identity, where a plain `git commit` fails for want of one, a fresh folder goes
-  through `jive init` (its questions answered by the test) and its first commit is made as that identity and signed.
+- In a fresh folder without an origin or a global Git identity, `jive init` asks for the author name and
+  email and sets them locally without choosing a signing key.
 
 These tests use local servers. They do not cover the manual `~/.ssh/config` entry or Linux.
 
@@ -512,6 +523,7 @@ request carries `protocolVersion`, and a mismatch is refused with which side to 
 | `ListConnectable { system: "github" }` | `Connectables { organizations }` lists the organizations the account's GitHub sign-in can serve. |
 | `ConnectSystem { system: "github", oneTimeCode }` | `SystemConnected { account, previousNotEnded? }` or `SystemNotConnected { reason }`. Jive derives the eligible organizations from the session. |
 | `AnswerSecurityKey { kind, organization, challenge, rpId, origin, crossOrigin, allowCredentials? }` | `SecurityKeyAnswer` or `SecurityKeyRefused { reason }`. `kind` is `create` or `get`, targeting `organization`'s Convex server via `organizations:accessToken`. `challenge` is the page's challenge, base64url. The answer's byte strings are standard base64: `credentialId`, `clientDataJSON`, `authenticatorData`, plus `attestationObject` on `create` only (`keys:createPasskey`, `fmt: "none"` with no signing) and `signature` on `get` only (raw ECDSA `r‖s` from `keys:signPasskeyAssertion` over `authenticatorData ‖ sha256(clientDataJSON)`). On `get`, the daemon first checks `keys:lookupPasskey` and refuses when unregistered or when a non-empty `allowCredentials` does not include the organization's `credentialId`, so personal passkeys fall through untouched. Called directly on `~/.jive/jive-daemon.sock` (for example by automated browsers). |
+| `ResolveGitHostOrganization { owner }` | `GitHostOrganization { organization }` or `Refused { reason }`. For the installed CLI, the daemon reads `organizations:list` with the signed-in user's session and checks each server's `connectors:discover` declarations. It requires one matching Jive organization and the same user session throughout the lookup. |
 | `GetOrganizationSshPublicKey { organization }` | `OrganizationSshPublicKey { organization, publicKey, publicKeyFile }` or `Refused { reason }`. Queries `keys:sshPublicKey` on `organization`'s Convex server via `organizations:accessToken` and caches the OpenSSH public key at `~/.jive/ssh/orgs/<organization>.pub`. |
 | `Provision { kind, instance, repositoryOwner, repositoryName, environment? }` | `ProvisionReady { instanceId, outputs }`, `ProvisionInProgress { retryAfterSeconds }`, `ProvisionPersonNeeded { reason, url }`, `ProvisionPasskeyApproval { reason, url, rpId, passkeyId? }` or `ProvisionRefused { reason }`. The daemon retains this request for compatible clients and asks the server with this machine's session. `outputs` may hold a credential, so the daemon answers only the `jive` installed beside it, decided from the connected process itself: its executable is that file (device and inode) and its first argument, as the kernel holds it, names `jive` ([peer-program.ts](src/modules/caller-chain/peer-program.ts)). Any other program, including one that can't be read, is refused before the session is read. A daemon run from source looks for `jive` beside its `bun`, and refuses every program when there is none. Windows refuses every program. |
 | `CreateOrganization { name, convexServer }` | `OrganizationCreated { url }` or `OrganizationRefused { reason }`. The installed jive asks after rendering an organization package. `convexServer` is `{ hosting: "managed" }` or `{ hosting: "selfHosted", url, adminKey }`. The daemon applies the same installed-jive peer check as `Provision`, before reading the session, and calls `organizations:create`. A successful reply contains the server address. If the reply echoes a submitted credential, the daemon returns a generic refusal. |

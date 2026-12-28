@@ -20,7 +20,14 @@ afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
 async function jive(...args: ReadonlyArray<string>) {
   // Async spawn, so the test process stays responsive while the child runs.
-  const proc = Bun.spawn(["bun", entrypoint, ...args], { cwd: workspace, env: { ...currentEnvironment(), JIVE_SSH_ORGANIZATION: "" }, stdout: "pipe", stderr: "pipe" });
+  const env = currentEnvironment();
+  delete env["JIVE_SSH_ORGANIZATION"];
+  const proc = Bun.spawn(["bun", entrypoint, ...args], {
+    cwd: workspace,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { exitCode, stdout, stderr };
 }
@@ -34,7 +41,7 @@ async function menu(path: ReadonlyArray<string>, commands: ReadonlyArray<string>
   expect(exitCode).toBe(0);
   const rows = stdout.slice(stdout.indexOf("Commands:\n") + "Commands:\n".length, stdout.indexOf("\n\nFlags:")).split("\n");
   expect(stdout).toStartWith(`Usage: ${["jive", ...path].join(" ")} <command>\n\nCommands:\n`);
-  expect(rows.map((row) => row.trim().split(" ")[0])).toEqual([...commands]);
+  expect(rows.map((row) => e.Option.getOrThrow(e.Array.head(row.trim().split(" "))))).toEqual([...commands]);
   for (const row of rows) {
     expect(row).toMatch(/^  \S+ {2,}\S/);
     expect(row.length).toBeLessThanOrEqual(64);
@@ -82,10 +89,25 @@ test("provision is no longer a command, even with valid arguments", async () => 
   expect(result.stderr).toStartWith("Unknown command 'provision' for 'jive'.");
 });
 
-test("pkg load refuses before using personal Git credentials", async () => {
+test("init and pkg load require no organization flag or environment selection", async () => {
+  for (const command of [["init"], ["pkg", "load"]]) {
+    const help = await jive(...command, "--help");
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout).toContain("GitHub owner");
+    expect(help.stdout).not.toContain("--organization");
+    expect(help.stdout).not.toContain("JIVE_SSH_ORGANIZATION");
+  }
+  const rejected = await jive("init", "--organization", "acme");
+  expect(rejected.exitCode).toBe(2);
+  expect(rejected.stderr).toContain("Unknown flag '--organization'");
+});
+
+test("pkg load refuses before cloning when the daemon cannot resolve the GitHub owner", async () => {
   const result = await jive("pkg", "load", "acme", "widget");
   expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain("requires organization Git access");
+  expect(result.stderr).toContain("daemon");
+  expect(result.stderr).not.toContain("JIVE_SSH_ORGANIZATION");
+  expect(result.stderr).not.toContain("git clone");
 });
 
 test("Tab answers from the workspace the shell is in", async () => {
@@ -97,7 +119,11 @@ test("no test can open a browser: the openers a sign-in would run refuse", () =>
   for (const opener of ["open", "xdg-open"]) {
     const { PATH, HOME } = e.Schema.decodeUnknownSync(e.Schema.Struct({ PATH: e.Schema.String, HOME: e.Schema.String }))(process.env);
     expect(e.Option.exists(e.Option.fromNullOr(Bun.which(opener, { PATH })), (resolved) => resolved.startsWith(HOME))).toBe(true);
-    const run = Bun.spawnSync([opener, "https://jive.sh/login"], { env: { ...currentEnvironment(), JIVE_SSH_ORGANIZATION: "" }, stdout: "pipe", stderr: "pipe" });
+    const run = Bun.spawnSync([opener, "https://jive.sh/login"], {
+      env: currentEnvironment(),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     expect({ exitCode: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exitCode: 1, stderr: "tests never open a browser\n" });
   }
 });

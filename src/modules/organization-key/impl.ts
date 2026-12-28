@@ -7,24 +7,25 @@ import { modules } from "@/modules";
 import { JiveServerRefused, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import { SessionFiles } from "@/modules/session/files";
 import { SignInFailed } from "@/modules/session/interface";
-import { AccountKeyNotSaved, NoJiveSession, type AccountKey, type IAccountKey, type OrganizationSshKey } from "./interface";
+import { OrganizationKeyNotSaved, NoJiveSession, type OrganizationKey, type IOrganizationKey, type OrganizationSshKey } from "./interface";
 
 const OPENSSH_ED25519_PUBLIC_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+=* \S+$/;
 const ORGANIZATION_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
-export class AccountKeyImpl
-  extends implementing(modules.accountKey).uses(modules.session, modules.jiveServer, OSPlatform, e.FileSystem.FileSystem)
-  implements IAccountKey
+export class OrganizationKeyImpl
+  extends implementing(modules.organizationKey).uses(modules.session, modules.jiveServer, OSPlatform, e.FileSystem.FileSystem)
+  implements IOrganizationKey
 {
-  *forWorkspace(organization: string): ReturnType<IAccountKey["forWorkspace"]> {
-    return yield* this.loadOrganization(organization, true);
+  *workspaceIdentity(): ReturnType<IOrganizationKey["workspaceIdentity"]> {
+    const { session, jiveServer } = this.dependencies;
+    const maybeSession = yield* session.currentUser();
+    if (e.Option.isNone(maybeSession)) return e.Option.none();
+    const user = maybeSession.value;
+    const maybeIdentity = e.Option.flatten(yield* e.Effect.option(e.Effect.gen(() => jiveServer.gitIdentityOf(user))));
+    return e.Option.exists(yield* session.currentUser(), (current) => current.sessionToken === user.sessionToken) ? maybeIdentity : e.Option.none();
   }
 
-  *ensureOrganization(organization: string): ReturnType<IAccountKey["ensureOrganization"]> {
-    return (yield* this.loadOrganization(organization, false)).key;
-  }
-
-  private *loadOrganization(organization: string, readIdentity: boolean): ReturnType<IAccountKey["forWorkspace"]> {
+  *ensureOrganization(organization: string): ReturnType<IOrganizationKey["ensureOrganization"]> {
     if (!ORGANIZATION_SLUG.test(organization)) {
       return yield* new JiveServerRefused({ call: "keys:sshPublicKey", reason: `invalid organization name: ${organization}` });
     }
@@ -41,19 +42,16 @@ export class AccountKeyImpl
       return yield* new JiveServerRefused({ call: "keys:sshPublicKey", reason: `organization ${organization} returned an unrecognized SSH public key` });
     }
     const publicKeyFile = yield* this.organizationPublicKeyFile(organization);
-    const maybeGitIdentity = readIdentity
-      ? e.Option.flatten(yield* e.Effect.option(e.Effect.gen(() => jiveServer.gitIdentityOf(session))))
-      : e.Option.none();
     yield* this.saveKey({ publicKey, publicKeyFile }, session);
-    return { key: { organization, publicKey, publicKeyFile }, maybeGitIdentity };
+    return { organization, publicKey, publicKeyFile };
   }
 
-  private *saveKey({ publicKey, publicKeyFile }: AccountKey, session: Session): EffectGen<void, SignInFailed | AccountKeyNotSaved> {
+  private *saveKey({ publicKey, publicKeyFile }: OrganizationKey, session: Session): EffectGen<void, SignInFailed | OrganizationKeyNotSaved> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { session: sessions, OSPlatform: platform } = this.dependencies;
     const paths = jiveHomePaths(yield* platform.getHomeDirectory());
     const files = new SessionFiles(fs, paths);
-    yield* files.locked(function* (): EffectGen<void, SignInFailed | AccountKeyNotSaved> {
+    yield* files.locked(function* (): EffectGen<void, SignInFailed | OrganizationKeyNotSaved> {
       if (!e.Option.exists(yield* sessions.currentUser(), (current) => current.sessionToken === session.sessionToken)) {
         return yield* new SignInFailed({ reason: "The session changed while fetching the SSH public key" });
       }
@@ -65,7 +63,7 @@ export class AccountKeyImpl
           yield* fs.makeDirectory(path.dirname(publicKeyFile), { recursive: true, mode: 0o700 });
           yield* fs.writeFileString(publicKeyFile, `${publicKey}\n`);
         }),
-        e.Effect.mapError((error) => new AccountKeyNotSaved({ publicKeyFile, detail: error.message })),
+        e.Effect.mapError((error) => new OrganizationKeyNotSaved({ publicKeyFile, detail: error.message })),
       );
     });
   }

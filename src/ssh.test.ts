@@ -10,7 +10,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { makeSshKey } from "@/test-ssh-key";
-import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
@@ -83,7 +83,7 @@ const daemonLayer = e.pipe(
   e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
   e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
   e.Layer.provideMerge(countingSignIn),
   e.Layer.provideMerge(SessionImpl.Layer),
@@ -265,13 +265,7 @@ describe("signed in, with the server reachable", () => {
   });
 
   test("ssh options jive-ssh's own override, or that forward the agent, are each named on stderr, and ssh still logs in", async () => {
-    const loggedIn = await runWrapper("jive-ssh", [
-      "-o",
-      "IdentityAgent=/elsewhere.sock",
-      "-oIdentitiesOnly=no",
-      "-A",
-      ...toLocalSshd("true"),
-    ]);
+    const loggedIn = await runWrapper("jive-ssh", ["-o", "IdentityAgent=/elsewhere.sock", "-oIdentitiesOnly=no", "-A", ...toLocalSshd("true")]);
     expect(loggedIn).toEqual({
       exitCode: 0,
       stdout: "",

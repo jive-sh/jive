@@ -9,7 +9,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { makeSshKey } from "@/test-ssh-key";
-import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type OpenedSignInRequest, type Session } from "@/modules/jive-server/interface";
 import { SessionImpl } from "@/modules/session/impl";
@@ -106,7 +106,7 @@ const fakeJobIdentity = GitHubActionsIdentityImpl.mockLayer({
 
 const agentLayer = e.pipe(
   SigningAgentImpl.Layer,
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(MachineSignInImpl.Layer),
   e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
@@ -398,7 +398,7 @@ test("only the organization key is listed and signing routes to the organization
   const cached = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
-        return yield* (yield* modules.accountKey).ensureOrganization("acme");
+        return yield* (yield* modules.organizationKey).ensureOrganization("acme");
       }),
       e.Effect.provide(agentLayer),
     ),

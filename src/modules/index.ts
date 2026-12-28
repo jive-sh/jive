@@ -2,7 +2,7 @@ import { interfaces } from "effective-modules";
 import type { IAbstractCreateCode } from "./abstract-create-code/interface";
 import type { IAbstractReleases } from "./abstract-releases/interface";
 import type { IAbstracts } from "./abstracts/interface";
-import type { IAccountKey } from "./account-key/interface";
+import type { IOrganizationKey } from "./organization-key/interface";
 import type { IBrowser } from "./browser/interface";
 import type { IBun } from "./bun/interface";
 import type { ICommandEcho } from "./command-echo/interface";
@@ -30,7 +30,7 @@ export enum Module {
   abstractCreateCode = "abstractCreateCode",
   abstractReleases = "abstractReleases",
   abstracts = "abstracts",
-  accountKey = "accountKey",
+  organizationKey = "organizationKey",
   browser = "browser",
   bun = "bun",
   commandEcho = "commandEcho",
@@ -63,7 +63,7 @@ export const modules = interfaces<
     [Module.abstractCreateCode]: IAbstractCreateCode;
     [Module.abstractReleases]: IAbstractReleases;
     [Module.abstracts]: IAbstracts;
-    [Module.accountKey]: IAccountKey;
+    [Module.organizationKey]: IOrganizationKey;
     [Module.browser]: IBrowser;
     [Module.bun]: IBun;
     [Module.commandEcho]: ICommandEcho;

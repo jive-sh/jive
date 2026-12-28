@@ -23,8 +23,9 @@ const program = e.Effect.gen(function* () {
   const shown = (file: string) => shownPath({ homeDirectory, file });
   const options = sshOptions(args);
   const showConfig = options.some(({ letter }) => letter === "G");
-  const extraKey = options.some(({ letter, maybeValue }) =>
-    letter === "i" || (letter === "o" && e.Option.exists(maybeValue, (value) => sshConfigOption(value).keyword.toLowerCase() === "identityfile")),
+  const extraKey = options.some(
+    ({ letter, maybeValue }) =>
+      letter === "i" || (letter === "o" && e.Option.exists(maybeValue, (value) => sshConfigOption(value).keyword.toLowerCase() === "identityfile")),
   );
   if (extraKey) {
     yield* e.Effect.logError("Remove -i or -o IdentityFile. Set JIVE_SSH_ORGANIZATION to select the organization key");
@@ -76,7 +77,9 @@ const program = e.Effect.gen(function* () {
         break;
       case "forwardagent":
         if (argument.toLowerCase() !== "no") {
-          yield* e.Effect.logWarning(`-o ${written} forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys`);
+          yield* e.Effect.logWarning(
+            `-o ${written} forwards jive's agent: while you are connected, the remote host can request signatures with your Jive organization keys`,
+          );
         }
         break;
     }

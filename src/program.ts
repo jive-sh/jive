@@ -38,8 +38,7 @@ import {
 } from "@/modules/org-connectors/schema-args";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
 import { LoadOutcome } from "@/modules/git/interface";
-import { namedOrganization, SELECT_ORGANIZATION } from "@/modules/ssh-wrappers/organization";
-import { accountKeyFailure, type OrganizationSshKey } from "@/modules/account-key/interface";
+import { organizationKeyFailure, type OrganizationSshKey } from "@/modules/organization-key/interface";
 import { jiveServerFailure } from "@/modules/jive-server/interface";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
@@ -73,7 +72,7 @@ const loadCommand = (command: ReadonlyArray<string>) =>
 
 ${TOOL_NAME} ${command.join(" ")} <org> <repo>
 
-Set JIVE_SSH_ORGANIZATION to the organization whose SSH key you use.
+Jive asks your signed-in organizations which one declares the GitHub owner.
 
 In a Git repository, Jive adds <org>/<repo> as a submodule under
 packages/<package-name>, installs it and links it to the workspace.
@@ -98,20 +97,19 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
           }
           const repo = maybeRepo.value;
           const chosenRepo = new RepoIdentifier(org, repo);
-          const organization = yield* selectedOrganization();
-          const accountKeys = yield* modules.accountKey;
-          const key = yield* e.pipe(e.Effect.gen(() => accountKeys.ensureOrganization(organization)), e.Effect.mapError(accountKeyError));
+          const resolveKey = yield* workspaceKeys();
+          const { organization } = yield* resolveKey(org);
           const currentDirectory = yield* (yield* OSPlatform).getCurrentDirectory();
           if (e.Option.isNone(yield* (yield* modules.toolState).findWorkspaceRoot(currentDirectory))) {
             const destination = path.join(currentDirectory, repo);
             // The echoed `git clone` shows where it goes.
-            yield* (yield* modules.git).clone({ repo: chosenRepo, directory: destination });
-            return yield* initialize({ directory: destination, maybeGitIdentity: e.Option.none(), key, fromProfile: false });
+            yield* (yield* modules.git).clone({ repo: chosenRepo, directory: destination }, organization);
+            return yield* initialize({ directory: destination, maybeGitIdentity: e.Option.none(), resolveKey, fromProfile: false });
           }
           // The identity and the sign-in come before anything is written, so either failing leaves the workspace as it was.
           const gitIdentity = yield* workspaceGitIdentity();
           const git = yield* modules.git;
-          const { packageName, location, outcome } = yield* git.loadAsSubmodule(chosenRepo);
+          const { packageName, location, outcome } = yield* git.loadAsSubmodule(chosenRepo, organization);
           yield* e.Effect.log(
             e.pipe(
               outcome,
@@ -133,7 +131,7 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
             workspaceRoot,
             links: yield* bun.linkWorkspace({ repositories, scope: LinkScope.Touching({ directory: location.absolutePath }) }),
           });
-          yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity), key, fromProfile: false });
+          yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity), resolveKey, fromProfile: false });
         },
       }),
   });
@@ -274,7 +272,7 @@ Jive puts the new package in packages/<package-name>.`,
             );
           }
           const created = `Created ${packageName} at ${relativeDestination} (${files.length} file${files.length === 1 ? "" : "s"}).`;
-          const loadHint = `Run \`${TOOL_NAME} pkg load ${repository.owner} ${repository.name}\` with JIVE_SSH_ORGANIZATION set to add the repository to this workspace.`;
+          const loadHint = `Run \`${TOOL_NAME} pkg load ${repository.owner} ${repository.name}\` to add the repository to this workspace.`;
           if (e.Option.isSome(maybeManagedOrganization)) {
             yield* e.Effect.log(`${created}\n${loadHint}`);
             return yield* finishOrganizationRepository({ name: maybeManagedOrganization.value, repository, relativeDestination });
@@ -369,7 +367,7 @@ The local Jive daemon reports the account handle.`,
     flags: {},
     *run() {
       const daemonClient = yield* modules.daemonClient;
-      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.whoAmI()));
+      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.whoAmI({ includeOrganizations: false })));
       if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
       const status = answer.success;
       if (status._tag === "SignedOut") return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
@@ -388,18 +386,19 @@ const rootCommands = {
   init: Cli.command({
     description: `Initialize a Jive repo here (Git and submodules)
 
-Set JIVE_SSH_ORGANIZATION to select the key for Git signing and SSH.
+Jive matches each repository's GitHub owner to the organization that
+declares it on a signed-in Jive server.
 Jive configures Git and submodules in the current repository.
 It uses the nearest Git repository or creates one on main.
 It reads your Git identity from your account profile or local Git config
 and prompts you if needed. It configures signing and SSH, checks out
 missing submodules, normalizes .gitmodules URLs and links packages.`,
     flags: {},
-    *run() {
-      const organization = yield* selectedOrganization();
-      const accountKeys = yield* modules.accountKey;
-      const { key, maybeGitIdentity } = yield* e.pipe(e.Effect.gen(() => accountKeys.forWorkspace(organization)), e.Effect.mapError(accountKeyError));
-      yield* initialize({ directory: yield* (yield* OSPlatform).getCurrentDirectory(), maybeGitIdentity, key, fromProfile: e.Option.isSome(maybeGitIdentity) });
+    *run({ args }) {
+      if (args.length > 0) return yield* new BadArgumentError({ argument: "init", reason: "Use jive init" });
+      const directory = yield* (yield* OSPlatform).getCurrentDirectory();
+      const maybeGitIdentity = yield* (yield* modules.organizationKey).workspaceIdentity();
+      yield* initialize({ directory, maybeGitIdentity, resolveKey: yield* workspaceKeys(), fromProfile: e.Option.isSome(maybeGitIdentity) });
     },
   }),
 
@@ -682,7 +681,10 @@ const user = Cli.group("Sign in, sign out and show your account", {
   whoami: userWhoami,
 });
 
-export const jive = Cli.make(TOOL_NAME, Cli.withAliases({ ...rootCommands, pkg, user }, { load: loadCommand(["load"]), ...packageCommands, ...accountCommands }));
+export const jive = Cli.make(
+  TOOL_NAME,
+  Cli.withAliases({ ...rootCommands, pkg, user }, { load: loadCommand(["load"]), ...packageCommands, ...accountCommands }),
+);
 
 const decodeJson = e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(e.Schema.Unknown));
 
@@ -862,7 +864,8 @@ const createSource = ({ abstractName, workspaceRoot }: { readonly abstractName: 
     if (e.Result.isFailure(fromCache)) {
       if (fromCache.failure._tag === "PackageNotCreatable") {
         const known = yield* e.Effect.result(e.Effect.gen(() => cache.listPackages()));
-        const usable = e.Result.isSuccess(known) && known.success.length > 0 ? `; jive pkg create can use ${known.success.map(({ name }) => name).join(", ")}` : "";
+        const usable =
+          e.Result.isSuccess(known) && known.success.length > 0 ? `; jive pkg create can use ${known.success.map(({ name }) => name).join(", ")}` : "";
         return yield* cannotCreate(`${fromCache.failure.reason}${usable}`);
       }
       yield* e.Effect.logWarning(`Not using jive-daemon's create cache: ${fromCache.failure.reason}. Loading ${abstractName} from npm here instead`);
@@ -999,12 +1002,12 @@ function workspaceGitIdentityOrAsk(root: string) {
 function initialize({
   directory,
   maybeGitIdentity,
-  key,
+  resolveKey,
   fromProfile,
 }: {
   readonly directory: string;
   readonly maybeGitIdentity: e.Option.Option<GitIdentity>;
-  readonly key: OrganizationSshKey;
+  readonly resolveKey: ResolveKey;
   readonly fromProfile: boolean;
 }) {
   return e.Effect.gen(function* () {
@@ -1018,38 +1021,81 @@ function initialize({
     }
     yield* e.Effect.log(`Setting up the workspace at ${root}`);
     const scope = { includeUnconfiguredNested: !fromProfile };
-    const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps(root, scope);
-    const repositories = yield* git.repositoriesUnder(root, scope);
-    for (const repository of repositories) {
-      yield* git.configureRepository({ repository, settings: { accountKey: key, gitIdentity } });
+    const keys = new Map<string, OrganizationSshKey>();
+    function* prepare(repositories: ReadonlyArray<string>): EffectGen<void, BadPreconditionsError> {
+      for (const repository of repositories) {
+        const maybeOwner = yield* git.gitHostOrganization(repository);
+        if (e.Option.isSome(maybeOwner)) keys.set(repository, yield* resolveKey(maybeOwner.value));
+        else keys.delete(repository);
+      }
     }
-    const identityDescription = fromProfile
-      ? "the Git identity from your Jive Account Profile"
-      : `${gitIdentity.name} <${gitIdentity.email}>`;
+    // Resolve existing origins before touching .gitmodules. Each new checkout can reveal more origins.
+    yield* prepare(yield* git.repositoriesUnder(root, scope));
+    const { rewritten, checkedOut } = yield* git.checkOutSubmodulesOverHttps(root, scope, function* (owner) {
+      return (yield* resolveKey(owner)).organization;
+    });
+    const repositories = yield* git.repositoriesUnder(root, scope);
+    yield* prepare(repositories);
+    for (const repository of repositories) {
+      const maybeKey = e.Option.fromUndefinedOr(keys.get(repository));
+      if (e.Option.isSome(maybeKey)) {
+        yield* git.configureRepository({ repository, settings: { organizationKey: maybeKey.value, gitIdentity } });
+      } else {
+        yield* git.configureIdentity(repository, gitIdentity);
+        yield* e.Effect.log(`Set the Git author only in ${repository}. Add a GitHub origin and run jive init to configure signing and SSH.`);
+      }
+    }
+    const identityDescription = fromProfile ? "the Git identity from your Jive Account Profile" : `${gitIdentity.name} <${gitIdentity.email}>`;
     yield* e.Effect.log(
-      `${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${identityDescription}, sign${repositories.length === 1 ? "s" : ""} with the ${key.organization} organization key and fetch and push over SSH through jive's agent`,
+      `${rewritten} submodule URL${rewritten === 1 ? "" : "s"} moved to https; ${checkedOut} submodule${checkedOut === 1 ? "" : "s"} checked out; ${repositories.length} repositor${repositories.length === 1 ? "y commits" : "ies commit"} as ${identityDescription}`,
     );
+    if (keys.size > 0) yield* e.Effect.log(`Configured organization signing and SSH in ${keys.size} repositor${keys.size === 1 ? "y" : "ies"}.`);
     yield* logLinks({ workspaceRoot: root, links: yield* (yield* modules.bun).linkWorkspace({ repositories, scope: LinkScope.Workspace() }) });
   });
 }
 
-function accountKeyError(error: Parameters<typeof accountKeyFailure>[0]) {
+function organizationKeyError(error: Parameters<typeof organizationKeyFailure>[0]) {
   return new BadPreconditionsError({
-    cause: accountKeyFailure(error),
+    cause: organizationKeyFailure(error),
     fix: `Run \`${TOOL_NAME} user login\`, then this again`,
   });
 }
 
-function selectedOrganization() {
+type ResolveKey = (owner: string) => EffectGen<OrganizationSshKey, BadPreconditionsError>;
+
+/** Share lookups only within this invocation. Different GitHub owners can belong to the same Jive organization. */
+function workspaceKeys() {
   return e.Effect.gen(function* () {
-    const selected = namedOrganization();
-    if (e.Result.isFailure(selected) || e.Option.isNone(selected.success)) {
-      return yield* new BadPreconditionsError({
-        cause: e.Result.isFailure(selected) ? selected.failure : "This command requires organization Git access",
-        fix: SELECT_ORGANIZATION,
-      });
-    }
-    return selected.success.value;
+    const daemon = yield* modules.daemonClient;
+    const organizationKeys = yield* modules.organizationKey;
+    const owners = new Map<string, string>();
+    const keys = new Map<string, OrganizationSshKey>();
+    const resolve: ResolveKey = function* (owner) {
+      const login = owner.toLowerCase();
+      const maybeOrganization = e.Option.fromUndefinedOr(owners.get(login));
+      const organization = e.Option.isSome(maybeOrganization)
+        ? maybeOrganization.value
+        : yield* e.pipe(
+            e.Effect.gen(() => daemon.resolveGitHostOrganization(owner)),
+            e.Effect.mapError((error) =>
+              new BadPreconditionsError(
+                error._tag === "DaemonRefused"
+                  ? { cause: error.message, fix: `Check your sign-in and the Git host organization declaration for ${owner}, then try again` }
+                  : daemonProblem(error),
+              ),
+            ),
+          );
+      owners.set(login, organization);
+      const maybeKey = e.Option.fromUndefinedOr(keys.get(organization));
+      if (e.Option.isSome(maybeKey)) return maybeKey.value;
+      const key = yield* e.pipe(
+        e.Effect.gen(() => organizationKeys.ensureOrganization(organization)),
+        e.Effect.mapError(organizationKeyError),
+      );
+      keys.set(organization, key);
+      return key;
+    };
+    return resolve;
   });
 }
 

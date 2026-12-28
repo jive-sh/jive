@@ -166,6 +166,82 @@ function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl
   return { requests, layer: e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer)) };
 }
 
+const gitHostOrganization = { provider: "git-host", resourceType: "organization", connectorMount: "github", id: "Acme-Labs" };
+
+async function declaredOwners(answer: unknown) {
+  const { requests, layer } = makeServerHarness({ ...ANSWERS, answerOrganizationCall: () => convexSuccess(answer) });
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).declaredGitHostOrganizations({
+          session: { sessionToken: "user-session-secret", expiresAt: Date.now() + 3_600_000 },
+          organization: "acme",
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(layer),
+    ),
+  );
+  return { requests, result };
+}
+
+test("reads distinct GitHub owner logins only from the requested organization's declared Git host organizations", async () => {
+  const { result, requests } = await declaredOwners({
+    ...sampleCatalog,
+    declaredResources: [
+      { ...gitHostOrganization, immutableId: "123", name: "Friendly name" },
+      { ...gitHostOrganization, id: "acme-labs" },
+      { ...gitHostOrganization, resourceType: "repository", id: "other-owner/repo" },
+      { ...gitHostOrganization, provider: "observability", id: "other" },
+      { ...gitHostOrganization, id: "acme2" },
+    ],
+  });
+  expect(result).toEqual(e.Result.succeed(["Acme-Labs", "acme2"]));
+  expect(requests.map(convexCall)).toEqual([
+    { path: "organizations:list", args: { sessionToken: "user-session-secret" } },
+    { path: "organizations:accessToken", args: { sessionToken: "user-session-secret", organization: "acme" } },
+    { path: "connectors:discover", args: {} },
+  ]);
+  expect(requests.filter(({ url }) => url === `${deployment}/api/query`).map(({ maybeAuthorization }) => maybeAuthorization)).toEqual([
+    e.Option.some("Bearer org-access-token-1"),
+  ]);
+});
+
+test("empty or unrelated declarations grant no GitHub owners and trigger no fallback", async () => {
+  for (const declaredResources of [[], [{ ...gitHostOrganization, resourceType: "repository", id: "other-owner/repo" }]]) {
+    const { result, requests } = await declaredOwners({ ...sampleCatalog, declaredResources });
+    expect(result).toEqual(e.Result.succeed([]));
+    expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "organizations:accessToken", "connectors:discover"]);
+  }
+});
+
+test("rejects missing declarations, malformed resources and replies for a different organization", async () => {
+  for (const answer of [
+    sampleCatalog,
+    { ...sampleCatalog, declaredResources: JSON_NULL },
+    { ...sampleCatalog, declaredResources: [{ ...gitHostOrganization, connectorMount: JSON_NULL }] },
+    { ...sampleCatalog, declaredResources: [{ ...gitHostOrganization, immutableId: 123 }] },
+    { ...sampleCatalog, organization: "zeta", declaredResources: [gitHostOrganization] },
+  ]) {
+    const { result } = await declaredOwners(answer);
+    expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "connectors:discover" })));
+  }
+});
+
+test("one invalid GitHub owner login rejects the entire declaration list", async () => {
+  for (const id of ["", "*", "acme/repo", " acme", "acme--labs", "-acme", "acme-", "x".repeat(40)]) {
+    const { result } = await declaredOwners({ ...sampleCatalog, declaredResources: [gitHostOrganization, { ...gitHostOrganization, id }] });
+    expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "connectors:discover" })));
+  }
+});
+
+test("propagates discovery refusals without exposing credentials echoed by the organization", async () => {
+  const denied = await declaredOwners({ status: "refused", reason: "Access denied" });
+  expect(denied.result).toEqual(e.Result.fail(expect.objectContaining({ call: "connectors:discover", reason: "Access denied" })));
+  const reflected = await declaredOwners({ status: "refused", reason: "bad token org-access-token-1" });
+  expect(reflected.result).toEqual(e.Result.fail(expect.objectContaining({ reason: "The server returned a credential in its reply." })));
+});
+
 const connecting = (connector: string): ConnectRequest => ({
   connector,
   maybeId: e.Option.none(),

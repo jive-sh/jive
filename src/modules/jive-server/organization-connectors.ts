@@ -158,6 +158,26 @@ const RefusedValue = e.Schema.Struct({
 export const DiscoverResultValue = e.Schema.Union([DiscoveredCatalog, RefusedValue]);
 export type DiscoverResult = typeof DiscoverResultValue.Type;
 
+const DeclaredResource = e.Schema.Struct({
+  ...RequestedResource.fields,
+  connectorMount: e.Schema.NonEmptyString,
+  id: e.Schema.NonEmptyString,
+  immutableId: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  name: e.Schema.OptionFromOptionalKey(e.Schema.String),
+});
+
+/** Only this lookup requires declarations. Older catalogs still support ordinary connector discovery. */
+export const DeclaredResourcesResultValue = e.Schema.Union([
+  e.Schema.Struct({
+    status: DiscoveredCatalog.fields.status,
+    organization: DiscoveredCatalog.fields.organization,
+    declaredResources: e.Schema.Array(DeclaredResource),
+  }),
+  RefusedValue,
+]);
+
+export const isGitHubOwnerLogin = e.Schema.is(e.Schema.String.check(e.Schema.isMaxLength(39), e.Schema.isPattern(/^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$/)));
+
 export const DeviceStepValue = e.Schema.Struct({
   kind: e.Schema.Literal("device-code"),
   verificationUrl: e.Schema.String,

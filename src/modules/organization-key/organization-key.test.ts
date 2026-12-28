@@ -15,7 +15,7 @@ import { SigningAgentImpl } from "@/modules/signing-agent/impl";
 import { parsePublicKeyLine, sshString } from "@/modules/signing-agent/protocol";
 import { platformWithHome } from "@/test-platform";
 import { makeSshKey } from "@/test-ssh-key";
-import { AccountKeyImpl } from "./impl";
+import { OrganizationKeyImpl } from "./impl";
 
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "jak-")));
 const paths = jiveHomePaths(scratch);
@@ -41,7 +41,7 @@ const fakeServer = JiveServerImpl.mockLayer({
 
 const layer = e.pipe(
   SigningAgentImpl.Layer,
-  e.Layer.provideMerge(AccountKeyImpl.Layer),
+  e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(SessionImpl.Layer),
   e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
@@ -67,7 +67,7 @@ const signRequestMessage = (keyBlob: Uint8Array, data: Uint8Array): Uint8Array =
   return payload;
 };
 
-test("the agent ignores a stale personal key and signs only for a matching organization key", async () => {
+test("the agent ignores an obsolete file and signs only for a matching organization key", async () => {
   const legacyFile = path.join(path.dirname(paths.organizationPublicKeyDirectory), "account.pub");
   mkdirSync(path.dirname(legacyFile), { recursive: true });
   writeFileSync(legacyFile, `${personal.publicKeyLine}\n`);
@@ -76,12 +76,12 @@ test("the agent ignores a stale personal key and signs only for a matching organ
   const outcome = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
-        const accountKey = yield* modules.accountKey;
+        const organizationKey = yield* modules.organizationKey;
         const agent = yield* modules.signingAgent;
-        const ensuredOrg = yield* accountKey.ensureOrganization("acme");
-        const missingOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("missing")));
-        const invalidOrg = yield* e.Effect.result(e.Effect.gen(() => accountKey.ensureOrganization("../account")));
-        const cachedOrgs = yield* accountKey.cachedOrganizations();
+        const ensuredOrg = yield* organizationKey.ensureOrganization("acme");
+        const missingOrg = yield* e.Effect.result(e.Effect.gen(() => organizationKey.ensureOrganization("missing")));
+        const invalidOrg = yield* e.Effect.result(e.Effect.gen(() => organizationKey.ensureOrganization("../account")));
+        const cachedOrgs = yield* organizationKey.cachedOrganizations();
 
         const data = new TextEncoder().encode("sign-me");
         const personalAnswer = yield* agent.answer(signRequestMessage(parsePublicKeyLine(personal.publicKeyLine).keyBlob, data));

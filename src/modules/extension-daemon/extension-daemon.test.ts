@@ -11,7 +11,7 @@ import { jiveHomePaths } from "@/jive-home";
 import { currentEnvironment } from "jive-abstract-library";
 import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
-import { AccountKeyImpl } from "@/modules/account-key/impl";
+import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import {
   JiveServerRefused,
@@ -177,6 +177,10 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected directory session");
     return ["acme", "studio"];
   },
+  *declaredGitHostOrganizations({ session, organization }) {
+    if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected Git host session");
+    return organization === "studio" ? ["acme-labs"] : [];
+  },
   *provision({
     session,
     kind,
@@ -277,7 +281,7 @@ const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
 const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) =>
   e.pipe(
     ExtensionDaemonImpl.Layer,
-    e.Layer.provideMerge(AccountKeyImpl.Layer),
+    e.Layer.provideMerge(OrganizationKeyImpl.Layer),
     e.Layer.provideMerge(heldCreateCache),
     e.Layer.provideMerge(poster),
     e.Layer.provideMerge(MachineSignInImpl.Layer),
@@ -624,7 +628,7 @@ describe("signing in", () => {
 
 test("user whoami and logout use the daemon socket and the same personal session", { timeout: 30_000 }, async () => {
   // Paired CI puts the compiled CLI beside a private copy of Bun so the daemon can check the real peer.
-  const installed = process.env["JIVE_TEST_INSTALLED_CLI"] === "1";
+  const installed = e.Option.contains(e.Option.fromUndefinedOr(process.env["JIVE_TEST_INSTALLED_CLI"]), "1");
   const program = installed
     ? [installedCommandPath(process.execPath, TOOL_NAME)]
     : [process.execPath, path.join(import.meta.dir, "..", "..", "entrypoints", "jive.ts")];
@@ -634,8 +638,8 @@ test("user whoami and logout use the daemon socket and the same personal session
     return { exitCode, stdout, stderr };
   };
   const sessionToken = "jive_session_user_commands";
-  const original = existsSync(paths.sessionFile) ? e.Option.some(readFileSync(paths.sessionFile)) : e.Option.none();
-  const previousPeer = peer.maybeIsJive;
+  const maybeOriginal = existsSync(paths.sessionFile) ? e.Option.some(readFileSync(paths.sessionFile)) : e.Option.none();
+  const maybePreviousPeer = peer.maybeIsJive;
   if (installed) peer.maybeIsJive = e.Option.none();
   server.honoured.add(sessionToken);
   try {
@@ -644,9 +648,9 @@ test("user whoami and logout use the daemon socket and the same personal session
     expect(await run("logout")).toEqual({ exitCode: 0, stdout: "Signed out of Jive on this machine\n", stderr: "" });
     expect(await onSocket({ _tag: "GetSession" })).toEqual({ _tag: "SignedOut" });
   } finally {
-    peer.maybeIsJive = previousPeer;
+    peer.maybeIsJive = maybePreviousPeer;
     server.honoured.delete(sessionToken);
-    if (e.Option.isSome(original)) writeFileSync(paths.sessionFile, original.value, { mode: 0o600 });
+    if (e.Option.isSome(maybeOriginal)) writeFileSync(paths.sessionFile, maybeOriginal.value, { mode: 0o600 });
     else rmSync(paths.sessionFile, { force: true });
   }
 });
@@ -1258,6 +1262,22 @@ describe("the organization passkey and SSH key", () => {
       ),
     );
     expect(response._tag).toBe("SecurityKeyAnswer");
+  });
+
+  test("the daemon client receives the declaring organization or a refusal over the socket", async () => {
+    remember();
+    const resolve = (owner: string) =>
+      e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            return yield* (yield* modules.daemonClient).resolveGitHostOrganization(owner);
+          }),
+          e.Effect.result,
+          e.Effect.provide(e.pipe(DaemonClientImpl.Layer, e.Layer.provideMerge(platformWithHome(scratch)))),
+        ),
+      );
+    expect(await resolve("ACME-LABS")).toEqual(e.Result.succeed("studio"));
+    expect(await resolve("studio")).toEqual(e.Result.fail(expect.objectContaining({ _tag: "DaemonRefused" })));
   });
 
   test("GetOrganizationSshPublicKey caches the org SSH key on the local socket", async () => {

@@ -490,7 +490,11 @@ describe("the inputs jive asks for", () => {
     expect(exit).toEqual(e.Exit.void);
     expect(manifestOf("trunnion")).toMatchObject({ name: "trunnion" });
     expect(logs.slice(-1).join()).toBe(
-      `Created trunnion at ${path.join("packages", "trunnion")} (1 file).\nCreate the GitHub repository acme-corp/anything-at-all.\nRun \`jive pkg load acme-corp anything-at-all\` with JIVE_SSH_ORGANIZATION set to add the repository to this workspace.`,
+      [
+        `Created trunnion at ${path.join("packages", "trunnion")} (1 file).`,
+        "Create the GitHub repository acme-corp/anything-at-all.",
+        "Run `jive pkg load acme-corp anything-at-all` to add the repository to this workspace.",
+      ].join("\n"),
     );
   });
 

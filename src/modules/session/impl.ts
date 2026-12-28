@@ -111,12 +111,14 @@ export class SessionImpl
     const files = yield* this.files();
     const self = this;
     yield* e.pipe(
-      e.Effect.gen(() => files.locked(function* () {
-        const maybeStored = yield* self.stored();
-        if (e.Option.isSome(maybeStored) && isLive(maybeStored.value) && maybeStored.value.sessionToken === session.sessionToken) {
-          yield* self.store({ ...checked, pipeline: maybeStored.value.pipeline });
-        }
-      })),
+      e.Effect.gen(() =>
+        files.locked(function* () {
+          const maybeStored = yield* self.stored();
+          if (e.Option.isSome(maybeStored) && isLive(maybeStored.value) && maybeStored.value.sessionToken === session.sessionToken) {
+            yield* self.store({ ...checked, pipeline: maybeStored.value.pipeline });
+          }
+        }),
+      ),
       e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.logWarning(reason)),
     );
     return e.Option.map(maybeAccount, ({ username }) => ({ username, session: renewed }));
@@ -147,7 +149,7 @@ export class SessionImpl
     );
   }
 
-  *forget(input?: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed> {
+  *forget(input: { readonly clearKeys: boolean }): EffectGen<void, SignInFailed> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { sessionFile } = yield* this.paths();
     const files = yield* this.files();
@@ -160,7 +162,7 @@ export class SessionImpl
         if (e.Option.isNone(maybeStored)) return yield* failed();
         if (e.Option.isNone(maybeStored.value.pipeline)) yield* e.pipe(fs.remove(sessionFile), e.Effect.mapError(failed));
       }
-      if (input?.clearKeys) yield* files.clearKeys();
+      if (input.clearKeys) yield* files.clearKeys();
     });
   }
 

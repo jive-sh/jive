@@ -1,7 +1,7 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { modules } from "@/modules";
-import { accountKeyFailure } from "@/modules/account-key/interface";
+import { organizationKeyFailure } from "@/modules/organization-key/interface";
 import {
   jiveServerFailure,
   JiveServerRefused,
@@ -33,7 +33,7 @@ const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
 export class ExtensionDaemonImpl
   extends implementing(modules.extensionDaemon).uses(
     modules.session,
-    modules.accountKey,
+    modules.organizationKey,
     modules.machineSignIn,
     modules.machineIdentity,
     modules.npmCredentialPoster,
@@ -114,16 +114,18 @@ export class ExtensionDaemonImpl
         }
         // Ask with the renewed token only. A second lookup through the CLI could read a different person's session.
         let maybeOrganizations = e.Option.none<ReadonlyArray<string>>();
-        if (request._tag === "WhoAmI" && request.includeOrganizations && isInstalled("jive") && account.success._tag === "Confirmed") {
+        const listMemberships = request._tag === "WhoAmI" && e.Option.isSome(e.Option.fromUndefinedOr(request.includeOrganizations));
+        if (listMemberships && isInstalled("jive") && account.success._tag === "Confirmed") {
           const confirmed = account.success.session;
           const sameSession = (current: { readonly sessionToken: string }) => current.sessionToken === confirmed.sessionToken;
-          if (e.Option.exists(yield* session.current(), sameSession) && e.Option.isNone(yield* session.currentPipeline())) {
+          if (e.Option.exists(yield* session.currentUser(), sameSession)) {
             const directory = yield* e.pipe(
               e.Effect.gen(() => this.dependencies.jiveServer.listOrganizations(confirmed)),
               e.Effect.timeout(e.Duration.seconds(5)),
               e.Effect.result,
             );
-            if (e.Result.isSuccess(directory) && e.Schema.is(OrganizationNames)(directory.success) && e.Option.exists(yield* session.current(), sameSession)) {
+            const stillSignedIn = e.Option.exists(yield* session.currentUser(), sameSession);
+            if (stillSignedIn && e.Result.isSuccess(directory) && e.Schema.is(OrganizationNames)(directory.success)) {
               maybeOrganizations = e.Option.some(directory.success);
             }
           }
@@ -212,6 +214,9 @@ export class ExtensionDaemonImpl
         return yield* this.connectSystem(request);
       case "AnswerSecurityKey":
         return yield* this.answerSecurityKey(request);
+      case "ResolveGitHostOrganization":
+        if (!isInstalled("jive")) return { _tag: "Refused", reason: "Only the jive installed beside jive-daemon can resolve a Git host organization." };
+        return yield* this.resolveGitHostOrganization(request.owner);
       case "GetOrganizationSshPublicKey":
         return yield* this.organizationSshPublicKey(request);
       case "Provision":
@@ -366,11 +371,48 @@ export class ExtensionDaemonImpl
     };
   }
 
+  /** An unanswered server could declare the same owner. Bound the entire lookup below the client's 15-second deadline. */
+  private *resolveGitHostOrganization(owner: string): EffectGen<DaemonResponse> {
+    const { session, jiveServer } = this.dependencies;
+    const maybeSession = yield* session.currentUser();
+    if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "Run `jive user login` to resolve a Git host organization." };
+    const user = maybeSession.value;
+    const wanted = owner.toLowerCase();
+    const directory = yield* e.pipe(
+      e.Effect.gen(function* () {
+        const organizations = yield* jiveServer.listOrganizations(user);
+        if (!e.Schema.is(OrganizationNames)(organizations)) return yield* e.Effect.fail("Invalid organization list");
+        return yield* e.Effect.forEach(
+          new Set(organizations),
+          (organization) =>
+            e.Effect.gen(function* () {
+              const owners = yield* jiveServer.declaredGitHostOrganizations({ session: user, organization });
+              return { organization, matches: owners.some((name) => name.toLowerCase() === wanted) };
+            }),
+          { concurrency: 8 },
+        );
+      }),
+      e.Effect.timeout(e.Duration.seconds(10)),
+      e.Effect.result,
+    );
+    if (e.Result.isFailure(directory)) {
+      return { _tag: "Refused", reason: "Could not confirm the Git host organization. Check access to Jive and your organization servers and try again." };
+    }
+    if (!e.Option.exists(yield* session.currentUser(), (current) => current.sessionToken === user.sessionToken)) {
+      return { _tag: "Refused", reason: "The signed-in session changed during the Git host lookup. Try again." };
+    }
+    const matches = directory.success.filter((entry) => entry.matches);
+    const maybeMatch = e.Array.head(matches);
+    if (e.Option.isNone(maybeMatch)) return { _tag: "Refused", reason: "None of your Jive organizations declares this Git host owner." };
+    if (matches.length > 1) return { _tag: "Refused", reason: "More than one of your Jive organizations declares this Git host owner." };
+    return { _tag: "GitHostOrganization", organization: maybeMatch.value.organization };
+  }
+
   private *organizationSshPublicKey({ organization }: Extract<DaemonRequest, { readonly _tag: "GetOrganizationSshPublicKey" }>): EffectGen<DaemonResponse> {
     const maybeSession = yield* this.dependencies.session.current();
     if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "this machine is not signed in to Jive; run `jive user login` first" };
-    const fetched = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.accountKey.ensureOrganization(organization)));
-    if (e.Result.isFailure(fetched)) return { _tag: "Refused", reason: accountKeyFailure(fetched.failure) };
+    const fetched = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.organizationKey.ensureOrganization(organization)));
+    if (e.Result.isFailure(fetched)) return { _tag: "Refused", reason: organizationKeyFailure(fetched.failure) };
     return {
       _tag: "OrganizationSshPublicKey",
       organization: fetched.success.organization,
