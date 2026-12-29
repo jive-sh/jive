@@ -54,10 +54,7 @@ const end = '"expiresAt":"2100-01-01T00:00:00.000Z"';
 
 const membershipRequest = '{"protocolVersion":1,"requestId":"1","request":{"_tag":"WhoAmI","includeOrganizations":true}}\n';
 
-test.each([
-  { args: ["whoami"] },
-  { args: ["user", "whoami"] },
-])("$args lists teams beside each organization", async ({ args }) => {
+test.each([{ args: ["whoami"] }, { args: ["user", "whoami"] }])("$args lists teams beside each organization", async ({ args }) => {
   daemon.answer = JSON.stringify({
     _tag: "SignedIn",
     username: "ada",

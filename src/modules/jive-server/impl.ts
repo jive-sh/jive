@@ -209,13 +209,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   *listMemberships(session: Session): EffectGen<Memberships, JiveServerError> {
+    // Leave the daemon time to check the session again before its eight-second membership timeout.
+    const finishBy = (yield* e.Clock.currentTimeMillis) + 7_000;
     const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
     const organizations = namesOf(directory);
     if (!e.Schema.is(OrganizationNames)(organizations)) {
       return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: "Invalid organization list" });
     }
     // Use this directory snapshot for every team query. A slow or older deployment must not hide other memberships.
-    const deadline = (yield* e.Clock.currentTimeMillis) + 3_000;
+    const deadline = Math.min(finishBy, (yield* e.Clock.currentTimeMillis) + 3_000);
     const rows = yield* e.Effect.forEach(
       organizations,
       (organization) => e.Effect.gen(() => this.membershipTeams(session, directory, organization, deadline)),

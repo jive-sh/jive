@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
 import * as e from "effect";
+import { TestClock } from "effect/testing";
 import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers, type FakeRequest } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
@@ -101,4 +102,36 @@ test("a directory failure is distinct from belonging to no organizations", async
   const refused = await memberships(() => Response.json({ status: "error", errorMessage: "Signed out" }));
   expect(e.Result.isFailure(refused.result)).toBe(true);
   expect(refused.requests).toHaveLength(1);
+});
+
+test("a late directory and a stalled team server still return the organizations before the daemon timeout", async () => {
+  const listing = Promise.withResolvers<void>();
+  const directory = Promise.withResolvers<Response>();
+  const asking = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<Response>();
+  const { layer } = fakeServers(({ url }) => {
+    if (url === directoryUrl) {
+      listing.resolve();
+      return directory.promise;
+    }
+    asking.resolve();
+    return stalled.promise;
+  });
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        const pending = yield* e.Effect.forkChild(e.Effect.gen(() => server.listMemberships(session)));
+        yield* e.Effect.promise(() => listing.promise);
+        yield* TestClock.adjust(e.Duration.seconds(6));
+        directory.resolve(convexSuccess([managed("studio")]));
+        yield* e.Effect.promise(() => asking.promise);
+        yield* TestClock.adjust(e.Duration.millis(1_500));
+        return yield* e.Fiber.join(pending);
+      }),
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+      e.Effect.provide(TestClock.layer()),
+    ),
+  );
+  expect(result).toEqual({ organizations: ["studio"], organizationTeams: [] });
 });
