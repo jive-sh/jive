@@ -48,6 +48,9 @@ jobs:
     # what this job's job is to determine (it lives in the caller's own package.json, so it can
     # only be read once the caller's repo is checked out).
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       pipeline-context: ${{ steps.load.outputs.pipeline-context }}
       package-config: ${{ steps.load.outputs.package-config }}
@@ -72,6 +75,9 @@ jobs:
       || github.event_name == 'workflow_dispatch'
       || github.event_name == 'push'
     runs-on: ${{ fromJSON(needs.context.outputs.package-config).cicd.runsOn }}
+    permissions:
+      contents: read
+      id-token: write
     # Base64, decoded by the read-deploy-plan job: see the Encode Outputs step.
     outputs:
       environments-base64: ${{ steps.encode-outputs.outputs.environments }}
