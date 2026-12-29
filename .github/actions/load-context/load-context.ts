@@ -44,7 +44,13 @@ const BuildTaskInput = e.Schema.Struct({
   requiredSecrets: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
 });
 
-const AssembleInput = e.Schema.Struct({
+/**
+ * Transitional wire shape for the retired `assemble` key still printed by unbumped
+ * `jive-abstract-library@0.32.0` (and downstream abstract) consumers during rollout.
+ * Accepted and stripped at decode time so unbumped repositories do not fail with an
+ * excess-property error; never required and never emitted in `build-plan`.
+ */
+const LegacyAssembleInput = e.Schema.Struct({
   runsOn: RunsOn,
   requiredSecrets: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
 });
@@ -62,12 +68,9 @@ export const BuildPlanInput = e.Schema.Struct({
     }),
   ),
   ordering: BuildOrdering,
-  assemble: e.Schema.optionalKey(AssembleInput),
-}).check(
-  e.Schema.makeFilter((plan) =>
-    plan.tasks.length === 0 || e.Option.isSome(e.Option.fromUndefinedOr(plan.assemble)) ? true : "assemble is required when tasks is non-empty",
-  ),
-);
+  // Transitional compatibility for unbumped 0.32.0 consumers; stripped by `decodeBuildPlan`.
+  assemble: e.Schema.optionalKey(LegacyAssembleInput),
+});
 
 /** Normalized build task emitted by `load-context` for the build matrix. */
 export interface BuildTask {
@@ -76,17 +79,10 @@ export interface BuildTask {
   readonly requiredSecrets: ReadonlyArray<string>;
 }
 
-/** Normalized post-matrix assemble configuration. */
-export interface AssembleConfig {
-  readonly runsOn: RunsOn;
-  readonly requiredSecrets: ReadonlyArray<string>;
-}
-
 /** Normalized build plan emitted by `load-context`. */
 export interface BuildPlan {
   readonly tasks: ReadonlyArray<BuildTask>;
   readonly ordering: BuildOrdering;
-  readonly assemble: e.Option.Option<AssembleConfig>;
 }
 
 export type PipelineEvent =
@@ -161,7 +157,10 @@ export function buildPipelineContext(githubContextJson: string): e.Effect.Effect
   });
 }
 
-/** Decodes and normalizes `jive:cicd:build:plan` stdout, rejecting unknown keys and malformed fields. */
+/**
+ * Decodes and normalizes `jive:cicd:build:plan` stdout, rejecting unknown keys and malformed fields.
+ * Tolerates and strips an optional legacy `assemble` key from unbumped `0.32.0` consumers during rollout.
+ */
 export function decodeBuildPlan(stdout: string): e.Effect.Effect<BuildPlan, string> {
   return e.pipe(
     e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(BuildPlanInput), { onExcessProperty: "error" })(stdout.trim()),
@@ -172,27 +171,18 @@ export function decodeBuildPlan(stdout: string): e.Effect.Effect<BuildPlan, stri
         requiredSecrets: e.Option.getOrElse(e.Option.fromUndefinedOr(task.requiredSecrets), () => []),
       })),
       ordering: decoded.ordering,
-      assemble: e.Option.map(e.Option.fromUndefinedOr(decoded.assemble), (assemble) => ({
-        runsOn: assemble.runsOn,
-        requiredSecrets: e.Option.getOrElse(e.Option.fromUndefinedOr(assemble.requiredSecrets), () => []),
-      })),
     })),
     e.Effect.mapError(
       (error) =>
         `${BUILD_PLAN_HOOK} printed an invalid build plan: ${formatSchemaError(error.issue)}\n` +
-        `It must print JSON matching { tasks, ordering, assemble }; it printed:\n${stdout}`,
+        `It must print JSON matching { tasks, ordering }; it printed:\n${stdout}`,
     ),
   );
 }
 
 /** Serializes a normalized `BuildPlan` into the single-line JSON written to `GITHUB_OUTPUT`. */
 export function serializeBuildPlan(plan: BuildPlan): string {
-  return JSON.stringify(
-    e.Option.match(plan.assemble, {
-      onNone: () => ({ tasks: plan.tasks, ordering: plan.ordering }),
-      onSome: (assemble) => ({ tasks: plan.tasks, ordering: plan.ordering, assemble }),
-    }),
-  );
+  return JSON.stringify({ tasks: plan.tasks, ordering: plan.ordering });
 }
 
 const PackageScripts = e.Schema.fromJsonString(

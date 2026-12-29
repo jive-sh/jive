@@ -151,7 +151,7 @@ pipeline, and Jive supplies what a monorepo would:
   submodules at `packages/<package name>` ([Workspace layout](#workspace-layout)), all signing and pushing the same
   way, and the packages in it are linked to each other, so each one runs its workspace dependencies from their
   checkouts while its own lockfile and CI stay as they are ([Workspace links](#workspace-links)).
-- **One way to ship:** every repository runs the same reusable pipeline through its abstract, with hook-driven multi-platform build/audit matrices (`jive:cicd:build:plan`), post-matrix assembly (`JIVE_BUILD_TARGET=base`), and unified deploy planning (`jive:cicd:deploy:plan`) ([CICD_API.md](CICD_API.md)).
+- **One way to ship:** every repository runs the same reusable pipeline through its abstract, with hook-driven multi-platform build/audit matrices (`jive:cicd:build:plan`), post-matrix artifact assembly, and unified deploy planning (`jive:cicd:deploy:plan`) ([CICD_API.md](CICD_API.md)).
 - **No secrets per repository:** the pipeline's deploy job asks `@jive-sh/server` for each secret its package needs
   that the repository doesn't set, signing in with its GitHub Actions ID token, and the server hands over the
   organization's connector credential (`NPM_TOKEN` today) only to the shared pipeline's deploy job on `main` in a

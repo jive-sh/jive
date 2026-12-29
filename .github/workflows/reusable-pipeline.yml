@@ -124,7 +124,7 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
-  # Plan-driven post-matrix assembly, unified deploy planning, and artifact upload.
+  # Post-matrix artifact assembly, unified deploy planning, and artifact upload.
   assemble:
     name: Assemble & Plan Deploy
     needs: [context, build]
@@ -134,7 +134,9 @@ jobs:
       && needs.context.result == 'success'
       && needs.context.outputs['has-build-tasks'] == 'true'
       && (needs.build.result == 'success' || (inputs.prepare_workspace_in_deploy && needs.build.result == 'skipped'))
-    runs-on: ${{ fromJSON(needs.context.outputs['build-plan']).assemble.runsOn }}
+    # Fixed runner: assemble runs no build hooks — it merges downloaded matrix outputs, plans
+    # deployments, and uploads the unified build-output artifact.
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
@@ -148,13 +150,6 @@ jobs:
         uses: actions/checkout@v7
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
-      - name: Setup Secrets
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        uses: jive-sh/jive/.github/actions/setup-secrets@main
-        with:
-          secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
-          phase: build
-          required-secrets: ${{ toJSON(fromJSON(needs.context.outputs['build-plan']).assemble.requiredSecrets) }}
       - name: Install Dependencies
         if: ${{ !inputs.prepare_workspace_in_deploy }}
         shell: bash
@@ -166,13 +161,6 @@ jobs:
           pattern: platform-output-*
           merge-multiple: true
           path: dist
-      - name: Assemble Build
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        shell: bash
-        env:
-          JIVE_BUILD_TARGET: base
-          JIVE_PIPELINE_CONTEXT: ${{ needs.context.outputs.pipeline-context }}
-        run: bun run jive:cicd:build
       - name: Sequence Deploys
         id: sequence-deploys
         uses: jive-sh/jive/.github/actions/sequence-deploys@main
@@ -185,11 +173,8 @@ jobs:
         with:
           will-deploy: ${{ steps.sequence-deploys.outputs['will-deploy'] }}
           pipeline-context: ${{ needs.context.outputs.pipeline-context }}
-      # GitHub masks a multi-line secret line by line, so SECRETS (a caller's secrets as pretty-printed JSON) makes its
-      # lone "{" and "}" lines masks in this job, and the runner drops every job output containing either: "Skip output
-      # 'tasks' since it may contain secret", after which no deploy job starts. Base64 has neither character.
-      # Expressions can't decode base64, so the read-deploy-plan job, which reads no secrets and so has no masks,
-      # decodes these for the deploy job.
+      # Base64-encode JSON outputs before handing them to read-deploy-plan, which decodes them
+      # into the deploy job's matrix without GitHub Actions secret-mask interference on braces.
       - name: Encode Outputs
         id: encode-outputs
         shell: bash

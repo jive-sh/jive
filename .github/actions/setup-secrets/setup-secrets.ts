@@ -3,7 +3,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { appendFileSync } from "node:fs";
 
 /**
- * Puts required secrets into the job's environment (`GITHUB_ENV`), for its build, assemble, and deploy hooks.
+ * Puts required secrets into the job's environment (`GITHUB_ENV`), for its build and deploy hooks.
  * The task's `requiredSecrets` list is supplied directly via `REQUIRED_SECRETS`. Each secret comes from the
  * repository's own secrets when it sets one. In the deploy job, every one the repository doesn't set is asked
  * of Jive: the job signs in to @jive-sh/server with its GitHub Actions ID token and Jive hands it each one a

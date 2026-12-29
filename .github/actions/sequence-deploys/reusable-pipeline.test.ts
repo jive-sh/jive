@@ -7,15 +7,33 @@ const WORKFLOW_PATH = resolve(import.meta.dir, "../../workflows/reusable-pipelin
 
 type JobResult = "success" | "failure" | "cancelled" | "skipped";
 
+interface WorkflowStep {
+  readonly maybeName: e.Option.Option<string>;
+  readonly maybeUses: e.Option.Option<string>;
+  readonly maybeRun: e.Option.Option<string>;
+  readonly env: Readonly<Record<string, string>>;
+}
+
 interface WorkflowJob {
   readonly id: string;
   readonly needs: ReadonlyArray<string>;
   readonly maybeIfExpr: e.Option.Option<string>;
+  readonly maybeRunsOn: e.Option.Option<unknown>;
+  readonly steps: ReadonlyArray<WorkflowStep>;
 }
+
+const WorkflowStepDefinition = e.Schema.Struct({
+  name: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  uses: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  run: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  env: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
+});
 
 const WorkflowJobDefinition = e.Schema.Struct({
   needs: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Array(e.Schema.String)])),
   if: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Boolean, e.Schema.Number])),
+  "runs-on": e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+  steps: e.Schema.OptionFromOptionalKey(e.Schema.Array(WorkflowStepDefinition)),
 });
 
 const WorkflowDocument = e.Schema.Struct({
@@ -32,6 +50,17 @@ const loadWorkflowJobs = (): ReadonlyArray<WorkflowJob> => {
       onSome: (needs) => (typeof needs === "string" ? [needs] : [...needs]),
     }),
     maybeIfExpr: e.Option.map(def.if, (value) => String(value).trim()),
+    maybeRunsOn: def["runs-on"],
+    steps: e.Option.match(def.steps, {
+      onNone: () => [],
+      onSome: (steps) =>
+        steps.map((step) => ({
+          maybeName: step.name,
+          maybeUses: step.uses,
+          maybeRun: step.run,
+          env: e.Option.getOrElse(step.env, () => ({})),
+        })),
+    }),
   }));
 };
 
@@ -569,6 +598,33 @@ describe("reusable-pipeline.yml DAG invariants", () => {
     expect(byId.has("build-legacy")).toBe(false);
     expect(jobs.map((job) => job.id)).toEqual(["prepare-dependency", "context", "build", "assemble", "read-deploy-plan", "deploy"]);
     expect(getRequiredMapEntry(byId, "read-deploy-plan", "workflow job").needs).toEqual(["context", "assemble"]);
+  });
+
+  test("assemble job runs unconditionally on ubuntu-latest with zero build hooks, zero setup-secrets, and zero telemetry", () => {
+    const assembleJob = getRequiredMapEntry(byId, "assemble", "workflow job");
+    expect(assembleJob.maybeRunsOn).toEqual(e.Option.some("ubuntu-latest"));
+
+    const stepNames = e.Array.getSomes(assembleJob.steps.map((step) => step.maybeName));
+    expect(stepNames).toEqual([
+      "Checkout Repo",
+      "Setup Bun",
+      "Install Dependencies",
+      "Download Platform Outputs",
+      "Sequence Deploys",
+      "Upload Artifacts",
+      "Encode Outputs",
+    ]);
+
+    for (const step of assembleJob.steps) {
+      expect(e.Option.exists(step.maybeRun, (run) => run.includes("jive:cicd:build"))).toBe(false);
+      expect(e.Option.exists(step.maybeUses, (uses) => uses.includes("setup-secrets"))).toBe(false);
+      expect(e.Record.has(step.env, "JIVE_BUILD_TARGET")).toBe(false);
+    }
+
+    const rawWorkflow = readFileSync(WORKFLOW_PATH, "utf8");
+    expect(rawWorkflow).not.toContain("assemble.runsOn");
+    expect(rawWorkflow).not.toContain("assemble.requiredSecrets");
+    expect(rawWorkflow.toLowerCase()).not.toContain("telemetry");
   });
 
   test("every job with any conditional direct or transitive ancestor declares a status check function (always/cancelled/failure)", () => {

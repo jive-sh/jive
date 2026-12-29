@@ -41,7 +41,7 @@ progress would otherwise land in the JSON the pipeline reads.
 
 1. **`context` (`Load Context`):** Runs on `ubuntu-latest`, computes `JIVE_PIPELINE_CONTEXT`, and runs `jive:cicd:build:plan`.
 2. **`build` (`Build & Audit (<id>)`):** Matrix job over `tasks` from `build:plan` (skipped cleanly when `tasks` is `[]`). Each matrix entry runs on `task.runsOn` with `JIVE_BUILD_TARGET=<task.id>`, sets up `task.requiredSecrets`, runs `jive:cicd:build` and `jive:cicd:audit`, and uploads `dist/` (when present) as artifact `platform-output-<task.id>`.
-3. **`assemble` (`Assemble & Plan Deploy`):** Runs once after the `build` matrix succeeds, on `assemble.runsOn`. Sets up `assemble.requiredSecrets`, installs dependencies, downloads all `platform-output-*` artifacts into `dist/`, runs `JIVE_BUILD_TARGET=base bun run jive:cicd:build`, invokes unified `jive:cicd:deploy:plan`, runs `jive:cicd:upload-artifacts`, uploads the unified `build-output` artifact when deployments are scheduled, and base64-encodes the deploy plan for `read-deploy-plan`.
+3. **`assemble` (`Assemble & Plan Deploy`):** Runs once after the `build` matrix succeeds, unconditionally on `ubuntu-latest`. Installs dependencies, downloads all `platform-output-*` artifacts into `dist/` (never invoking `jive:cicd:build`), invokes unified `jive:cicd:deploy:plan`, runs `jive:cicd:upload-artifacts`, uploads the unified `build-output` artifact when deployments are scheduled, and base64-encodes the deploy plan for `read-deploy-plan`.
 4. **`read-deploy-plan` (`Read Deploy Plan`):** Runs on `ubuntu-latest` without reading any secrets (so GitHub Actions secret masks cannot drop JSON outputs) and decodes the deploy plan for `deploy`.
 5. **`deploy` (`<task.name>`):** Matrix job over `tasks` from `deploy:plan` (skipped cleanly when `tasks` is `[]`). Each matrix entry runs on `task.runsOn` in GitHub environment `task.environment` with URL `task.url`, sets up `task.requiredSecrets` (asking Jive via OIDC for any secret the repository does not set), and runs `jive:cicd:deploy`.
 
@@ -78,10 +78,10 @@ to ignore on a push, and no null branch to guard against.
 
 ### `JIVE_BUILD_TARGET`
 
-`JIVE_BUILD_TARGET` is a bare string passed to `jive:cicd:build` and `jive:cicd:audit`:
-
-- In each `build` matrix job, it equals the current task's `id` (for example `linux-x64` or `darwin-arm64`).
-- In the post-matrix `assemble` job, `jive:cicd:build` runs with `JIVE_BUILD_TARGET=base` after all `platform-output-*` artifacts have been downloaded into `dist/`.
+`JIVE_BUILD_TARGET` is a bare string passed to `jive:cicd:build` and `jive:cicd:audit` in each
+`build` matrix job. It equals the current task's `id` (for example `base`, `linux-x64`, or
+`darwin-arm64`). `jive:cicd:build` runs only in the `build` matrix — never in the post-matrix
+`assemble` job.
 
 ### `JIVE_DEPLOY_ENVIRONMENT`
 
@@ -109,9 +109,9 @@ pipeline's `deploy` job, run from `jive-sh/jive`'s `main` on the repository's `m
 or manual run, in a repository of an organization registered with Jive, receives one.
 
 A `deploy` job still missing a required secret fails before `jive:cicd:deploy` runs, naming each
-missing secret and Jive's reason. The `build` and `assemble` jobs never ask Jive: they set what
-the repository sets and list the rest as deferred to `deploy`. A hook in `build` or `assemble`
-must therefore not depend on a secret left to Jive.
+missing secret and Jive's reason. The `build` job never asks Jive: it sets what the repository sets
+and lists the rest as deferred to `deploy`. A hook in `build` must therefore not depend on a secret
+left to Jive. The `assemble` job runs no secret setup.
 
 ## Hook Overview
 
@@ -159,10 +159,6 @@ type BuildPlan = {
     requiredSecrets?: string[]; // defaults to [] when omitted
   }>;
   ordering: "parallel" | "sequential";
-  assemble?: { // required whenever tasks is non-empty
-    runsOn: RunsOn;
-    requiredSecrets?: string[]; // defaults to [] when omitted
-  };
 };
 ```
 
@@ -171,11 +167,11 @@ Example for a multi-platform library:
 ```json
 {
   "tasks": [
+    { "id": "base", "runsOn": "ubuntu-latest", "requiredSecrets": [] },
     { "id": "linux-x64", "runsOn": "ubuntu-latest", "requiredSecrets": [] },
     { "id": "darwin-arm64", "runsOn": "macos-latest", "requiredSecrets": [] }
   ],
-  "ordering": "parallel",
-  "assemble": { "runsOn": "ubuntu-latest", "requiredSecrets": [] }
+  "ordering": "parallel"
 }
 ```
 
@@ -198,10 +194,8 @@ Validation rules:
 
 ## `jive:cicd:build` and Post-Matrix Assembly
 
-`jive:cicd:build` runs in two places:
-
-1. **Per-target `build` matrix jobs (`JIVE_BUILD_TARGET=<task.id>`):** Compile, bundle, or prepare the target's output under `dist/` (for example `dist/linux-x64/`), and install the target locally if `jive:cicd:audit` tests the installed package. After `audit` succeeds, the job uploads `dist/` (when present) as `platform-output-<task.id>` using `actions/upload-artifact@v7`.
-2. **Post-matrix `assemble` job (`JIVE_BUILD_TARGET=base`):** Runs once after all matrix build/audit jobs succeed. The job checks out the repository, sets up `assemble.requiredSecrets`, installs dependencies, downloads all `platform-output-*` artifacts into `dist/` (`actions/download-artifact@v4` with `pattern: platform-output-*`, `merge-multiple: true`, `path: dist`), and invokes `JIVE_BUILD_TARGET=base bun run jive:cicd:build`. Abstracts such as `jive-abstract-library` use this invocation to assemble `dist/base/` alongside every `dist/<platform>/` directory and restore executable permissions that artifact zipping strips.
+- **Per-target `build` matrix jobs (`JIVE_BUILD_TARGET=<task.id>`):** `jive:cicd:build` runs only in the `build` matrix (including any base package leg such as `base`, alongside per-platform legs such as `linux-x64` or `darwin-arm64`). Each leg compiles, bundles, or prepares its output under `dist/` (for example `dist/base/` or `dist/linux-x64/`), and installs locally if `jive:cicd:audit` tests the installed package. After `audit` succeeds, the job uploads `dist/` (when present) as `platform-output-<task.id>` using `actions/upload-artifact@v7`.
+- **Post-matrix `assemble` job (`ubuntu-latest`):** Runs once after all matrix build/audit jobs succeed. The job checks out the repository, installs dependencies, and downloads all `platform-output-*` artifacts into `dist/` (`actions/download-artifact@v4` with `pattern: platform-output-*`, `merge-multiple: true`, `path: dist`). It never invokes `jive:cicd:build` and runs no secret setup; it only merges matrix outputs, runs `jive:cicd:deploy:plan`, runs `jive:cicd:upload-artifacts`, and uploads `build-output` when deployments are scheduled. GitHub Actions artifact transport strips POSIX executable bits, so abstracts that ship executables restore executable permissions in their own packaging or deploy hooks.
 
 ## `jive:cicd:audit`
 
@@ -211,7 +205,7 @@ result; exit nonzero to stop assembly and deployment.
 
 ## `jive:cicd:deploy:plan`
 
-Runs once in the `assemble` job after assembly and before `jive:cicd:upload-artifacts`. Receives
+Runs once in the `assemble` job after downloaded matrix outputs are merged into `dist/` and before `jive:cicd:upload-artifacts`. Receives
 `JIVE_PIPELINE_CONTEXT` (and no `JIVE_DEPLOY_ENVIRONMENT`) and owns all branch, event, preview,
 and version-bump decisions. Prints one JSON object matching `UnifiedDeployPlan`:
 
