@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "jive:cicd:build:plan": "bun native/secure-enclave/build-plan.ts",
-    "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
+    "jive:cicd:build": "/bin/bash published-whoami.sh 0.45.0 && bun native/secure-enclave/build.ts && jive-library cicd build",
     "jive:cicd:audit": "jive-library cicd audit",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
