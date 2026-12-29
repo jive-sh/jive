@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import * as e from "effect";
 import { FetchHttpClient } from "effect/http";
-import { JIVE_API, Jive, githubEnvEntry, jiveLayer, resolveSecrets, splitRequiredSecrets, type JiveAnswer } from "./setup-secrets";
+import { JIVE_API, Jive, decodeRequiredSecrets, githubEnvEntry, jiveLayer, resolveSecrets, splitRequiredSecrets, type JiveAnswer } from "./setup-secrets";
 
 setDefaultTimeout(30_000);
 
@@ -411,5 +411,125 @@ describe("the action, as the pipeline runs it", () => {
     const result = await runAction({ phase: "deploy", secrets: { NPM_TOKEN: "own" }, required: ["NPM_TOKEN"] });
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stderr).toContain("From the repository's secrets: NPM_TOKEN");
+  });
+
+  test("plan mode uses explicit REQUIRED_SECRETS without requiring jive.cicd.requiredSecrets in package.json", async () => {
+    const result = await runAsGiven({
+      manifest: JSON.stringify({ name: "migrated-package" }),
+      environment: {
+        PHASE: "build",
+        SECRETS_JSON: JSON.stringify({ OWN: "own-value", EXTRA: "extra-value" }),
+        REQUIRED_SECRETS: JSON.stringify(["OWN", "NPM_TOKEN"]),
+      },
+      server: nobodyAsks,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe("::add-mask::own-value\n::add-mask::extra-value\n");
+    expect(result.githubEnv).toMatch(/^BEFORE=1\nOWN<<(JIVE_SECRET_[0-9a-f]{32})\nown-value\n\1\n$/);
+    expect(result.stderr).toBe(
+      [
+        "task requiredSecrets: OWN, NPM_TOKEN; this is the build job",
+        "From the repository's secrets: OWN",
+        "NPM_TOKEN is not set: the repository doesn't set it; the deploy job asks Jive for it",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  test("plan mode with empty REQUIRED_SECRETS succeeds in deploy without reading package.json or calling Jive", async () => {
+    const result = await runAsGiven({
+      manifest: "{}",
+      environment: {
+        PHASE: "deploy",
+        SECRETS_JSON: "",
+        REQUIRED_SECRETS: "[]",
+      },
+      server: nobodyAsks,
+    });
+    expect(result).toEqual({
+      exitCode: 0,
+      stdout: "",
+      stderr: "task requiredSecrets: none; this is the deploy job\n",
+      githubEnv: "BEFORE=1\n",
+    });
+  });
+
+  test("plan mode deploy fetches missing secrets from Jive and names the task list on refusal", async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      "pipelineSessions:signIn": { status: "signedIn", sessionToken: "jive-session" },
+      "connectorCredentials:issue": { issued: { NPM_TOKEN: "npm-from-jive" }, refused: [] },
+    };
+    const Call = e.Schema.fromJsonString(e.Schema.Struct({ path: e.Schema.String }));
+    const fetched = await runAsGiven({
+      manifest: "{}",
+      environment: {
+        PHASE: "deploy",
+        SECRETS_JSON: "{}",
+        REQUIRED_SECRETS: JSON.stringify(["NPM_TOKEN"]),
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://api.jive.sh/github",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+      },
+      server: async (request) =>
+        new URL(request.url).pathname === "/github"
+          ? Response.json({ value: "github-id-token" })
+          : Response.json({ status: "success", value: answers[e.Schema.decodeSync(Call)(await request.text()).path] }),
+    });
+    expect(fetched.exitCode, fetched.stderr).toBe(0);
+    expect(fetched.stderr).toContain("task requiredSecrets: NPM_TOKEN; this is the deploy job");
+    expect(fetched.stderr).toContain("From Jive (https://api.jive.sh): NPM_TOKEN");
+
+    const missing = await runAsGiven({
+      manifest: "{}",
+      environment: {
+        PHASE: "deploy",
+        SECRETS_JSON: "{}",
+        REQUIRED_SECRETS: JSON.stringify(["NPM_TOKEN"]),
+      },
+      server: nobodyAsks,
+    });
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr).toContain("✗ the deploy job is missing NPM_TOKEN, which the task's requiredSecrets lists");
+  });
+
+  test("empty REQUIRED_SECRETS string falls back to legacy package.json jive.cicd.requiredSecrets", async () => {
+    const result = await runAsGiven({
+      manifest: requiring("OWN"),
+      environment: {
+        PHASE: "deploy",
+        SECRETS_JSON: JSON.stringify({ OWN: "own-value" }),
+        REQUIRED_SECRETS: "",
+      },
+      server: nobodyAsks,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stderr).toContain("package.json's jive.cicd.requiredSecrets: OWN; this is the deploy job");
+  });
+
+  test("rejects invalid REQUIRED_SECRETS without printing any secret", async () => {
+    for (const invalid of ["not-json", "{}", "[123]", '[""]']) {
+      const result = await runAsGiven({
+        manifest: "{}",
+        environment: {
+          PHASE: "build",
+          SECRETS_JSON: JSON.stringify({ SECRET: "very-secret" }),
+          REQUIRED_SECRETS: invalid,
+        },
+        server: nobodyAsks,
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("✗ setup-secrets was given an invalid required-secrets list:");
+      expect(result.stderr).not.toContain("very-secret");
+    }
+  });
+});
+
+describe("decodeRequiredSecrets", () => {
+  test("accepts arrays of non-empty strings and rejects anything else", () => {
+    expect(e.Effect.runSync(e.Effect.result(decodeRequiredSecrets('  ["NPM_TOKEN", "CLOUDFLARE_API_TOKEN"]\n')))).toEqual(
+      e.Result.succeed(["NPM_TOKEN", "CLOUDFLARE_API_TOKEN"]),
+    );
+    expect(e.Effect.runSync(e.Effect.result(decodeRequiredSecrets("[]")))).toEqual(e.Result.succeed([]));
+    expect(e.Result.isFailure(e.Effect.runSync(e.Effect.result(decodeRequiredSecrets('[""]'))))).toBe(true);
+    expect(e.Result.isFailure(e.Effect.runSync(e.Effect.result(decodeRequiredSecrets("null"))))).toBe(true);
   });
 });

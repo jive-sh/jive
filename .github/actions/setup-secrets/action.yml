@@ -1,7 +1,8 @@
 name: Jive Setup Secrets
 description: >-
-  Writes the secrets package.json's jive.cicd.requiredSecrets lists to GITHUB_ENV: each from the repository's own
-  secrets when it sets one; in the deploy job, the rest from Jive, which hands a connector's credential (NPM_TOKEN)
+  Writes required secrets to GITHUB_ENV from either the explicit required-secrets input (plan mode) or
+  package.json's jive.cicd.requiredSecrets (legacy mode): each from the repository's own secrets when
+  it sets one; in the deploy job, the rest from Jive, which hands a connector's credential (NPM_TOKEN)
   to a job of the shared pipeline that may hold it, judged from the job's GitHub Actions ID token.
 
 inputs:
@@ -13,6 +14,12 @@ inputs:
       "build" or "deploy". Only the deploy job asks Jive for what the repository doesn't set, and only it fails for a
       required secret still missing; the build job says which ones the deploy job will ask for.
     required: true
+  required-secrets:
+    description: >-
+      Optional JSON array of required secret names for the current plan task (for example ["NPM_TOKEN"]).
+      When provided and non-empty, setup-secrets uses this list instead of reading package.json's
+      jive.cicd.requiredSecrets.
+    required: false
 
 runs:
   using: composite
@@ -28,4 +35,5 @@ runs:
       env:
         SECRETS_JSON: ${{ inputs.secrets }}
         PHASE: ${{ inputs.phase }}
+        REQUIRED_SECRETS: ${{ inputs['required-secrets'] }}
       run: bun "$GITHUB_ACTION_PATH/setup-secrets.ts"

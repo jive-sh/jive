@@ -1,43 +1,56 @@
 name: Jive Sequence Deploys
 description: >-
-  Resolves the ordered list of environments this run deploys to: the ones its branch selects, minus those whose
-  jive:cicd:deploy:plan hook reports nothing to deploy.
+  Resolves the ordered deploy tasks for this run. In plan mode, calls jive:cicd:deploy:plan once with
+  JIVE_PIPELINE_CONTEXT and validates its unified plan. In legacy mode, resolves branch environments and
+  calls jive:cicd:deploy:plan once per environment.
 
 inputs:
-  branch:
-    description: Name of the git branch the pipeline is running on.
-    required: true
-  deploy-environments:
-    description: >-
-      JSON array of environments to deploy to, in order (e.g. ["Staging","Production"]),
-      already resolved for the current branch, or "null" if the branch has no entry in deploy.branches.
-      Ignored on PR runs.
-    required: true
+  mode:
+    description: '"plan" for unified jive:cicd:deploy:plan or "legacy" for per-environment deploy planning.'
+    required: false
+    default: legacy
   pipeline-context:
     description: >-
-      JSON describing this run, passed to the jive:cicd:deploy:plan hook as JIVE_PIPELINE_CONTEXT. Its event type
-      (PULL_REQUEST, COMMIT or DIRECT_WORKFLOW_RUN) decides which environments are considered.
+      JSON describing this run, passed to the jive:cicd:deploy:plan hook as JIVE_PIPELINE_CONTEXT.
     required: true
+  branch:
+    description: Legacy mode only. Name of the git branch the pipeline is running on.
+    required: false
+    default: ""
+  deploy-environments:
+    description: >-
+      Legacy mode only. JSON array of environments to deploy to, in order (e.g. ["Staging","Production"]),
+      already resolved for the current branch, or "null" if the branch has no entry in deploy.branches.
+      Ignored on PR runs.
+    required: false
+    default: ""
   previews:
     description: >-
-      If true, a pull-request run, or a manual run with a "null" deploy-environments (a branch not in
-      deploy.branches), resolves to a "Preview" environment. A push with a "null" deploy-environments never
-      deploys, previews or not. If false, every one of those cases resolves to no deploy at all.
-    required: true
+      Legacy mode only. If true, a pull-request run, or a manual run with a "null" deploy-environments,
+      resolves to a "Preview" environment.
+    required: false
+    default: ""
   sequential-deployments:
     description: >-
-      Whether deployments are sequential (one env must finish deploying before the next)
-      or parallel (all envs deployed at the same time).
-    required: true
+      Legacy mode only. Whether deployments are sequential or parallel.
+    required: false
+    default: ""
 
 outputs:
   environments:
     description: >-
-      JSON array of {name, url} for each environment with something to deploy, in order, including Preview when
-      enabled.
+      Legacy mode output: JSON array of {name, url} for each environment with something to deploy, in order.
     value: ${{ steps.sequence-deploys.outputs.environments }}
+  tasks:
+    description: >-
+      Plan mode output: JSON array of {name, environment, url, runsOn, requiredSecrets} deploy tasks, in order.
+    value: ${{ steps.sequence-deploys.outputs.tasks }}
+  ordering:
+    description: >-
+      Plan mode output: "parallel" or "sequential".
+    value: ${{ steps.sequence-deploys.outputs.ordering }}
   will-deploy:
-    description: "true if at least one environment has something to deploy; when false the deploy job is skipped."
+    description: "true if at least one deployment is planned; when false the deploy job is skipped."
     value: ${{ steps.sequence-deploys.outputs['will-deploy'] }}
 
 runs:
@@ -53,6 +66,7 @@ runs:
       id: sequence-deploys
       shell: bash
       env:
+        MODE: ${{ inputs.mode }}
         BRANCH: ${{ inputs.branch }}
         DEPLOY_ENVIRONMENTS: ${{ inputs.deploy-environments }}
         PREVIEWS: ${{ inputs.previews }}

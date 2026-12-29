@@ -1,15 +1,18 @@
 # Jive's Universal CI/CD Contract
 
-Jive's [reusable pipeline](.github/workflows/reusable-pipeline.yml) is architected such that any feasible type of package can implement its CI/CD pipeline without writing any unique github actions code at all. This is accomplished via Jive calling standard scripts defined in the package's `package.json` file. These scripts act as userland hooks and own build, validation (e.g. unit / end to end tests) and deployment logic; Jive merely orchestrates calling this logic.
+Jive's [reusable pipeline](.github/workflows/reusable-pipeline.yml) lets any package run builds,
+audits, assembly, and deployments without writing custom GitHub Actions YAML. Jive orchestrates
+standard `package.json` scripts that act as userland hooks; each abstract implements those hooks
+for its package kind, and packages extend an abstract without hand-writing CI logic.
 
-## The CICD Hooks
+## The CI/CD Hooks
 
-Jive requires the following scripts be defined.
+Packages using the plan-driven contract define the following scripts:
 
 ```json
 {
   "scripts": {
-    "jive:cicd:get-config": "jive-library cicd get-config",
+    "jive:cicd:build:plan": "jive-library cicd build-plan",
     "jive:cicd:build": "jive-library cicd build",
     "jive:cicd:audit": "jive-library cicd audit",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
@@ -20,34 +23,43 @@ Jive requires the following scripts be defined.
 ```
 
 Those subcommands read the input variables described below and honor the stdout rules, so a
-package that extends an abstract unchanged has no hook code of its own to write. A package that
+package that extends an abstract unchanged writes no hook code of its own. A package that
 needs different behavior for one hook replaces that single script; the rest keep delegating.
 
+During migration, repositories whose `package.json` does **not** define `scripts["jive:cicd:build:plan"]`
+automatically run the [transitional `get-config` fallback](#transitional-get-config-fallback)
+using `jive:cicd:get-config` and per-environment `jive:cicd:deploy:plan`.
+
 `build` finishes by installing its own output into the workspace, so a later `audit` exercises
-the package the way a consumer machine would rather than the way the source tree does. That
-install is the `local` deploy environment: `local` and `preview` are both reserved, and a
-package that names either in `cicd.deploy.branches` is rejected by the abstract's schema.
+the package the way a consumer machine would rather than the way the source tree does.
 
 An abstract's repo cannot install itself from the registry, so it bootstraps: its own
-`jive:cicd:build` and `jive:cicd:get-config` run the CLI from source, and every later hook
-uses the binary that build installed. That also makes each pipeline run an integration test
-of the abstract against current source rather than its last release. A hook that bootstraps
-must keep its build output off stdout when the pipeline parses it — `get-config` is the case
-that matters, since a package manager's install progress would otherwise land in the JSON the
-config job reads.
+`jive:cicd:build:plan` (or `jive:cicd:get-config`) and `jive:cicd:build` run the CLI from source,
+and every later hook uses the binary that build installed. That also makes each pipeline run an
+integration test of the abstract against current source rather than its last release. A hook
+that bootstraps must keep its build and install output off stdout when the pipeline parses it —
+`build:plan`, `get-config`, and `deploy:plan` are the cases that matter, since package manager
+progress would otherwise land in the JSON the pipeline reads.
 
-## Hook inputs
+## Pipeline Jobs
 
-Every hook is invoked as `bun run <script-name>`, without positional arguments. `get-config`
-and `build` receive no input at all — they derive everything from the repository they are
-running in. `audit` also receives `GITHUB_TOKEN`, the run's own token with the permissions the
-caller grants, so it can read the run history of the branch it builds (`jive-library` tests
-only what changed since the branch's last passed run).
+In plan-driven mode (`scripts["jive:cicd:build:plan"]` defined):
 
-Two environment variables carry what the rest need.
+1. **`context` (`Load Context`):** Runs on `ubuntu-latest`, computes `JIVE_PIPELINE_CONTEXT`, and runs `jive:cicd:build:plan`.
+2. **`build` (`Build & Audit (<id>)`):** Matrix job over `tasks` from `build:plan` (skipped cleanly when `tasks` is `[]`). Each matrix entry runs on `task.runsOn` with `JIVE_BUILD_TARGET=<task.id>`, sets up `task.requiredSecrets`, runs `jive:cicd:build` and `jive:cicd:audit`, and uploads `dist/` (when present) as artifact `platform-output-<task.id>`.
+3. **`assemble` (`Assemble & Plan Deploy`):** Runs once after the `build` matrix succeeds, on `assemble.runsOn`. Sets up `assemble.requiredSecrets`, installs dependencies, downloads all `platform-output-*` artifacts into `dist/`, runs `JIVE_BUILD_TARGET=base bun run jive:cicd:build`, invokes unified `jive:cicd:deploy:plan`, runs `jive:cicd:upload-artifacts`, uploads the unified `build-output` artifact when deployments are scheduled, and base64-encodes the deploy plan for `read-deploy-plan`.
+4. **`read-deploy-plan` (`Read Deploy Plan`):** Runs on `ubuntu-latest` without reading any secrets (so GitHub Actions secret masks cannot drop JSON outputs) and decodes the deploy plan for `deploy`.
+5. **`deploy` (`<task.name>`):** Matrix job over `tasks` from `deploy:plan` (skipped cleanly when `tasks` is `[]`). Each matrix entry runs on `task.runsOn` in GitHub environment `task.environment` with URL `task.url`, sets up `task.requiredSecrets` (asking Jive via OIDC for any secret the repository does not set), and runs `jive:cicd:deploy`.
 
-`JIVE_PIPELINE_CONTEXT` describes the run, and goes to `upload-artifacts`, `deploy:plan`,
-and `deploy`. It is computed once per workflow and is identical in every job:
+## Hook Inputs
+
+Every hook is invoked as `bun run <script-name>`, without positional arguments.
+
+### `JIVE_PIPELINE_CONTEXT`
+
+`JIVE_PIPELINE_CONTEXT` describes the run and is computed once per workflow in `context`. It is
+identical in every job and passed to `build:plan`, `build`, `audit`, `deploy:plan`,
+`upload-artifacts`, and `deploy`:
 
 ```json
 {
@@ -70,197 +82,265 @@ and `deploy`. It is computed once per workflow and is identical in every job:
 Because `event` is tagged, a field only exists where it is meaningful: there is no PR number
 to ignore on a push, and no null branch to guard against.
 
-`JIVE_DEPLOY_ENVIRONMENT` is a bare string, not JSON, and goes only to `deploy:plan` and
-`deploy`. It names the single target that invocation is for, such as `latest` or `Preview`.
-Jive calls those hooks once per selected environment.
+### `JIVE_BUILD_TARGET`
 
-Neither variable carries configuration results, artifact contents, or credentials supplied
-separately by secret setup. Future providers fill the same `PipelineContext` fields rather
-than defining a shape of their own.
+`JIVE_BUILD_TARGET` is a bare string passed in plan mode to `jive:cicd:build` and `jive:cicd:audit`:
 
-### Secret setup
+- In each `build` matrix job, it equals the current task's `id` (for example `linux-x64` or `darwin-arm64`).
+- In the post-matrix `assemble` job, `jive:cicd:build` runs with `JIVE_BUILD_TARGET=base` after all `platform-output-*` artifacts have been downloaded into `dist/`.
 
-Secret setup puts each secret `cicd.requiredSecrets` names into the hooks' environment, under
-that name, and nothing else. It takes a secret from the repository's own secrets when the
-repository sets it. In the deploy job, it asks Jive for each one the repository doesn't set.
-The job signs in to `@jive-sh/server` with its GitHub Actions ID token, and Jive hands over
-each secret a connector of the repository's organization provides, `NPM_TOKEN` from its npm
-connection today. Jive decides this from the token's claims, never from the repository: only
-the shared pipeline's deploy job, run from `jive-sh/jive`'s `main` on the repository's `main`
-after a push or a manual run, in a repository of an organization registered with Jive, gets
-one. So a package of such an organization publishes to npm with no secret of its own.
+### `JIVE_DEPLOY_ENVIRONMENT`
 
-A deploy job still missing a required secret fails before `jive:cicd:deploy` runs, naming each
-one and Jive's reason. The build job never asks Jive. It sets what the repository sets and lists
-the rest, which the deploy job will ask for. So a hook in the build job must not depend on a
-secret the repository leaves to Jive.
+`JIVE_DEPLOY_ENVIRONMENT` is a bare string, not JSON. In plan mode, it is passed to
+`jive:cicd:deploy` and equals the deploy task's `environment` (for example `latest` or `Preview`).
+Unified `jive:cicd:deploy:plan` does **not** receive `JIVE_DEPLOY_ENVIRONMENT` because it plans
+all deploy targets for the run in one call. (In the legacy fallback, `deploy:plan` is invoked once
+per environment with `JIVE_DEPLOY_ENVIRONMENT` set.)
 
-## Hook overview
+### `GITHUB_TOKEN`
 
-Schemas below use TypeScript-style notation. `PipelineContext` is the object documented
-above. The `get-config` output is JSON, and so is the `deploy:plan` output, a `DeployPlan`
-(see its section). `void` means no return payload, and `none` means the hook is given no input.
+`jive:cicd:audit` receives `GITHUB_TOKEN`, the run's own token with `contents: read`, so it can
+read the run history of the branch it builds (`jive-library` tests only what changed since the
+branch's last passed run).
+
+### Secret Setup
+
+Secret setup puts each secret listed in the current task's `requiredSecrets` (or in
+`jive.cicd.requiredSecrets` in legacy mode) into the hooks' environment under that name, and
+nothing else. It takes a secret from the repository's own secrets when the repository sets it.
+In the `deploy` job, it asks Jive for each one the repository does not set: the job signs in to
+`@jive-sh/server` with its GitHub Actions ID token (`id-token: write`), and Jive hands over each
+secret a connector of the repository's organization provides (`NPM_TOKEN` from its npm connection
+today). Jive decides this from the token's claims, never from the repository: only the shared
+pipeline's `deploy` job, run from `jive-sh/jive`'s `main` on the repository's `main` after a push
+or manual run, in a repository of an organization registered with Jive, receives one.
+
+A `deploy` job still missing a required secret fails before `jive:cicd:deploy` runs, naming each
+missing secret and Jive's reason. The `build` and `assemble` jobs never ask Jive: they set what
+the repository sets and list the rest as deferred to `deploy`. A hook in `build` or `assemble`
+must therefore not depend on a secret left to Jive.
+
+## Hook Overview (Plan-Driven Mode)
 
 | Script | Input | Output |
 | --- | --- | --- |
-| `jive:cicd:get-config` | `none` | `JivePackageConfig` — the package's `jive` block, validated (see below) |
-| `jive:cicd:build` | `none` | `void` |
-| `jive:cicd:audit` | `GITHUB_TOKEN: string` | `void` |
-| `jive:cicd:deploy:plan` | `JIVE_DEPLOY_ENVIRONMENT: string` + `JIVE_PIPELINE_CONTEXT: PipelineContext` | `DeployPlan` |
+| `jive:cicd:build:plan` | `JIVE_PIPELINE_CONTEXT: PipelineContext` | `BuildPlan` JSON |
+| `jive:cicd:build` | `JIVE_BUILD_TARGET: string`, `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |
+| `jive:cicd:audit` | `GITHUB_TOKEN: string`, `JIVE_BUILD_TARGET: string`, `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |
+| `jive:cicd:deploy:plan` | `JIVE_PIPELINE_CONTEXT: PipelineContext` | `UnifiedDeployPlan` JSON |
 | `jive:cicd:upload-artifacts` | `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |
-| `jive:cicd:deploy` | `JIVE_DEPLOY_ENVIRONMENT: string` + `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |
+| `jive:cicd:deploy` | `JIVE_DEPLOY_ENVIRONMENT: string`, `JIVE_PIPELINE_CONTEXT: PipelineContext` | `void` |
 
-All scripts must exit zero on success and nonzero on failure. A nonzero exit fails the
-calling step. For the two hooks with consumed stdout, print only the documented result
-there and send diagnostics to stderr. Other hooks may log to stdout or stderr; their
-logs are not parsed as return values. Scripts do not write GitHub action outputs themselves.
+All scripts must exit zero on success and nonzero on failure. For stdout-parsed hooks
+(`build:plan`, `deploy:plan`, and legacy `get-config`), print only the documented JSON object on
+stdout and send diagnostics to stderr. Other hooks may log to stdout or stderr; their logs are
+not parsed. Scripts do not write GitHub Actions outputs themselves.
 
-Define every hook reached by your pipeline. Jive does not skip missing scripts. A hook
-with no work can be an explicit successful no-op, except that `get-config` and `deploy:plan`
-must still return their required result when invoked.
+Define every hook reached by your pipeline. Jive does not skip missing scripts. A hook with no
+work can be an explicit successful no-op, except that plan hooks must still print valid JSON.
 
-## `jive:cicd:get-config`
+## Shared Runner Selector (`RunsOn`)
 
-Runs after checkout, Bun setup, and dependency installation in the context job, before build
-eligibility is decided. That job uses `ubuntu-latest`; the runner this returns applies to the
-build and deployment jobs. Secret setup has not run yet.
+Both `build:plan` and `deploy:plan` select runners with a `RunsOn` value matching GitHub Actions'
+`runs-on` syntax:
 
-Print the package's `jive` block as one JSON object, validated against the abstract's schema:
+```ts
+type RunsOn =
+  | string // non-empty runner label, e.g. "ubuntu-latest"
+  | [string, ...string[]] // non-empty array of non-empty labels
+  | { group?: string; labels?: string | [string, ...string[]] }; // at least one of group or labels
+```
+
+## `jive:cicd:build:plan`
+
+Runs in the `context` job on `ubuntu-latest` after checkout, Bun setup, and dependency
+installation (unless `prepare_workspace_in_deploy` is enabled). Secret setup has not run yet.
+
+Receives `JIVE_PIPELINE_CONTEXT` and prints one JSON object matching `BuildPlan`:
+
+```ts
+type BuildPlan = {
+  tasks: Array<{
+    id: string; // non-empty, unique across tasks, no whitespace or / \ : " < > | * ?
+    runsOn: RunsOn;
+    requiredSecrets?: string[]; // defaults to [] when omitted
+  }>;
+  ordering: "parallel" | "sequential";
+  assemble?: { // required whenever tasks is non-empty
+    runsOn: RunsOn;
+    requiredSecrets?: string[]; // defaults to [] when omitted
+  };
+};
+```
+
+Example for a multi-platform library:
 
 ```json
 {
-  "cicd": {
-    "deploy": {
-      "verb": "Deploy to",
-      "branches": { "main": ["Staging", "Production"] },
-      "previews": true,
-      "sequentially": true
-    },
-    "runsOnPullRequests": true,
-    "runsOn": "ubuntu-latest"
-  }
+  "tasks": [
+    { "id": "linux-x64", "runsOn": "ubuntu-latest", "requiredSecrets": [] },
+    { "id": "darwin-arm64", "runsOn": "macos-latest", "requiredSecrets": [] }
+  ],
+  "ordering": "parallel",
+  "assemble": { "runsOn": "ubuntu-latest", "requiredSecrets": [] }
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `cicd.deploy.verb` | Verb used in deployment job display names. |
-| `cicd.deploy.branches` | Maps branch names to ordered, non-empty arrays of deployment environment names. `{}` means no branch ever deploys. |
-| `cicd.deploy.previews` | Enables a `Preview` deployment for pull requests and unmapped manual-run branches. |
-| `cicd.deploy.sequentially` | Deploys a branch's environments one at a time in listed order when true; all at once when false. |
-| `cicd.runsOnPullRequests` | Enables build work for pull request events. |
-| `cicd.runsOn` | Runner string, array of runner labels, or object containing `group` and/or `labels`. |
+Example skipping build cleanly (for example on a pull request when PR builds are disabled):
 
-This hook owns validation. The `load-context` action passes the result through as its
-`package-config` output without interpreting any field, so a malformed config fails here
-rather than somewhere downstream. Nothing is optional, so there are no defaults to apply.
+```json
+{
+  "tasks": [],
+  "ordering": "parallel"
+}
+```
 
-## `jive:cicd:build`
+Validation rules:
 
-Runs after checkout, Bun setup, secret setup, and dependency installation in an eligible
-build job. Compile, bundle, or otherwise prepare the package here. There is no structured
-stdout result. Files needed by deployment must remain available for artifact transfer.
+- Extra unknown keys are rejected (`onExcessProperty: "error"`).
+- `requiredSecrets` may be omitted (normalized to `[]`), but must not be `null` or contain empty strings.
+- Each task `id` must be unique and valid as part of the `platform-output-<id>` artifact name.
+- `ordering: "sequential"` runs matrix entries one at a time (`max-parallel: 1`); `"parallel"` runs them concurrently (`max-parallel: 256`).
+- Returning `tasks: []` skips `build`, `assemble`, `read-deploy-plan`, and `deploy`, and the workflow succeeds.
 
-An abstract's `build` may also install its own output into the workspace so that `audit` runs
-against the installed package rather than the source tree. `jive-abstract-library` does this,
-building every platform but installing only the host's.
+## `jive:cicd:build` and Post-Matrix Assembly
 
-The current pipeline runs this job for enabled PRs, manual (`workflow_dispatch`) runs,
-and every push, whether or not its branch has an entry in `cicd.deploy.branches`.
+In plan mode, `jive:cicd:build` runs in two places:
+
+1. **Per-target `build` matrix jobs (`JIVE_BUILD_TARGET=<task.id>`):** Compile, bundle, or prepare the target's output under `dist/` (for example `dist/linux-x64/`), and install the target locally if `jive:cicd:audit` tests the installed package. After `audit` succeeds, the job uploads `dist/` (when present) as `platform-output-<task.id>` using `actions/upload-artifact@v7`.
+2. **Post-matrix `assemble` job (`JIVE_BUILD_TARGET=base`):** Runs once after all matrix build/audit jobs succeed. The job checks out the repository, sets up `assemble.requiredSecrets`, installs dependencies, downloads all `platform-output-*` artifacts into `dist/` (`actions/download-artifact@v4` with `pattern: platform-output-*`, `merge-multiple: true`, `path: dist`), and invokes `JIVE_BUILD_TARGET=base bun run jive:cicd:build`. Abstracts such as `jive-abstract-library` use this invocation to assemble `dist/base/` alongside every `dist/<platform>/` directory and restore executable permissions that artifact zipping strips.
 
 ## `jive:cicd:audit`
 
-Runs after a successful build. Perform unit tests, linting, or other checks here. There
-is no structured stdout result; exit nonzero to prevent deployment planning, artifact upload,
-and deployment from proceeding. There is no separate unit-test or integration-test hook
-in the current workflow.
+Runs after `jive:cicd:build` in each `build` matrix job. Perform unit tests, linting, type
+checking, or other checks for the current `JIVE_BUILD_TARGET`. There is no structured stdout
+result; exit nonzero to stop assembly and deployment.
 
-## `jive:cicd:deploy:plan`
+## `jive:cicd:deploy:plan` (Unified)
 
-Runs during deployment sequencing in the build job, after audit and before artifact upload or
-deployment. Jive calls it once per selected environment, passing that name in
-`JIVE_DEPLOY_ENVIRONMENT`, and the hook says whether this run has anything to deploy there and,
-if it does, where the deployment will be reachable. Print exactly one JSON object of this type:
+Runs once in the `assemble` job after assembly and before `jive:cicd:upload-artifacts`. Receives
+`JIVE_PIPELINE_CONTEXT` (and no `JIVE_DEPLOY_ENVIRONMENT`) and owns all branch, event, preview,
+and version-bump decisions. Prints one JSON object matching `UnifiedDeployPlan`:
 
 ```ts
-type DeployPlan =
-  | { deploy: false }
-  | { deploy: true; url: string } // an absolute HTTP(S) URL
+type UnifiedDeployPlan = {
+  tasks: Array<{
+    name: string; // display name for the deploy job, e.g. "Publish Tag latest"
+    environment: string; // GitHub Actions environment name and JIVE_DEPLOY_ENVIRONMENT
+    url: string; // absolute HTTP(S) URL for the GitHub deployment link
+    runsOn: RunsOn;
+    requiredSecrets?: string[]; // defaults to [] when omitted
+  }>;
+  ordering: "parallel" | "sequential";
+};
 ```
 
-For example, a library whose version is already on its registry prints `{"deploy":false}`, and a
-new version prints:
+Example publishing a package to npm:
 
 ```json
-{"deploy":true,"url":"https://www.npmjs.com/package/jive-abstract-library/v/0.2.0"}
+{
+  "tasks": [
+    {
+      "name": "Publish Tag latest",
+      "environment": "latest",
+      "url": "https://www.npmjs.com/package/@jive-sh/jive/v/0.42.0",
+      "runsOn": "ubuntu-latest",
+      "requiredSecrets": ["NPM_TOKEN"]
+    }
+  ],
+  "ordering": "sequential"
+}
 ```
 
-It also receives `JIVE_PIPELINE_CONTEXT`, and owns the mapping from environment, branch, and
-pull request to a URL. For example, `Preview` plus PR 42 can resolve to `https://pr-42.example.com`,
-while `Production` resolves to the canonical application URL. The plan must be decided before
-deployment; this hook is not a callback that receives the completed deploy's output.
-`jive-abstract-library` exports this type as `DeployPlan`, and the factory every abstract builds its
-CLI from prints it.
-
-Jive trims surrounding whitespace and validates the rest against `DeployPlan`: anything else,
-including extra fields, a URL that is not absolute HTTP(S), or a nonzero exit, fails sequencing.
-It drops every environment planned `{"deploy":false}`, logging `<environment>: nothing to deploy`,
-and combines the rest into an array such as:
+Example when nothing should deploy (for example an unmapped branch, or a library whose version is
+already published):
 
 ```json
-[
-  { "name": "Staging", "url": "https://staging.example.com" },
-  { "name": "Production", "url": "https://example.com" }
-]
+{
+  "tasks": [],
+  "ordering": "parallel"
+}
 ```
 
-That array is the action's `environments` output, not the script's output. The deployment
-matrix uses each entry's URL for the GitHub deployment link. When no environment is left, or
-none was selected, the deploy job is skipped and the run still succeeds; no plan script runs if
-no environment is selected.
+Validation rules:
 
-Selection uses these rules:
-
-- PR runs select only `Preview` when preview deployments are enabled; otherwise none.
-- An unmapped branch on a manual run also selects `Preview` when enabled; otherwise none.
-- An unmapped branch on a push selects none, even when preview deployments are enabled.
-- A mapped branch uses its configured names, in order. Each mapped branch must name at least one environment; to stop a branch deploying, remove its entry rather than mapping it to an empty array.
+- Extra unknown keys are rejected (`onExcessProperty: "error"`).
+- `url` must be an absolute `http:` or `https:` URL containing no whitespace.
+- `requiredSecrets` defaults to `[]` when omitted and must not be `null`.
+- When `tasks` is `[]`, `will-deploy` is `false`, `build-output` is not uploaded, the `deploy` job is skipped, and the workflow succeeds.
+- `ordering: "sequential"` runs deploy tasks one at a time (`max-parallel: 1`) in listed order; `"parallel"` runs them all at once (`max-parallel: 256`).
 
 ## `jive:cicd:upload-artifacts`
 
-Runs after successful sequencing in the build job, including when no deployment was
-selected. Use it for whatever the package needs done once per build. It receives
-`JIVE_PIPELINE_CONTEXT` but no environment, since it runs once for the whole build rather than
-once per target. There is no structured stdout result.
+Runs in `assemble` (or `build-legacy`) after deploy planning, including when no deployment is
+scheduled. Receives `JIVE_PIPELINE_CONTEXT` and has no structured stdout result.
 
-After this hook succeeds, Jive separately uploads `path: .` as the `build-output` workflow
-artifact if a deployment is selected. The hook does not return an artifact path or name.
-The deploy job downloads that artifact into its working directory and runs
-`bun install --frozen-lockfile` there, but does not check out the repository, so the artifact
-must carry every file the deploy command needs besides dependencies. Artifact inclusion is controlled by the upload action's settings, not this API.
+After this hook succeeds, if `will-deploy` is `true`, Jive uploads `.` (excluding `node_modules`,
+including hidden files) as the unified `build-output` workflow artifact. The `deploy` job
+downloads `build-output` and runs `bun install --frozen-lockfile` without checking out the
+repository (unless `prepare_workspace_in_deploy` is `true`), so the workspace must contain every
+assembled file the deploy hook needs besides `node_modules`.
 
 ## `jive:cicd:deploy`
 
-Runs for each selected matrix entry after artifact download, Bun setup, dependency
-installation, and secret setup.
-Read the target name from `JIVE_DEPLOY_ENVIRONMENT`, and the run's details from
-`JIVE_PIPELINE_CONTEXT`, then perform the deployment. `jive-abstract-library` publishes to
-npm from here, for example, because the environment is what selects the version and dist-tag
-to release under — but where a package does its publishing is its own call.
-There is no structured stdout result; printing a URL here does not update the deployment
-link, which `deploy:plan` resolved earlier.
+Runs once per planned deploy task after artifact download (or workspace preparation when
+`prepare_workspace_in_deploy` is `true`), Bun setup, dependency installation, and secret setup.
+Reads the target environment from `JIVE_DEPLOY_ENVIRONMENT` and run metadata from
+`JIVE_PIPELINE_CONTEXT`, then performs the deployment. Each matrix job runs in the GitHub Actions
+environment named `task.environment` with URL `task.url`. Printing a URL here does not change the
+GitHub deployment URL resolved by `deploy:plan`.
 
-`cicd.deploy.sequentially` decides whether the matrix runs one environment at a time
-(`max-parallel: 1`) or all of them at once. Sequencing preserves the configured array
-order, but the script API does not provide a promotion/approval protocol between matrix
-jobs. Each matrix job runs in the GitHub Actions environment named after its target, the
-same string passed in `JIVE_DEPLOY_ENVIRONMENT` (for example `latest`). Anything that matches
-on the environment, such as an npm trusted publisher's environment field, must use that name.
+## Transitional `get-config` Fallback
 
-## Trying a hook locally
+While existing repositories migrate from static `jive.cicd` configuration to `jive:cicd:build:plan`
+and unified `jive:cicd:deploy:plan`, any repository whose `package.json` does **not** define
+`scripts["jive:cicd:build:plan"]` runs the legacy path unchanged:
 
-Supply the same input manually when testing a script outside CI. For example, after
-defining a plan hook in your package:
+1. `load-context` invokes `jive:cicd:get-config` (no inputs) and passes its `jive` JSON block through:
+   ```json
+   {
+     "cicd": {
+       "deploy": {
+         "verb": "Deploy to",
+         "branches": { "main": ["Staging", "Production"] },
+         "previews": true,
+         "sequentially": true
+       },
+       "requiredSecrets": ["NPM_TOKEN"],
+       "runsOnPullRequests": true,
+       "runsOn": "ubuntu-latest"
+     }
+   }
+   ```
+2. A single `build-legacy` job runs on `cicd.runsOn` for enabled PRs, manual runs, and pushes, setting up `jive.cicd.requiredSecrets` from `package.json`, running `jive:cicd:build` and `jive:cicd:audit`, and running `sequence-deploys` in legacy mode.
+3. Legacy `sequence-deploys` selects environments from `cicd.deploy.branches` / `cicd.deploy.previews`:
+   - Pull requests select `["Preview"]` when `previews` is `true`, else `[]`.
+   - Unmapped branches on `DIRECT_WORKFLOW_RUN` select `["Preview"]` when `previews` is `true`, else `[]`.
+   - Unmapped branches on `COMMIT` select `[]`.
+   - Mapped branches select their configured environment list in order.
+4. For each selected environment, legacy `sequence-deploys` invokes `jive:cicd:deploy:plan` with `JIVE_DEPLOY_ENVIRONMENT=<env>` and `JIVE_PIPELINE_CONTEXT`, expecting:
+   ```ts
+   type LegacyDeployPlan =
+     | { deploy: false }
+     | { deploy: true; url: string }; // absolute HTTP(S) URL
+   ```
+5. `read-deploy-plan` normalizes the legacy environments with `cicd.deploy.verb`, `cicd.runsOn`, and `cicd.deploy.sequentially` for the shared `deploy` job, which falls back to `package.json`'s `jive.cicd.requiredSecrets` during secret setup.
+
+## Trying Hooks Locally
+
+Supply `JIVE_PIPELINE_CONTEXT` manually when testing plan hooks outside CI:
+
+```sh
+JIVE_PIPELINE_CONTEXT='{"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"feature/example","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"PULL_REQUEST","id":"42","destinationBranch":"main"}}' \
+  bun run jive:cicd:build:plan
+```
+
+```sh
+JIVE_PIPELINE_CONTEXT='{"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"main","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"COMMIT"}}' \
+  bun run jive:cicd:deploy:plan
+```
+
+For a legacy package not yet migrated to `jive:cicd:build:plan`, also set `JIVE_DEPLOY_ENVIRONMENT`:
 
 ```sh
 JIVE_DEPLOY_ENVIRONMENT=Preview \
@@ -268,13 +348,17 @@ JIVE_DEPLOY_ENVIRONMENT=Preview \
   bun run jive:cicd:deploy:plan
 ```
 
-`JIVE_PIPELINE_CONTEXT` is a complete value, not an abbreviation — every field above is
-present in a real run, and there are no others. Build, upload, and deploy hooks can have side
-effects; this example invokes only deployment planning.
+`JIVE_PIPELINE_CONTEXT` is a complete value, not an abbreviation — every field above is present
+in a real run, and there are no others. Build, upload, and deploy hooks can have side effects;
+these examples invoke only planning hooks.
 
-## Abstract Package.json Validation
+## Abstract `package.json` Validation
 
-A package's `package.json` is validated against the JSON Schema of the Jive abstract that package extends — a library package, for example, extends `jive-abstract-library`. The abstract's build renders that schema to `package.schema.json`, a gitignored sibling of `package.json`, and points the manifest's `$schema` at it so an editor validates the config as you type. Rebuilding refreshes it.
+A package's `package.json` is validated against the JSON Schema of the Jive abstract that package
+extends — a library package, for example, extends `jive-abstract-library`. The abstract's build
+renders that schema to `package.schema.json`, a gitignored sibling of `package.json`, and points
+the manifest's `$schema` at it so an editor validates the config as you type. Rebuilding refreshes
+it.
 
 ```json
 {

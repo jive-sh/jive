@@ -3,12 +3,14 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { appendFileSync, readFileSync } from "node:fs";
 
 /**
- * Puts the secrets a package lists in `jive.cicd.requiredSecrets` into the job's environment (`GITHUB_ENV`), for its
- * build and deploy hooks. Each comes from the repository's own secrets when it sets one. In the deploy job, every one
- * the repository doesn't set is asked of Jive: the job signs in to @jive-sh/server with its GitHub Actions ID token
- * and Jive hands it each one a connector of its organization provides and the job may hold (`NPM_TOKEN`, from the
- * organization's npm connection), deciding from the token's claims, never from the repository. A deploy still missing
- * one fails, naming Jive's reason; a build job, which never asks Jive, only says which ones the deploy job will ask for.
+ * Puts required secrets into the job's environment (`GITHUB_ENV`), for its build, assemble, and deploy hooks.
+ * In plan mode, the task's `requiredSecrets` list is supplied directly via `REQUIRED_SECRETS`; in legacy mode,
+ * it falls back to reading `jive.cicd.requiredSecrets` from `package.json`. Each secret comes from the
+ * repository's own secrets when it sets one. In the deploy job, every one the repository doesn't set is asked
+ * of Jive: the job signs in to @jive-sh/server with its GitHub Actions ID token and Jive hands it each one a
+ * connector of its organization provides and the job may hold (`NPM_TOKEN`, from the organization's npm
+ * connection), deciding from the token's claims, never from the repository. A deploy still missing one fails,
+ * naming Jive's reason; a build job, which never asks Jive, only says which ones the deploy job will ask for.
  */
 
 /** Where the job asks, and the audience its ID token names: Jive's API. */
@@ -224,10 +226,21 @@ export function* resolveSecrets(input: {
   };
 }
 
+const RequiredSecretsInput = e.Schema.fromJsonString(e.Schema.Array(e.Schema.NonEmptyString));
+
+/** Decodes an explicit `REQUIRED_SECRETS` JSON array passed for a plan task. */
+export function decodeRequiredSecrets(raw: string): e.Effect.Effect<ReadonlyArray<string>, string> {
+  return e.pipe(
+    e.Schema.decodeUnknownEffect(RequiredSecretsInput)(raw.trim()),
+    e.Effect.mapError((error) => `setup-secrets was given an invalid required-secrets list: ${formatSchemaError(error.issue)}`),
+  );
+}
+
 const ActionInputs = e.Schema.Struct({
   SECRETS_JSON: e.Schema.String,
   PHASE: e.Schema.Literals(["build", "deploy"]),
   GITHUB_ENV: e.Schema.NonEmptyString,
+  REQUIRED_SECRETS: e.Schema.OptionFromOptionalKey(e.Schema.String),
   ACTIONS_ID_TOKEN_REQUEST_URL: e.Schema.OptionFromOptionalKey(e.Schema.String),
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: e.Schema.OptionFromOptionalKey(e.Schema.String),
 });
@@ -237,6 +250,26 @@ const PackageJson = e.Schema.fromJsonString(
     jive: e.Schema.Struct({ cicd: e.Schema.Struct({ requiredSecrets: e.Schema.Array(e.Schema.String) }) }),
   }),
 );
+
+function* loadRequiredSecrets(
+  maybeRequiredSecrets: e.Option.Option<string>,
+): e.Effect.fn.Return<{ readonly source: "task" | "manifest"; readonly required: ReadonlyArray<string> }, string> {
+  const maybeProvided = e.Option.filter(maybeRequiredSecrets, (raw) => raw.trim() !== "");
+  if (e.Option.isSome(maybeProvided)) {
+    const required = yield* decodeRequiredSecrets(maybeProvided.value);
+    return { source: "task", required };
+  }
+  const manifest = yield* e.pipe(
+    e.Effect.try({ try: () => readFileSync("package.json", "utf8"), catch: () => "setup-secrets found no package.json in the job's working directory" }),
+    e.Effect.flatMap((text) =>
+      e.pipe(
+        e.Schema.decodeUnknownEffect(PackageJson)(text),
+        e.Effect.mapError((error) => `package.json has no jive.cicd.requiredSecrets list: ${formatSchemaError(error.issue)}`),
+      ),
+    ),
+  );
+  return { source: "manifest", required: manifest.jive.cicd.requiredSecrets };
+}
 
 function* main(): e.Effect.fn.Return<void, string> {
   const inputs = yield* e.pipe(
@@ -251,17 +284,10 @@ function* main(): e.Effect.fn.Return<void, string> {
   // masking the blob made a lone "{" a secret and silently dropped any job output containing one.
   const secrets = e.Record.filter(e.Record.getSomes(rawSecrets), (value) => value !== "");
   for (const value of Object.values(secrets)) yield* mask(value);
-  const manifest = yield* e.pipe(
-    e.Effect.try({ try: () => readFileSync("package.json", "utf8"), catch: () => "setup-secrets found no package.json in the job's working directory" }),
-    e.Effect.flatMap((text) =>
-      e.pipe(
-        e.Schema.decodeUnknownEffect(PackageJson)(text),
-        e.Effect.mapError((error) => `package.json has no jive.cicd.requiredSecrets list: ${formatSchemaError(error.issue)}`),
-      ),
-    ),
-  );
-  const required = manifest.jive.cicd.requiredSecrets;
-  yield* e.Effect.log(`package.json's jive.cicd.requiredSecrets: ${required.length > 0 ? required.join(", ") : "none"}; this is the ${inputs.PHASE} job`);
+
+  const { source, required } = yield* loadRequiredSecrets(inputs.REQUIRED_SECRETS);
+  const label = source === "task" ? "task requiredSecrets" : "package.json's jive.cicd.requiredSecrets";
+  yield* e.Effect.log(`${label}: ${required.length > 0 ? required.join(", ") : "none"}; this is the ${inputs.PHASE} job`);
 
   const maybeIdTokenRequest = e.Option.all({ url: inputs.ACTIONS_ID_TOKEN_REQUEST_URL, token: inputs.ACTIONS_ID_TOKEN_REQUEST_TOKEN });
   const resolved = yield* e.pipe(
@@ -277,9 +303,8 @@ function* main(): e.Effect.fn.Return<void, string> {
   if (resolved.fromJive.length > 0) yield* e.Effect.log(`From Jive (${JIVE_API}): ${resolved.fromJive.join(", ")}`);
   for (const { variable, reason } of resolved.unset) yield* e.Effect.log(`${variable} is not set: ${reason}`);
   if (inputs.PHASE === "deploy" && resolved.unset.length > 0) {
-    return yield* e.Effect.fail(
-      `the deploy job is missing ${resolved.unset.map(({ variable }) => variable).join(", ")}, which package.json's jive.cicd.requiredSecrets lists`,
-    );
+    const sourceDescription = source === "task" ? "the task's requiredSecrets" : "package.json's jive.cicd.requiredSecrets";
+    return yield* e.Effect.fail(`the deploy job is missing ${resolved.unset.map(({ variable }) => variable).join(", ")}, which ${sourceDescription} lists`);
   }
 }
 

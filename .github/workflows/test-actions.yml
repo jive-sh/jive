@@ -8,6 +8,22 @@ on:
   workflow_dispatch:
 
 jobs:
+  load-context:
+    name: Load Context
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .github/actions/load-context
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck and Test
+        run: bun run test
+
   sequence-deploys:
     name: Sequence Deploys
     runs-on: ubuntu-latest
