@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import * as e from "effect";
 
 const WORKFLOW_PATH = resolve(import.meta.dir, "../../workflows/reusable-pipeline.yml");
 
@@ -9,20 +10,28 @@ type JobResult = "success" | "failure" | "cancelled" | "skipped";
 interface WorkflowJob {
   readonly id: string;
   readonly needs: ReadonlyArray<string>;
-  readonly ifExpr: string | undefined;
+  readonly maybeIfExpr: e.Option.Option<string>;
 }
 
-interface WorkflowDocument {
-  readonly jobs: Record<string, { readonly needs?: string | ReadonlyArray<string>; readonly if?: unknown }>;
-}
+const WorkflowJobDefinition = e.Schema.Struct({
+  needs: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Array(e.Schema.String)])),
+  if: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Boolean, e.Schema.Number])),
+});
+
+const WorkflowDocument = e.Schema.Struct({
+  jobs: e.Schema.Record(e.Schema.String, WorkflowJobDefinition),
+});
 
 const loadWorkflowJobs = (): ReadonlyArray<WorkflowJob> => {
   const raw = readFileSync(WORKFLOW_PATH, "utf8");
-  const parsed = Bun.YAML.parse(raw) as WorkflowDocument;
+  const parsed = e.Schema.decodeUnknownSync(WorkflowDocument)(Bun.YAML.parse(raw));
   return Object.entries(parsed.jobs).map(([id, def]) => ({
     id,
-    needs: def.needs === undefined ? [] : typeof def.needs === "string" ? [def.needs] : [...def.needs],
-    ifExpr: def.if === undefined ? undefined : String(def.if).trim(),
+    needs: e.Option.match(def.needs, {
+      onNone: () => [],
+      onSome: (needs) => (typeof needs === "string" ? [needs] : [...needs]),
+    }),
+    maybeIfExpr: e.Option.map(def.if, (value) => String(value).trim()),
   }));
 };
 
@@ -50,7 +59,7 @@ const tokenize = (input: string): ReadonlyArray<Token> => {
   const tokens: Token[] = [];
   let i = 0;
   while (i < src.length) {
-    const ch = src[i]!;
+    const ch = src.charAt(i);
     if (/\s/.test(ch)) {
       i++;
       continue;
@@ -75,8 +84,9 @@ const tokenize = (input: string): ReadonlyArray<Token> => {
       let value = "";
       i++;
       while (i < src.length) {
-        if (src[i] === "'") {
-          if (src[i + 1] === "'") {
+        const current = src.charAt(i);
+        if (current === "'") {
+          if (src.charAt(i + 1) === "'") {
             value += "'";
             i += 2;
             continue;
@@ -84,7 +94,7 @@ const tokenize = (input: string): ReadonlyArray<Token> => {
           i++;
           break;
         }
-        value += src[i]!;
+        value += current;
         i++;
       }
       tokens.push({ kind: "string", value });
@@ -92,8 +102,8 @@ const tokenize = (input: string): ReadonlyArray<Token> => {
     }
     if (/[0-9]/.test(ch)) {
       let num = "";
-      while (i < src.length && /[0-9.]/.test(src[i]!)) {
-        num += src[i]!;
+      while (i < src.length && /[0-9.]/.test(src.charAt(i))) {
+        num += src.charAt(i);
         i++;
       }
       tokens.push({ kind: "number", value: Number(num) });
@@ -101,8 +111,8 @@ const tokenize = (input: string): ReadonlyArray<Token> => {
     }
     if (/[A-Za-z_]/.test(ch)) {
       let ident = "";
-      while (i < src.length && /[A-Za-z0-9_-]/.test(src[i]!)) {
-        ident += src[i]!;
+      while (i < src.length && /[A-Za-z0-9_-]/.test(src.charAt(i))) {
+        ident += src.charAt(i);
         i++;
       }
       tokens.push({ kind: "ident", value: ident });
@@ -125,53 +135,52 @@ const parseExpression = (input: string): Expr => {
   const tokens = tokenize(input);
   let pos = 0;
 
-  const peek = (): Token | undefined => tokens[pos];
-  const consume = (): Token => {
-    const token = tokens[pos];
-    if (token === undefined) throw new Error(`Unexpected end of expression: ${input}`);
-    pos++;
-    return token;
-  };
+  const peek = (): e.Option.Option<Token> => e.Option.fromUndefinedOr(tokens[pos]);
+  const consume = (): Token =>
+    e.Option.match(peek(), {
+      onNone: () => {
+        throw new Error(`Unexpected end of expression: ${input}`);
+      },
+      onSome: (token) => {
+        pos++;
+        return token;
+      },
+    });
   const expectPunct = (value: "(" | ")" | "[" | "]" | "." | ","): void => {
     const token = consume();
     if (token.kind !== "punct" || token.value !== value) {
       throw new Error(`Expected "${value}", got ${JSON.stringify(token)} in expression: ${input}`);
     }
   };
+  const isNextOp = (op: "&&" | "||" | "==" | "!=" | "!"): boolean => e.Option.exists(peek(), (token) => token.kind === "op" && token.value === op);
+  const isNextPunct = (punct: "(" | ")" | "[" | "]" | "." | ","): boolean =>
+    e.Option.exists(peek(), (token) => token.kind === "punct" && token.value === punct);
 
   const parseOr = (): Expr => {
     let left = parseAnd();
-    while (true) {
-      const next = peek();
-      if (next?.kind === "op" && next.value === "||") {
-        consume();
-        left = { kind: "binary", op: "||", left, right: parseAnd() };
-      } else {
-        return left;
-      }
+    while (isNextOp("||")) {
+      consume();
+      left = { kind: "binary", op: "||", left, right: parseAnd() };
     }
+    return left;
   };
 
   const parseAnd = (): Expr => {
     let left = parseEquality();
-    while (true) {
-      const next = peek();
-      if (next?.kind === "op" && next.value === "&&") {
-        consume();
-        left = { kind: "binary", op: "&&", left, right: parseEquality() };
-      } else {
-        return left;
-      }
+    while (isNextOp("&&")) {
+      consume();
+      left = { kind: "binary", op: "&&", left, right: parseEquality() };
     }
+    return left;
   };
 
   const parseEquality = (): Expr => {
     let left = parseUnary();
     while (true) {
-      const next = peek();
-      if (next?.kind === "op" && (next.value === "==" || next.value === "!=")) {
+      const maybeNext = peek();
+      if (e.Option.isSome(maybeNext) && maybeNext.value.kind === "op" && (maybeNext.value.value === "==" || maybeNext.value.value === "!=")) {
         consume();
-        left = { kind: "binary", op: next.value, left, right: parseUnary() };
+        left = { kind: "binary", op: maybeNext.value.value, left, right: parseUnary() };
       } else {
         return left;
       }
@@ -179,8 +188,7 @@ const parseExpression = (input: string): Expr => {
   };
 
   const parseUnary = (): Expr => {
-    const next = peek();
-    if (next?.kind === "op" && next.value === "!") {
+    if (isNextOp("!")) {
       consume();
       return { kind: "not", operand: parseUnary() };
     }
@@ -190,13 +198,12 @@ const parseExpression = (input: string): Expr => {
   const parsePostfix = (): Expr => {
     let expr = parsePrimary();
     while (true) {
-      const next = peek();
-      if (next?.kind === "punct" && next.value === ".") {
+      if (isNextPunct(".")) {
         consume();
         const prop = consume();
         if (prop.kind !== "ident") throw new Error(`Expected property name after ".", got ${JSON.stringify(prop)}`);
         expr = { kind: "member", object: expr, property: { kind: "literal", value: prop.value } };
-      } else if (next?.kind === "punct" && next.value === "[") {
+      } else if (isNextPunct("[")) {
         consume();
         const index = parseOr();
         expectPunct("]");
@@ -220,13 +227,12 @@ const parseExpression = (input: string): Expr => {
     if (token.kind === "ident") {
       if (token.value === "true") return { kind: "literal", value: true };
       if (token.value === "false") return { kind: "literal", value: false };
-      const next = peek();
-      if (next?.kind === "punct" && next.value === "(") {
+      if (isNextPunct("(")) {
         consume();
         const args: Expr[] = [];
-        if (!(peek()?.kind === "punct" && peek()?.value === ")")) {
+        if (!isNextPunct(")")) {
           args.push(parseOr());
-          while (peek()?.kind === "punct" && peek()?.value === ",") {
+          while (isNextPunct(",")) {
             consume();
             args.push(parseOr());
           }
@@ -305,29 +311,57 @@ const collectNeedsResultDeps = (expr: Expr, out: Set<string>): void => {
   }
 };
 
+type EvalValue = string | number | boolean | ReadonlyArray<EvalValue> | { readonly [key: string]: EvalValue };
+
+type NeedsEntry = {
+  readonly result: JobResult;
+  readonly outputs: Readonly<Record<string, string>>;
+};
+
 interface EvalContext {
   readonly cancelled: boolean;
   readonly ancestorResults: ReadonlyMap<string, JobResult>;
-  readonly needs: Readonly<Record<string, { readonly result: JobResult; readonly outputs?: Readonly<Record<string, string>> }>>;
+  readonly needs: Readonly<Record<string, NeedsEntry>>;
   readonly inputs: Readonly<Record<string, string | boolean>>;
   readonly github: Readonly<Record<string, string>>;
 }
 
-const ghaTruthy = (value: unknown): boolean => {
-  if (value === null || value === undefined || value === false || value === 0 || value === "") return false;
+const UnknownArray = e.Schema.Array(e.Schema.Unknown);
+const UnknownRecord = e.Schema.Record(e.Schema.String, e.Schema.Unknown);
+
+const toEvalValue = (raw: unknown): EvalValue => {
+  const maybeValue = e.Option.fromNullishOr(raw);
+  if (e.Option.isNone(maybeValue)) return "";
+  const value = maybeValue.value;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  const maybeArray = e.Schema.decodeUnknownOption(UnknownArray)(value);
+  if (e.Option.isSome(maybeArray)) return maybeArray.value.map((item) => toEvalValue(item));
+  const maybeRecord = e.Schema.decodeUnknownOption(UnknownRecord)(value);
+  if (e.Option.isSome(maybeRecord)) {
+    const record: Record<string, EvalValue> = {};
+    for (const [k, v] of Object.entries(maybeRecord.value)) {
+      record[k] = toEvalValue(v);
+    }
+    return record;
+  }
+  return "";
+};
+
+const ghaTruthy = (value: EvalValue): boolean => {
+  if (value === false || value === 0 || value === "") return false;
   return true;
 };
 
-const ghaEquals = (left: unknown, right: unknown): boolean => {
+const ghaEquals = (left: EvalValue, right: EvalValue): boolean => {
   if (typeof left === "string" && typeof right === "string") {
     return left.toLowerCase() === right.toLowerCase();
   }
-  if (left === undefined || left === null) return right === undefined || right === null || right === "";
-  if (right === undefined || right === null) return left === "";
   return left === right;
 };
 
-const evalAst = (expr: Expr, ctx: EvalContext): unknown => {
+const isEvalArray = (value: EvalValue): value is ReadonlyArray<EvalValue> => Array.isArray(value);
+
+const evalAst = (expr: Expr, ctx: EvalContext): EvalValue => {
   switch (expr.kind) {
     case "literal":
       return expr.value;
@@ -339,9 +373,14 @@ const evalAst = (expr: Expr, ctx: EvalContext): unknown => {
     case "member": {
       const obj = evalAst(expr.object, ctx);
       const prop = evalAst(expr.property, ctx);
-      if (obj === null || obj === undefined || typeof obj !== "object") return "";
-      const value = (obj as Record<string, unknown>)[String(prop)];
-      return value === undefined ? "" : value;
+      if (isEvalArray(obj)) {
+        const idx = Number(prop);
+        return Number.isInteger(idx) ? e.Option.getOrElse(e.Option.fromUndefinedOr(obj[idx]), () => "") : "";
+      }
+      if (typeof obj === "object") {
+        return e.Option.getOrElse(e.Record.get(obj, String(prop)), () => "");
+      }
+      return "";
     }
     case "not":
       return !ghaTruthy(evalAst(expr.operand, ctx));
@@ -378,8 +417,13 @@ const evalAst = (expr: Expr, ctx: EvalContext): unknown => {
         return true;
       }
       if (expr.name === "fromJSON") {
-        const arg = evalAst(expr.args[0]!, ctx);
-        return JSON.parse(String(arg));
+        const maybeFirstArg = e.Option.fromUndefinedOr(expr.args[0]);
+        if (e.Option.isNone(maybeFirstArg)) {
+          throw new Error("fromJSON requires one argument");
+        }
+        const arg = evalAst(maybeFirstArg.value, ctx);
+        const parsed = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown))(String(arg));
+        return toEvalValue(parsed);
       }
       throw new Error(`Unsupported GitHub Actions function "${expr.name}"`);
     }
@@ -393,49 +437,71 @@ const evalAst = (expr: Expr, ctx: EvalContext): unknown => {
  */
 const shouldJobRun = (job: WorkflowJob, ctx: EvalContext): boolean => {
   const successCheck: Expr = { kind: "call", name: "success", args: [] };
-  if (job.ifExpr === undefined) {
-    return ghaTruthy(evalAst(successCheck, ctx));
-  }
-  const ast = parseExpression(job.ifExpr);
-  const statusFns = new Set<string>();
-  collectStatusFunctions(ast, statusFns);
-  const effectiveAst: Expr =
-    statusFns.size > 0 ? ast : { kind: "binary", op: "&&", left: successCheck, right: ast };
-  return ghaTruthy(evalAst(effectiveAst, ctx));
+  return e.Option.match(job.maybeIfExpr, {
+    onNone: () => ghaTruthy(evalAst(successCheck, ctx)),
+    onSome: (ifExpr) => {
+      const ast = parseExpression(ifExpr);
+      const statusFns = new Set<string>();
+      collectStatusFunctions(ast, statusFns);
+      const effectiveAst: Expr = statusFns.size > 0 ? ast : { kind: "binary", op: "&&", left: successCheck, right: ast };
+      return ghaTruthy(evalAst(effectiveAst, ctx));
+    },
+  });
 };
 
 // ---------------------------------------------------------------------------
 // DAG helpers
 // ---------------------------------------------------------------------------
 
+const getRequiredMapEntry = <V>(map: ReadonlyMap<string, V>, key: string, label: string): V =>
+  e.Option.match(e.Option.fromUndefinedOr(map.get(key)), {
+    onNone: () => {
+      throw new Error(`Missing ${label} "${key}"`);
+    },
+    onSome: (value) => value,
+  });
+
+const getJobResult = (results: ReadonlyMap<string, JobResult>, jobId: string): e.Option.Option<JobResult> => e.Option.fromUndefinedOr(results.get(jobId));
+
 const getTransitiveAncestors = (jobId: string, byId: ReadonlyMap<string, WorkflowJob>): ReadonlySet<string> => {
   const visited = new Set<string>();
-  const stack = [...(byId.get(jobId)?.needs ?? [])];
+  const maybeStart = e.Option.fromUndefinedOr(byId.get(jobId));
+  const stack: Array<string> = e.Option.match(maybeStart, {
+    onNone: () => [],
+    onSome: (job) => [...job.needs],
+  });
   while (stack.length > 0) {
-    const dep = stack.pop()!;
+    const maybeDep = e.Option.fromUndefinedOr(stack.pop());
+    if (e.Option.isNone(maybeDep)) break;
+    const dep = maybeDep.value;
     if (visited.has(dep)) continue;
     visited.add(dep);
-    const depJob = byId.get(dep);
-    if (depJob !== undefined) {
-      for (const parent of depJob.needs) stack.push(parent);
+    const maybeDepJob = e.Option.fromUndefinedOr(byId.get(dep));
+    if (e.Option.isSome(maybeDepJob)) {
+      for (const parent of maybeDepJob.value.needs) stack.push(parent);
     }
   }
   return visited;
 };
 
 interface SimulationScenario {
-  readonly inputs?: Readonly<Record<string, string | boolean>>;
-  readonly github?: Readonly<Record<string, string>>;
-  readonly outcomes?: Readonly<Record<string, JobResult>>;
-  readonly outputs?: Readonly<Record<string, Readonly<Record<string, string>>>>;
-  readonly cancelBeforeJob?: string;
+  readonly inputs: Readonly<Record<string, string | boolean>>;
+  readonly github: Readonly<Record<string, string>>;
+  readonly outcomes: Readonly<Record<string, JobResult>>;
+  readonly outputs: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly maybeCancelBeforeJob: e.Option.Option<string>;
 }
 
-const simulatePipelineDag = (
-  jobs: ReadonlyArray<WorkflowJob>,
-  scenario: SimulationScenario,
-): ReadonlyMap<string, JobResult> => {
-  const byId = new Map(jobs.map((job) => [job.id, job]));
+const DEFAULT_SCENARIO: SimulationScenario = {
+  inputs: {},
+  github: {},
+  outcomes: {},
+  outputs: {},
+  maybeCancelBeforeJob: e.Option.none(),
+};
+
+const simulatePipelineDag = (jobs: ReadonlyArray<WorkflowJob>, scenario: SimulationScenario): ReadonlyMap<string, JobResult> => {
+  const byId = new Map(jobs.map((job) => [job.id, job] as const));
   const results = new Map<string, JobResult>();
   const inputs: Record<string, string | boolean> = {
     package: "",
@@ -456,24 +522,26 @@ const simulatePipelineDag = (
   while (remaining.size > 0) {
     let progressed = false;
     for (const jobId of [...remaining]) {
-      const job = byId.get(jobId)!;
+      const job = getRequiredMapEntry(byId, jobId, "workflow job");
       if (!job.needs.every((dep) => results.has(dep))) continue;
       remaining.delete(jobId);
       progressed = true;
 
       const ancestors = getTransitiveAncestors(jobId, byId);
       const ancestorResults = new Map<string, JobResult>();
-      for (const anc of ancestors) ancestorResults.set(anc, results.get(anc)!);
+      for (const anc of ancestors) {
+        ancestorResults.set(anc, getRequiredMapEntry(results, anc, "ancestor result"));
+      }
 
-      const needsCtx: Record<string, { readonly result: JobResult; readonly outputs: Readonly<Record<string, string>> }> = {};
+      const needsCtx: Record<string, NeedsEntry> = {};
       for (const dep of job.needs) {
         needsCtx[dep] = {
-          result: results.get(dep)!,
-          outputs: scenario.outputs?.[dep] ?? {},
+          result: getRequiredMapEntry(results, dep, "dependency result"),
+          outputs: e.Option.getOrElse(e.Record.get(scenario.outputs, dep), () => ({})),
         };
       }
 
-      const cancelled = scenario.cancelBeforeJob === jobId;
+      const cancelled = e.Option.exists(scenario.maybeCancelBeforeJob, (target) => target === jobId);
       const runs = shouldJobRun(job, {
         cancelled,
         ancestorResults,
@@ -481,7 +549,8 @@ const simulatePipelineDag = (
         inputs,
         github,
       });
-      results.set(jobId, runs ? (scenario.outcomes?.[jobId] ?? "success") : "skipped");
+      const outcome = e.Option.getOrElse(e.Record.get(scenario.outcomes, jobId), () => "success" as const);
+      results.set(jobId, runs ? outcome : "skipped");
     }
     if (!progressed) throw new Error(`Cycle detected in workflow DAG: ${[...remaining].join(", ")}`);
   }
@@ -493,21 +562,28 @@ const simulatePipelineDag = (
 // ---------------------------------------------------------------------------
 
 const LEGACY_PACKAGE_CONFIG = JSON.stringify({
-  cicd: { runsOnPullRequests: true, runsOn: "ubuntu-latest", deploy: { previews: false, sequentially: false, verb: "Publish", branches: { main: ["latest"] } } },
+  cicd: {
+    runsOnPullRequests: true,
+    runsOn: "ubuntu-latest",
+    deploy: { previews: false, sequentially: false, verb: "Publish", branches: { main: ["latest"] } },
+  },
 });
 
 describe("reusable-pipeline.yml DAG invariants", () => {
   const jobs = loadWorkflowJobs();
-  const byId = new Map(jobs.map((job) => [job.id, job]));
+  const byId = new Map(jobs.map((job) => [job.id, job] as const));
 
   test("every job with any conditional direct or transitive ancestor declares a status check function (always/cancelled/failure)", () => {
     for (const job of jobs) {
       const ancestors = getTransitiveAncestors(job.id, byId);
-      const conditionalAncestors = [...ancestors].filter((ancId) => byId.get(ancId)?.ifExpr !== undefined);
+      const conditionalAncestors = [...ancestors].filter((ancId) =>
+        e.Option.exists(e.Option.fromUndefinedOr(byId.get(ancId)), (anc) => e.Option.isSome(anc.maybeIfExpr)),
+      );
       if (conditionalAncestors.length === 0) continue;
 
-      expect(job.ifExpr, `job "${job.id}" has conditional ancestors [${conditionalAncestors.join(", ")}] and must define if:`).toBeDefined();
-      const ast = parseExpression(job.ifExpr!);
+      expect(e.Option.isSome(job.maybeIfExpr), `job "${job.id}" has conditional ancestors [${conditionalAncestors.join(", ")}] and must define if:`).toBe(true);
+      if (e.Option.isNone(job.maybeIfExpr)) continue;
+      const ast = parseExpression(job.maybeIfExpr.value);
       const statusFns = new Set<string>();
       collectStatusFunctions(ast, statusFns);
       const hasOverride = statusFns.has("always") || statusFns.has("cancelled") || statusFns.has("failure");
@@ -520,8 +596,8 @@ describe("reusable-pipeline.yml DAG invariants", () => {
 
   test("every job using always() or cancelled() explicitly constrains needs.<dep>.result for every direct dependency", () => {
     for (const job of jobs) {
-      if (job.ifExpr === undefined) continue;
-      const ast = parseExpression(job.ifExpr);
+      if (e.Option.isNone(job.maybeIfExpr)) continue;
+      const ast = parseExpression(job.maybeIfExpr.value);
       const statusFns = new Set<string>();
       collectStatusFunctions(ast, statusFns);
       if (!statusFns.has("always") && !statusFns.has("cancelled")) continue;
@@ -529,10 +605,9 @@ describe("reusable-pipeline.yml DAG invariants", () => {
       const checkedDeps = new Set<string>();
       collectNeedsResultDeps(ast, checkedDeps);
       for (const dep of job.needs) {
-        expect(
-          checkedDeps.has(dep),
-          `job "${job.id}" uses always()/cancelled() and needs "${dep}", so its if: must explicitly check needs.${dep}.result`,
-        ).toBe(true);
+        expect(checkedDeps.has(dep), `job "${job.id}" uses always()/cancelled() and needs "${dep}", so its if: must explicitly check needs.${dep}.result`).toBe(
+          true,
+        );
       }
     }
   });
@@ -550,8 +625,8 @@ describe("reusable-pipeline.yml DAG invariants", () => {
     ];
 
     for (const job of jobs) {
-      if (job.ifExpr === undefined) continue;
-      const ast = parseExpression(job.ifExpr);
+      if (e.Option.isNone(job.maybeIfExpr)) continue;
+      const ast = parseExpression(job.maybeIfExpr.value);
       const statusFns = new Set<string>();
       collectStatusFunctions(ast, statusFns);
       if (!statusFns.has("always") && !statusFns.has("cancelled")) continue;
@@ -559,7 +634,7 @@ describe("reusable-pipeline.yml DAG invariants", () => {
       for (const variant of contextVariants) {
         for (const badDep of job.needs) {
           for (const badResult of ["failure", "cancelled"] as const) {
-            const needs: Record<string, { readonly result: JobResult; readonly outputs: Record<string, string> }> = {};
+            const needs: Record<string, NeedsEntry> = {};
             const ancestorResults = new Map<string, JobResult>();
             for (const dep of job.needs) {
               const result: JobResult = dep === badDep ? badResult : "success";
@@ -586,10 +661,7 @@ describe("reusable-pipeline.yml DAG invariants", () => {
               },
               github: { event_name: "push", ref: "refs/heads/main", ref_name: "main" },
             });
-            expect(
-              runs,
-              `job "${job.id}" (${variant.label}) must not run when needs.${badDep}.result == '${badResult}'`,
-            ).toBe(false);
+            expect(runs, `job "${job.id}" (${variant.label}) must not run when needs.${badDep}.result == '${badResult}'`).toBe(false);
           }
         }
       }
@@ -599,40 +671,48 @@ describe("reusable-pipeline.yml DAG invariants", () => {
 
 describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
   const jobs = loadWorkflowJobs();
-  const deployJob = jobs.find((j) => j.id === "deploy")!;
+  const deployJob = e.Option.match(e.Option.fromUndefinedOr(jobs.find((j) => j.id === "deploy")), {
+    onNone: () => {
+      throw new Error('Workflow must define a "deploy" job');
+    },
+    onSome: (job) => job,
+  });
 
   test("(a) legacy mode (assemble=skipped, build-legacy=success, read-deploy-plan=success, will-deploy=true) runs deploy", () => {
     const results = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outputs: {
         context: { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(results.get("context")).toBe("success");
-    expect(results.get("build")).toBe("skipped");
-    expect(results.get("assemble")).toBe("skipped");
-    expect(results.get("build-legacy")).toBe("success");
-    expect(results.get("read-deploy-plan")).toBe("success");
-    expect(results.get("deploy")).toBe("success");
+    expect(getJobResult(results, "context")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "assemble")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("success"));
   });
 
   test("(b) plan mode (build-legacy=skipped, assemble=success, read-deploy-plan=success, will-deploy=true) runs deploy", () => {
     const results = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(results.get("context")).toBe("success");
-    expect(results.get("build")).toBe("success");
-    expect(results.get("assemble")).toBe("success");
-    expect(results.get("build-legacy")).toBe("skipped");
-    expect(results.get("read-deploy-plan")).toBe("success");
-    expect(results.get("deploy")).toBe("success");
+    expect(getJobResult(results, "context")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "build")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "assemble")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("success"));
   });
 
   test("(b2) plan mode with prepare_workspace_in_deploy=true on main skips build and still runs assemble, read-deploy-plan, and deploy", () => {
     const results = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       inputs: { prepare_workspace_in_deploy: true },
       github: { event_name: "push", ref: "refs/heads/main", ref_name: "main" },
       outputs: {
@@ -640,11 +720,11 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(results.get("build")).toBe("skipped");
-    expect(results.get("assemble")).toBe("success");
-    expect(results.get("build-legacy")).toBe("skipped");
-    expect(results.get("read-deploy-plan")).toBe("success");
-    expect(results.get("deploy")).toBe("success");
+    expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "assemble")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("success"));
   });
 
   test("(b3) will-deploy=false skips deploy in both legacy and plan modes", () => {
@@ -654,116 +734,126 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
     ];
     for (const contextOutputs of contextVariants) {
       const results = simulatePipelineDag(jobs, {
+        ...DEFAULT_SCENARIO,
         outputs: {
           context: contextOutputs,
           "read-deploy-plan": { "will-deploy": "false" },
         },
       });
-      expect(results.get("read-deploy-plan")).toBe("success");
-      expect(results.get("deploy")).toBe("skipped");
+      expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
+      expect(getJobResult(results, "deploy")).toEqual(e.Option.some("skipped"));
     }
   });
 
   test("(c) failed build-legacy, build, assemble, context, or read-deploy-plan never runs deploy", () => {
     const failedBuildLegacy = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outcomes: { "build-legacy": "failure" },
       outputs: {
         context: { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(failedBuildLegacy.get("read-deploy-plan")).toBe("skipped");
-    expect(failedBuildLegacy.get("deploy")).toBe("skipped");
+    expect(getJobResult(failedBuildLegacy, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedBuildLegacy, "deploy")).toEqual(e.Option.some("skipped"));
 
     const failedBuild = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outcomes: { build: "failure" },
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(failedBuild.get("assemble")).toBe("skipped");
-    expect(failedBuild.get("read-deploy-plan")).toBe("skipped");
-    expect(failedBuild.get("deploy")).toBe("skipped");
+    expect(getJobResult(failedBuild, "assemble")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedBuild, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedBuild, "deploy")).toEqual(e.Option.some("skipped"));
 
     const failedAssemble = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outcomes: { assemble: "failure" },
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(failedAssemble.get("read-deploy-plan")).toBe("skipped");
-    expect(failedAssemble.get("deploy")).toBe("skipped");
+    expect(getJobResult(failedAssemble, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedAssemble, "deploy")).toEqual(e.Option.some("skipped"));
 
     const failedReadDeployPlan = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outcomes: { "read-deploy-plan": "failure" },
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(failedReadDeployPlan.get("deploy")).toBe("skipped");
+    expect(getJobResult(failedReadDeployPlan, "deploy")).toEqual(e.Option.some("skipped"));
 
     const failedContext = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       outcomes: { context: "failure" },
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(failedContext.get("build")).toBe("skipped");
-    expect(failedContext.get("assemble")).toBe("skipped");
-    expect(failedContext.get("build-legacy")).toBe("skipped");
-    expect(failedContext.get("read-deploy-plan")).toBe("skipped");
-    expect(failedContext.get("deploy")).toBe("skipped");
+    expect(getJobResult(failedContext, "build")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedContext, "assemble")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedContext, "build-legacy")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedContext, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(failedContext, "deploy")).toEqual(e.Option.some("skipped"));
   });
 
   test("(d) cancelled workflow prevents deploy, read-deploy-plan, and assemble from running", () => {
     const cancelledBeforeDeploy = simulatePipelineDag(jobs, {
-      cancelBeforeJob: "deploy",
+      ...DEFAULT_SCENARIO,
+      maybeCancelBeforeJob: e.Option.some("deploy"),
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(cancelledBeforeDeploy.get("read-deploy-plan")).toBe("success");
-    expect(cancelledBeforeDeploy.get("deploy")).toBe("skipped");
+    expect(getJobResult(cancelledBeforeDeploy, "read-deploy-plan")).toEqual(e.Option.some("success"));
+    expect(getJobResult(cancelledBeforeDeploy, "deploy")).toEqual(e.Option.some("skipped"));
 
     const cancelledBeforeReadPlan = simulatePipelineDag(jobs, {
-      cancelBeforeJob: "read-deploy-plan",
+      ...DEFAULT_SCENARIO,
+      maybeCancelBeforeJob: e.Option.some("read-deploy-plan"),
       outputs: {
         context: { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(cancelledBeforeReadPlan.get("read-deploy-plan")).toBe("skipped");
-    expect(cancelledBeforeReadPlan.get("deploy")).toBe("skipped");
+    expect(getJobResult(cancelledBeforeReadPlan, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(cancelledBeforeReadPlan, "deploy")).toEqual(e.Option.some("skipped"));
 
     const cancelledBeforeAssemble = simulatePipelineDag(jobs, {
-      cancelBeforeJob: "assemble",
+      ...DEFAULT_SCENARIO,
+      maybeCancelBeforeJob: e.Option.some("assemble"),
       outputs: {
         context: { mode: "plan", "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
-    expect(cancelledBeforeAssemble.get("assemble")).toBe("skipped");
-    expect(cancelledBeforeAssemble.get("read-deploy-plan")).toBe("skipped");
-    expect(cancelledBeforeAssemble.get("deploy")).toBe("skipped");
+    expect(getJobResult(cancelledBeforeAssemble, "assemble")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(cancelledBeforeAssemble, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(cancelledBeforeAssemble, "deploy")).toEqual(e.Option.some("skipped"));
   });
 
   test("prepare-dependency dispatch skips context and all downstream jobs", () => {
     const results = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
       inputs: { package: "@jive-sh/jive", version: "0.20.0", expected_head: "deadbeef" },
       github: { event_name: "workflow_dispatch", ref: "refs/heads/main", ref_name: "main" },
     });
-    expect(results.get("prepare-dependency")).toBe("success");
-    expect(results.get("context")).toBe("skipped");
-    expect(results.get("build")).toBe("skipped");
-    expect(results.get("assemble")).toBe("skipped");
-    expect(results.get("build-legacy")).toBe("skipped");
-    expect(results.get("read-deploy-plan")).toBe("skipped");
-    expect(results.get("deploy")).toBe("skipped");
+    expect(getJobResult(results, "prepare-dependency")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "context")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "assemble")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("skipped"));
   });
 
   test("deploy condition directly enforces prepare_workspace_in_deploy main-branch guard", () => {
@@ -777,7 +867,7 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
         ["read-deploy-plan", "success"],
       ]),
       needs: {
-        context: { result: "success" },
+        context: { result: "success", outputs: {} },
         "read-deploy-plan": { result: "success", outputs: { "will-deploy": "true" } },
       },
       inputs: { prepare_workspace_in_deploy: true },
