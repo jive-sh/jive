@@ -73,12 +73,18 @@ const refused = (stderr: string, ...asked: ReadonlyArray<string>) => ({ exitCode
 /** What ssh is given, its own agent left as it was: jive's options, then the caller's. */
 const ssh = (keyFile: string, ...args: ReadonlyArray<string>) => [
   "another-agent",
+  "-F",
+  "none",
   "-o",
   `IdentityAgent=${paths.agentSocket}`,
   "-o",
   `IdentityFile=${keyFile}`,
   "-o",
   "IdentitiesOnly=yes",
+  "-o",
+  "PKCS11Provider=none",
+  "-o",
+  "SecurityKeyProvider=none",
   ...args,
 ];
 
@@ -86,18 +92,43 @@ const acmeSsh = ["org", "acme", "ssh"];
 
 test.each([
   { flag: "-i", args: ["host", "-i", orgKeyFile, "true"] },
+  { flag: "-F", args: ["-F", "/dev/null", "host"] },
+  { flag: "-F", args: ["host", "-F", "/tmp/ssh_config", "true"] },
+  { flag: "-F", args: ["-G", "-F/dev/null", "host"] },
   { flag: "-o IdentityFile", args: ["-o", `identityfile=${orgKeyFile}`, "host"] },
   { flag: "-o IdentityAgent", args: ["host", "-o", `  iDentityAgent = ${paths.agentSocket}`, "true"] },
   { flag: "-o IdentitiesOnly", args: ["-o", "IDENTITIESONLY yes", "host"] },
   { flag: "-o IdentityAgent", args: ["-G", "-oIdentityAgent=none", "host"] },
   { flag: "-o IdentitiesOnly", args: ["-G", "host", "-oidentitiesonly=no"] },
+  { flag: "-o CertificateFile", args: ["-o", "CertificateFile=/tmp/cert.pub", "host"] },
+  { flag: "-o CertificateFile", args: ["host", "-o", "certificatefile /tmp/cert.pub", "true"] },
+  { flag: "-o PKCS11Provider", args: ["-o", "PKCS11Provider=/usr/lib/pkcs11.so", "host"] },
+  { flag: "-o PKCS11Provider", args: ["-G", "-opkcs11provider=internal", "host"] },
+  { flag: "-o SecurityKeyProvider", args: ["-o", "SecurityKeyProvider=internal", "host"] },
+  { flag: "-o SecurityKeyProvider", args: ["host", "-o", "  securityKeyProvider = /tmp/sk.so", "true"] },
 ])("jive org acme ssh refuses $args before contacting the daemon or running ssh", async ({ flag, args }) => {
   const message = `jive org acme ssh: Remove ${flag}. Jive selects the SSH identity for your organization\n`;
   expect(await run("jive", {}, ...acmeSsh, ...args)).toEqual(refused(message));
 });
 
 test("jive org acme ssh passes identity options and CLI flags in the remote command through unchanged", async () => {
-  const args = ["host", "ssh", "-i", "key", "-o", "IdentityFile=other", "-oIdentityAgent=none", "-oIdentitiesOnly=no", "second-host", "--help"];
+  const args = [
+    "host",
+    "ssh",
+    "-i",
+    "key",
+    "-F",
+    "other-config",
+    "-o",
+    "IdentityFile=other",
+    "-oIdentityAgent=none",
+    "-oIdentitiesOnly=no",
+    "-oCertificateFile=cert",
+    "-oPKCS11Provider=foo",
+    "-oSecurityKeyProvider=bar",
+    "second-host",
+    "--help",
+  ];
   expect(await run("jive", {}, ...acmeSsh, ...args)).toEqual({
     exitCode: 7,
     stdout: ssh(orgKeyFile, ...args),

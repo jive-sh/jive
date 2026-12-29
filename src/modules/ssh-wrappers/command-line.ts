@@ -62,7 +62,7 @@ export function sshKeygenOptions(args: ReadonlyArray<string>): ReadonlyArray<Com
 
 /** An `-o` value, `Keyword=argument` or `Keyword argument` as ssh_config reads it; keywords match in any case. */
 export function sshConfigOption(value: string): { readonly keyword: string; readonly argument: string } {
-  return e.Option.match(e.Option.fromNullOr(/^\s*([A-Za-z]+)\s*(?:=\s*|\s+)(.*?)\s*$/.exec(value)), {
+  return e.Option.match(e.Option.fromNullOr(/^\s*([A-Za-z][A-Za-z0-9]*)\s*(?:=\s*|\s+)(.*?)\s*$/.exec(value)), {
     onNone: () => ({ keyword: value.trim(), argument: "" }),
     onSome: ([, keyword = "", argument = ""]) => ({ keyword, argument }),
   });

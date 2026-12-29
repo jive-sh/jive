@@ -488,8 +488,11 @@ function organizationCommands(organization: string) {
 
 ${TOOL_NAME} org ${organization} ssh user@host
 
-Jive selects the organization's key and signing agent. Omit -i,
--o IdentityFile, -o IdentityAgent and -o IdentitiesOnly.
+Jive selects the organization's key and signing agent and ignores
+~/.ssh/config and /etc/ssh/ssh_config (-F none), so pass options like
+-p or -J on the command line. Omit -i, -F, -o IdentityFile,
+-o IdentityAgent, -o IdentitiesOnly, -o CertificateFile,
+-o PKCS11Provider and -o SecurityKeyProvider.
 Use -G to print the SSH configuration without connecting.`,
       maybeComplete: e.Option.none(),
       *run({ args }) {

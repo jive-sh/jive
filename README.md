@@ -464,13 +464,35 @@ To connect to a server that accepts the organization's key, select the organizat
 jive org studio ssh user@host
 ```
 
-Jive passes `IdentityAgent=~/.jive/signing-agent.sock`, `IdentityFile=~/.jive/ssh/orgs/studio.pub` and
-`IdentitiesOnly=yes` to `ssh` before your arguments. If you pass `-i`, `-o IdentityFile`, `-o IdentityAgent` or
-`-o IdentitiesOnly`, Jive exits with status 255 before contacting the daemon or starting `ssh`.
+Jive passes `-F none`, `IdentityAgent=~/.jive/signing-agent.sock`, `IdentityFile=~/.jive/ssh/orgs/studio.pub`,
+`IdentitiesOnly=yes`, `PKCS11Provider=none` and `SecurityKeyProvider=none` to `ssh` before your arguments. If you
+pass `-i`, `-F`, `-o IdentityFile`, `-o IdentityAgent`, `-o IdentitiesOnly`, `-o CertificateFile`,
+`-o PKCS11Provider` or `-o SecurityKeyProvider`, Jive exits with status 255 before contacting the daemon or starting
+`ssh`.
 
 Forwarding the agent with `-A` or
 `-o ForwardAgent=yes` lets the remote host request signatures with any organization key the agent lists.
 `-G` prints the SSH configuration without contacting the daemon.
+
+### Why `jive org <organization> ssh` ignores `~/.ssh/config`
+
+OpenSSH parses CLI `-o` options *before* reading `~/.ssh/config` and `/etc/ssh/ssh_config`, and `IdentityFile` is
+**cumulative**: every matching `IdentityFile` in `~/.ssh/config` (or the system config) is appended after CLI
+`-o IdentityFile=...` — even when `-o IdentitiesOnly=yes` and `-o IdentityFile=none` are passed. Without `-F none`,
+if an organization's SSH key is not accepted by a host (for example, an unregistered organization key on
+`github.com`), OpenSSH silently falls through to another `IdentityFile` in `~/.ssh/config` (such as a personal or
+work GitHub key) and authenticates as the wrong account.
+
+Passing `-F none` (OpenSSH's cross-platform sentinel on Linux, macOS, and Windows that skips both `~/.ssh/config`
+and `/etc/ssh/ssh_config`), together with `-o PKCS11Provider=none` and `-o SecurityKeyProvider=none` alongside
+`IdentityAgent`, `IdentityFile`, and `IdentitiesOnly=yes`, guarantees that only the selected organization key
+through Jive's signing agent is ever offered.
+
+**Intentional trade-off:** `-F none` also skips non-identity `~/.ssh/config` settings such as `Host` aliases,
+`ProxyJump`, and custom `Port` or `User` entries. Pass those explicitly on the command line instead (for example
+`-p 2222`, `-J bastion`, or `user@host`). Skipping the config files avoids fragile `~/.ssh/config` parsing or
+rewriting (`Include` and `Match` blocks) and preserves strict organization identity isolation, so `-F none` should
+not be removed.
 
 To use the same key from an OpenSSH client that reads `~/.ssh/config`, add a host entry after the
 daemon has cached the organization's public key.
@@ -498,6 +520,7 @@ otherwise return the OpenSSH command's exit code.
 ### Test coverage
 
 [`src/ssh.test.ts`](src/ssh.test.ts), [`src/organization-ssh.test.ts`](src/organization-ssh.test.ts),
+[`src/modules/ssh-wrappers/through-agent.test.ts`](src/modules/ssh-wrappers/through-agent.test.ts),
 [`src/modules/signing-agent/signing-agent.test.ts`](src/modules/signing-agent/signing-agent.test.ts) and
 [`src/workspace-cutover.test.ts`](src/workspace-cutover.test.ts) use a scratch home and local test servers.
 
@@ -505,7 +528,8 @@ otherwise return the OpenSSH command's exit code.
   and ssh's exit code through. `jive-ssh-sign -Y sign` signs through the agent. Verification, key lookup and
   key generation pass through to `ssh-keygen` without asking the daemon.
 - The wrapper tests cover missing keys, ignored environment variables, unexpected key files, explicit SSH
-  identity options, agent forwarding, `-G` and refusals when the session or daemon is unavailable.
+  identity/config/provider options, agent forwarding, `-G` config isolation against a `~/.ssh/config` with another
+  `IdentityFile`, and refusals when the session or daemon is unavailable.
 - `jive user whoami` reports the account and organization memberships, including empty and unavailable lists
   ([user command tests](src/user-commands.test.ts)).
 - Upgrading from 0.7.0 ([`src/upgrade-from-0.7.0.test.ts`](src/upgrade-from-0.7.0.test.ts)): the built installer removes the

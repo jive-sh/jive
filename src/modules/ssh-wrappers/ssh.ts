@@ -9,10 +9,16 @@ import { sshArgumentsThroughAgent } from "./through-agent";
 /** Git expects OpenSSH's exit code when the connection fails. */
 const REFUSED = 255;
 
-/** Report the option name without printing the caller's path or socket. */
+/**
+ * Report the option name without printing the caller's path or socket.
+ * Rejects flags that could re-introduce a config file, alternate key/certificate, or hardware key
+ * provider; see `sshArgumentsThroughAgent` in `./through-agent.ts` and `README.md` for the full
+ * OpenSSH config-isolation rationale.
+ */
 function identityFlag(options: ReadonlyArray<CommandLineOption>): e.Option.Option<string> {
   for (const { letter, maybeValue } of options) {
     if (letter === "i") return e.Option.some("-i");
+    if (letter === "F") return e.Option.some("-F");
     if (letter !== "o" || e.Option.isNone(maybeValue)) continue;
     const { keyword } = sshConfigOption(maybeValue.value);
     switch (keyword.toLowerCase()) {
@@ -22,6 +28,12 @@ function identityFlag(options: ReadonlyArray<CommandLineOption>): e.Option.Optio
         return e.Option.some("-o IdentityAgent");
       case "identitiesonly":
         return e.Option.some("-o IdentitiesOnly");
+      case "certificatefile":
+        return e.Option.some("-o CertificateFile");
+      case "pkcs11provider":
+        return e.Option.some("-o PKCS11Provider");
+      case "securitykeyprovider":
+        return e.Option.some("-o SecurityKeyProvider");
     }
   }
   return e.Option.none();

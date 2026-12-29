@@ -30,7 +30,8 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
  * ssh-keygen behind them. jive-daemon's two sockets run in this process, the API socket answering `GetSession` and the
  * signing agent, both on a fake Jive server that signs with a key made here and can be made unreachable. ssh logs in
  * to an sshd on this machine that accepts only that key. Every process gets HOME in the scratch directory, so the
- * session file, organization public key and sockets are the test's own; ssh reads no ~/.ssh (`-F /dev/null`).
+ * session file, organization public key and sockets are the test's own; `jive org acme ssh` itself passes `-F none`
+ * so ssh reads no ~/.ssh/config or /etc/ssh/ssh_config.
  */
 
 // Short: the sockets' paths must stay under macOS's 104-byte limit.
@@ -185,10 +186,8 @@ async function runWrapper(
   return { exitCode, stdout, stderr };
 }
 
-/** ssh's words for the sshd here: no ~/.ssh read, the new host key accepted, nothing of ssh's own on stderr. */
+/** ssh's words for the sshd here: the new host key accepted, nothing of ssh's own on stderr (`jive org acme ssh` passes `-F none`). */
 const toLocalSshd = (...command: ReadonlyArray<string>) => [
-  "-F",
-  "/dev/null",
   "-n",
   "-q",
   "-o",
@@ -286,8 +285,13 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
     { flag: "-o IdentityFile", args: ["-oIdentityFile=/nowhere/key"] },
     { flag: "-i", args: ["-i", organizationKeyFile(home)] },
     { flag: "-i", args: [`-i${organizationKeyFile(home)}`] },
+    { flag: "-F", args: ["-F", "/dev/null"] },
+    { flag: "-F", args: ["-F/dev/null"] },
     { flag: "-o IdentityAgent", args: ["-o", "IdentityAgent=/elsewhere.sock"] },
     { flag: "-o IdentitiesOnly", args: ["-oIdentitiesOnly=no"] },
+    { flag: "-o CertificateFile", args: ["-o", "CertificateFile=/nowhere/cert.pub"] },
+    { flag: "-o PKCS11Provider", args: ["-o", "PKCS11Provider=/usr/lib/pkcs11.so"] },
+    { flag: "-o SecurityKeyProvider", args: ["-oSecurityKeyProvider=internal"] },
   ])("jive org acme ssh refuses $args before signing", async ({ flag, args }) => {
     const signatures = server.signatures;
     expect(await runWrapper("jive", [...args, ...toLocalSshd("true")])).toEqual({
@@ -352,19 +356,23 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
 
   test("-G prints what plain ssh with jive's options prints, even while the daemon is not running", async () => {
     const withoutDaemon = jiveHomePaths(homeWithoutDaemon);
-    const printed = await runWrapper("jive", ["-G", "-F", "/dev/null", "example.com"], { homeDirectory: homeWithoutDaemon, stdin: "" });
+    const printed = await runWrapper("jive", ["-G", "example.com"], { homeDirectory: homeWithoutDaemon, stdin: "" });
     const plain = Bun.spawnSync(
       [
         "ssh",
+        "-F",
+        "none",
         "-o",
         `IdentityAgent=${withoutDaemon.agentSocket}`,
         "-o",
         `IdentityFile=${organizationKeyFile(homeWithoutDaemon)}`,
         "-o",
         "IdentitiesOnly=yes",
+        "-o",
+        "PKCS11Provider=none",
+        "-o",
+        "SecurityKeyProvider=none",
         "-G",
-        "-F",
-        "/dev/null",
         "example.com",
       ],
       { env: { ...currentEnvironment(), HOME: homeWithoutDaemon }, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
