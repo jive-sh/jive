@@ -85,7 +85,10 @@ export class ExtensionDaemonImpl
       case "GetWorkerToken": {
         if (!isInstalled("skill-sync")) return { _tag: "Refused", reason: "worker grants are available only to the installed skill-sync daemon" };
         const maybeSession = yield* session.current();
-        if (e.Option.isNone(maybeSession)) return { _tag: "Refused", reason: "worker grants are unavailable" };
+        if (e.Option.isNone(maybeSession)) {
+          this.dependencies.jiveServer.clearOrganizationAccessCache();
+          return { _tag: "Refused", reason: "worker grants are unavailable" };
+        }
         const { jiveServer, machineIdentity: identity } = this.dependencies;
         const grant = yield* e.Effect.result(
           e.Effect.gen(() =>
@@ -148,14 +151,16 @@ export class ExtensionDaemonImpl
               confirmedByServer: false,
               unreachableServerUrl: e.Option.some(unreachableUrl),
             }),
-          SignedOut: () =>
-            e.Effect.map(
+          SignedOut: () => {
+            this.dependencies.jiveServer.clearOrganizationAccessCache();
+            return e.Effect.map(
               e.Effect.gen(() => machineSignIn.waiting()),
               e.Option.match({
                 onNone: (): DaemonResponse => ({ _tag: "SignedOut" }),
                 onSome: (waiting): DaemonResponse => signingIn(waiting),
               }),
-            ),
+            );
+          },
         });
       }
       case "StartSignIn":
@@ -167,6 +172,7 @@ export class ExtensionDaemonImpl
       case "AwaitSignIn":
         return yield* e.pipe(
           e.Effect.gen(() => machineSignIn.awaitEnd()),
+          e.Effect.tap(() => e.Effect.sync(() => this.dependencies.jiveServer.clearOrganizationAccessCache())),
           e.Effect.as<DaemonResponse>({ _tag: "SignInFinished" }),
           e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "SignInFailed", reason })),
         );

@@ -135,6 +135,11 @@ export interface IJiveServer {
     readonly maybeRepositoryOwner: e.Option.Option<string>;
     readonly idToken: (audience: string) => EffectGen<string, string>;
   }): EffectGen<ProvisionAnswer, JiveServerError>;
+  /**
+   * Exchanges a device-bound `organizations:accessToken` and machine-signed proof for a short-lived worker JWT on
+   * `POST <workerDeployment>/worker/token`. Both the device-bound organization access token and the issued worker
+   * token are cached with single-flight deduplication and refreshed before expiry.
+   */
   workerToken(input: {
     readonly session: Session;
     readonly organization: "jive-sh";
@@ -222,7 +227,7 @@ export interface IJiveServer {
     readonly organization: string;
     readonly data: Uint8Array;
   }): EffectGen<Uint8Array, JiveServerError>;
-  /** Clears cached `organizations:accessToken` entries, e.g. when the machine signs out. */
+  /** Clears cached organization access tokens and worker tokens, e.g. when the machine signs out or rotates sessions. */
   clearOrganizationAccessCache(): void;
   /** Lists organization names accessible to `session` (`organizations:list`). */
   listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError>;
