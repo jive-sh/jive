@@ -69,7 +69,10 @@ export interface NamedPipeline {
 
 /** What came of connecting a system: whose account it is now, or why not. Never a credential. */
 export type SystemConnection = e.Data.TaggedEnum<{
-  Connected: { readonly account: string; readonly maybePreviousNotEnded: e.Option.Option<string> };
+  Connected: {
+    readonly account: string;
+    readonly maybePreviousNotEnded: e.Option.Option<string>;
+  };
   Refused: { readonly reason: string };
 }>;
 export const SystemConnection = e.Data.taggedEnum<SystemConnection>();
@@ -77,18 +80,32 @@ export const SystemConnection = e.Data.taggedEnum<SystemConnection>();
 /** What `provision` answers about one resource instance (docs/jive_server_provision_api.md, section 2). */
 export type ProvisionAnswer = e.Data.TaggedEnum<{
   /** `outputs`: what the caller needs to use the instance (a convex-deployment's url and deployKey), `{}` when the kind has none. May be secret. */
-  Ready: { readonly instanceId: string; readonly outputs: Readonly<Record<string, string>> };
+  Ready: {
+    readonly instanceId: string;
+    readonly outputs: Readonly<Record<string, string>>;
+  };
   InProgress: { readonly retryAfterSeconds: number };
   /** The outside system wants a person first, on its own page. */
   PersonNeeded: { readonly reason: string; readonly url: string };
   /** The organization's passkey must answer `url`. `maybePasskeyId` is none until the organization has registered one for `rpId`. */
-  PasskeyApproval: { readonly reason: string; readonly url: string; readonly rpId: string; readonly maybePasskeyId: e.Option.Option<string> };
+  PasskeyApproval: {
+    readonly reason: string;
+    readonly url: string;
+    readonly rpId: string;
+    readonly maybePasskeyId: e.Option.Option<string>;
+  };
   Refused: { readonly reason: string };
 }>;
 export const ProvisionAnswer = e.Data.taggedEnum<ProvisionAnswer>();
 
 /** A new organization's Convex server: one Jive creates and runs, or one the person runs, with the key that lets Jive deploy to it. */
-export type ConvexServerChoice = { readonly hosting: "managed" } | { readonly hosting: "selfHosted"; readonly url: string; readonly adminKey: string };
+export type ConvexServerChoice =
+  | { readonly hosting: "managed" }
+  | {
+      readonly hosting: "selfHosted";
+      readonly url: string;
+      readonly adminKey: string;
+    };
 
 /** What creating an organization takes. Its admin key, when it has one, is never logged. */
 export interface NewOrganization {
@@ -136,16 +153,55 @@ export interface IJiveServer {
     readonly idToken: (audience: string) => EffectGen<string, string>;
   }): EffectGen<ProvisionAnswer, JiveServerError>;
   /**
-   * Exchanges a device-bound `organizations:accessToken` and machine-signed proof for a short-lived worker JWT on
-   * `POST <workerDeployment>/worker/token`. Both the device-bound organization access token and the issued worker
-   * token are cached with single-flight deduplication and refreshed before expiry.
+   * Deprecated Phase 1 compatibility fallback for pre-0.50 `skill-sync`: exchanges a device-bound
+   * `organizations:accessToken` and machine-signed proof for a short-lived worker JWT on
+   * `POST <workerDeployment>/worker/token` with no local token cache.
    */
   workerToken(input: {
     readonly session: Session;
-    readonly organization: "jive-sh";
+    readonly organization: string;
     readonly purpose: "work" | "intake";
     readonly sign: (message: string) => EffectGen<string, JiveServerError>;
-  }): EffectGen<{ readonly deployment: string; readonly token: string; readonly expiresAt: number }, JiveServerError>;
+  }): EffectGen<
+    {
+      readonly deployment: string;
+      readonly token: string;
+      readonly expiresAt: number;
+    },
+    JiveServerError
+  >;
+  /**
+   * Proxies an allowlisted worker Convex function (`workers:*`, `workflowComments:comment*`) to `organization`'s Convex
+   * deployment using a locally derived per-organization session token (`jive_org_...`). Never returns any session
+   * token or derived token to the caller.
+   */
+  proxyOrganizationWorkerFunction(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly kind: "query" | "mutation" | "action";
+    readonly path: string;
+    readonly argsJson: string;
+  }): EffectGen<{ readonly status: number; readonly bodyJson: string }, JiveServerError>;
+  /**
+   * Proxies an allowlisted worker HTTP request (`/worker/files`, `/worker/feedback`, `/worker/feedback/retract`) to
+   * `organization`'s `.convex.site` deployment with `Authorization: Bearer <derivedOrgToken>`. Never returns any
+   * session token or derived token to the caller.
+   */
+  proxyOrganizationWorkerHttp(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly method: "GET" | "POST";
+    readonly pathAndQuery: string;
+    readonly maybeContentType: e.Option.Option<string>;
+    readonly maybeBodyBase64: e.Option.Option<string>;
+  }): EffectGen<
+    {
+      readonly status: number;
+      readonly maybeContentType: e.Option.Option<string>;
+      readonly bodyBase64: string;
+    },
+    JiveServerError
+  >;
   /**
    * Opens this machine's sign-in request (`POST <site>/sign-in-requests`), naming the machine and the programs asking.
    * `signature` is the machine key's signature of `jive-sign-in-open\n<publicKey>\n<signedAt>`. Given the session this
@@ -188,7 +244,7 @@ export interface IJiveServer {
   gitIdentityOf(session: Session): EffectGen<e.Option.Option<GitIdentity>, JiveServerError>;
   /**
    * Registers or returns `organization`'s WebAuthn passkey for `rpId` on the organization's own Convex server
-   * (`keys:createPasskey`), authenticated via `organizations:accessToken`. WebAuthn `fmt: "none"` needs no signing.
+   * (`keys:createPasskey`), authenticated via a locally derived per-organization session token. WebAuthn `fmt: "none"` needs no signing.
    */
   createOrganizationPasskey(input: {
     readonly session: Session;
@@ -227,8 +283,8 @@ export interface IJiveServer {
     readonly organization: string;
     readonly data: Uint8Array;
   }): EffectGen<Uint8Array, JiveServerError>;
-  /** Clears cached organization access tokens and worker tokens, e.g. when the machine signs out or rotates sessions. */
-  clearOrganizationAccessCache(): void;
+  /** Clears cached organization deployment URL entries, e.g. when the machine signs out or rotates sessions. */
+  clearOrganizationDirectoryCache(): void;
   /** Lists organization names accessible to `session` (`organizations:list`). */
   listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
@@ -336,7 +392,10 @@ export interface IJiveServer {
   ): EffectGen<
     {
       readonly url: string;
-      readonly maybeRepository: e.Option.Option<{ readonly owner: string; readonly name: string }>;
+      readonly maybeRepository: e.Option.Option<{
+        readonly owner: string;
+        readonly name: string;
+      }>;
       readonly maybeStarterCommitSha: e.Option.Option<string>;
     },
     JiveServerError

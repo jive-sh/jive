@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
+import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
@@ -33,7 +34,10 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 type Caller = "user" | "user whose session ended" | "user of another organization" | "job" | "job not signed in" | "nobody";
 /** The session each person has; a job's is any. */
-const SESSION_TOKENS: Readonly<Record<string, string>> = { "user whose session ended": "an-ended-session", "user of another organization": "another-session" };
+const SESSION_TOKENS: Readonly<Record<string, string>> = {
+  "user whose session ended": "an-ended-session",
+  "user of another organization": "another-session",
+};
 interface Run {
   readonly as: Caller;
   readonly stdin: string;
@@ -58,9 +62,10 @@ const CONNECTED =
   '{ "status": "connected", "connector": "demo", "mount": "demoMount", "id": "default", "ref": "demo.default", "connectionId": "demoMount:c3", "account": { "id": "a3", "name": "Acme" } }';
 
 const FAR = "9000000000000";
+const ANOTHER_ORG_TOKEN = await deriveOrgSessionToken("another-session", "acme");
 
 function answerOf(request: FakeRequest): Response {
-  const { url, text, maybeAuthorization } = request;
+  const { url, text } = request;
   const success = (value: string) => new Response(`{ "status": "success", "value": ${value} }`);
   if (url === `${ciOrigin}/ci/connectors/discover`) return new Response(catalog);
   if (url === `${ciOrigin}/ci/connectors/on`) {
@@ -77,14 +82,10 @@ function answerOf(request: FakeRequest): Response {
       if (args["sessionToken"] === "an-ended-session")
         return new Response('{ "status": "error", "errorMessage": "Uncaught ConvexError", "errorData": "The session token opens no live session." }');
       return success(`[{ "name": "acme", "convexServer": { "hosting": "managed", "url": "${deployment}" } }, { "name": "unhosted" }]`);
-    case "organizations:accessToken":
-      return success(`{ "token": "${args["sessionToken"] === "another-session" ? "another-token" : "org-token"}", "expiresAt": ${FAR} }`);
     case "organizationBuildPlan:authenticatedUrl":
       return success(args["name"] === "acme" ? `"${deployment}"` : "null");
     case "connectors:discover":
-      return success(
-        e.Option.contains(maybeAuthorization, "Bearer another-token") ? '{ "status": "refused", "reason": "Only members see its connectors" }' : catalog,
-      );
+      return success(args["sessionToken"] === ANOTHER_ORG_TOKEN ? '{ "status": "refused", "reason": "Only members see its connectors" }' : catalog);
     case "connectors:connect":
       return success(e.Option.getOrElse(e.Record.get(CONNECT_ANSWERS, String(args["connector"])), () => CONNECTED));
     case "connectors:pollConnect":
@@ -117,7 +118,10 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
     return answerOf(request);
   });
 
-  const session = { sessionToken: e.Option.getOrElse(e.Record.get(SESSION_TOKENS, as), () => "the-session"), expiresAt: Number(FAR) };
+  const session = {
+    sessionToken: e.Option.getOrElse(e.Record.get(SESSION_TOKENS, as), () => "the-session"),
+    expiresAt: Number(FAR),
+  };
   const host = e.Layer.effect(
     OSPlatform,
     e.Effect.map(

@@ -7,6 +7,7 @@ import { RepositorySelection } from "@/modules/organizations/repository";
 import { convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
 import type { IJiveServer, JiveServerError, OpenedSignInRequest } from "./interface";
+import { deriveOrgSessionToken } from "./org-session-token";
 
 /**
  * Every call jive makes to a server, sent over its real HTTP client and recorded: the address, the bearer token, the body
@@ -22,7 +23,12 @@ afterAll(() => {
 });
 
 const session = { sessionToken: "person-session-0123456789", expiresAt: 1 };
-const machine = { publicKey: "machine-key", osName: "This computer", keyStorage: "file" } as const;
+const derivedAcmeToken = await deriveOrgSessionToken(session.sessionToken, "acme");
+const machine = {
+  publicKey: "machine-key",
+  osName: "This computer",
+  keyStorage: "file",
+} as const;
 const opened: OpenedSignInRequest = {
   requestId: "r1",
   claimSecret: "claim-secret-0123456789",
@@ -33,19 +39,38 @@ const opened: OpenedSignInRequest = {
 const bytes = new Uint8Array([0, 1, 254, 255]);
 /** Bytes in the middle of a longer buffer, as a program's own reads give them. */
 const middle = new Uint8Array([9, 9, 1, 2, 3, 9]).subarray(2, 5);
-const passkey = { credentialId: "Y3JlZA", publicKeySpki: "c3BraQ", rpId: "www.npmjs.com" };
+const passkey = {
+  credentialId: "Y3JlZA",
+  publicKeySpki: "c3BraQ",
+  rpId: "www.npmjs.com",
+};
 const idToken = function* (audience: string): EffectGen<string, string> {
   return `id-token-for-${audience}`;
 };
 
 const grant = { provider: "git-host", resourceType: "repository" };
-const infrastructure = { name: "infrastructureRepository", provider: "git-host", type: "repository", label: "Infrastructure repository", chosen: false };
-const forge = { mount: "forge", resourceTypes: [grant.resourceType], connectHosts: ["app"], connect: { steps: [{ kind: "device-code" }] } };
+const infrastructure = {
+  name: "infrastructureRepository",
+  provider: "git-host",
+  type: "repository",
+  label: "Infrastructure repository",
+  chosen: false,
+};
+const forge = {
+  mount: "forge",
+  resourceTypes: [grant.resourceType],
+  connectHosts: ["app"],
+  connect: { steps: [{ kind: "device-code" }] },
+};
 
 /** The choice as the daemon writes it for the command that asked. */
 const chooses = function* (server: IJiveServer): EffectGen<unknown, JiveServerError> {
   return e.Schema.encodeSync(RepositorySelection)(
-    yield* server.chooseOrganizationRepository({ session, name: "acme", repository: { owner: "acme", name: "infra" } }),
+    yield* server.chooseOrganizationRepository({
+      session,
+      name: "acme",
+      repository: { owner: "acme", name: "infra" },
+    }),
   );
 };
 
@@ -53,10 +78,12 @@ const refusal = (errorMessage: string, data: Readonly<Record<string, unknown>> =
 const fromJson = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown));
 const nothing = fromJson("null");
 const servers = (convexServer: Readonly<Record<string, unknown>>) => convexSuccess([{ name: "other" }, { name: "acme", convexServer }]);
-const managed = { hosting: "managed", url: "https://happy-otter-123.convex.cloud" };
-const access = (token: string, expiresAt = NOW + 600_000) => convexSuccess({ token, expiresAt });
-/** An organization's server, found and let in to, then answering. */
-const onOrganization = (...answers: ReadonlyArray<Response>) => [servers(managed), access("org-token-0123456789"), ...answers];
+const managed = {
+  hosting: "managed",
+  url: "https://happy-otter-123.convex.cloud",
+};
+/** An organization's server, found via `organizations:list`, then answering (zero `organizations:accessToken` calls). */
+const onOrganization = (...answers: ReadonlyArray<Response>) => [servers(managed), ...answers];
 
 interface Case {
   readonly name: string;
@@ -80,38 +107,92 @@ const cases: ReadonlyArray<Case> = [
   },
   {
     name: "opens a sign-in at a server that knows no phones",
-    answers: [Response.json({ status: "opened", request: { requestId: "r1", claimSecret: "s", loginUrl: "u", expiresAt: 2 } })],
-    ask: (server) => server.openMachineSignInRequest({ maybePreviousSession: e.Option.none(), machine, signedAt: 3, signature: "sig", callers: [] }),
+    answers: [
+      Response.json({
+        status: "opened",
+        request: {
+          requestId: "r1",
+          claimSecret: "s",
+          loginUrl: "u",
+          expiresAt: 2,
+        },
+      }),
+    ],
+    ask: (server) =>
+      server.openMachineSignInRequest({
+        maybePreviousSession: e.Option.none(),
+        machine,
+        signedAt: 3,
+        signature: "sig",
+        callers: [],
+      }),
   },
   {
     name: "a sign-in the server refuses",
     answers: [Response.json({ status: "refused", reason: "too many" }, { status: 403 })],
-    ask: (server) => server.openMachineSignInRequest({ maybePreviousSession: e.Option.none(), machine, signedAt: 3, signature: "sig", callers: [] }),
+    ask: (server) =>
+      server.openMachineSignInRequest({
+        maybePreviousSession: e.Option.none(),
+        machine,
+        signedAt: 3,
+        signature: "sig",
+        callers: [],
+      }),
   },
   {
     name: "a sign-in answered in another shape",
     answers: [Response.json({ status: "opened", request: nothing })],
-    ask: (server) => server.openMachineSignInRequest({ maybePreviousSession: e.Option.none(), machine, signedAt: 3, signature: "sig", callers: [] }),
+    ask: (server) =>
+      server.openMachineSignInRequest({
+        maybePreviousSession: e.Option.none(),
+        machine,
+        signedAt: 3,
+        signature: "sig",
+        callers: [],
+      }),
   },
   {
     name: "a sign-in answered with no JSON",
     answers: [new Response("<html>")],
-    ask: (server) => server.openMachineSignInRequest({ maybePreviousSession: e.Option.none(), machine, signedAt: 3, signature: "sig", callers: [] }),
+    ask: (server) =>
+      server.openMachineSignInRequest({
+        maybePreviousSession: e.Option.none(),
+        machine,
+        signedAt: 3,
+        signature: "sig",
+        callers: [],
+      }),
   },
   {
     name: "a computer checks in",
     answers: [Response.json({ status: "recorded" })],
-    ask: (server) => server.checkInMachine({ session, machine, signedAt: 3, signature: "sig" }),
+    ask: (server) =>
+      server.checkInMachine({
+        session,
+        machine,
+        signedAt: 3,
+        signature: "sig",
+      }),
   },
   {
     name: "a computer's check-in is refused",
     answers: [Response.json({ status: "refused", reason: "unknown computer" }, { status: 403 })],
-    ask: (server) => server.checkInMachine({ session, machine, signedAt: 3, signature: "sig" }),
+    ask: (server) =>
+      server.checkInMachine({
+        session,
+        machine,
+        signedAt: 3,
+        signature: "sig",
+      }),
   },
   {
     name: "a program joins a sign-in that is gone",
     answers: [convexSuccess("gone")],
-    ask: (server) => server.addSignInCaller({ request: opened, caller: { executableNames: ["bun"] } }),
+    ask: (server) =>
+      server.addSignInCaller({
+        request: opened,
+        caller: { executableNames: ["bun"] },
+      }),
   },
   {
     name: "claims a sign-in still waiting",
@@ -120,7 +201,13 @@ const cases: ReadonlyArray<Case> = [
   },
   {
     name: "claims a sign-in approved",
-    answers: [convexSuccess({ status: "approved", sessionToken: "new-session", expiresAt: 4 })],
+    answers: [
+      convexSuccess({
+        status: "approved",
+        sessionToken: "new-session",
+        expiresAt: 4,
+      }),
+    ],
     ask: (server) => server.claimSignInRequest({ request: opened, signature: "sig" }),
   },
   {
@@ -130,7 +217,13 @@ const cases: ReadonlyArray<Case> = [
   },
   {
     name: "a job signs in",
-    answers: [convexSuccess({ status: "signedIn", sessionToken: "job-session", expiresAt: 4 })],
+    answers: [
+      convexSuccess({
+        status: "signedIn",
+        sessionToken: "job-session",
+        expiresAt: 4,
+      }),
+    ],
     ask: (server) => server.signInPipeline("job-id-token-0123456789"),
   },
   {
@@ -150,7 +243,11 @@ const cases: ReadonlyArray<Case> = [
     answers: [convexSuccess({ username: "ada", sessionExpiresAt: 4 })],
     ask: (server) => server.accountOf(session, { renew: true }),
   },
-  { name: "a session the server ended", answers: [convexSuccess(nothing)], ask: (server) => server.accountOf(session, { renew: false }) },
+  {
+    name: "a session the server ended",
+    answers: [convexSuccess(nothing)],
+    ask: (server) => server.accountOf(session, { renew: false }),
+  },
   {
     name: "the account's Git name with no address",
     answers: [convexSuccess({ gitUsername: "Ada", gitEmail: nothing })],
@@ -175,7 +272,11 @@ const cases: ReadonlyArray<Case> = [
   },
   ...[
     { status: "connected", account: "ada" },
-    { status: "connected", account: "ada", previousNotEnded: "GitHub was down" },
+    {
+      status: "connected",
+      account: "ada",
+      previousNotEnded: "GitHub was down",
+    },
     { status: "refused", reason: "used code" },
   ].map((value): Case => ({
     name: `connects a system: ${JSON.stringify(value)}`,
@@ -184,14 +285,30 @@ const cases: ReadonlyArray<Case> = [
       server.connectSystem({
         session,
         system: "github",
-        oneTimeCode: { code: "one-time-code-0123456789", codeVerifier: "verifier", redirectUri: "http://127.0.0.1:1/callback" },
+        oneTimeCode: {
+          code: "one-time-code-0123456789",
+          codeVerifier: "verifier",
+          redirectUri: "http://127.0.0.1:1/callback",
+        },
       }),
   })),
   {
     name: "provisions as a job",
-    answers: [convexSuccess({ status: "ready", instanceId: "i", instance: {}, outputs: { url: "u" } })],
+    answers: [
+      convexSuccess({
+        status: "ready",
+        instanceId: "i",
+        instance: {},
+        outputs: { url: "u" },
+      }),
+    ],
     ask: (server) =>
-      server.provision({ session, kind: "k", instance: fromJson('{"name":"n","nothing":null,"list":[1,null]}'), maybePipeline: e.Option.none() }),
+      server.provision({
+        session,
+        kind: "k",
+        instance: fromJson('{"name":"n","nothing":null,"list":[1,null]}'),
+        maybePipeline: e.Option.none(),
+      }),
   },
   {
     name: "provisions for a pipeline with an environment",
@@ -201,7 +318,10 @@ const cases: ReadonlyArray<Case> = [
         session,
         kind: "k",
         instance: nothing,
-        maybePipeline: e.Option.some({ repository: { owner: "o", name: "r" }, maybeEnvironment: e.Option.some("latest") }),
+        maybePipeline: e.Option.some({
+          repository: { owner: "o", name: "r" },
+          maybeEnvironment: e.Option.some("latest"),
+        }),
       }),
   },
   {
@@ -212,13 +332,21 @@ const cases: ReadonlyArray<Case> = [
         session,
         kind: "k",
         instance: "text",
-        maybePipeline: e.Option.some({ repository: { owner: "o", name: "r" }, maybeEnvironment: e.Option.none() }),
+        maybePipeline: e.Option.some({
+          repository: { owner: "o", name: "r" },
+          maybeEnvironment: e.Option.none(),
+        }),
       }),
   },
   {
     name: "creates an organization the server names otherwise",
     answers: [convexSuccess({ name: "other", convexServer: managed })],
-    ask: (server) => server.createOrganization({ session, name: "acme", convexServer: { hosting: "managed" } }),
+    ask: (server) =>
+      server.createOrganization({
+        session,
+        name: "acme",
+        convexServer: { hosting: "managed" },
+      }),
   },
   {
     name: "creates an organization the server hosts otherwise",
@@ -227,7 +355,11 @@ const cases: ReadonlyArray<Case> = [
       server.createOrganization({
         session,
         name: "acme",
-        convexServer: { hosting: "selfHosted", url: "https://convex.example", adminKey: "admin-key-0123456789" },
+        convexServer: {
+          hosting: "selfHosted",
+          url: "https://convex.example",
+          adminKey: "admin-key-0123456789",
+        },
       }),
   },
 
@@ -236,17 +368,33 @@ const cases: ReadonlyArray<Case> = [
     name: "makes an organization's passkey",
     answers: onOrganization(convexSuccess(passkey)),
     ask: (server) =>
-      server.createOrganizationPasskey({ session, organization: "acme", rpId: "www.npmjs.com", origin: "https://www.npmjs.com", challenge: "Y2hhbGxlbmdl" }),
+      server.createOrganizationPasskey({
+        session,
+        organization: "acme",
+        rpId: "www.npmjs.com",
+        origin: "https://www.npmjs.com",
+        challenge: "Y2hhbGxlbmdl",
+      }),
   },
   {
     name: "finds an organization's passkey",
     answers: onOrganization(convexSuccess(passkey)),
-    ask: (server) => server.lookupOrganizationPasskey({ session, organization: "acme", rpId: "www.npmjs.com" }),
+    ask: (server) =>
+      server.lookupOrganizationPasskey({
+        session,
+        organization: "acme",
+        rpId: "www.npmjs.com",
+      }),
   },
   {
     name: "finds no passkey",
     answers: onOrganization(convexSuccess(nothing)),
-    ask: (server) => server.lookupOrganizationPasskey({ session, organization: "acme", rpId: "example.com" }),
+    ask: (server) =>
+      server.lookupOrganizationPasskey({
+        session,
+        organization: "acme",
+        rpId: "example.com",
+      }),
   },
   {
     name: "lists an organization's passkeys",
@@ -257,7 +405,13 @@ const cases: ReadonlyArray<Case> = [
     name: "signs with an organization's passkey",
     answers: onOrganization(convexSuccess({ signature: { $bytes: "AAH+/w==" } })),
     ask: (server) =>
-      server.signOrganizationPasskeyAssertion({ session, organization: "acme", rpId: "www.npmjs.com", credentialId: "Y3JlZA", signedBytes: middle }),
+      server.signOrganizationPasskeyAssertion({
+        session,
+        organization: "acme",
+        rpId: "www.npmjs.com",
+        credentialId: "Y3JlZA",
+        signedBytes: middle,
+      }),
   },
   {
     name: "an organization's SSH key",
@@ -272,7 +426,12 @@ const cases: ReadonlyArray<Case> = [
   {
     name: "signs with an organization's SSH key",
     answers: onOrganization(convexSuccess({ signature: { $bytes: "AAH+/w==" } })),
-    ask: (server) => server.signWithOrganizationSshKey({ session, organization: "acme", data: bytes }),
+    ask: (server) =>
+      server.signWithOrganizationSshKey({
+        session,
+        organization: "acme",
+        data: bytes,
+      }),
   },
 
   // ---- which server gets an organization's token
@@ -283,9 +442,27 @@ const cases: ReadonlyArray<Case> = [
       { name: "acme", convexServer: managed },
       { name: "acme", convexServer: managed },
     ],
-    [{ name: "acme", convexServer: { hosting: "managed", url: "https://convex.example" } }],
-    [{ name: "acme", convexServer: { hosting: "selfHosted", url: "http://convex.example" } }],
-    [{ name: "acme", convexServer: { hosting: "selfHosted", url: "https://user:word@convex.example" } }],
+    [
+      {
+        name: "acme",
+        convexServer: { hosting: "managed", url: "https://convex.example" },
+      },
+    ],
+    [
+      {
+        name: "acme",
+        convexServer: { hosting: "selfHosted", url: "http://convex.example" },
+      },
+    ],
+    [
+      {
+        name: "acme",
+        convexServer: {
+          hosting: "selfHosted",
+          url: "https://user:word@convex.example",
+        },
+      },
+    ],
     [{ name: "acme", convexServer: { hosting: "selfHosted", url: "nowhere" } }],
   ].map((directory): Case => ({
     name: `no token for ${JSON.stringify(directory)}`,
@@ -293,79 +470,131 @@ const cases: ReadonlyArray<Case> = [
     ask: (server) => server.listOrganizationPasskeys({ session, organization: "acme" }),
   })),
   {
-    name: "a self-hosted server gets its token",
-    answers: [servers({ hosting: "selfHosted", url: "https://convex.example/at/" }), access("org-token-0123456789"), convexSuccess([])],
+    name: "a self-hosted server gets its derived session token",
+    answers: [servers({ hosting: "selfHosted", url: "https://convex.example/at/" }), convexSuccess([])],
     ask: (server) => server.listOrganizationPasskeys({ session, organization: "acme" }),
   },
   {
-    name: "a token that has expired isn't used",
-    answers: [servers(managed), access("org-token-0123456789", NOW)],
-    ask: (server) => server.listOrganizationPasskeys({ session, organization: "acme" }),
-  },
-  {
-    name: "a token is used again, and once more got when refused",
-    answers: [...onOrganization(convexSuccess([]), refusal("ended")), servers(managed), access("org-token-second-0123"), convexSuccess([passkey])],
-    *ask(server) {
-      return [
-        yield* server.listOrganizationPasskeys({ session, organization: "acme" }),
-        yield* server.listOrganizationPasskeys({ session, organization: "acme" }),
-      ];
-    },
-  },
-  {
-    name: "a token about to expire is got again",
-    answers: [servers(managed), access("org-token-0123456789", NOW + 60_000), convexSuccess([]), ...onOrganization(convexSuccess([]))],
-    *ask(server) {
-      return [
-        yield* server.listOrganizationPasskeys({ session, organization: "acme" }),
-        yield* server.listOrganizationPasskeys({ session, organization: "acme" }),
-      ];
-    },
-  },
-  {
-    name: "another session, or signing out, uses no token got before",
+    name: "another session, or signing out, clears cached organization directory",
     answers: [...onOrganization(convexSuccess([])), ...onOrganization(convexSuccess([])), ...onOrganization(convexSuccess([]))],
     *ask(server) {
       yield* server.listOrganizationPasskeys({ session, organization: "acme" });
-      const other = { sessionToken: "another-session-0123456789", expiresAt: 1 };
-      yield* server.listOrganizationPasskeys({ session: other, organization: "acme" });
-      server.clearOrganizationAccessCache();
-      return yield* server.listOrganizationPasskeys({ session: other, organization: "acme" });
+      const other = {
+        sessionToken: "another-session-0123456789",
+        expiresAt: 1,
+      };
+      yield* server.listOrganizationPasskeys({
+        session: other,
+        organization: "acme",
+      });
+      server.clearOrganizationDirectoryCache();
+      return yield* server.listOrganizationPasskeys({
+        session: other,
+        organization: "acme",
+      });
     },
   },
 
   // ---- which connection may list repositories
   ...[
-    { name: "one that has it enabled", eligible: true, connector: {}, connection: { enabled: [grant] } },
-    { name: "an older server's, enabled as a resource", eligible: true, connector: {}, connection: { resources: [{ type: "repository" }, grant] } },
-    { name: "an older server's, of a type without a provider", eligible: false, connector: {}, connection: { resources: [{ type: "repository" }] } },
-    { name: "an older server's, with null", eligible: false, connector: {}, connection: { resources: nothing } },
-    { name: "one that enables nothing, whatever its resources say", eligible: false, connector: {}, connection: { enabled: [], resources: [grant] } },
-    { name: "one that says nothing", eligible: false, connector: {}, connection: {} },
-    { name: "one nobody can connect", eligible: false, connector: { connect: nothing }, connection: { enabled: [grant] } },
-    { name: "one that connects in no steps", eligible: false, connector: { connect: { steps: [] } }, connection: { enabled: [grant] } },
+    {
+      name: "one that has it enabled",
+      eligible: true,
+      connector: {},
+      connection: { enabled: [grant] },
+    },
+    {
+      name: "an older server's, enabled as a resource",
+      eligible: true,
+      connector: {},
+      connection: { resources: [{ type: "repository" }, grant] },
+    },
+    {
+      name: "an older server's, of a type without a provider",
+      eligible: false,
+      connector: {},
+      connection: { resources: [{ type: "repository" }] },
+    },
+    {
+      name: "an older server's, with null",
+      eligible: false,
+      connector: {},
+      connection: { resources: nothing },
+    },
+    {
+      name: "one that enables nothing, whatever its resources say",
+      eligible: false,
+      connector: {},
+      connection: { enabled: [], resources: [grant] },
+    },
+    {
+      name: "one that says nothing",
+      eligible: false,
+      connector: {},
+      connection: {},
+    },
+    {
+      name: "one nobody can connect",
+      eligible: false,
+      connector: { connect: nothing },
+      connection: { enabled: [grant] },
+    },
+    {
+      name: "one that connects in no steps",
+      eligible: false,
+      connector: { connect: { steps: [] } },
+      connection: { enabled: [grant] },
+    },
     {
       name: "one that starts with a form",
       eligible: false,
-      connector: { connect: { steps: [{ kind: "form" }, { kind: "device-code" }] } },
+      connector: {
+        connect: { steps: [{ kind: "form" }, { kind: "device-code" }] },
+      },
       connection: { enabled: [grant] },
     },
-    { name: "one that provides no resource types", eligible: false, connector: { resourceTypes: [] }, connection: { enabled: [grant] } },
-    { name: "one of another connector", eligible: false, connector: { mount: "other" }, connection: { enabled: [grant] } },
+    {
+      name: "one that provides no resource types",
+      eligible: false,
+      connector: { resourceTypes: [] },
+      connection: { enabled: [grant] },
+    },
+    {
+      name: "one of another connector",
+      eligible: false,
+      connector: { mount: "other" },
+      connection: { enabled: [grant] },
+    },
   ].map(({ name, eligible, connector, connection }): Case => ({
     name: `chooses a repository from ${name}`,
     answers: [
       convexSuccess([infrastructure]),
       servers(managed),
-      access("org-token-0123456789"),
       convexSuccess({
         canConnect: true,
-        categories: [{ kind: "git-host", connectors: [{ ...forge, ...connector, connections: [{ connectionId: "forge:1", ...connection }] }] }],
+        categories: [
+          {
+            kind: "git-host",
+            connectors: [
+              {
+                ...forge,
+                ...connector,
+                connections: [{ connectionId: "forge:1", ...connection }],
+              },
+            ],
+          },
+        ],
       }),
       ...(eligible
         ? [
-            convexSuccess({ status: "listed", repositories: [{ id: "i1", name: "Acme/Infra", defaultBranch: "main" }] }),
-            convexSuccess({ status: "recorded", repository: { owner: "Acme", name: "Infra" } }),
+            convexSuccess({
+              status: "listed",
+              repositories: [{ id: "i1", name: "Acme/Infra", defaultBranch: "main" }],
+            }),
+            convexSuccess({
+              status: "recorded",
+              repository: { owner: "Acme", name: "Infra" },
+            }),
           ]
         : []),
     ],
@@ -376,20 +605,30 @@ const cases: ReadonlyArray<Case> = [
     answers: [
       convexSuccess([infrastructure]),
       servers(managed),
-      access("org-token-0123456789"),
       convexSuccess({
         canConnect: true,
         categories: [
           {
             kind: "git-host",
-            connectors: [{ mount: "forge", connectHosts: ["app"], connect: forge.connect, connections: [{ connectionId: "forge:1", enabled: [grant] }] }],
+            connectors: [
+              {
+                mount: "forge",
+                connectHosts: ["app"],
+                connect: forge.connect,
+                connections: [{ connectionId: "forge:1", enabled: [grant] }],
+              },
+            ],
           },
         ],
       }),
     ],
     ask: chooses,
   },
-  { name: "chooses a repository where two are required", answers: [convexSuccess([infrastructure, { ...infrastructure, label: "Another" }])], ask: chooses },
+  {
+    name: "chooses a repository where two are required",
+    answers: [convexSuccess([infrastructure, { ...infrastructure, label: "Another" }])],
+    ask: chooses,
+  },
   {
     name: "chooses a repository where the organization is listed twice",
     answers: [
@@ -409,15 +648,43 @@ const cases: ReadonlyArray<Case> = [
 
   // ---- jive-sh's worker
   ...[
-    { name: "a worker's token", granted: Response.json({ token: "worker-token", expiresAt: NOW + 1 }) },
-    { name: "a worker's token refused", granted: Response.json({}, { status: 403 }) },
-    { name: "a worker's token refused in an answer that holds one", granted: Response.json({ token: "worker-token", expiresAt: NOW + 1 }, { status: 403 }) },
-    { name: "a worker's token that has expired", granted: Response.json({ token: "worker-token", expiresAt: NOW }) },
-    { name: "a worker's token that outlives the access", granted: Response.json({ token: "worker-token", expiresAt: NOW + 600_001 }) },
-    { name: "a worker's token with no end", granted: Response.json({ token: "worker-token" }) },
+    {
+      name: "a worker's token",
+      granted: Response.json({ token: "worker-token", expiresAt: NOW + 1 }),
+    },
+    {
+      name: "a worker's token refused",
+      granted: Response.json({}, { status: 403 }),
+    },
+    {
+      name: "a worker's token refused in an answer that holds one",
+      granted: Response.json({ token: "worker-token", expiresAt: NOW + 1 }, { status: 403 }),
+    },
+    {
+      name: "a worker's token that has expired",
+      granted: Response.json({ token: "worker-token", expiresAt: NOW }),
+    },
+    {
+      name: "a worker's token that outlives the access",
+      granted: Response.json({
+        token: "worker-token",
+        expiresAt: NOW + 600_001,
+      }),
+    },
+    {
+      name: "a worker's token with no end",
+      granted: Response.json({ token: "worker-token" }),
+    },
   ].map(({ name, granted }): Case => ({
     name,
-    answers: [convexSuccess({ workerDeployment: "https://happy-otter-123.convex.cloud", token: "access-token-0123456789", expiresAt: NOW + 600_000 }), granted],
+    answers: [
+      convexSuccess({
+        workerDeployment: "https://happy-otter-123.convex.cloud",
+        token: "access-token-0123456789",
+        expiresAt: NOW + 600_000,
+      }),
+      granted,
+    ],
     ask: (server) =>
       server.workerToken({
         session,
@@ -430,7 +697,13 @@ const cases: ReadonlyArray<Case> = [
   })),
   {
     name: "a worker's server at another address",
-    answers: [convexSuccess({ workerDeployment: "https://convex.example", token: "access-token-0123456789", expiresAt: NOW + 600_000 })],
+    answers: [
+      convexSuccess({
+        workerDeployment: "https://convex.example",
+        token: "access-token-0123456789",
+        expiresAt: NOW + 600_000,
+      }),
+    ],
     ask: (server) =>
       server.workerToken({
         session,
@@ -439,6 +712,33 @@ const cases: ReadonlyArray<Case> = [
         *sign(message) {
           return message;
         },
+      }),
+  },
+
+  // ---- worker proxy (zero /worker/token, zero worker JWTs)
+  {
+    name: "a worker function proxied through jive-daemon",
+    answers: [convexSuccess([{ name: "jive-sh", convexServer: managed }]), convexSuccess([{ workflow: "skillRefinement", budgets: { agents: 1, cpu: 1 } }])],
+    ask: (server) =>
+      server.proxyOrganizationWorkerFunction({
+        session,
+        organization: "jive-sh",
+        kind: "query",
+        path: "workers:budgets",
+        argsJson: "{}",
+      }),
+  },
+  {
+    name: "a worker HTTP call proxied through jive-daemon",
+    answers: [convexSuccess([{ name: "jive-sh", convexServer: managed }]), Response.json({ task: "task_1", added: true })],
+    ask: (server) =>
+      server.proxyOrganizationWorkerHttp({
+        session,
+        organization: "jive-sh",
+        method: "POST",
+        pathAndQuery: "/worker/feedback",
+        maybeContentType: e.Option.some("application/json"),
+        maybeBodyBase64: e.Option.some(Buffer.from('{"item":"i1","text":"hi"}').toString("base64")),
       }),
   },
 
@@ -459,48 +759,119 @@ const cases: ReadonlyArray<Case> = [
         convexSuccess(e.Option.isSome(maybeOrganization) || url === nothing ? url : { name: "acme", url }),
         ...(url === managed.url ? [Response.json({ status: "ready", instanceId: "i", instance: {} })] : []),
       ],
-      ask: (server) => server.provisionOrganizationNpm({ packageName: "jive-thing", maybeOrganization, maybeRepositoryOwner: e.Option.some("Acme"), idToken }),
+      ask: (server) =>
+        server.provisionOrganizationNpm({
+          packageName: "jive-thing",
+          maybeOrganization,
+          maybeRepositoryOwner: e.Option.some("Acme"),
+          idToken,
+        }),
     })),
   ),
   {
     name: "npm refused",
     answers: [convexSuccess("https://happy-otter-123.convex.cloud"), Response.json({ status: "refused", reason: "not yours" }, { status: 403 })],
     ask: (server) =>
-      server.provisionOrganizationNpm({ packageName: "jive-thing", maybeOrganization: e.Option.some("acme"), maybeRepositoryOwner: e.Option.none(), idToken }),
+      server.provisionOrganizationNpm({
+        packageName: "jive-thing",
+        maybeOrganization: e.Option.some("acme"),
+        maybeRepositoryOwner: e.Option.none(),
+        idToken,
+      }),
   },
   {
     name: "npm answered with an error that reads as ready",
     answers: [convexSuccess("https://happy-otter-123.convex.cloud"), Response.json({ status: "ready", instanceId: "i", instance: {} }, { status: 500 })],
     ask: (server) =>
-      server.provisionOrganizationNpm({ packageName: "jive-thing", maybeOrganization: e.Option.some("acme"), maybeRepositoryOwner: e.Option.none(), idToken }),
+      server.provisionOrganizationNpm({
+        packageName: "jive-thing",
+        maybeOrganization: e.Option.some("acme"),
+        maybeRepositoryOwner: e.Option.none(),
+        idToken,
+      }),
   },
 
   // ---- answers that aren't what was asked for
   ...[
     { name: "an error", answer: refusal("Server Error") },
-    { name: "an error with its own words", answer: refusal("Server Error", { errorData: "not on this plan" }) },
-    { name: "an error with a message", answer: refusal("Server Error", { errorData: { message: "not on this plan", code: 1 } }) },
-    { name: "an error whose message is no text", answer: refusal("Server Error", { errorData: { message: 7 } }) },
-    { name: "an error with null for data", answer: refusal("Server Error", { errorData: nothing }) },
-    { name: "an error with a list for data", answer: refusal("Server Error", { errorData: ["not on this plan"] }) },
-    { name: "a code", answer: Response.json({ code: "NoAuthProvider", message: "who?" }, { status: 401 }) },
-    { name: "success with HTTP 500", answer: Response.json({ status: "success", value: { publicKey: "k" } }, { status: 500 }) },
+    {
+      name: "an error with its own words",
+      answer: refusal("Server Error", { errorData: "not on this plan" }),
+    },
+    {
+      name: "an error with a message",
+      answer: refusal("Server Error", {
+        errorData: { message: "not on this plan", code: 1 },
+      }),
+    },
+    {
+      name: "an error whose message is no text",
+      answer: refusal("Server Error", { errorData: { message: 7 } }),
+    },
+    {
+      name: "an error with null for data",
+      answer: refusal("Server Error", { errorData: nothing }),
+    },
+    {
+      name: "an error with a list for data",
+      answer: refusal("Server Error", { errorData: ["not on this plan"] }),
+    },
+    {
+      name: "a code",
+      answer: Response.json({ code: "NoAuthProvider", message: "who?" }, { status: 401 }),
+    },
+    {
+      name: "success with HTTP 500",
+      answer: Response.json({ status: "success", value: { publicKey: "k" } }, { status: 500 }),
+    },
     { name: "null", answer: Response.json(nothing) },
     { name: "null for a value", answer: convexSuccess(nothing) },
     { name: "a value of another shape", answer: convexSuccess({ key: "k" }) },
-    { name: "a value nobody can decode", answer: convexSuccess({ publicKey: { $bytes: 5 } }) },
-    { name: "a field Convex doesn't allow", answer: convexSuccess({ $other: 5 }) },
+    {
+      name: "a value nobody can decode",
+      answer: convexSuccess({ publicKey: { $bytes: 5 } }),
+    },
+    {
+      name: "a field Convex doesn't allow",
+      answer: convexSuccess({ $other: 5 }),
+    },
     { name: "no JSON", answer: new Response("<html>") },
-  ].map(({ name, answer }): Case => ({ name: `answered with ${name}`, answers: [answer], ask: (server) => server.listOrganizations(session) })),
-  { name: "no answer", answers: [], ask: (server) => server.listOrganizations(session) },
+  ].map(({ name, answer }): Case => ({
+    name: `answered with ${name}`,
+    answers: [answer],
+    ask: (server) => server.listOrganizations(session),
+  })),
+  {
+    name: "no answer",
+    answers: [],
+    ask: (server) => server.listOrganizations(session),
+  },
 
   // ---- an answer that repeats a credential it was sent
   ...[
-    { name: "a value", answer: convexSuccess(`key of ${session.sessionToken}`) },
-    { name: "a list in an object", answer: convexSuccess({ publicKey: "k", seen: [nothing, { by: session.sessionToken }] }) },
+    {
+      name: "a value",
+      answer: convexSuccess(`key of ${session.sessionToken}`),
+    },
+    {
+      name: "a list in an object",
+      answer: convexSuccess({
+        publicKey: "k",
+        seen: [nothing, { by: session.sessionToken }],
+      }),
+    },
     { name: "an error", answer: refusal(`refused ${session.sessionToken}`) },
-    { name: "an error's data", answer: refusal("refused", { errorData: { message: nothing, sent: [session.sessionToken] } }) },
-  ].map(({ name, answer }): Case => ({ name: `the session token in ${name}`, answers: [answer], ask: (server) => server.listOrganizations(session) })),
+    {
+      name: "an error's data",
+      answer: refusal("refused", {
+        errorData: { message: nothing, sent: [session.sessionToken] },
+      }),
+    },
+  ].map(({ name, answer }): Case => ({
+    name: `the session token in ${name}`,
+    answers: [answer],
+    ask: (server) => server.listOrganizations(session),
+  })),
   {
     name: "the admin key in an answer",
     answers: [refusal("can't deploy with admin-key-0123456789")],
@@ -508,14 +879,26 @@ const cases: ReadonlyArray<Case> = [
       server.createOrganization({
         session,
         name: "acme",
-        convexServer: { hosting: "selfHosted", url: "https://convex.example", adminKey: "admin-key-0123456789" },
+        convexServer: {
+          hosting: "selfHosted",
+          url: "https://convex.example",
+          adminKey: "admin-key-0123456789",
+        },
       }),
   },
   {
     name: "the one-time code in an answer",
     answers: [refusal('can\'t read {"code":"one-time-code-0123456789","codeVerifier":"v","redirectUri":"u"}')],
     ask: (server) =>
-      server.connectSystem({ session, system: "github", oneTimeCode: { code: "one-time-code-0123456789", codeVerifier: "v", redirectUri: "u" } }),
+      server.connectSystem({
+        session,
+        system: "github",
+        oneTimeCode: {
+          code: "one-time-code-0123456789",
+          codeVerifier: "v",
+          redirectUri: "u",
+        },
+      }),
   },
   {
     name: "a job's id token in an answer",
@@ -524,7 +907,7 @@ const cases: ReadonlyArray<Case> = [
   },
   {
     name: "an organization's token in an answer",
-    answers: onOrganization(refusal("can't read org-token-0123456789")),
+    answers: onOrganization(refusal(`can't read ${derivedAcmeToken}`)),
     ask: (server) => server.organizationSshPublicKey({ session, organization: "acme" }),
   },
 ];

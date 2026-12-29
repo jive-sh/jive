@@ -345,12 +345,8 @@ exports[`makes an organization's passkey 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
-{"path":"keys:createPasskey","args":{"challenge":"Y2hhbGxlbmdl","origin":"https://www.npmjs.com","rpId":"www.npmjs.com"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/action no token error
+{"path":"keys:createPasskey","args":{"challenge":"Y2hhbGxlbmdl","origin":"https://www.npmjs.com","rpId":"www.npmjs.com","sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -365,12 +361,8 @@ exports[`finds an organization's passkey 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:lookupPasskey","args":{"rpId":"www.npmjs.com"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:lookupPasskey","args":{"rpId":"www.npmjs.com","sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -385,12 +377,8 @@ exports[`finds no passkey 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:lookupPasskey","args":{"rpId":"example.com"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:lookupPasskey","args":{"rpId":"example.com","sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -405,12 +393,8 @@ exports[`lists an organization's passkeys 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:listPasskeys","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -425,12 +409,8 @@ exports[`signs with an organization's passkey 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
-{"path":"keys:signPasskeyAssertion","args":{"credentialId":"Y3JlZA","rpId":"www.npmjs.com","signedBytes":{"$bytes":"AQID"}},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/action no token error
+{"path":"keys:signPasskeyAssertion","args":{"credentialId":"Y3JlZA","rpId":"www.npmjs.com","sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0","signedBytes":{"$bytes":"AQID"}},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -445,12 +425,8 @@ exports[`an organization's SSH key 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:sshPublicKey","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:sshPublicKey","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -465,12 +441,8 @@ exports[`an organization with no SSH key yet 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:sshPublicKey","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:sshPublicKey","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -485,12 +457,8 @@ exports[`signs with an organization's SSH key 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
-{"path":"keys:signWithSshKey","args":{"data":{"$bytes":"AAH+/w=="}},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/action no token error
+{"path":"keys:signWithSshKey","args":{"data":{"$bytes":"AAH+/w=="},"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -580,7 +548,7 @@ exports[`no token for [{"name":"acme","convexServer":{"hosting":"selfHosted","ur
 }
 `;
 
-exports[`a self-hosted server gets its token 1`] = `
+exports[`a self-hosted server gets its derived session token 1`] = `
 {
   "outcome": "{"_id":"Result","_tag":"Success","success":[]}",
   "sent": [
@@ -589,102 +557,17 @@ exports[`a self-hosted server gets its token 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://convex.example/at/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+"POST https://convex.example/at/api/query no token error
+{"path":"keys:listPasskeys","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
 `;
 
-exports[`a token that has expired isn't used 1`] = `
-{
-  "outcome": "{"_id":"Result","_tag":"Failure","failure":{"call":"organizations:accessToken","reason":"The organization access token has expired.","_tag":"JiveServerRefused"}}",
-  "sent": [
-    
-"POST https://api.jive.sh/api/query no token error
-{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-  ],
-}
-`;
 
-exports[`a token is used again, and once more got when refused 1`] = `
-{
-  "outcome": "{"_id":"Result","_tag":"Success","success":[[],[{"credentialId":"Y3JlZA","publicKeySpki":"c3BraQ","rpId":"www.npmjs.com"}]]}",
-  "sent": [
-    
-"POST https://api.jive.sh/api/query no token error
-{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/query no token error
-{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-second-0123 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
-,
-  ],
-}
-`;
 
-exports[`a token about to expire is got again 1`] = `
-{
-  "outcome": "{"_id":"Result","_tag":"Success","success":[[],[]]}",
-  "sent": [
-    
-"POST https://api.jive.sh/api/query no token error
-{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/query no token error
-{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
-,
-  ],
-}
-`;
 
-exports[`another session, or signing out, uses no token got before 1`] = `
+exports[`another session, or signing out, clears cached organization directory 1`] = `
 {
   "outcome": "{"_id":"Result","_tag":"Success","success":[]}",
   "sent": [
@@ -693,36 +576,24 @@ exports[`another session, or signing out, uses no token got before 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:listPasskeys","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
     
 "POST https://api.jive.sh/api/query no token error
 {"path":"organizations:list","args":{"sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:listPasskeys","args":{"sessionToken":"jive_org_aKxAcC0zl_x0_3T9NVl_BrMW9bCNC5EJ8m9SHpdLj0Y"},"format":"convex_encoded_json"}"
 ,
     
 "POST https://api.jive.sh/api/query no token error
 {"path":"organizations:list","args":{"sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"another-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:listPasskeys","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:listPasskeys","args":{"sessionToken":"jive_org_aKxAcC0zl_x0_3T9NVl_BrMW9bCNC5EJ8m9SHpdLj0Y"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -741,16 +612,12 @@ exports[`chooses a repository from one that has it enabled 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
-{"path":"connectors:repositoryChoices","args":{"connection":"forge:1","resource":"infrastructureRepository"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/action no token error
+{"path":"connectors:repositoryChoices","args":{"connection":"forge:1","resource":"infrastructureRepository","sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
     
 "POST https://api.jive.sh/api/action no token error
@@ -773,16 +640,12 @@ exports[`chooses a repository from an older server's, enabled as a resource 1`] 
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/action Bearer org-token-0123456789 error
-{"path":"connectors:repositoryChoices","args":{"connection":"forge:1","resource":"infrastructureRepository"},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/action no token error
+{"path":"connectors:repositoryChoices","args":{"connection":"forge:1","resource":"infrastructureRepository","sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
     
 "POST https://api.jive.sh/api/action no token error
@@ -805,12 +668,8 @@ exports[`chooses a repository from an older server's, of a type without a provid
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -829,12 +688,8 @@ exports[`chooses a repository from an older server's, with null 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -853,12 +708,8 @@ exports[`chooses a repository from one that enables nothing, whatever its resour
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -877,12 +728,8 @@ exports[`chooses a repository from one that says nothing 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -901,12 +748,8 @@ exports[`chooses a repository from one nobody can connect 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -925,12 +768,8 @@ exports[`chooses a repository from one that connects in no steps 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -949,12 +788,8 @@ exports[`chooses a repository from one that starts with a form 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -973,12 +808,8 @@ exports[`chooses a repository from one that provides no resource types 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -997,12 +828,8 @@ exports[`chooses a repository from one of another connector 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1021,12 +848,8 @@ exports[`chooses a repository from a connector that doesn't list its resource ty
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"connectors:groups","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"connectors:groups","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }
@@ -1179,6 +1002,38 @@ exports[`a worker's server at another address 1`] = `
     
 "POST https://api.jive.sh/api/action no token error
 {"path":"organizations:accessToken","args":{"deviceBound":true,"organization":"jive-sh","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a worker function proxied through jive-daemon 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":200,"bodyJson":"{\\"status\\":\\"success\\",\\"value\\":[{\\"workflow\\":\\"skillRefinement\\",\\"budgets\\":{\\"agents\\":1,\\"cpu\\":1}}]}"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"workers:budgets","args":{"sessionToken":"jive_org_2ciQNM-MCrvWRelbnG0fP5PLGUrzhW-kXB0VE9-_OyE"},"format":"convex_encoded_json"}"
+,
+  ],
+}
+`;
+
+exports[`a worker HTTP call proxied through jive-daemon 1`] = `
+{
+  "outcome": "{"_id":"Result","_tag":"Success","success":{"status":200,"maybeContentType":{"_id":"Option","_tag":"Some","value":"application/json;charset=utf-8"},"bodyBase64":"eyJ0YXNrIjoidGFza18xIiwiYWRkZWQiOnRydWV9"}}",
+  "sent": [
+    
+"POST https://api.jive.sh/api/query no token error
+{"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
+,
+    
+"POST https://happy-otter-123.convex.site/worker/feedback Bearer jive_org_2ciQNM-MCrvWRelbnG0fP5PLGUrzhW-kXB0VE9-_OyE error
+{"item":"i1","text":"hi"}"
 ,
   ],
 }
@@ -1689,12 +1544,8 @@ exports[`an organization's token in an answer 1`] = `
 {"path":"organizations:list","args":{"sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
 ,
     
-"POST https://api.jive.sh/api/action no token error
-{"path":"organizations:accessToken","args":{"organization":"acme","sessionToken":"person-session-0123456789"},"format":"convex_encoded_json"}"
-,
-    
-"POST https://happy-otter-123.convex.cloud/api/query Bearer org-token-0123456789 error
-{"path":"keys:sshPublicKey","args":{},"format":"convex_encoded_json"}"
+"POST https://happy-otter-123.convex.cloud/api/query no token error
+{"path":"keys:sshPublicKey","args":{"sessionToken":"jive_org_fxqyIEaW5GwUhrd2byR786JDTRY9tAx7V1K27ybCvI0"},"format":"convex_encoded_json"}"
 ,
   ],
 }

@@ -28,7 +28,7 @@ export function fakeServers(answer: (request: FakeRequest) => Response | Promise
         maybeAuthorization: e.Option.fromNullOr(sent.headers.get("authorization")),
         redirect: sent.redirect,
         text,
-        body: decodeBody(text),
+        body: text === "" ? {} : decodeBody(text),
       };
       requests.push(request);
       return answer(request);

@@ -4,7 +4,7 @@ import * as e from "effect";
 /**
  * Function references and decoders for each organization's own Convex `keys` module
  * (`jive-abstract-organization/app/keys/functions.ts`). Every call goes to the organization's deployment URL from
- * `organizations:list` authenticated with a 10-minute bearer token from `@jive-sh/server`'s `organizations:accessToken`.
+ * `organizations:list`, authenticated with a locally derived per-organization `sessionToken` (`jive_org_...`).
  */
 
 export const OrganizationPasskey = e.Schema.Struct({
@@ -18,30 +18,50 @@ export const LookupPasskeyValue = e.Schema.OptionFromNullOr(OrganizationPasskey)
 export const ListPasskeysValue = e.Schema.Array(OrganizationPasskey);
 export const OrganizationSshPublicKeyValue = e.Schema.OptionFromNullOr(e.Schema.Struct({ publicKey: e.Schema.NonEmptyString }));
 
-export const createPasskey = makeFunctionReference<"action", { rpId: string; origin: string; challenge: string }, OrganizationPasskey>("keys:createPasskey");
+export const createPasskey = makeFunctionReference<
+  "action",
+  {
+    readonly rpId: string;
+    readonly origin: string;
+    readonly challenge: string;
+    readonly sessionToken: string;
+  },
+  OrganizationPasskey
+>("keys:createPasskey");
 
-export const lookupPasskey = makeFunctionReference<"query", { rpId: string }, typeof LookupPasskeyValue.Encoded>("keys:lookupPasskey");
+export const lookupPasskey = makeFunctionReference<"query", { readonly rpId: string; readonly sessionToken: string }, typeof LookupPasskeyValue.Encoded>(
+  "keys:lookupPasskey",
+);
 
-export const listPasskeys = makeFunctionReference<"query", Record<string, never>, Array<OrganizationPasskey>>("keys:listPasskeys");
+export const listPasskeys = makeFunctionReference<"query", { readonly sessionToken: string }, Array<OrganizationPasskey>>("keys:listPasskeys");
 
 export const signPasskeyAssertion = makeFunctionReference<
   "action",
-  { rpId: string; credentialId: string; signedBytes: ArrayBuffer },
-  { signature: ArrayBuffer }
+  {
+    readonly rpId: string;
+    readonly credentialId: string;
+    readonly signedBytes: ArrayBuffer;
+    readonly sessionToken: string;
+  },
+  { readonly signature: ArrayBuffer }
 >("keys:signPasskeyAssertion");
 
-export const organizationSshPublicKey = makeFunctionReference<"query", Record<string, never>, typeof OrganizationSshPublicKeyValue.Encoded>(
+export const organizationSshPublicKey = makeFunctionReference<"query", { readonly sessionToken: string }, typeof OrganizationSshPublicKeyValue.Encoded>(
   "keys:sshPublicKey",
 );
 
-export const signWithOrganizationSshKey = makeFunctionReference<"action", { data: ArrayBuffer }, { signature: ArrayBuffer }>("keys:signWithSshKey");
+export const signWithOrganizationSshKey = makeFunctionReference<
+  "action",
+  { readonly data: ArrayBuffer; readonly sessionToken: string },
+  { readonly signature: ArrayBuffer }
+>("keys:signWithSshKey");
 
 const MANAGED_DEPLOYMENT_URL = /^https:\/\/[a-z0-9-]+\.convex\.cloud$/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /**
- * Validates and normalizes an organization's Convex deployment URL from `organizations:list` before sending it an
- * `organizations:accessToken` bearer. Managed deployments must be `https://<slug>.convex.cloud`; self-hosted
+ * Validates and normalizes an organization's Convex deployment URL from `organizations:list` before sending it a
+ * locally derived per-organization `sessionToken`. Managed deployments must be `https://<slug>.convex.cloud`; self-hosted
  * deployments must be clean `https:` origins (or loopback `http:` for local development) with no credentials, query
  * string, or fragment.
  */

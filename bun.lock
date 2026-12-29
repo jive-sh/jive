@@ -6,7 +6,7 @@
       "name": "@chaine-dance/jive",
       "dependencies": {
         "@effect/platform-bun": "^4.1.7",
-        "@jive-sh/server-client": "0.68.0",
+        "@jive-sh/server-client": "0.75.0",
         "convex": "^1.48.0",
         "effect": "^4.1.7",
         "effective-modules": "0.3.7",
@@ -81,7 +81,7 @@
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.27.0", "", { "os": "win32", "cpu": "x64" }, "sha512-aIitBcjQeyOhMTImhLZmtxfdOcuNRpwlPNmlFKPcHQYPhEssw75Cl1TSXJXpMkzaua9FUetx/4OQKq7eJul5Cg=="],
 
-    "@jive-sh/server-client": ["@jive-sh/server-client@0.68.0", "", { "peerDependencies": { "convex": "^1.48.0" } }, "sha512-z9bPd8Sh+DodJjyr9Aip6HmAixr3HIuTc2WmTPdVrnL2ojktcMMvenbNzMeNftUZfq9railrSYs8jAhHMJc3eg=="],
+    "@jive-sh/server-client": ["@jive-sh/server-client@0.75.0", "", { "peerDependencies": { "convex": "^1.52.0" } }, "sha512-Yv4kO4+cF1jUYj19CttL/j8firmZj/41S1D7vau9ha2Urp9cIGQ3REa1du7YcuYniuHBKc/05wQZfkgyYmTuqg=="],
 
     "@jive-sh/workflow-platform": ["@jive-sh/workflow-platform@4.3.0", "", { "dependencies": { "@convex-dev/state-machines": "0.2.1" }, "peerDependencies": { "convex": "^1.51.0", "effect": "^4.1.7", "elkjs": "^0.12.2" }, "optionalPeers": ["elkjs"] }, "sha512-ERVUgqY6qZ+vCuMyhKWRYdP2yYxIn4t5NQ423nqOlEOsySNvUNByDEAJ2gK1Hvi1AQSuhZBV6JUahtsFgD8xdQ=="],
 

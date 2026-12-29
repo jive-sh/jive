@@ -32,9 +32,17 @@ const home = realpathSync(mkdtempSync(path.join(tmpdir(), "jr-")));
 const paths = jiveHomePaths(home);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const server = { reachable: true, passkeyRefusal: "", replaceSession: false, requestedMemberships: e.Array.empty<string>() };
+const server = {
+  reachable: true,
+  passkeyRefusal: "",
+  replaceSession: false,
+  requestedMemberships: e.Array.empty<string>(),
+};
 const declarations = new Map<string, ReadonlyArray<string>>();
-const gitHostRequests: Array<{ readonly organization: string; readonly sessionToken: string }> = [];
+const gitHostRequests: Array<{
+  readonly organization: string;
+  readonly sessionToken: string;
+}> = [];
 let maybeStalled = e.Option.none<e.Deferred.Deferred<boolean>>();
 const layer = e.pipe(
   ExtensionDaemonImpl.Layer,
@@ -68,32 +76,56 @@ const layer = e.pipe(
       },
       *accountOf() {
         if (!server.reachable)
-          return yield* new JiveServerUnreachable({ call: "accounts:me", url: "https://api.jive.example", transportFailure: "TransportError" });
-        return e.Option.some({ username: "ada", sessionExpiresAt: 4_102_444_800_000 });
+          return yield* new JiveServerUnreachable({
+            call: "accounts:me",
+            url: "https://api.jive.example",
+            transportFailure: "TransportError",
+          });
+        return e.Option.some({
+          username: "ada",
+          sessionExpiresAt: 4_102_444_800_000,
+        });
       },
       *listOrganizations({ sessionToken }) {
         server.requestedMemberships.push(sessionToken);
-        if (!server.reachable) return yield* new JiveServerRefused({ call: "organizations:list", reason: "Unavailable" });
+        if (!server.reachable)
+          return yield* new JiveServerRefused({
+            call: "organizations:list",
+            reason: "Unavailable",
+          });
         if (server.replaceSession) writeFileSync(paths.sessionFile, '{"sessionToken":"replacement","expiresAt":2}');
         return ["acme", "studio"];
       },
       *declaredGitHostOrganizations({ session, organization }) {
-        gitHostRequests.push({ organization, sessionToken: session.sessionToken });
+        gitHostRequests.push({
+          organization,
+          sessionToken: session.sessionToken,
+        });
         if (organization === "studio" && e.Option.isSome(maybeStalled)) {
           yield* e.Deferred.succeed(maybeStalled.value, true);
           return yield* e.Effect.never;
         }
         const maybeOwners = e.Option.fromUndefinedOr(declarations.get(organization));
-        if (e.Option.isNone(maybeOwners)) return yield* new JiveServerRefused({ call: "Git host lookup", reason: "Private server detail" });
+        if (e.Option.isNone(maybeOwners))
+          return yield* new JiveServerRefused({
+            call: "Git host lookup",
+            reason: "Private server detail",
+          });
         return maybeOwners.value;
       },
       *createOrganizationPasskey() {
-        return yield* new JiveServerRefused({ call: "keys:createPasskey", reason: server.passkeyRefusal });
+        return yield* new JiveServerRefused({
+          call: "keys:createPasskey",
+          reason: server.passkeyRefusal,
+        });
       },
       *lookupOrganizationPasskey() {
-        return yield* new JiveServerRefused({ call: "keys:lookupPasskey", reason: server.passkeyRefusal });
+        return yield* new JiveServerRefused({
+          call: "keys:lookupPasskey",
+          reason: server.passkeyRefusal,
+        });
       },
-      clearOrganizationAccessCache() {},
+      clearOrganizationDirectoryCache() {},
     }),
   ),
   e.Layer.provideMerge(platformWithHome(home)),
@@ -110,7 +142,15 @@ const answersFor = (peer: "jive" | "jive-ssh" | "skill-sync" | "other", ...reque
         const lines: Array<string> = [];
         for (const request of requests) {
           const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
-          lines.push(encodeLine(yield* daemon.answerLine({ line, caller: { executableNames: ["zsh"] }, isInstalled: (command) => command === peer })));
+          lines.push(
+            encodeLine(
+              yield* daemon.answerLine({
+                line,
+                caller: { executableNames: ["zsh"] },
+                isInstalled: (command) => command === peer,
+              }),
+            ),
+          );
         }
         return lines;
       }),
@@ -125,7 +165,12 @@ const securityKey = (kind: "create" | "get") =>
 beforeEach(() => {
   mkdirSync(path.dirname(paths.sessionFile), { recursive: true });
   rmSync(paths.sessionFile, { force: true });
-  Object.assign(server, { reachable: true, passkeyRefusal: "", replaceSession: false, requestedMemberships: [] });
+  Object.assign(server, {
+    reachable: true,
+    passkeyRefusal: "",
+    replaceSession: false,
+    requestedMemberships: [],
+  });
   gitHostRequests.length = 0;
   maybeStalled = e.Option.none();
   declarations.clear();
@@ -147,7 +192,11 @@ describe("Git host organization", () => {
     expect(await answers(request)).toEqual([answered('{"_tag":"GitHostOrganization","organization":"acme"}')]);
     expect(server.requestedMemberships).toEqual(["stored-session"]);
     expect(gitHostRequests).toHaveLength(2);
-    for (const organization of ["acme", "studio"]) expect(gitHostRequests).toContainEqual({ organization, sessionToken: "stored-session" });
+    for (const organization of ["acme", "studio"])
+      expect(gitHostRequests).toContainEqual({
+        organization,
+        sessionToken: "stored-session",
+      });
   });
 
   test("a matching Jive organization name alone does not declare a Git host owner", async () => {
@@ -183,7 +232,13 @@ describe("Git host organization", () => {
           maybeStalled = e.Option.some(stalled);
           const line = `{"protocolVersion":1,"requestId":"1","request":${request}}`;
           const pending = yield* e.Effect.forkChild(
-            e.Effect.gen(() => daemon.answerLine({ line, caller: { executableNames: ["jive"] }, isInstalled: (command) => command === "jive" })),
+            e.Effect.gen(() =>
+              daemon.answerLine({
+                line,
+                caller: { executableNames: ["jive"] },
+                isInstalled: (command) => command === "jive",
+              }),
+            ),
           );
           yield* e.Deferred.await(stalled);
           yield* TestClock.adjust(e.Duration.seconds(11));
@@ -261,8 +316,13 @@ test("an unsafe SSH cache cannot produce a successful logout or remove keys else
   const other = path.join(outside, "acme.pub");
   mkdirSync(outside, { recursive: true });
   writeFileSync(other, "unrelated");
-  mkdirSync(path.dirname(paths.organizationPublicKeyDirectory), { recursive: true });
-  rmSync(paths.organizationPublicKeyDirectory, { recursive: true, force: true });
+  mkdirSync(path.dirname(paths.organizationPublicKeyDirectory), {
+    recursive: true,
+  });
+  rmSync(paths.organizationPublicKeyDirectory, {
+    recursive: true,
+    force: true,
+  });
   symlinkSync(outside, paths.organizationPublicKeyDirectory, "dir");
   try {
     expect(e.Option.getOrThrow(e.Array.head(await answers(logout)))).toContain('"Failed"');
@@ -276,12 +336,27 @@ test("an unsafe SSH cache cannot produce a successful logout or remove keys else
 describe("signed out", () => {
   const signedOut = "this machine is not signed in to Jive";
   const loginFirst = `${signedOut}; run \`jive user login\` first`;
-  test("the CLI cannot request worker grants and a signed-out skill-sync daemon cannot get one", async () => {
-    const request = '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}';
-    expect(await answers(request)).toEqual([answered('{"_tag":"Refused","reason":"worker grants are available only to the installed skill-sync daemon"}')]);
-    expect(await answersFor("skill-sync", request)).toEqual([answered('{"_tag":"Refused","reason":"worker grants are unavailable"}')]);
+  test("the CLI cannot request worker grants or proxy worker calls and a signed-out skill-sync daemon is refused", async () => {
+    const tokenRequest = '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}';
+    expect(await answers(tokenRequest)).toEqual([
+      answered('{"_tag":"Refused","reason":"worker grants are available only to the installed skill-sync daemon"}'),
+    ]);
+    expect(await answersFor("skill-sync", tokenRequest)).toEqual([answered('{"_tag":"Refused","reason":"worker grants are unavailable"}')]);
+    const fnRequest = '{"_tag":"ProxyOrganizationWorkerFunction","organization":"jive-sh","kind":"query","path":"workers:budgets","argsJson":"{}"}';
+    expect(await answers(fnRequest)).toEqual([
+      answered('{"_tag":"Refused","reason":"worker proxy requests are available only to the installed skill-sync daemon"}'),
+    ]);
+    expect(await answersFor("skill-sync", fnRequest)).toEqual([answered('{"_tag":"Refused","reason":"this machine is not signed in to Jive"}')]);
+    const httpRequest = '{"_tag":"ProxyOrganizationWorkerHttp","organization":"jive-sh","method":"GET","pathAndQuery":"/worker/files?run=r1&ref=f1"}';
+    expect(await answers(httpRequest)).toEqual([
+      answered('{"_tag":"Refused","reason":"worker proxy requests are available only to the installed skill-sync daemon"}'),
+    ]);
+    expect(await answersFor("skill-sync", httpRequest)).toEqual([answered('{"_tag":"Refused","reason":"this machine is not signed in to Jive"}')]);
   });
-  const refusals: ReadonlyArray<{ readonly request: string; readonly response: string }> = [
+  const refusals: ReadonlyArray<{
+    readonly request: string;
+    readonly response: string;
+  }> = [
     {
       request: '{"_tag":"Provision","kind":"k","instance":{},"repositoryOwner":"acme","repositoryName":"site"}',
       response: `{"_tag":"ProvisionRefused","reason":"${loginFirst}"}`,
@@ -298,19 +373,34 @@ describe("signed out", () => {
       request: '{"_tag":"PostNpmCredential","credential":{"npmUser":"u","token":"t"}}',
       response: '{"_tag":"Refused","reason":"this machine is no longer signed in to Jive"}',
     },
-    { request: '{"_tag":"GetNpmConnectionReadiness"}', response: `{"_tag":"NotReady","reason":"${signedOut}"}` },
-    { request: '{"_tag":"ListConnectable","system":"github"}', response: '{"_tag":"Connectables","organizations":[]}' },
+    {
+      request: '{"_tag":"GetNpmConnectionReadiness"}',
+      response: `{"_tag":"NotReady","reason":"${signedOut}"}`,
+    },
+    {
+      request: '{"_tag":"ListConnectable","system":"github"}',
+      response: '{"_tag":"Connectables","organizations":[]}',
+    },
     {
       request: `{"_tag":"ConnectSystem","system":"github","oneTimeCode":{"code":"c","codeVerifier":"${"v".repeat(43)}","redirectUri":"http://127.0.0.1:51739/callback"}}`,
       response: `{"_tag":"SystemNotConnected","reason":"${signedOut}"}`,
     },
-    { request: '{"_tag":"GetOrganizationSshPublicKey","organization":"acme"}', response: `{"_tag":"Refused","reason":"${loginFirst}"}` },
+    {
+      request: '{"_tag":"GetOrganizationSshPublicKey","organization":"acme"}',
+      response: `{"_tag":"Refused","reason":"${loginFirst}"}`,
+    },
     {
       request: '{"_tag":"ResolveGitHostOrganization","owner":"acme"}',
       response: '{"_tag":"Refused","reason":"Run `jive user login` to resolve a Git host organization."}',
     },
-    { request: securityKey("create"), response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}` },
-    { request: securityKey("get"), response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}` },
+    {
+      request: securityKey("create"),
+      response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}`,
+    },
+    {
+      request: securityKey("get"),
+      response: `{"_tag":"SecurityKeyRefused","reason":"${signedOut}"}`,
+    },
   ];
   test.each(refusals)("$request", async ({ request, response }) => {
     expect(await answers(request)).toEqual([answered(response)]);

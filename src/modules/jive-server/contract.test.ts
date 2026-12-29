@@ -4,7 +4,6 @@ import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
 import type { api } from "@jive-sh/server-client";
 import {
-  ChosenResource,
   ConnectorGroups,
   OrganizationAccess,
   OrganizationRole,
@@ -48,7 +47,6 @@ const contract: {
   readonly organizationRole: Decodes<typeof OrganizationRole, typeof api.organizationMemberships.list>;
   readonly organizationServers: Decodes<typeof OrganizationServers, typeof api.organizations.list>;
   readonly organizationAccess: Decodes<typeof OrganizationAccess, typeof api.organizations.accessToken>;
-  readonly chooseRequiredResource: Decodes<typeof ChosenResource, typeof api.organizations.chooseRequiredResource>;
   readonly organizationConnectorGroups: Decodes<typeof ConnectorGroups, typeof connectorGroups>;
   readonly organizationRepositoryChoices: Decodes<typeof RepositoryChoices, typeof repositoryChoices>;
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
@@ -63,7 +61,6 @@ const contract: {
   organizationRole: true,
   organizationServers: true,
   organizationAccess: true,
-  chooseRequiredResource: true,
   organizationConnectorGroups: true,
   organizationRepositoryChoices: true,
   account: true,
@@ -79,7 +76,10 @@ test("GitHub readiness lists organization names and sign-in returns one account"
   const ready = { organizations: ["acme", "acme-labs"] };
   const connected = { status: "connected" as const, account: "octocat" };
   expect(read(ConnectableValue)(written(ready))).toEqual(ready);
-  expect(read(ConnectValue)(written(connected))).toEqual({ ...connected, previousNotEnded: e.Option.none() });
+  expect(read(ConnectValue)(written(connected))).toEqual({
+    ...connected,
+    previousNotEnded: e.Option.none(),
+  });
 });
 
 test("every decoder accepts what the server's types say it answers", () => {
@@ -93,13 +93,22 @@ test("a signature comes back as bytes through convex_encoded_json", () => {
 });
 
 test("a sign-in request decodes with and without the phone count", () => {
-  const opened = { requestId: "r", claimSecret: "s", loginUrl: "https://jive.sh/login?request=r", expiresAt: 1 };
+  const opened = {
+    requestId: "r",
+    claimSecret: "s",
+    loginUrl: "https://jive.sh/login?request=r",
+    expiresAt: 1,
+  };
   expect(read(OpenedSignInRequestValue)(written({ ...opened, approvalDevices: 2 })).approvalDevices).toEqual(e.Option.some(2));
   expect(read(OpenedSignInRequestValue)(written(opened)).approvalDevices).toEqual(e.Option.none());
 });
 
 test("organization key decoders round-trip through convex_encoded_json", () => {
-  const passkey = { credentialId: "AQIDBA", publicKeySpki: "MFkwEw==", rpId: "www.npmjs.com" };
+  const passkey = {
+    credentialId: "AQIDBA",
+    publicKeySpki: "MFkwEw==",
+    rpId: "www.npmjs.com",
+  };
   expect(read(OrganizationPasskey)(written(passkey))).toEqual(passkey);
   expect(read(LookupPasskeyValue)("null")).toEqual(e.Option.none());
   expect(read(LookupPasskeyValue)(written(passkey))).toEqual(e.Option.some(passkey));

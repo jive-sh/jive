@@ -38,14 +38,48 @@ export const OneTimeCode = e.Schema.Struct({
 export type OneTimeCode = typeof OneTimeCode.Type;
 
 export const DaemonRequest = e.Schema.Union([
-  e.Schema.TaggedStruct("GetWorkerToken", { organization: e.Schema.Literal("jive-sh"), purpose: e.Schema.Literals(["work", "intake"]) }),
+  /**
+   * Deprecated Phase 1 compatibility fallback for pre-0.50 `skill-sync` daemons. Exchanges this machine's session for a
+   * device-bound `organizations:accessToken` and machine-signed `/worker/token` JWT. Available ONLY to the installed
+   * `skill-sync` daemon verified via `peer-program.ts`. New callers use `ProxyOrganizationWorkerFunction` and
+   * `ProxyOrganizationWorkerHttp`.
+   */
+  e.Schema.TaggedStruct("GetWorkerToken", {
+    organization: e.Schema.NonEmptyString,
+    purpose: e.Schema.Literals(["work", "intake"]),
+  }),
+  /**
+   * Proxies an allowlisted worker Convex function (`workers:*`, `workflowComments:comment*`) to `organization`'s Convex
+   * deployment using a derived per-organization session token held strictly inside `jive-daemon`. Available ONLY to
+   * the installed `skill-sync` daemon/worker binary verified via `peer-program.ts`.
+   */
+  e.Schema.TaggedStruct("ProxyOrganizationWorkerFunction", {
+    organization: e.Schema.NonEmptyString,
+    kind: e.Schema.Literals(["query", "mutation", "action"]),
+    path: e.Schema.NonEmptyString,
+    argsJson: e.Schema.String,
+  }),
+  /**
+   * Proxies an allowlisted worker HTTP request (`/worker/files`, `/worker/feedback`, `/worker/feedback/retract`) to
+   * `organization`'s `.convex.site` deployment with `Authorization: Bearer <derivedOrgToken>`. Available ONLY to the
+   * installed `skill-sync` daemon/worker binary verified via `peer-program.ts`.
+   */
+  e.Schema.TaggedStruct("ProxyOrganizationWorkerHttp", {
+    organization: e.Schema.NonEmptyString,
+    method: e.Schema.Literals(["GET", "POST"]),
+    pathAndQuery: e.Schema.NonEmptyString,
+    contentType: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    bodyBase64: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  }),
   /**
    * Whether this machine is signed in to Jive and as whom, checked with the server, or waiting for a sign-in. Never
    * returns the token.
    */
   e.Schema.TaggedStruct("GetSession", {}),
   /** A direct whoami command counts as foreground use and renews a confirmed session by one day. */
-  e.Schema.TaggedStruct("WhoAmI", { includeOrganizations: e.Schema.optionalKey(e.Schema.Literal(true)) }),
+  e.Schema.TaggedStruct("WhoAmI", {
+    includeOrganizations: e.Schema.optionalKey(e.Schema.Literal(true)),
+  }),
   /**
    * Starts signing this machine in for the program asking: the daemon opens a sign-in request signed with the
    * machine's key, or adds that program to the request already waiting, and answers with the jive.sh page, where the
@@ -64,12 +98,17 @@ export const DaemonRequest = e.Schema.Union([
   /** Posts the credential to Jive with this machine's session. The daemon keeps no copy. */
   e.Schema.TaggedStruct("PostNpmCredential", { credential: NpmCredential }),
   /** The organizations the shared sign-in can serve. */
-  e.Schema.TaggedStruct("ListConnectable", { system: e.Schema.Literal("github") }),
+  e.Schema.TaggedStruct("ListConnectable", {
+    system: e.Schema.Literal("github"),
+  }),
   /**
    * Connects the session account to a system. Takes a one-time code and nothing else: the
    * daemon sends on its three fields and drops any other, keeps no copy, and its answer names only the account.
    */
-  e.Schema.TaggedStruct("ConnectSystem", { system: e.Schema.Literal("github"), oneTimeCode: OneTimeCode }),
+  e.Schema.TaggedStruct("ConnectSystem", {
+    system: e.Schema.Literal("github"),
+    oneTimeCode: OneTimeCode,
+  }),
   /**
    * Asks the daemon to answer one WebAuthn create or get using `organization`'s passkey on that organization's Convex
    * server (`keys:createPasskey`, `keys:lookupPasskey`, `keys:signPasskeyAssertion`). `challenge`, `rpId` and `origin`
@@ -95,7 +134,9 @@ export const DaemonRequest = e.Schema.Union([
     organization: e.Schema.NonEmptyString,
   }),
   /** Only the installed CLI can ask which Jive organization declares this Git host owner. */
-  e.Schema.TaggedStruct("ResolveGitHostOrganization", { owner: e.Schema.NonEmptyString }),
+  e.Schema.TaggedStruct("ResolveGitHostOrganization", {
+    owner: e.Schema.NonEmptyString,
+  }),
   /**
    * Provisions with this machine's session for the pipeline named, as `jive provision` asks. The answer may carry a
    * credential, so the daemon answers it only to the `jive` installed beside it.
@@ -115,7 +156,11 @@ export const DaemonRequest = e.Schema.Union([
     name: e.Schema.NonEmptyString,
     convexServer: e.Schema.Union([
       e.Schema.Struct({ hosting: e.Schema.Literal("managed") }),
-      e.Schema.Struct({ hosting: e.Schema.Literal("selfHosted"), url: e.Schema.NonEmptyString, adminKey: e.Schema.NonEmptyString }),
+      e.Schema.Struct({
+        hosting: e.Schema.Literal("selfHosted"),
+        url: e.Schema.NonEmptyString,
+        adminKey: e.Schema.NonEmptyString,
+      }),
     ]),
   }),
   /** A separate installed-jive request after the CLI has received confirmation of creation. */
@@ -134,7 +179,9 @@ export const DaemonRequest = e.Schema.Union([
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
-  e.Schema.TaggedStruct("GetCreatablePackage", { name: e.Schema.NonEmptyString }),
+  e.Schema.TaggedStruct("GetCreatablePackage", {
+    name: e.Schema.NonEmptyString,
+  }),
 ]);
 export type DaemonRequest = typeof DaemonRequest.Type;
 
@@ -182,16 +229,27 @@ export type PostOutcome = typeof PostOutcome.Type;
 /** What came of connecting a system. Nothing in it comes from the code or from what it was exchanged for. */
 export const ConnectOutcome = e.Schema.Union([
   /** `previousNotEnded`: why the sign-in this one replaced still works at the system. */
-  e.Schema.TaggedStruct("SystemConnected", { account: e.Schema.String, previousNotEnded: e.Schema.OptionFromOptionalKey(e.Schema.String) }),
+  e.Schema.TaggedStruct("SystemConnected", {
+    account: e.Schema.String,
+    previousNotEnded: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  }),
   e.Schema.TaggedStruct("SystemNotConnected", { reason: e.Schema.String }),
 ]);
 export type ConnectOutcome = typeof ConnectOutcome.Type;
 
 /** What the server answered a `Provision`. `outputs` may be secret: never logged, by the daemon or by who asked. */
 export const ProvisionOutcome = e.Schema.Union([
-  e.Schema.TaggedStruct("ProvisionReady", { instanceId: e.Schema.String, outputs: e.Schema.Record(e.Schema.String, e.Schema.String) }),
-  e.Schema.TaggedStruct("ProvisionInProgress", { retryAfterSeconds: e.Schema.Number }),
-  e.Schema.TaggedStruct("ProvisionPersonNeeded", { reason: e.Schema.String, url: e.Schema.String }),
+  e.Schema.TaggedStruct("ProvisionReady", {
+    instanceId: e.Schema.String,
+    outputs: e.Schema.Record(e.Schema.String, e.Schema.String),
+  }),
+  e.Schema.TaggedStruct("ProvisionInProgress", {
+    retryAfterSeconds: e.Schema.Number,
+  }),
+  e.Schema.TaggedStruct("ProvisionPersonNeeded", {
+    reason: e.Schema.String,
+    url: e.Schema.String,
+  }),
   e.Schema.TaggedStruct("ProvisionPasskeyApproval", {
     reason: e.Schema.String,
     url: e.Schema.String,
@@ -211,14 +269,25 @@ export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
 
 export const DaemonResponse = e.Schema.Union([
   e.Schema.TaggedStruct("WorkerToken", {
-    organization: e.Schema.Literal("jive-sh"),
+    organization: e.Schema.NonEmptyString,
     purpose: e.Schema.Literals(["work", "intake"]),
     deployment: e.Schema.String,
     token: e.Schema.String,
     expiresAt: e.Schema.Number,
   }),
+  e.Schema.TaggedStruct("ProxiedWorkerFunction", {
+    status: e.Schema.Number,
+    bodyJson: e.Schema.String,
+  }),
+  e.Schema.TaggedStruct("ProxiedWorkerHttp", {
+    status: e.Schema.Number,
+    contentType: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    bodyBase64: e.Schema.String,
+  }),
   ...SessionStatus.members,
-  e.Schema.TaggedStruct("SessionRemoved", { sshKeyCacheCleared: e.Schema.Literal(true) }),
+  e.Schema.TaggedStruct("SessionRemoved", {
+    sshKeyCacheCleared: e.Schema.Literal(true),
+  }),
   /** Sign-in could not start or did not finish, for example because Jive could not be reached or the request expired. */
   e.Schema.TaggedStruct("SignInFailed", { reason: e.Schema.String }),
   /** The sign-in finished: the session is stored. */
@@ -227,9 +296,13 @@ export const DaemonResponse = e.Schema.Union([
   ...PostOutcome.members,
   ...ProvisionOutcome.members,
   ...ConnectOutcome.members,
-  e.Schema.TaggedStruct("Connectables", { organizations: e.Schema.Array(e.Schema.NonEmptyString) }),
+  e.Schema.TaggedStruct("Connectables", {
+    organizations: e.Schema.Array(e.Schema.NonEmptyString),
+  }),
   ...CreateOrganizationOutcome.members,
-  e.Schema.TaggedStruct("OrganizationRepositorySelection", { selection: RepositorySelection }),
+  e.Schema.TaggedStruct("OrganizationRepositorySelection", {
+    selection: RepositorySelection,
+  }),
   /** The request could not be handled: malformed, another protocol version, or a failure inside the daemon. */
   e.Schema.TaggedStruct("Failed", { message: e.Schema.String }),
   /**
@@ -245,7 +318,9 @@ export const DaemonResponse = e.Schema.Union([
     attestationObject: e.Schema.OptionFromOptionalKey(e.Schema.NonEmptyString),
   }),
   e.Schema.TaggedStruct("SecurityKeyRefused", { reason: e.Schema.String }),
-  e.Schema.TaggedStruct("GitHostOrganization", { organization: e.Schema.NonEmptyString }),
+  e.Schema.TaggedStruct("GitHostOrganization", {
+    organization: e.Schema.NonEmptyString,
+  }),
   /** `GetOrganizationSshPublicKey`'s answer: the organization's OpenSSH public key and its cached file path. */
   e.Schema.TaggedStruct("OrganizationSshPublicKey", {
     organization: e.Schema.NonEmptyString,
@@ -253,7 +328,9 @@ export const DaemonResponse = e.Schema.Union([
     publicKeyFile: e.Schema.NonEmptyString,
   }),
   /** The packages the create cache holds that `jive create` can use, at the versions it holds. */
-  e.Schema.TaggedStruct("CreatablePackages", { packages: e.Schema.Array(CreatablePackageVersion) }),
+  e.Schema.TaggedStruct("CreatablePackages", {
+    packages: e.Schema.Array(CreatablePackageVersion),
+  }),
   /** One package `jive create` can use, with the inputs it asks for and each choice's options. */
   e.Schema.TaggedStruct("CreatablePackage", { package: CreatablePackage }),
   /** That name is no package `jive create` can use, and why. */
@@ -265,7 +342,9 @@ export const DaemonResponse = e.Schema.Union([
     osName: e.Schema.String,
   }),
   /** `SignAsMachine`'s answer: the key's ECDSA P-256 SHA-256 signature of `programSignedMessage`, raw `r‖s`, base64url. */
-  e.Schema.TaggedStruct("MachineSigned", { signature: e.Schema.NonEmptyString }),
+  e.Schema.TaggedStruct("MachineSigned", {
+    signature: e.Schema.NonEmptyString,
+  }),
 ]);
 export type DaemonResponse = typeof DaemonResponse.Type;
 

@@ -20,7 +20,10 @@ export const ConnectInputField = e.Schema.Struct({
   name: e.Schema.String,
   input: e.Schema.Union([
     e.Schema.Struct({ _tag: e.Schema.Literal("FreeText") }),
-    e.Schema.Struct({ _tag: e.Schema.Literal("Choice"), options: e.Schema.Array(e.Schema.String) }),
+    e.Schema.Struct({
+      _tag: e.Schema.Literal("Choice"),
+      options: e.Schema.Array(e.Schema.String),
+    }),
   ]),
 });
 export type ConnectInputField = typeof ConnectInputField.Type;
@@ -248,7 +251,7 @@ export const OnResultValue = e.Schema.Union([
 ]);
 export type OnResult = typeof OnResultValue.Type;
 
-export const connectorsDiscover = makeFunctionReference<"query", Record<string, never>, DiscoverResult>("connectors:discover");
+export const connectorsDiscover = makeFunctionReference<"query", { readonly sessionToken: string }, DiscoverResult>("connectors:discover");
 
 const ConnectArguments = e.Schema.Struct({
   connector: e.Schema.String,
@@ -260,7 +263,9 @@ const ConnectArguments = e.Schema.Struct({
 });
 const encodeConnectArguments = e.Schema.encodeSync(ConnectArguments);
 
-export const connectorsConnect = makeFunctionReference<"action", typeof ConnectArguments.Encoded, ConnectResult>("connectors:connect");
+export const connectorsConnect = makeFunctionReference<"action", typeof ConnectArguments.Encoded & { readonly sessionToken: string }, ConnectResult>(
+  "connectors:connect",
+);
 
 /** What connecting an account takes, besides who asks it of which organization. */
 export interface ConnectRequest {
@@ -284,9 +289,16 @@ export const connectArguments = ({ connector, maybeId, inputs, requested, maybeB
     reach: e.Option.liftPredicate(reach, (given) => given.length > 0),
   });
 
-export const connectorsPollConnect = makeFunctionReference<"action", { connector: string; requestId: string; id: string }, ConnectResult>(
-  "connectors:pollConnect",
-);
+export const connectorsPollConnect = makeFunctionReference<
+  "action",
+  {
+    readonly connector: string;
+    readonly requestId: string;
+    readonly id: string;
+    readonly sessionToken: string;
+  },
+  ConnectResult
+>("connectors:pollConnect");
 
 const DisconnectArguments = e.Schema.Struct({
   connection: e.Schema.String,
@@ -294,11 +306,16 @@ const DisconnectArguments = e.Schema.Struct({
 });
 const encodeDisconnectArguments = e.Schema.encodeSync(DisconnectArguments);
 
-export const connectorsDisconnect = makeFunctionReference<"action", typeof DisconnectArguments.Encoded, DisconnectResult>("connectors:disconnect");
+export const connectorsDisconnect = makeFunctionReference<"action", typeof DisconnectArguments.Encoded & { readonly sessionToken: string }, DisconnectResult>(
+  "connectors:disconnect",
+);
 
 /** `connectors:disconnect`'s arguments, which name `forgetUnreadable` only when it is asked for. */
 export const disconnectArguments = ({ connection, forgetUnreadable }: { readonly connection: string; readonly forgetUnreadable: boolean }) =>
-  encodeDisconnectArguments({ connection, forgetUnreadable: forgetUnreadable ? e.Option.some(true) : e.Option.none() });
+  encodeDisconnectArguments({
+    connection,
+    forgetUnreadable: forgetUnreadable ? e.Option.some(true) : e.Option.none(),
+  });
 
 /** An action on a resource, and the connection it goes through when the organization isn't to choose. */
 export interface OnRequest {
@@ -319,8 +336,12 @@ const OnArguments = e.Schema.Struct({
 });
 const encodeOnArguments = e.Schema.encodeSync(OnArguments);
 
-export const connectorsOn = makeFunctionReference<"action", typeof OnArguments.Encoded, OnResult>("connectors:on");
+export const connectorsOn = makeFunctionReference<"action", typeof OnArguments.Encoded & { readonly sessionToken: string }, OnResult>("connectors:on");
 
 /** `connectors:on`'s arguments, and the body of `CI_CONNECTORS_ON_PATH`, which takes no workflow. */
 export const onArguments = ({ maybeConnector, maybeWorkflow, ...request }: OnRequest & { readonly maybeWorkflow: e.Option.Option<string> }) =>
-  encodeOnArguments({ ...request, connector: maybeConnector, workflow: maybeWorkflow });
+  encodeOnArguments({
+    ...request,
+    connector: maybeConnector,
+    workflow: maybeWorkflow,
+  });

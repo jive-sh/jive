@@ -1,7 +1,5 @@
-import { makeFunctionReference, type ApiFromModules, type FunctionArgs, type FunctionReturnType } from "convex/server";
+import { makeFunctionReference, type FunctionReturnType } from "convex/server";
 import type { api } from "@jive-sh/server-client";
-import type { requiredRepositoryFunctions } from "jive-abstract-organization/app/connectors/required-repositories.js";
-import type { signInFunctions } from "jive-abstract-organization/app/connectors/sign-in.js";
 import * as e from "effect";
 import { CreatedOrganizationValue } from "./contract";
 
@@ -11,8 +9,13 @@ export const OrganizationServers = e.Schema.Array(
     convexServer: e.Schema.OptionFromOptionalKey(CreatedOrganizationValue.fields.convexServer),
   }),
 );
-export const OrganizationAccess = e.Schema.Struct({ token: e.Schema.NonEmptyString, expiresAt: e.Schema.Finite });
-export const OrganizationRole = e.Schema.Struct({ role: e.Schema.Literals(["owner", "member"]) });
+export const OrganizationAccess = e.Schema.Struct({
+  token: e.Schema.NonEmptyString,
+  expiresAt: e.Schema.Finite,
+});
+export const OrganizationRole = e.Schema.Struct({
+  role: e.Schema.Literals(["owner", "member"]),
+});
 
 export const RequiredResources = e.Schema.Array(
   e.Schema.Struct({
@@ -25,15 +28,27 @@ export const RequiredResources = e.Schema.Array(
 );
 export type RequiredResource = FunctionReturnType<typeof api.organizations.requiredResources>[number];
 
-const Refusal = e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: e.Schema.String });
+const Refusal = e.Schema.Struct({
+  status: e.Schema.Literal("refused"),
+  reason: e.Schema.String,
+});
 export const ChosenResource = e.Schema.Union([
-  e.Schema.Struct({ status: e.Schema.Literal("recorded"), repository: e.Schema.Struct({ owner: e.Schema.String, name: e.Schema.String }) }),
+  e.Schema.Struct({
+    status: e.Schema.Literal("recorded"),
+    repository: e.Schema.Struct({
+      owner: e.Schema.String,
+      name: e.Schema.String,
+    }),
+  }),
   Refusal,
 ]);
 
 // These two functions live on each organization's deployment. Like the app, read its connector resource types, enabled
 // resources and opaque instance IDs there. Only the core server accepts a session token or records a verified choice.
-const Grant = e.Schema.Struct({ provider: e.Schema.String, resourceType: e.Schema.String });
+const Grant = e.Schema.Struct({
+  provider: e.Schema.String,
+  resourceType: e.Schema.String,
+});
 export const ConnectorGroups = e.Schema.Struct({
   canConnect: e.Schema.Boolean,
   categories: e.Schema.Array(
@@ -43,7 +58,11 @@ export const ConnectorGroups = e.Schema.Struct({
         e.Schema.Struct({
           mount: e.Schema.NonEmptyString,
           connectHosts: e.Schema.Array(e.Schema.String),
-          connect: e.Schema.OptionFromNullOr(e.Schema.Struct({ steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })) })),
+          connect: e.Schema.OptionFromNullOr(
+            e.Schema.Struct({
+              steps: e.Schema.Array(e.Schema.Struct({ kind: e.Schema.String })),
+            }),
+          ),
           resourceTypes: e.Schema.OptionFromOptionalKey(e.Schema.Array(e.Schema.String)),
           connections: e.Schema.Array(
             e.Schema.Struct({
@@ -72,17 +91,30 @@ export const RepositoryChoices = e.Schema.Union([
   Refusal,
 ]);
 
-type OrganizationConnectors = ApiFromModules<{
-  connectors: Pick<ReturnType<typeof signInFunctions>, "groups"> & Pick<ReturnType<typeof requiredRepositoryFunctions>, "repositoryChoices">;
-}>["connectors"];
+export const chooseRequiredResource = makeFunctionReference<
+  "action",
+  {
+    readonly name: string;
+    readonly sessionToken: string;
+    readonly resource: string;
+    readonly connection: string;
+    readonly instance: string;
+  },
+  typeof ChosenResource.Encoded
+>("organizations:chooseRequiredResource");
 
-/** The organization template exports these functions on its own deployment, outside the core server's generated api. */
-function connectorFunction<Name extends keyof OrganizationConnectors>(name: Name) {
-  type F = OrganizationConnectors[Name];
-  return makeFunctionReference<F["_type"], FunctionArgs<F>, FunctionReturnType<F>>(`connectors:${name}`);
-}
-export const connectorGroups = connectorFunction("groups");
-export const repositoryChoices = connectorFunction("repositoryChoices");
+export const connectorGroups = makeFunctionReference<"query", Record<string, never> | { readonly sessionToken: string }, typeof ConnectorGroups.Encoded>(
+  "connectors:groups",
+);
+export const repositoryChoices = makeFunctionReference<
+  "action",
+  {
+    readonly resource: string;
+    readonly connection: string;
+    readonly sessionToken: string;
+  },
+  typeof RepositoryChoices.Encoded
+>("connectors:repositoryChoices");
 
 // Convex authenticates a bearer before looking up the function. A redacted NoAuthProvider can also mean
 // a configured provider rejected the token. Only a separate, exact missing-function reply proves absence.
