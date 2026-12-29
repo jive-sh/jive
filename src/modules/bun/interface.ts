@@ -44,8 +44,9 @@ export interface IBun {
   /** Runs `bun install` in the package in `directory`; `packageName` names it in what jive prints. */
   install(input: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError>;
   /**
-   * Installs the dependencies of the published package unpacked in `directory`, so its code can be imported: no
-   * devDependencies, and no install script of any of them runs.
+   * Installs the runtime dependencies of the published package unpacked in `directory`, so its code can be imported:
+   * no devDependencies, no optionalDependencies (such as platform binaries), no install scripts, and an isolated
+   * temporary Bun cache removed once the install finishes so Bun's global cache stays clean.
    */
   installPublishedDependencies(input: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError>;
   /** The name `directory`'s package.json gives; none when it has no package.json or it names no package. */

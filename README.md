@@ -70,14 +70,17 @@ every `jive-abstract-*` package from npm's name-sorted listing (`replicate.npmjs
 is full text and lags), and of each one's latest version. New kinds do not need a Jive release to be discovered.
 The daemon drops deprecated versions from the cache. `jive pkg create` refuses to use them and prints the
 deprecation message from npm. When the daemon sees a new version from Jive's own npm publisher,
-it unpacks the tarball under `~/.jive/abstracts`, installs dependencies with install scripts disabled,
+it unpacks the tarball under `~/.jive/abstracts`, installs runtime dependencies with optional dependencies and install
+scripts disabled in a temporary Bun cache removed right after install,
 imports `abstractCreate` and caches the inputs and choices. For other publishers, it lists the package and
 publisher without downloading code. When you select one, `jive pkg create` identifies its publisher before
 running its template or hook. For a workspace build, Jive imports the code from `packages/<name>/dist/base`
 and computes choices each time. If the daemon is unavailable, `jive pkg create` contacts npm directly and
 identifies the publisher before running code.
-For an npm download, the CLI unpacks the abstract under `~/.jive/abstracts`, installs its dependencies with
-`bun install --production --ignore-scripts` and removes the temporary copy when the command ends.
+For an npm download, the CLI unpacks the abstract under `~/.jive/abstracts`, installs its runtime dependencies with
+`bun install --production --ignore-scripts --omit=optional --no-cache --cache-dir=<temporary cache>` (with
+`BUN_INSTALL_CACHE_DIR` set to the same temporary cache, removed right after install) and removes the temporary copy
+when the command ends.
 
 **Connectors** give packages access to resources in outside systems. `jive-abstract-connector` is the shared connector
 base, and `jive-abstract-resource-provider` is the abstract every resource provider extends.

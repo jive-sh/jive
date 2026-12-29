@@ -1,7 +1,7 @@
 import * as e from "effect";
 import * as path from "node:path";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
+import { currentEnvironment, OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
 import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
@@ -48,7 +48,23 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     readonly directory: string;
     readonly packageName: string;
   }): EffectGen<void, BadPreconditionsError> {
-    yield* this.bunIn(directory, packageName, ["install", "--production", "--ignore-scripts"]);
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    yield* e.Effect.scoped(
+      e.Effect.gen({ self: this }, function* () {
+        const cacheDirectory = yield* e.pipe(
+          fs.makeTempDirectoryScoped({ directory: path.dirname(directory), prefix: ".bun-cache-" }),
+          e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to prepare a temporary bun cache for ${packageName}`, message)),
+        );
+        // Bun's --no-cache skips only manifest metadata, not extracted packages, and BUN_INSTALL_CACHE_DIR overrides
+        // --cache-dir. Setting both keeps ephemeral unpacks out of the machine's global cache.
+        yield* this.bunIn(
+          directory,
+          packageName,
+          ["install", "--production", "--ignore-scripts", "--omit=optional", "--no-cache", `--cache-dir=${cacheDirectory}`],
+          e.Option.some({ ...currentEnvironment(), BUN_INSTALL_CACHE_DIR: cacheDirectory }),
+        );
+      }),
+    );
   }
 
   *packageName(directory: string): EffectGen<e.Option.Option<string>> {
@@ -205,7 +221,12 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     );
   }
 
-  private *bunIn(directory: string, packageName: string, args: ReadonlyArray<string>): EffectGen<void, BadPreconditionsError> {
+  private *bunIn(
+    directory: string,
+    packageName: string,
+    args: ReadonlyArray<string>,
+    maybeEnv: e.Option.Option<Readonly<Record<string, string>>> = e.Option.none(),
+  ): EffectGen<void, BadPreconditionsError> {
     const commandLine = `bun ${args.join(" ")}`;
     // Echoed as the command that does the same from where jive was started.
     const elsewhere = directory !== (yield* this.dependencies.OSPlatform.getCurrentDirectory());
@@ -217,6 +238,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
           command: "bun",
           args,
           maybeCwd: e.Option.some(directory),
+          maybeEnv,
           stdout: "inherit",
           stderr: "inherit",
         }),
