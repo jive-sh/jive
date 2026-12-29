@@ -1,4 +1,5 @@
 import * as e from "effect";
+import { Memberships } from "../jive-server/memberships";
 import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
 import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
 
@@ -182,7 +183,6 @@ export const RequestEnvelope = e.Schema.Struct({
 });
 export type RequestEnvelope = typeof RequestEnvelope.Type;
 
-export const OrganizationNames = e.Schema.Array(e.Schema.NonEmptyString.check(e.Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u)));
 export const SessionStatus = e.Schema.Union([
   e.Schema.TaggedStruct("SignedOut", {}),
   /**
@@ -205,7 +205,8 @@ export const SessionStatus = e.Schema.Union([
     expiresAt: e.Schema.String,
     confirmedByServer: e.Schema.Boolean,
     unreachableServerUrl: e.Schema.OptionFromOptionalKey(e.Schema.String),
-    organizations: e.Schema.optionalKey(OrganizationNames),
+    organizations: e.Schema.optionalKey(Memberships.fields.organizations),
+    organizationTeams: e.Schema.optionalKey(Memberships.fields.organizationTeams),
   }),
 ]);
 export type SessionStatus = typeof SessionStatus.Type;

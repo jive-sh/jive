@@ -366,26 +366,7 @@ const accountCommands = {
     },
   }),
 
-  whoami: Cli.command({
-    description: `Show the signed-in Jive account
-
-The local Jive daemon reports the account handle.`,
-    flags: {},
-    *run() {
-      const daemonClient = yield* modules.daemonClient;
-      const answer = yield* e.Effect.result(e.Effect.gen(() => daemonClient.whoAmI({ includeOrganizations: false })));
-      if (e.Result.isFailure(answer)) return yield* new BadPreconditionsError(daemonProblem(answer.failure));
-      const status = answer.success;
-      if (status._tag === "SignedOut") return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
-      if (status._tag === "SigningIn")
-        return yield* new BadPreconditionsError({
-          cause: "Jive sign-in is in progress",
-          fix: "Finish the sign-in, then run the command again",
-        });
-      const account = e.Option.getOrElse(status.username, () => "an account whose name this machine has not saved yet");
-      yield* e.Effect.log(status.confirmedByServer ? account : `${account} (not confirmed: can't reach Jive's server)`);
-    },
-  }),
+  whoami: userWhoami,
 };
 
 const rootCommands = {

@@ -96,6 +96,11 @@ const layer = e.pipe(
         if (server.replaceSession) writeFileSync(paths.sessionFile, '{"sessionToken":"replacement","expiresAt":2}');
         return ["acme", "studio"];
       },
+      *listMemberships({ sessionToken }) {
+        server.requestedMemberships.push(sessionToken);
+        if (server.replaceSession) writeFileSync(paths.sessionFile, '{"sessionToken":"replacement","expiresAt":2}');
+        return { organizations: ["acme", "studio"], organizationTeams: [{ organization: "acme", teams: ["engineering"] }] };
+      },
       *declaredGitHostOrganizations({ session, organization }) {
         gitHostRequests.push({
           organization,
@@ -276,7 +281,8 @@ test("only installed user whoami gets memberships, and only for the session the 
   const replies = await answers('{"_tag":"WhoAmI"}', userIdentity);
   expect(e.Option.getOrThrow(e.Array.get(replies, 0))).not.toContain("organizations");
   expect(e.Option.getOrThrow(e.Array.get(replies, 1))).toContain('"organizations":["acme","studio"]');
-  expect(e.Option.getOrThrow(e.Array.head(await answersFor("other", userIdentity)))).not.toContain("organizations");
+  expect(e.Option.getOrThrow(e.Array.get(replies, 1))).toContain('"organizationTeams":[{"organization":"acme","teams":["engineering"]}]');
+  expect(e.Option.getOrThrow(e.Array.head(await answersFor("other", userIdentity)))).not.toContain("organization");
   server.reachable = false;
   expect(e.Option.getOrThrow(e.Array.head(await answers(userIdentity)))).not.toContain("organizations");
   expect(server.requestedMemberships).toEqual(["stored-session"]);
@@ -285,7 +291,7 @@ test("only installed user whoami gets memberships, and only for the session the 
 test("membership replies from an earlier session are discarded", async () => {
   signIn();
   server.replaceSession = true;
-  expect(e.Option.getOrThrow(e.Array.head(await answers(userIdentity)))).not.toContain("organizations");
+  expect(e.Option.getOrThrow(e.Array.head(await answers(userIdentity)))).not.toContain("organization");
   expect(server.requestedMemberships).toEqual(["stored-session"]);
 });
 

@@ -5,7 +5,7 @@ import { modules } from "@/modules";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 
 export const userWhoami = Cli.command({
-  description: "Show your handle and Jive organizations\nUse the listed names with `jive org`.",
+  description: "Show your handle, organizations and teams\nUse the listed names with `jive org`.",
   flags: {},
   *run({ args }) {
     if (args.length > 0) return yield* new UsageError({ command: ["user", "whoami"], problems: ["whoami takes no arguments"] });
@@ -22,7 +22,19 @@ export const userWhoami = Cli.command({
     const maybeNames = status.confirmedByServer ? e.Option.fromUndefinedOr(status.organizations) : e.Option.none();
     const organizations = e.Option.match(maybeNames, {
       onNone: () => "Organizations unavailable",
-      onSome: (names) => (names.length === 0 ? "No organizations" : ["Organizations", ...names.map((name) => `  ${name}`)].join("\n")),
+      onSome: (names) => {
+        if (names.length === 0) return "No organizations";
+        const memberships = e.Option.getOrElse(e.Option.fromUndefinedOr(status.organizationTeams), () => []);
+        const byName = new Map(memberships.map(({ organization, teams }) => [organization, teams] as const));
+        const rows = names.map((name) => {
+          const summary = e.Option.match(e.Option.fromUndefinedOr(byName.get(name)), {
+            onNone: () => "teams unavailable",
+            onSome: (teams) => (teams.length === 0 ? "no teams" : teams.join(", ")),
+          });
+          return `  ${name} (${summary})`;
+        });
+        return ["Organizations", ...rows].join("\n");
+      },
     });
     yield* e.Effect.log(`${handle}\n\n${organizations}`);
   },

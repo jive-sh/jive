@@ -95,6 +95,7 @@ import {
   mayCheckMissingGroups,
   repositoryChoices,
 } from "./organization-repository";
+import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
 import { deriveOrgSessionToken } from "./org-session-token";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
@@ -204,7 +205,36 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
   *listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError> {
     const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
-    return [...new Set(directory.map((entry) => entry.name))].sort();
+    return namesOf(directory);
+  }
+
+  *listMemberships(session: Session): EffectGen<Memberships, JiveServerError> {
+    const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
+    const organizations = namesOf(directory);
+    if (!e.Schema.is(OrganizationNames)(organizations)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: "Invalid organization list" });
+    }
+    // Use this directory snapshot for every team query. A slow or older deployment must not hide other memberships.
+    const deadline = (yield* e.Clock.currentTimeMillis) + 3_000;
+    const rows = yield* e.Effect.forEach(
+      organizations,
+      (organization) => e.Effect.gen(() => this.membershipTeams(session, directory, organization, deadline)),
+      { concurrency: 8 },
+    );
+    return { organizations, organizationTeams: e.Array.getSomes(rows) };
+  }
+
+  private *membershipTeams(session: Session, directory: typeof OrganizationServers.Type, organization: string, deadline: number) {
+    const maybeUrl = e.Option.flatMap(serverOf(directory, organization), organizationDeploymentUrl);
+    const remaining = deadline - (yield* e.Clock.currentTimeMillis);
+    if (remaining <= 0 || e.Option.isNone(maybeUrl)) return e.Option.none<Memberships["organizationTeams"][number]>();
+    const sessionToken = yield* e.Effect.promise(() => deriveOrgSessionToken(session.sessionToken, organization));
+    return yield* e.pipe(
+      e.Effect.gen(() => this.call("query", myTeams, { sessionToken }, MyTeamsValue, e.Option.none(), maybeUrl.value)),
+      e.Effect.map(({ teams }) => ({ organization, teams: [...new Set(teams)].sort() })),
+      e.Effect.timeout(e.Duration.millis(remaining)),
+      e.Effect.option,
+    );
   }
 
   *discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError> {
@@ -1325,6 +1355,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
 /** The one value there is; none when there is no value, or more than one to choose from. */
 const onlyOne = <A>(values: ReadonlyArray<A>): e.Option.Option<A> => (values.length === 1 ? e.Array.head(values) : e.Option.none());
+
+const namesOf = (directory: typeof OrganizationServers.Type) => [...new Set(directory.map((entry) => entry.name))].sort();
 
 /** The server the directory names for an organization it lists once. */
 const serverOf = (directory: typeof OrganizationServers.Type, organization: string) =>

@@ -45,6 +45,7 @@ const RESPONSES: ReadonlyArray<string> = [
   '{"_tag":"SignedOut"}',
   '{"_tag":"SessionRemoved","sshKeyCacheCleared":true}',
   '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true,"organizations":["acme"]}',
+  '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true,"organizations":["acme"],"organizationTeams":[{"organization":"acme","teams":["admin","engineering"]}]}',
   '{"_tag":"SigningIn","loginUrl":"https://jive.sh/login","expiresAt":"2026-12-26T00:00:00.000Z"}',
   '{"_tag":"SigningIn","loginUrl":"https://jive.sh/login","expiresAt":"2026-12-26T00:00:00.000Z","approvalDevices":0}',
   '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true}',

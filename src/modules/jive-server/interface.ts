@@ -5,6 +5,7 @@ import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { Memberships } from "./memberships";
 import type { OrganizationPasskey } from "./organization-keys";
 import type { ConnectRequest, ConnectResult, DisconnectResult, DiscoverResult, OnRequest, OnResult } from "./organization-connectors";
 import type {
@@ -269,6 +270,8 @@ export interface IJiveServer {
   clearOrganizationDirectoryCache(): void;
   /** Lists organization names accessible to `session` (`organizations:list`). */
   listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError>;
+  /** Lists memberships and the caller’s own teams on each organization server that responds. */
+  listMemberships(session: Session): EffectGen<Memberships, JiveServerError>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
   /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */
