@@ -20,38 +20,12 @@ runs:
     # The script validates what it reads with Effect's Schema and calls Jive with Effect's HTTP client, so this action
     # installs its own pinned copy rather than relying on whatever the package being built depends on.
     - name: Install Setup Secrets Dependencies
-      id: install
       shell: bash
       working-directory: ${{ github.action_path }}
-      run: |
-        bun -e 'console.log(`started-at-ms=${Date.now()}`)' >> "$GITHUB_OUTPUT"
-        bun install --frozen-lockfile --production
+      run: bun install --frozen-lockfile --production
     - name: Add Secrets to Env
-      id: add-secrets
       shell: bash
       env:
         SECRETS_JSON: ${{ inputs.secrets }}
         PHASE: ${{ inputs.phase }}
       run: bun "$GITHUB_ACTION_PATH/setup-secrets.ts"
-    - name: Record Setup Secrets Timing
-      if: always()
-      shell: bash
-      env:
-        STEP_STARTED_AT_MS: ${{ steps.install.outputs['started-at-ms'] }}
-        INSTALL_OUTCOME: ${{ steps.install.outcome }}
-        ADD_OUTCOME: ${{ steps.add-secrets.outcome }}
-      run: |
-        if [ -z "${JIVE_CI_STEP_TIMINGS_FILE:-}" ] || [ -z "${STEP_STARTED_AT_MS:-}" ]; then
-          exit 0
-        fi
-        bun run - <<'BUN' || true
-          import { appendFileSync } from "node:fs";
-          const file = process.env.JIVE_CI_STEP_TIMINGS_FILE ?? "";
-          const startedAtMs = Number(process.env.STEP_STARTED_AT_MS);
-          if (file !== "" && Number.isSafeInteger(startedAtMs) && startedAtMs > 0) {
-            const outcomes = [process.env.INSTALL_OUTCOME, process.env.ADD_OUTCOME];
-            const outcome = outcomes.includes("failure") ? "failure" : outcomes.includes("cancelled") ? "cancelled" : "success";
-            const durationMs = Math.max(0, Date.now() - startedAtMs);
-            appendFileSync(file, `${JSON.stringify({ step: "setup-secrets", startedAtMs, durationMs, outcome })}\n`);
-          }
-        BUN

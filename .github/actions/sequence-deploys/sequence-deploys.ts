@@ -1,5 +1,4 @@
 import * as e from "effect";
-import { appendFileSync } from "node:fs";
 
 /**
  * Resolves which environments this run deploys to, in order. For each environment the branch selects, the
@@ -7,25 +6,6 @@ import { appendFileSync } from "node:fs";
  * with nothing to deploy are dropped. Prints the action's outputs as `GITHUB_OUTPUT` lines on stdout, so
  * every log line goes to stderr. CICD_API.md is the contract this implements.
  */
-
-const STEP_TIMINGS_ENV = "JIVE_CI_STEP_TIMINGS_FILE";
-
-function recordDeployPlanTiming(input: { readonly startedAtMs: number; readonly durationMs: number; readonly outcome: "success" | "failure" }): void {
-  const maybeFile = e.pipe(
-    e.Option.fromUndefinedOr(process.env[STEP_TIMINGS_ENV]),
-    e.Option.map((value) => value.trim()),
-    e.Option.filter((value) => value !== ""),
-  );
-  if (e.Option.isNone(maybeFile)) return;
-  try {
-    appendFileSync(
-      maybeFile.value,
-      `${JSON.stringify({ step: "deploy:plan", startedAtMs: input.startedAtMs, durationMs: Math.max(0, Math.round(input.durationMs)), outcome: input.outcome })}\n`,
-    );
-  } catch {
-    // Fail open: timing collection must never affect deployment sequencing.
-  }
-}
 
 const HttpUrl = e.Schema.String.check(
   e.Schema.makeFilter((url: string) =>
@@ -96,7 +76,6 @@ export class PlanHook extends e.Context.Service<PlanHook, IPlanHook>()("PlanHook
 export const planHookLayer = (pipelineContext: string) =>
   e.Layer.succeed(PlanHook, {
     *run(environment) {
-      const startedAtMs = Date.now();
       const result = yield* e.Effect.sync(() =>
         Bun.spawnSync(["bun", "run", PLAN_HOOK], {
           env: {
@@ -108,8 +87,6 @@ export const planHookLayer = (pipelineContext: string) =>
           stderr: "inherit",
         }),
       );
-      const durationMs = Math.max(0, Date.now() - startedAtMs);
-      recordDeployPlanTiming({ startedAtMs, durationMs, outcome: result.exitCode === 0 ? "success" : "failure" });
       const stdout = result.stdout.toString();
       if (result.exitCode !== 0) {
         return yield* e.Effect.fail(
