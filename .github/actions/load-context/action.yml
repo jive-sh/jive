@@ -14,11 +14,6 @@ outputs:
       The package's `jive` block as JSON. The get-config hook validates it against its template's
       schema before printing, so this action passes it through without interpreting the fields.
     value: ${{ steps.config.outputs['package-config'] }}
-  abstraction:
-    description: >-
-      Abstract package name discovered from package.json (empty when undetectable), passed as a
-      fallback to downstream jobs' telemetry emission.
-    value: ${{ steps.context.outputs.abstraction }}
 
 runs:
   using: composite
@@ -30,8 +25,6 @@ runs:
         GITHUB_CONTEXT: ${{ toJSON(github) }}
       run: |
         bun run - <<'BUN' >> "$GITHUB_OUTPUT"
-          import { existsSync, readFileSync } from "node:fs";
-          const startedAtMs = Date.now();
           const gh = JSON.parse(process.env.GITHUB_CONTEXT);
           const [owner, name] = gh.repository.split("/");
 
@@ -51,98 +44,17 @@ runs:
             sourceCommitSha: pullRequest ? pullRequest.head.sha : gh.sha,
             event,
           };
-
-          let abstraction = "";
-          try {
-            if (existsSync("package.json")) {
-              const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-              const jive = pkg && typeof pkg.jive === "object" && pkg.jive !== null ? pkg.jive : {};
-              if (typeof jive.extends === "string" && jive.extends.trim() !== "") {
-                abstraction = jive.extends.trim().toLowerCase();
-              } else if (jive.abstract && typeof jive.abstract === "object" && !Array.isArray(jive.abstract)) {
-                abstraction = "jive-abstract-abstraction";
-              } else {
-                const hooks = [
-                  "jive:cicd:get-config",
-                  "jive:cicd:build",
-                  "jive:cicd:audit",
-                  "jive:cicd:deploy:plan",
-                  "jive:cicd:upload-artifacts",
-                  "jive:cicd:deploy",
-                ];
-                const scripts = pkg && typeof pkg.scripts === "object" && pkg.scripts !== null ? pkg.scripts : {};
-                const counts = new Map();
-                for (const [idx, hook] of hooks.entries()) {
-                  const cmd = typeof scripts[hook] === "string" ? scripts[hook] : "";
-                  for (const m of cmd.matchAll(/(?:^|[\s&|;/(])jive-([a-z0-9][a-z0-9-]*)(?:\.ts)?\s+cicd\b/gi)) {
-                    const candidate = `jive-abstract-${m[1].toLowerCase()}`;
-                    const prev = counts.get(candidate);
-                    counts.set(candidate, prev ? { count: prev.count + 1, idx: prev.idx } : { count: 1, idx });
-                  }
-                }
-                const ranked = [...counts.entries()].sort((a, b) => b[1].count - a[1].count || a[1].idx - b[1].idx || a[0].localeCompare(b[0]));
-                if (ranked.length > 0) {
-                  abstraction = ranked[0][0];
-                } else {
-                  const allDeps = new Set([
-                    ...Object.keys(pkg && typeof pkg.dependencies === "object" && pkg.dependencies !== null ? pkg.dependencies : {}),
-                    ...Object.keys(pkg && typeof pkg.devDependencies === "object" && pkg.devDependencies !== null ? pkg.devDependencies : {}),
-                  ].map((d) => d.toLowerCase()));
-                  for (const key of Object.keys(jive)) {
-                    const lowered = key.toLowerCase();
-                    if (lowered !== "cicd" && lowered !== "extends" && allDeps.has(`jive-abstract-${lowered}`)) {
-                      abstraction = `jive-abstract-${lowered}`;
-                      break;
-                    }
-                  }
-                  if (abstraction === "") {
-                    const abstracts = [...allDeps].filter((d) => d.startsWith("jive-abstract-"));
-                    if (abstracts.length === 1) abstraction = abstracts[0];
-                  }
-                }
-              }
-            }
-          } catch {}
-
-          console.log(`started-at-ms=${startedAtMs}`);
           console.log(`pipeline-context=${JSON.stringify(context)}`);
-          console.log(`abstraction=${abstraction}`);
         BUN
     - name: Load Package Config
       id: config
       shell: bash
       run: |
-        if [ -n "${JIVE_CI_TIME_STEP:-}" ] && [ -f "$JIVE_CI_TIME_STEP" ]; then
-          CONFIG_JSON="$(bun "$JIVE_CI_TIME_STEP" get-config -- bun run jive:cicd:get-config)"
-        else
-          CONFIG_JSON="$(bun run jive:cicd:get-config)"
-        fi
+        CONFIG_JSON="$(bun run jive:cicd:get-config)"
         export CONFIG_JSON
         bun run - <<'BUN' >> "$GITHUB_OUTPUT"
           // Parsed only to fail here rather than in every consumer's fromJSON, and re-serialized to
           // collapse it onto the single line GITHUB_OUTPUT requires.
           const config = JSON.parse(process.env.CONFIG_JSON);
           console.log(`package-config=${JSON.stringify(config)}`);
-        BUN
-    - name: Record Load Context Timing
-      if: always()
-      shell: bash
-      env:
-        STEP_STARTED_AT_MS: ${{ steps.context.outputs['started-at-ms'] }}
-        CONTEXT_OUTCOME: ${{ steps.context.outcome }}
-        CONFIG_OUTCOME: ${{ steps.config.outcome }}
-      run: |
-        if [ -z "${JIVE_CI_STEP_TIMINGS_FILE:-}" ] || [ -z "${STEP_STARTED_AT_MS:-}" ]; then
-          exit 0
-        fi
-        bun run - <<'BUN' || true
-          import { appendFileSync } from "node:fs";
-          const file = process.env.JIVE_CI_STEP_TIMINGS_FILE ?? "";
-          const startedAtMs = Number(process.env.STEP_STARTED_AT_MS);
-          if (file !== "" && Number.isSafeInteger(startedAtMs) && startedAtMs > 0) {
-            const outcomes = [process.env.CONTEXT_OUTCOME, process.env.CONFIG_OUTCOME];
-            const outcome = outcomes.includes("failure") ? "failure" : outcomes.includes("cancelled") ? "cancelled" : "success";
-            const durationMs = Math.max(0, Date.now() - startedAtMs);
-            appendFileSync(file, `${JSON.stringify({ step: "load-context", startedAtMs, durationMs, outcome })}\n`);
-          }
         BUN
