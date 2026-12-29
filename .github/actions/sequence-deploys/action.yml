@@ -1,53 +1,22 @@
 name: Jive Sequence Deploys
 description: >-
-  Resolves the ordered deploy tasks for this run. In plan mode, calls jive:cicd:deploy:plan once with
-  JIVE_PIPELINE_CONTEXT and validates its unified plan. In legacy mode, resolves branch environments and
-  calls jive:cicd:deploy:plan once per environment.
+  Resolves the ordered deploy tasks for this run by calling jive:cicd:deploy:plan once with
+  JIVE_PIPELINE_CONTEXT and validating its unified deploy plan.
 
 inputs:
-  mode:
-    description: '"plan" for unified jive:cicd:deploy:plan or "legacy" for per-environment deploy planning.'
-    required: false
-    default: legacy
   pipeline-context:
     description: >-
       JSON describing this run, passed to the jive:cicd:deploy:plan hook as JIVE_PIPELINE_CONTEXT.
     required: true
-  branch:
-    description: Legacy mode only. Name of the git branch the pipeline is running on.
-    required: false
-    default: ""
-  deploy-environments:
-    description: >-
-      Legacy mode only. JSON array of environments to deploy to, in order (e.g. ["Staging","Production"]),
-      already resolved for the current branch, or "null" if the branch has no entry in deploy.branches.
-      Ignored on PR runs.
-    required: false
-    default: ""
-  previews:
-    description: >-
-      Legacy mode only. If true, a pull-request run, or a manual run with a "null" deploy-environments,
-      resolves to a "Preview" environment.
-    required: false
-    default: ""
-  sequential-deployments:
-    description: >-
-      Legacy mode only. Whether deployments are sequential or parallel.
-    required: false
-    default: ""
 
 outputs:
-  environments:
-    description: >-
-      Legacy mode output: JSON array of {name, url} for each environment with something to deploy, in order.
-    value: ${{ steps.sequence-deploys.outputs.environments }}
   tasks:
     description: >-
-      Plan mode output: JSON array of {name, environment, url, runsOn, requiredSecrets} deploy tasks, in order.
+      JSON array of {name, environment, url, runsOn, requiredSecrets} deploy tasks, in order.
     value: ${{ steps.sequence-deploys.outputs.tasks }}
   ordering:
     description: >-
-      Plan mode output: "parallel" or "sequential".
+      "parallel" or "sequential".
     value: ${{ steps.sequence-deploys.outputs.ordering }}
   will-deploy:
     description: "true if at least one deployment is planned; when false the deploy job is skipped."
@@ -66,10 +35,5 @@ runs:
       id: sequence-deploys
       shell: bash
       env:
-        MODE: ${{ inputs.mode }}
-        BRANCH: ${{ inputs.branch }}
-        DEPLOY_ENVIRONMENTS: ${{ inputs.deploy-environments }}
-        PREVIEWS: ${{ inputs.previews }}
         PIPELINE_CONTEXT: ${{ inputs['pipeline-context'] }}
-        SEQUENTIAL_DEPLOYMENTS: ${{ inputs['sequential-deployments'] }}
       run: bun "$GITHUB_ACTION_PATH/sequence-deploys.ts" >> "$GITHUB_OUTPUT"

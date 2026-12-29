@@ -2,14 +2,12 @@ import * as e from "effect";
 import { readFileSync } from "node:fs";
 
 /**
- * Computes this run's provider-neutral `PipelineContext` and determines whether the repository uses
- * the plan-driven CI/CD contract (`jive:cicd:build:plan`) or falls back to the legacy `jive:cicd:get-config`
- * contract. Prints `GITHUB_OUTPUT` lines on stdout and logs diagnostics to stderr. CICD_API.md is the
- * contract this implements.
+ * Computes this run's provider-neutral `PipelineContext` and invokes `jive:cicd:build:plan` to load
+ * and validate the repository's build plan. Prints `GITHUB_OUTPUT` lines on stdout and logs diagnostics
+ * to stderr. CICD_API.md is the contract this implements.
  */
 
 const BUILD_PLAN_HOOK = "jive:cicd:build:plan";
-const GET_CONFIG_HOOK = "jive:cicd:get-config";
 const ARTIFACT_UNSAFE_PATTERN = /[/\\:"<>|*?\s]/;
 
 const formatSchemaError = e.SchemaIssue.makeFormatterDefault();
@@ -221,32 +219,19 @@ export function hasBuildPlanScript(manifestJson: string): e.Effect.Effect<boolea
   );
 }
 
-const LegacyPackageConfig = e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.Unknown));
-
-/** Validates that legacy `jive:cicd:get-config` printed a JSON object and collapses it to one line. */
-export function normalizeLegacyConfig(stdout: string): e.Effect.Effect<string, string> {
-  return e.pipe(
-    e.Schema.decodeUnknownEffect(LegacyPackageConfig)(stdout.trim()),
-    e.Effect.map((config) => JSON.stringify(config)),
-    e.Effect.mapError((error) => `${GET_CONFIG_HOOK} printed an invalid JSON object: ${formatSchemaError(error.issue)}\n` + `it printed:\n${stdout}`),
-  );
-}
-
 export interface IContextHooks {
   /** Runs `jive:cicd:build:plan` with `JIVE_PIPELINE_CONTEXT` and returns stdout. */
   runBuildPlan(pipelineContext: string): e.Effect.fn.Return<string, string>;
-  /** Runs legacy `jive:cicd:get-config` and returns stdout. */
-  runGetConfig(): e.Effect.fn.Return<string, string>;
 }
 export class ContextHooks extends e.Context.Service<ContextHooks, IContextHooks>()("ContextHooks") {}
 
-const spawnHook = (hook: string, extraEnv: Readonly<Record<string, string>>): e.Effect.Effect<string, string> =>
-  e.Effect.gen(function* () {
+export const ContextHooksLive = e.Layer.succeed(ContextHooks, {
+  *runBuildPlan(pipelineContext) {
     const result = yield* e.Effect.sync(() =>
-      Bun.spawnSync(["bun", "run", hook], {
+      Bun.spawnSync(["bun", "run", BUILD_PLAN_HOOK], {
         env: {
           ...e.Record.getSomes(e.Record.map(process.env, e.Option.fromUndefinedOr)),
-          ...extraEnv,
+          JIVE_PIPELINE_CONTEXT: pipelineContext,
         },
         stdout: "pipe",
         stderr: "inherit",
@@ -257,50 +242,35 @@ const spawnHook = (hook: string, extraEnv: Readonly<Record<string, string>>): e.
     if (e.Option.isNone(maybeExitCode) || maybeExitCode.value !== 0) {
       const exitLabel = e.Option.match(maybeExitCode, { onNone: () => "unknown", onSome: (code) => String(code) });
       return yield* e.Effect.fail(
-        `${hook} exited with code ${exitLabel}; ` + (stdout === "" ? "it printed nothing on stdout" : `it printed on stdout:\n${stdout}`),
+        `${BUILD_PLAN_HOOK} exited with code ${exitLabel}; ` + (stdout === "" ? "it printed nothing on stdout" : `it printed on stdout:\n${stdout}`),
       );
     }
     return stdout;
-  });
-
-export const ContextHooksLive = e.Layer.succeed(ContextHooks, {
-  *runBuildPlan(pipelineContext) {
-    return yield* spawnHook(BUILD_PLAN_HOOK, { JIVE_PIPELINE_CONTEXT: pipelineContext });
-  },
-  *runGetConfig() {
-    return yield* spawnHook(GET_CONFIG_HOOK, {});
   },
 });
 
-export type LoadedContext =
-  | {
-      readonly mode: "plan";
-      readonly pipelineContext: string;
-      readonly buildPlan: BuildPlan;
-    }
-  | {
-      readonly mode: "legacy";
-      readonly pipelineContext: string;
-      readonly packageConfig: string;
-    };
+export interface LoadedContext {
+  readonly pipelineContext: string;
+  readonly buildPlan: BuildPlan;
+}
 
-/** Loads either the build plan or legacy package config depending on `package.json`'s scripts. */
+/** Loads the provider-neutral pipeline context and validated build plan from `jive:cicd:build:plan`. */
 export function* loadContext(input: {
   readonly githubContextJson: string;
   readonly manifestJson: string;
 }): e.Effect.fn.Return<LoadedContext, string, ContextHooks> {
   const context = yield* buildPipelineContext(input.githubContextJson);
   const pipelineContext = JSON.stringify(context);
-  const useBuildPlan = yield* hasBuildPlanScript(input.manifestJson);
-  const hooks = yield* ContextHooks;
-  if (useBuildPlan) {
-    const buildPlan = yield* decodeBuildPlan(yield* hooks.runBuildPlan(pipelineContext));
-    yield* e.Effect.log(`build:plan mode: ${buildPlan.tasks.length} build task(s), ordering=${buildPlan.ordering}`);
-    return { mode: "plan", pipelineContext, buildPlan };
+  const hasBuildPlan = yield* hasBuildPlanScript(input.manifestJson);
+  if (!hasBuildPlan) {
+    return yield* e.Effect.fail(
+      `package.json does not define scripts["${BUILD_PLAN_HOOK}"]; the legacy jive:cicd:get-config fallback has been retired. Upgrade to an abstract that defines ${BUILD_PLAN_HOOK}.`,
+    );
   }
-  const packageConfig = yield* normalizeLegacyConfig(yield* hooks.runGetConfig());
-  yield* e.Effect.log(`legacy get-config mode (package.json does not define ${BUILD_PLAN_HOOK})`);
-  return { mode: "legacy", pipelineContext, packageConfig };
+  const hooks = yield* ContextHooks;
+  const buildPlan = yield* decodeBuildPlan(yield* hooks.runBuildPlan(pipelineContext));
+  yield* e.Effect.log(`build:plan: ${buildPlan.tasks.length} build task(s), ordering=${buildPlan.ordering}`);
+  return { pipelineContext, buildPlan };
 }
 
 const ActionInputs = e.Schema.Struct({
@@ -322,17 +292,8 @@ function* main(): e.Effect.fn.Return<void, string> {
   );
   yield* e.Effect.sync(() => {
     process.stdout.write(`pipeline-context=${loaded.pipelineContext}\n`);
-    if (loaded.mode === "plan") {
-      process.stdout.write(`mode=plan\n`);
-      process.stdout.write(`build-plan=${serializeBuildPlan(loaded.buildPlan)}\n`);
-      process.stdout.write(`has-build-tasks=${loaded.buildPlan.tasks.length > 0}\n`);
-      process.stdout.write(`package-config={}\n`);
-    } else {
-      process.stdout.write(`mode=legacy\n`);
-      process.stdout.write(`package-config=${loaded.packageConfig}\n`);
-      process.stdout.write(`build-plan={"tasks":[],"ordering":"parallel"}\n`);
-      process.stdout.write(`has-build-tasks=false\n`);
-    }
+    process.stdout.write(`build-plan=${serializeBuildPlan(loaded.buildPlan)}\n`);
+    process.stdout.write(`has-build-tasks=${loaded.buildPlan.tasks.length > 0}\n`);
   });
 }
 

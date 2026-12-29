@@ -1,8 +1,7 @@
 name: Jive Load Context
 description: >-
-  Emits the JSON values that drive the rest of the pipeline: this run's provider-neutral pipeline context,
-  and either the validated build plan from jive:cicd:build:plan (plan mode) or the package's jive config
-  from jive:cicd:get-config (legacy fallback mode).
+  Emits the JSON values that drive the rest of the pipeline: this run's provider-neutral pipeline context
+  and the validated build plan from jive:cicd:build:plan.
 
 outputs:
   pipeline-context:
@@ -10,22 +9,14 @@ outputs:
       JSON describing this run, passed to hooks as JIVE_PIPELINE_CONTEXT. Computed here because it
       is constant for the whole workflow.
     value: ${{ steps.load.outputs['pipeline-context'] }}
-  mode:
-    description: >-
-      "plan" when package.json defines scripts["jive:cicd:build:plan"], otherwise "legacy".
-    value: ${{ steps.load.outputs.mode }}
   build-plan:
     description: >-
-      Normalized BuildPlan JSON from jive:cicd:build:plan in plan mode, or an empty plan placeholder in legacy mode.
+      Normalized BuildPlan JSON from jive:cicd:build:plan.
     value: ${{ steps.load.outputs['build-plan'] }}
   has-build-tasks:
     description: >-
-      "true" when plan mode returned one or more build tasks; "false" when tasks is empty or in legacy mode.
+      "true" when jive:cicd:build:plan returned one or more build tasks; "false" when tasks is empty.
     value: ${{ steps.load.outputs['has-build-tasks'] }}
-  package-config:
-    description: >-
-      The package's `jive` block as JSON in legacy mode, or "{}" in plan mode.
-    value: ${{ steps.load.outputs['package-config'] }}
 
 runs:
   using: composite

@@ -2,15 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import * as e from "effect";
-import {
-  ContextHooks,
-  buildPipelineContext,
-  decodeBuildPlan,
-  hasBuildPlanScript,
-  loadContext,
-  normalizeLegacyConfig,
-  serializeBuildPlan,
-} from "./load-context";
+import { ContextHooks, buildPipelineContext, decodeBuildPlan, hasBuildPlanScript, loadContext, serializeBuildPlan } from "./load-context";
 
 setDefaultTimeout(30_000);
 
@@ -99,8 +91,8 @@ describe("hasBuildPlanScript", () => {
       expected: true,
     },
     {
-      name: "only legacy jive:cicd:get-config",
-      manifest: JSON.stringify({ scripts: { "jive:cicd:get-config": "jive-library cicd get-config" } }),
+      name: "only unrelated scripts",
+      manifest: JSON.stringify({ scripts: { test: "bun test" } }),
       expected: false,
     },
     { name: "a whitespace-only build:plan script", manifest: JSON.stringify({ scripts: { "jive:cicd:build:plan": "   " } }), expected: false },
@@ -257,20 +249,9 @@ describe("decodeBuildPlan", () => {
   });
 });
 
-describe("normalizeLegacyConfig", () => {
-  test("collapses valid JSON object to one line and rejects invalid JSON", () => {
-    expect(e.Effect.runSync(e.Effect.result(normalizeLegacyConfig('{\n  "cicd": {\n    "runsOn": "ubuntu-latest"\n  }\n}\n')))).toEqual(
-      e.Result.succeed('{"cicd":{"runsOn":"ubuntu-latest"}}'),
-    );
-    expect(e.Result.isFailure(e.Effect.runSync(e.Effect.result(normalizeLegacyConfig("not-json"))))).toBe(true);
-    expect(e.Result.isFailure(e.Effect.runSync(e.Effect.result(normalizeLegacyConfig("[]"))))).toBe(true);
-  });
-});
-
 describe("loadContext", () => {
-  test("calls jive:cicd:build:plan and never jive:cicd:get-config when build:plan is defined", () => {
+  test("calls jive:cicd:build:plan with JIVE_PIPELINE_CONTEXT and returns the normalized plan", () => {
     const seenContexts: string[] = [];
-    let getConfigCalls = 0;
     const layer = e.Layer.succeed(ContextHooks, {
       *runBuildPlan(pipelineContext) {
         seenContexts.push(pipelineContext);
@@ -279,10 +260,6 @@ describe("loadContext", () => {
           ordering: "parallel",
           assemble: { runsOn: "ubuntu-latest" },
         });
-      },
-      *runGetConfig() {
-        getConfigCalls += 1;
-        return "{}";
       },
     });
     const result = e.Effect.runSync(
@@ -297,23 +274,26 @@ describe("loadContext", () => {
         e.Effect.result,
       ),
     );
-    expect(getConfigCalls).toBe(0);
     expect(seenContexts).toHaveLength(1);
-    expect(e.Result.isSuccess(result)).toBe(true);
-    if (e.Result.isSuccess(result)) {
-      expect(result.success.mode).toBe("plan");
-    }
+    expect(result).toEqual(
+      e.Result.succeed({
+        pipelineContext:
+          '{"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"main","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"COMMIT"}}',
+        buildPlan: {
+          tasks: [{ id: "linux-x64", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+          ordering: "parallel",
+          assemble: e.Option.some({ runsOn: "ubuntu-latest", requiredSecrets: [] }),
+        },
+      }),
+    );
   });
 
-  test("falls back to jive:cicd:get-config when build:plan is absent", () => {
+  test("fails explicitly without invoking runBuildPlan when jive:cicd:build:plan is absent from package.json", () => {
     let buildPlanCalls = 0;
     const layer = e.Layer.succeed(ContextHooks, {
       *runBuildPlan() {
         buildPlanCalls += 1;
         return "{}";
-      },
-      *runGetConfig() {
-        return '{"cicd":{"runsOn":"ubuntu-latest"}}';
       },
     });
     const result = e.Effect.runSync(
@@ -321,7 +301,7 @@ describe("loadContext", () => {
         e.Effect.gen(() =>
           loadContext({
             githubContextJson: SAMPLE_PUSH_GH,
-            manifestJson: JSON.stringify({ scripts: { "jive:cicd:get-config": "hook" } }),
+            manifestJson: JSON.stringify({ scripts: { "jive:cicd:build": "hook" } }),
           }),
         ),
         e.Effect.provide(layer),
@@ -329,14 +309,10 @@ describe("loadContext", () => {
       ),
     );
     expect(buildPlanCalls).toBe(0);
-    expect(result).toEqual(
-      e.Result.succeed({
-        mode: "legacy",
-        pipelineContext:
-          '{"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"main","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"COMMIT"}}',
-        packageConfig: '{"cicd":{"runsOn":"ubuntu-latest"}}',
-      }),
-    );
+    expect(e.Result.isFailure(result)).toBe(true);
+    if (e.Result.isFailure(result)) {
+      expect(result.failure).toContain('package.json does not define scripts["jive:cicd:build:plan"]');
+    }
   });
 });
 
@@ -383,16 +359,14 @@ describe("the action's script", () => {
     expect(stdout).toBe(
       [
         `pipeline-context=${expectedContext}`,
-        "mode=plan",
         'build-plan={"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assemble":{"runsOn":"ubuntu-latest","requiredSecrets":[]}}',
         "has-build-tasks=true",
-        "package-config={}",
         "",
       ].join("\n"),
     );
   });
 
-  test("plan mode emits has-build-tasks=false when tasks is empty", () => {
+  test("emits has-build-tasks=false when tasks is empty", () => {
     const { exitCode, stdout, stderr } = runAction({
       manifest: e.Option.some({
         scripts: {
@@ -402,31 +376,28 @@ describe("the action's script", () => {
       githubContext: SAMPLE_PUSH_GH,
     });
     expect(exitCode, stderr).toBe(0);
-    expect(stdout).toContain("mode=plan\n");
-    expect(stdout).toContain('build-plan={"tasks":[],"ordering":"sequential"}\n');
-    expect(stdout).toContain("has-build-tasks=false\n");
-  });
-
-  test("legacy fallback mode runs jive:cicd:get-config and collapses multiline JSON", () => {
-    const { exitCode, stdout, stderr } = runAction({
-      manifest: e.Option.some({
-        scripts: {
-          "jive:cicd:get-config": `printf '{\\n  "cicd": { "runsOn": "macos-latest" }\\n}\\n'`,
-        },
-      }),
-      githubContext: SAMPLE_PUSH_GH,
-    });
-    expect(exitCode, stderr).toBe(0);
     expect(stdout).toBe(
       [
         'pipeline-context={"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"main","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"COMMIT"}}',
-        "mode=legacy",
-        'package-config={"cicd":{"runsOn":"macos-latest"}}',
-        'build-plan={"tasks":[],"ordering":"parallel"}',
+        'build-plan={"tasks":[],"ordering":"sequential"}',
         "has-build-tasks=false",
         "",
       ].join("\n"),
     );
+  });
+
+  test("fails explicitly when package.json does not define jive:cicd:build:plan", () => {
+    const { exitCode, stdout, stderr } = runAction({
+      manifest: e.Option.some({
+        scripts: {
+          "jive:cicd:build": "echo build",
+        },
+      }),
+      githubContext: SAMPLE_PUSH_GH,
+    });
+    expect(exitCode).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toContain('✗ package.json does not define scripts["jive:cicd:build:plan"]');
   });
 
   test("fails cleanly when build:plan exits nonzero, prints invalid output, or package.json is missing", () => {

@@ -1,11 +1,10 @@
 import * as e from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
 
 /**
  * Puts required secrets into the job's environment (`GITHUB_ENV`), for its build, assemble, and deploy hooks.
- * In plan mode, the task's `requiredSecrets` list is supplied directly via `REQUIRED_SECRETS`; in legacy mode,
- * it falls back to reading `jive.cicd.requiredSecrets` from `package.json`. Each secret comes from the
+ * The task's `requiredSecrets` list is supplied directly via `REQUIRED_SECRETS`. Each secret comes from the
  * repository's own secrets when it sets one. In the deploy job, every one the repository doesn't set is asked
  * of Jive: the job signs in to @jive-sh/server with its GitHub Actions ID token and Jive hands it each one a
  * connector of its organization provides and the job may hold (`NPM_TOKEN`, from the organization's npm
@@ -240,36 +239,11 @@ const ActionInputs = e.Schema.Struct({
   SECRETS_JSON: e.Schema.String,
   PHASE: e.Schema.Literals(["build", "deploy"]),
   GITHUB_ENV: e.Schema.NonEmptyString,
-  REQUIRED_SECRETS: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  REQUIRED_SECRETS: e.Schema.NonEmptyString,
   ACTIONS_ID_TOKEN_REQUEST_URL: e.Schema.OptionFromOptionalKey(e.Schema.String),
   ACTIONS_ID_TOKEN_REQUEST_TOKEN: e.Schema.OptionFromOptionalKey(e.Schema.String),
 });
 const Secrets = e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.OptionFromNullOr(e.Schema.String)));
-const PackageJson = e.Schema.fromJsonString(
-  e.Schema.Struct({
-    jive: e.Schema.Struct({ cicd: e.Schema.Struct({ requiredSecrets: e.Schema.Array(e.Schema.String) }) }),
-  }),
-);
-
-function* loadRequiredSecrets(
-  maybeRequiredSecrets: e.Option.Option<string>,
-): e.Effect.fn.Return<{ readonly source: "task" | "manifest"; readonly required: ReadonlyArray<string> }, string> {
-  const maybeProvided = e.Option.filter(maybeRequiredSecrets, (raw) => raw.trim() !== "");
-  if (e.Option.isSome(maybeProvided)) {
-    const required = yield* decodeRequiredSecrets(maybeProvided.value);
-    return { source: "task", required };
-  }
-  const manifest = yield* e.pipe(
-    e.Effect.try({ try: () => readFileSync("package.json", "utf8"), catch: () => "setup-secrets found no package.json in the job's working directory" }),
-    e.Effect.flatMap((text) =>
-      e.pipe(
-        e.Schema.decodeUnknownEffect(PackageJson)(text),
-        e.Effect.mapError((error) => `package.json has no jive.cicd.requiredSecrets list: ${formatSchemaError(error.issue)}`),
-      ),
-    ),
-  );
-  return { source: "manifest", required: manifest.jive.cicd.requiredSecrets };
-}
 
 function* main(): e.Effect.fn.Return<void, string> {
   const inputs = yield* e.pipe(
@@ -285,9 +259,8 @@ function* main(): e.Effect.fn.Return<void, string> {
   const secrets = e.Record.filter(e.Record.getSomes(rawSecrets), (value) => value !== "");
   for (const value of Object.values(secrets)) yield* mask(value);
 
-  const { source, required } = yield* loadRequiredSecrets(inputs.REQUIRED_SECRETS);
-  const label = source === "task" ? "task requiredSecrets" : "package.json's jive.cicd.requiredSecrets";
-  yield* e.Effect.log(`${label}: ${required.length > 0 ? required.join(", ") : "none"}; this is the ${inputs.PHASE} job`);
+  const required = yield* decodeRequiredSecrets(inputs.REQUIRED_SECRETS);
+  yield* e.Effect.log(`task requiredSecrets: ${required.length > 0 ? required.join(", ") : "none"}; this is the ${inputs.PHASE} job`);
 
   const maybeIdTokenRequest = e.Option.all({ url: inputs.ACTIONS_ID_TOKEN_REQUEST_URL, token: inputs.ACTIONS_ID_TOKEN_REQUEST_TOKEN });
   const resolved = yield* e.pipe(
@@ -303,8 +276,9 @@ function* main(): e.Effect.fn.Return<void, string> {
   if (resolved.fromJive.length > 0) yield* e.Effect.log(`From Jive (${JIVE_API}): ${resolved.fromJive.join(", ")}`);
   for (const { variable, reason } of resolved.unset) yield* e.Effect.log(`${variable} is not set: ${reason}`);
   if (inputs.PHASE === "deploy" && resolved.unset.length > 0) {
-    const sourceDescription = source === "task" ? "the task's requiredSecrets" : "package.json's jive.cicd.requiredSecrets";
-    return yield* e.Effect.fail(`the deploy job is missing ${resolved.unset.map(({ variable }) => variable).join(", ")}, which ${sourceDescription} lists`);
+    return yield* e.Effect.fail(
+      `the deploy job is missing ${resolved.unset.map(({ variable }) => variable).join(", ")}, which the task's requiredSecrets lists`,
+    );
   }
 }
 

@@ -561,17 +561,15 @@ const simulatePipelineDag = (jobs: ReadonlyArray<WorkflowJob>, scenario: Simulat
 // Tests
 // ---------------------------------------------------------------------------
 
-const LEGACY_PACKAGE_CONFIG = JSON.stringify({
-  cicd: {
-    runsOnPullRequests: true,
-    runsOn: "ubuntu-latest",
-    deploy: { previews: false, sequentially: false, verb: "Publish", branches: { main: ["latest"] } },
-  },
-});
-
 describe("reusable-pipeline.yml DAG invariants", () => {
   const jobs = loadWorkflowJobs();
   const byId = new Map(jobs.map((job) => [job.id, job] as const));
+
+  test("runs strictly in unified build:plan + deploy:plan mode with build-legacy retired", () => {
+    expect(byId.has("build-legacy")).toBe(false);
+    expect(jobs.map((job) => job.id)).toEqual(["prepare-dependency", "context", "build", "assemble", "read-deploy-plan", "deploy"]);
+    expect(getRequiredMapEntry(byId, "read-deploy-plan", "workflow job").needs).toEqual(["context", "assemble"]);
+  });
 
   test("every job with any conditional direct or transitive ancestor declares a status check function (always/cancelled/failure)", () => {
     for (const job of jobs) {
@@ -615,13 +613,10 @@ describe("reusable-pipeline.yml DAG invariants", () => {
   test("no job using always() or cancelled() can run when any direct dependency failed or was cancelled", () => {
     const contextVariants: ReadonlyArray<{
       readonly label: string;
-      readonly mode: string;
       readonly prepareWorkspaceInDeploy: boolean;
     }> = [
-      { label: "plan", mode: "plan", prepareWorkspaceInDeploy: false },
-      { label: "plan+deferred", mode: "plan", prepareWorkspaceInDeploy: true },
-      { label: "legacy", mode: "legacy", prepareWorkspaceInDeploy: false },
-      { label: "legacy+deferred", mode: "legacy", prepareWorkspaceInDeploy: true },
+      { label: "standard", prepareWorkspaceInDeploy: false },
+      { label: "deferred", prepareWorkspaceInDeploy: true },
     ];
 
     for (const job of jobs) {
@@ -641,12 +636,7 @@ describe("reusable-pipeline.yml DAG invariants", () => {
               ancestorResults.set(dep, result);
               needs[dep] = {
                 result,
-                outputs:
-                  dep === "context"
-                    ? { mode: variant.mode, "has-build-tasks": "true", "package-config": LEGACY_PACKAGE_CONFIG }
-                    : dep === "read-deploy-plan"
-                      ? { "will-deploy": "true" }
-                      : {},
+                outputs: dep === "context" ? { "has-build-tasks": "true" } : dep === "read-deploy-plan" ? { "will-deploy": "true" } : {},
               };
             }
             const runs = shouldJobRun(job, {
@@ -678,90 +668,69 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
     onSome: (job) => job,
   });
 
-  test("(a) legacy mode (assemble=skipped, build-legacy=success, read-deploy-plan=success, will-deploy=true) runs deploy", () => {
+  test("(a) unified plan mode (build=success, assemble=success, read-deploy-plan=success, will-deploy=true) runs deploy", () => {
     const results = simulatePipelineDag(jobs, {
       ...DEFAULT_SCENARIO,
       outputs: {
-        context: { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
-        "read-deploy-plan": { "will-deploy": "true" },
-      },
-    });
-    expect(getJobResult(results, "context")).toEqual(e.Option.some("success"));
-    expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
-    expect(getJobResult(results, "assemble")).toEqual(e.Option.some("skipped"));
-    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("success"));
-    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
-    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("success"));
-  });
-
-  test("(b) plan mode (build-legacy=skipped, assemble=success, read-deploy-plan=success, will-deploy=true) runs deploy", () => {
-    const results = simulatePipelineDag(jobs, {
-      ...DEFAULT_SCENARIO,
-      outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
     expect(getJobResult(results, "context")).toEqual(e.Option.some("success"));
     expect(getJobResult(results, "build")).toEqual(e.Option.some("success"));
     expect(getJobResult(results, "assemble")).toEqual(e.Option.some("success"));
-    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
     expect(getJobResult(results, "deploy")).toEqual(e.Option.some("success"));
   });
 
-  test("(b2) plan mode with prepare_workspace_in_deploy=true on main skips build and still runs assemble, read-deploy-plan, and deploy", () => {
+  test("(a2) empty build plan (has-build-tasks=false) skips build, assemble, read-deploy-plan, and deploy cleanly", () => {
+    const results = simulatePipelineDag(jobs, {
+      ...DEFAULT_SCENARIO,
+      outputs: {
+        context: { "has-build-tasks": "false" },
+      },
+    });
+    expect(getJobResult(results, "context")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "assemble")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("skipped"));
+  });
+
+  test("(b) prepare_workspace_in_deploy=true on main skips build and still runs assemble, read-deploy-plan, and deploy", () => {
     const results = simulatePipelineDag(jobs, {
       ...DEFAULT_SCENARIO,
       inputs: { prepare_workspace_in_deploy: true },
       github: { event_name: "push", ref: "refs/heads/main", ref_name: "main" },
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
     expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "assemble")).toEqual(e.Option.some("success"));
-    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
     expect(getJobResult(results, "deploy")).toEqual(e.Option.some("success"));
   });
 
-  test("(b3) will-deploy=false skips deploy in both legacy and plan modes", () => {
-    const contextVariants: ReadonlyArray<Readonly<Record<string, string>>> = [
-      { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
-      { mode: "plan", "has-build-tasks": "true" },
-    ];
-    for (const contextOutputs of contextVariants) {
-      const results = simulatePipelineDag(jobs, {
-        ...DEFAULT_SCENARIO,
-        outputs: {
-          context: contextOutputs,
-          "read-deploy-plan": { "will-deploy": "false" },
-        },
-      });
-      expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
-      expect(getJobResult(results, "deploy")).toEqual(e.Option.some("skipped"));
-    }
-  });
-
-  test("(c) failed build-legacy, build, assemble, context, or read-deploy-plan never runs deploy", () => {
-    const failedBuildLegacy = simulatePipelineDag(jobs, {
+  test("(b2) will-deploy=false skips deploy", () => {
+    const results = simulatePipelineDag(jobs, {
       ...DEFAULT_SCENARIO,
-      outcomes: { "build-legacy": "failure" },
       outputs: {
-        context: { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
-        "read-deploy-plan": { "will-deploy": "true" },
+        context: { "has-build-tasks": "true" },
+        "read-deploy-plan": { "will-deploy": "false" },
       },
     });
-    expect(getJobResult(failedBuildLegacy, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
-    expect(getJobResult(failedBuildLegacy, "deploy")).toEqual(e.Option.some("skipped"));
+    expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("success"));
+    expect(getJobResult(results, "deploy")).toEqual(e.Option.some("skipped"));
+  });
 
+  test("(c) failed build, assemble, context, or read-deploy-plan never runs deploy", () => {
     const failedBuild = simulatePipelineDag(jobs, {
       ...DEFAULT_SCENARIO,
       outcomes: { build: "failure" },
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
@@ -773,7 +742,7 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
       ...DEFAULT_SCENARIO,
       outcomes: { assemble: "failure" },
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
@@ -784,7 +753,7 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
       ...DEFAULT_SCENARIO,
       outcomes: { "read-deploy-plan": "failure" },
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
@@ -794,13 +763,12 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
       ...DEFAULT_SCENARIO,
       outcomes: { context: "failure" },
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
     expect(getJobResult(failedContext, "build")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(failedContext, "assemble")).toEqual(e.Option.some("skipped"));
-    expect(getJobResult(failedContext, "build-legacy")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(failedContext, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(failedContext, "deploy")).toEqual(e.Option.some("skipped"));
   });
@@ -810,7 +778,7 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
       ...DEFAULT_SCENARIO,
       maybeCancelBeforeJob: e.Option.some("deploy"),
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
@@ -821,7 +789,7 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
       ...DEFAULT_SCENARIO,
       maybeCancelBeforeJob: e.Option.some("read-deploy-plan"),
       outputs: {
-        context: { mode: "legacy", "has-build-tasks": "false", "package-config": LEGACY_PACKAGE_CONFIG },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
@@ -832,7 +800,7 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
       ...DEFAULT_SCENARIO,
       maybeCancelBeforeJob: e.Option.some("assemble"),
       outputs: {
-        context: { mode: "plan", "has-build-tasks": "true" },
+        context: { "has-build-tasks": "true" },
         "read-deploy-plan": { "will-deploy": "true" },
       },
     });
@@ -851,7 +819,6 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
     expect(getJobResult(results, "context")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "build")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "assemble")).toEqual(e.Option.some("skipped"));
-    expect(getJobResult(results, "build-legacy")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "read-deploy-plan")).toEqual(e.Option.some("skipped"));
     expect(getJobResult(results, "deploy")).toEqual(e.Option.some("skipped"));
   });
@@ -863,7 +830,6 @@ describe("reusable-pipeline.yml deploy & end-to-end DAG evaluation", () => {
         ["context", "success"],
         ["build", "skipped"],
         ["assemble", "success"],
-        ["build-legacy", "skipped"],
         ["read-deploy-plan", "success"],
       ]),
       needs: {

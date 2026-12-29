@@ -45,15 +45,13 @@ jobs:
     if: ${{ inputs.package == '' && inputs.version == '' && inputs.expected_head == '' }}
     name: Load Context
     # Fixed runner: nothing is known about the caller's desired runner(s) yet, since that's exactly
-    # what this job determines from jive:cicd:build:plan (plan mode) or jive:cicd:get-config (legacy fallback).
+    # what this job determines from jive:cicd:build:plan.
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     outputs:
-      mode: ${{ steps.load.outputs.mode }}
       pipeline-context: ${{ steps.load.outputs.pipeline-context }}
-      package-config: ${{ steps.load.outputs.package-config }}
       build-plan: ${{ steps.load.outputs.build-plan }}
       has-build-tasks: ${{ steps.load.outputs.has-build-tasks }}
     steps:
@@ -69,7 +67,7 @@ jobs:
         id: load
         uses: jive-sh/jive/.github/actions/load-context@main
 
-  # Plan-driven multi-platform build and audit matrix (active when package.json defines jive:cicd:build:plan).
+  # Plan-driven multi-platform build and audit matrix.
   build:
     name: Build & Audit (${{ matrix.task.id }})
     needs: context
@@ -77,7 +75,6 @@ jobs:
       always()
       && !cancelled()
       && needs.context.result == 'success'
-      && needs.context.outputs.mode == 'plan'
       && needs.context.outputs['has-build-tasks'] == 'true'
       && !inputs.prepare_workspace_in_deploy
     runs-on: ${{ matrix.task.runsOn }}
@@ -135,7 +132,6 @@ jobs:
       always()
       && !cancelled()
       && needs.context.result == 'success'
-      && needs.context.outputs.mode == 'plan'
       && needs.context.outputs['has-build-tasks'] == 'true'
       && (needs.build.result == 'success' || (inputs.prepare_workspace_in_deploy && needs.build.result == 'skipped'))
     runs-on: ${{ fromJSON(needs.context.outputs['build-plan']).assemble.runsOn }}
@@ -181,7 +177,6 @@ jobs:
         id: sequence-deploys
         uses: jive-sh/jive/.github/actions/sequence-deploys@main
         with:
-          mode: plan
           pipeline-context: ${{ needs.context.outputs.pipeline-context }}
       - name: Upload Artifacts
         if: ${{ !inputs.prepare_workspace_in_deploy }}
@@ -207,92 +202,14 @@ jobs:
           echo "ordering=$(printf '%s' "$ORDERING" | base64 | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
           echo "will-deploy=$(printf '%s' "$WILL_DEPLOY" | base64 | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
 
-  # Transitional legacy fallback for packages not yet defining jive:cicd:build:plan (still using jive:cicd:get-config).
-  build-legacy:
-    name: Build & Unit Test
-    needs: context
-    if: >-
-      always()
-      && !cancelled()
-      && needs.context.result == 'success'
-      && needs.context.outputs.mode != 'plan'
-      && (
-        (fromJSON(needs.context.outputs.package-config).cicd.runsOnPullRequests && github.event_name == 'pull_request')
-        || github.event_name == 'workflow_dispatch'
-        || github.event_name == 'push'
-      )
-    runs-on: ${{ fromJSON(needs.context.outputs.package-config).cicd.runsOn }}
-    permissions:
-      contents: read
-      id-token: write
-    # Base64, decoded by the read-deploy-plan job: see the Encode Outputs step.
-    outputs:
-      environments-base64: ${{ steps.encode-outputs.outputs.environments }}
-      will-deploy-base64: ${{ steps.encode-outputs.outputs['will-deploy'] }}
-    steps:
-      - name: Checkout Repo
-        uses: actions/checkout@v7
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-      - name: Setup Secrets
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        uses: jive-sh/jive/.github/actions/setup-secrets@main
-        with:
-          secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
-          phase: build
-      - name: Install Dependencies
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        shell: bash
-        run: bun install --frozen-lockfile
-      - name: Build
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        shell: bash
-        run: bun run jive:cicd:build
-      - name: Audit
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        shell: bash
-        # The run's own token, with the permissions the caller grants (contents: read), so the audit can read the
-        # branch's run history and test only what changed since its last passed run.
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bun run jive:cicd:audit
-      - name: Sequence Deploys
-        id: sequence-deploys
-        uses: jive-sh/jive/.github/actions/sequence-deploys@main
-        with:
-          branch: ${{ github.ref_name }}
-          previews: ${{ fromJSON(needs.context.outputs.package-config).cicd.deploy.previews }}
-          deploy-environments: ${{ toJSON(fromJSON(needs.context.outputs.package-config).cicd.deploy.branches[github.ref_name]) }}
-          pipeline-context: ${{ needs.context.outputs.pipeline-context }}
-          sequential-deployments: ${{ fromJSON(needs.context.outputs.package-config).cicd.deploy.sequentially }}
-      - name: Upload Artifacts
-        if: ${{ !inputs.prepare_workspace_in_deploy }}
-        id: upload-artifacts
-        uses: jive-sh/jive/.github/actions/upload-artifacts@main
-        with:
-          will-deploy: ${{ steps.sequence-deploys.outputs['will-deploy'] }}
-          pipeline-context: ${{ needs.context.outputs.pipeline-context }}
-      - name: Encode Outputs
-        id: encode-outputs
-        shell: bash
-        env:
-          ENVIRONMENTS: ${{ steps.sequence-deploys.outputs.environments }}
-          WILL_DEPLOY: ${{ steps.sequence-deploys.outputs['will-deploy'] }}
-        run: |
-          echo "environments=$(printf '%s' "$ENVIRONMENTS" | base64 | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
-          echo "will-deploy=$(printf '%s' "$WILL_DEPLOY" | base64 | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
-
   read-deploy-plan:
     name: Read Deploy Plan
-    needs: [context, assemble, build-legacy]
+    needs: [context, assemble]
     if: >-
       always()
       && !cancelled()
       && needs.context.result == 'success'
-      && (
-        (needs.context.outputs.mode == 'plan' && needs.assemble.result == 'success' && needs.build-legacy.result == 'skipped')
-        || (needs.context.outputs.mode != 'plan' && needs.build-legacy.result == 'success' && needs.assemble.result == 'skipped')
-      )
+      && needs.assemble.result == 'success'
     # Fixed runner: this only decodes outputs (without touching any secrets, so no masks apply).
     runs-on: ubuntu-latest
     outputs:
@@ -306,37 +223,15 @@ jobs:
         id: decode-outputs
         shell: bash
         env:
-          MODE: ${{ needs.context.outputs.mode }}
           PLAN_TASKS_B64: ${{ needs.assemble.outputs.tasks-base64 }}
           PLAN_ORDERING_B64: ${{ needs.assemble.outputs.ordering-base64 }}
           PLAN_WILL_DEPLOY_B64: ${{ needs.assemble.outputs.will-deploy-base64 }}
-          LEGACY_ENVIRONMENTS_B64: ${{ needs.build-legacy.outputs.environments-base64 }}
-          LEGACY_WILL_DEPLOY_B64: ${{ needs.build-legacy.outputs.will-deploy-base64 }}
-          LEGACY_PACKAGE_CONFIG: ${{ needs.context.outputs.package-config }}
         run: |
           bun run - <<'BUN' >> "$GITHUB_OUTPUT"
             const decode = (b64: string) => Buffer.from(b64, "base64").toString("utf8");
-            if (process.env.MODE === "plan") {
-              console.log(`tasks=${decode(process.env.PLAN_TASKS_B64 ?? "")}`);
-              console.log(`ordering=${decode(process.env.PLAN_ORDERING_B64 ?? "")}`);
-              console.log(`will-deploy=${decode(process.env.PLAN_WILL_DEPLOY_B64 ?? "")}`);
-            } else {
-              const environments = JSON.parse(decode(process.env.LEGACY_ENVIRONMENTS_B64 ?? "W10=")) as Array<{ name: string; url: string }>;
-              const willDeploy = decode(process.env.LEGACY_WILL_DEPLOY_B64 ?? "ZmFsc2U=");
-              const config = JSON.parse(process.env.LEGACY_PACKAGE_CONFIG ?? "{}");
-              const verb = config.cicd.deploy.verb;
-              const runsOn = config.cicd.runsOn;
-              const ordering = config.cicd.deploy.sequentially ? "sequential" : "parallel";
-              const tasks = environments.map((env) => ({
-                name: `${verb} ${env.name}`,
-                environment: env.name,
-                url: env.url,
-                runsOn,
-              }));
-              console.log(`tasks=${JSON.stringify(tasks)}`);
-              console.log(`ordering=${ordering}`);
-              console.log(`will-deploy=${willDeploy}`);
-            }
+            console.log(`tasks=${decode(process.env.PLAN_TASKS_B64 ?? "")}`);
+            console.log(`ordering=${decode(process.env.PLAN_ORDERING_B64 ?? "")}`);
+            console.log(`will-deploy=${decode(process.env.PLAN_WILL_DEPLOY_B64 ?? "")}`);
           BUN
 
   # Long-term TODOS:
@@ -421,7 +316,7 @@ jobs:
         with:
           secrets: ${{ secrets.SECRETS || toJSON(secrets) }}
           phase: deploy
-          required-secrets: ${{ needs.context.outputs.mode == 'plan' && toJSON(matrix.deploy.requiredSecrets) || '' }}
+          required-secrets: ${{ toJSON(matrix.deploy.requiredSecrets) }}
       - name: Deploy
         working-directory: ${{ steps.workspace.outputs.package_dir || github.workspace }}
         shell: bash
