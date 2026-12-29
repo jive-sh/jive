@@ -1,5 +1,5 @@
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { currentEnvironment } from "jive-abstract-library";
@@ -33,6 +33,9 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
  * session file, organization public key and sockets are the test's own; `jive org acme ssh` itself passes `-F none`
  * so ssh reads no ~/.ssh/config or /etc/ssh/ssh_config.
  */
+
+// Each test starts programs, which takes long on a busy machine.
+setDefaultTimeout(30_000);
 
 // Short: the sockets' paths must stay under macOS's 104-byte limit.
 const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), "js-")));

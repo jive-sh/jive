@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import * as e from "effect";
 import { currentEnvironment } from "jive-abstract-library";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +7,9 @@ import * as path from "node:path";
 import { version } from "../package.json";
 
 /** The `jive` entrypoint run as a process, as a person runs it; none of these commands reaches a network. */
+
+// Each test starts programs, which takes long on a busy machine.
+setDefaultTimeout(30_000);
 
 const entrypoint = path.join(import.meta.dir, "entrypoints", "jive.ts");
 const workspace = realpathSync(mkdtempSync(path.join(tmpdir(), "jive-entrypoint-test-")));
@@ -18,16 +21,20 @@ writeFileSync(
 Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
 afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
-async function jive(...args: ReadonlyArray<string>) {
+async function jiveWithEnv(extraEnv: Readonly<Record<string, string>>, ...args: ReadonlyArray<string>) {
   // Async spawn, so the test process stays responsive while the child runs.
   const proc = Bun.spawn(["bun", entrypoint, ...args], {
     cwd: workspace,
-    env: currentEnvironment(),
+    env: { ...currentEnvironment(), ...extraEnv },
     stdout: "pipe",
     stderr: "pipe",
   });
   const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { exitCode, stdout, stderr };
+}
+
+async function jive(...args: ReadonlyArray<string>) {
+  return await jiveWithEnv({}, ...args);
 }
 
 test("--version prints the package's version", async () => {
@@ -163,10 +170,16 @@ test("load given anything but an org and one repo prints load's help on stderr, 
 });
 
 test("whoami with no daemon running says so, with the fix", async () => {
-  expect(await jive("whoami")).toEqual({
-    exitCode: 1,
-    stdout: "",
-    stderr:
-      "ERROR: jive's daemon is not running\nERROR: Fix: run `jive daemons` to see why; `jive upgrade` registers and starts it again, and so does logging in again\n",
-  });
+  // Short: the daemon's socket path must stay under macOS's 104-byte and Linux's 108-byte sun_path limit.
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "jh-")));
+  try {
+    expect(await jiveWithEnv({ HOME: home }, "whoami")).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr:
+        "ERROR: jive's daemon is not running\nERROR: Fix: run `jive daemons` to see why; `jive upgrade` registers and starts it again, and so does logging in again\n",
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

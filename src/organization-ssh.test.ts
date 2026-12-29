@@ -21,7 +21,11 @@ const paths = jiveHomePaths(home);
 const programs = path.join(home, "bin");
 for (const directory of [path.dirname(paths.daemonSocket), programs]) mkdirSync(directory, { recursive: true });
 for (const program of ["ssh", "ssh-keygen"])
-  writeFileSync(path.join(programs, program), '#!/bin/sh\necho "$SSH_AUTH_SOCK"\nfor argument in "$@"; do echo "$argument"; done\nexit 7\n', { mode: 0o755 });
+  writeFileSync(
+    path.join(programs, program),
+    '#!/bin/sh\nprintf \'%s\\n\' "$SSH_AUTH_SOCK"\nfor argument in "$@"; do printf \'%s\\n\' "$argument"; done\nexit 7\n',
+    { mode: 0o755 },
+  );
 
 const SIGNED_IN = '{"_tag":"SignedIn","username":"ada","expiresAt":"2100-01-01T00:00:00.000Z","confirmedByServer":true}';
 const orgKeyFile = path.join(paths.organizationPublicKeyDirectory, "acme.pub");

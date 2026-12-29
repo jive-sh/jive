@@ -1,9 +1,10 @@
 /**
  * Builds `native/bin/jive-secure-enclave`, the Swift helper that keeps a Mac's machine key in the Secure Enclave, as one
  * universal binary (Apple silicon and Intel) for jive's build to copy into the published package (`jive.library.copy`).
- * Only a Mac has the Swift toolchain, so jive's pipeline runs on macOS (`jive.cicd.runsOn`); a build elsewhere leaves the
- * helper out, and jive on a Mac then keeps its machine key in a file, as it does wherever there is no Secure Enclave.
- * A CI build that can't make the helper fails, so no release ships without it.
+ * Only a Mac has the Swift toolchain, so jive's post-matrix assemble job runs on macOS
+ * (`native/secure-enclave/build-plan.ts`); per-platform cross-compile targets skip this helper, and a local build
+ * elsewhere leaves it out, so jive on a Mac then keeps its machine key in a file, as it does wherever there is no
+ * Secure Enclave. A CI assemble build that can't make the helper fails, so no release ships without it.
  *
  * Then it checks the helper as far as this machine allows: `available`, and on a Mac with a Secure Enclave a key made,
  * read back and used to sign, verified with WebCrypto. GitHub's macOS runners are virtual machines, which report no
@@ -28,9 +29,15 @@ const mustRun = (command: ReadonlyArray<string>) => {
   return result;
 };
 
+const maybeBuildTarget = e.Option.map(e.Option.fromUndefinedOr(process.env["JIVE_BUILD_TARGET"]), (value) => value.trim());
+if (e.Option.isSome(maybeBuildTarget) && maybeBuildTarget.value !== "" && maybeBuildTarget.value !== "base") {
+  console.error(`Skipping ${helper} for build target ${maybeBuildTarget.value}; assemble (base) builds it on macOS`);
+  process.exit(0);
+}
+
 if (process.platform !== "darwin") {
   if (e.Option.contains(e.Option.fromUndefinedOr(process.env["CI"]), "true"))
-    throw new Error("jive-secure-enclave builds only on macOS; jive's pipeline must run on macos (jive.cicd.runsOn)");
+    throw new Error("jive-secure-enclave builds only on macOS; jive's assemble job must run on macOS (native/secure-enclave/build-plan.ts)");
   console.error(`Not on macOS: leaving out ${helper}, so jive built here keeps a Mac's machine key in a file`);
   process.exit(0);
 }
