@@ -10,13 +10,13 @@ import {
   type OpenedSignInRequest,
   type SignInCaller,
 } from "@/modules/jive-server/interface";
+import { OrganizationNames, type Memberships } from "@/modules/jive-server/memberships";
 import { bytesToBase64, bytesToBase64Url, readBase64, readBase64Url } from "@/modules/security-key/bytes";
 import { buildCeremony } from "@/modules/security-key/webauthn";
 import { SignedInAccount } from "@/modules/session/interface";
 import type { CheckInstalledPeer, IExtensionDaemon } from "./interface";
 import {
   programSignedMessage,
-  OrganizationNames,
   PROTOCOL_VERSION,
   RequestEnvelope,
   type ConnectOutcome,
@@ -172,20 +172,20 @@ export class ExtensionDaemonImpl
           };
         }
         // Ask with the renewed token only. A second lookup through the CLI could read a different person's session.
-        let maybeOrganizations = e.Option.none<ReadonlyArray<string>>();
+        let maybeMemberships = e.Option.none<Memberships>();
         const listMemberships = request._tag === "WhoAmI" && e.Option.isSome(e.Option.fromUndefinedOr(request.includeOrganizations));
         if (listMemberships && isInstalled("jive") && account.success._tag === "Confirmed") {
           const confirmed = account.success.session;
           const sameSession = (current: { readonly sessionToken: string }) => current.sessionToken === confirmed.sessionToken;
           if (e.Option.exists(yield* session.currentUser(), sameSession)) {
             const directory = yield* e.pipe(
-              e.Effect.gen(() => this.dependencies.jiveServer.listOrganizations(confirmed)),
-              e.Effect.timeout(e.Duration.seconds(5)),
+              e.Effect.gen(() => this.dependencies.jiveServer.listMemberships(confirmed)),
+              e.Effect.timeout(e.Duration.seconds(8)),
               e.Effect.result,
             );
             const stillSignedIn = e.Option.exists(yield* session.currentUser(), sameSession);
-            if (stillSignedIn && e.Result.isSuccess(directory) && e.Schema.is(OrganizationNames)(directory.success)) {
-              maybeOrganizations = e.Option.some(directory.success);
+            if (stillSignedIn && e.Result.isSuccess(directory)) {
+              maybeMemberships = e.Option.some(directory.success);
             }
           }
         }
@@ -197,10 +197,7 @@ export class ExtensionDaemonImpl
               expiresAt: isoTime(confirmed.expiresAt),
               confirmedByServer: true,
               unreachableServerUrl: e.Option.none(),
-              ...e.Option.match(maybeOrganizations, {
-                onNone: () => ({}),
-                onSome: (organizations) => ({ organizations }),
-              }),
+              ...e.Option.getOrElse(maybeMemberships, () => ({})),
             }),
           Unconfirmed: ({ maybeUsername, session: unconfirmed, unreachableUrl }) =>
             e.Effect.succeed<DaemonResponse>({

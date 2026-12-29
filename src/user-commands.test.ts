@@ -5,13 +5,31 @@ import { DaemonRefused } from "@/modules/daemon-client/interface";
 import { userLogout, userWhoami } from "./user-commands";
 
 test.each([
-  { state: "confirmed", confirmed: true, memberships: { organizations: ["acme", "studio"] }, expected: "ada\n\nOrganizations\n  acme\n  studio" },
+  {
+    state: "partial",
+    confirmed: true,
+    memberships: {
+      organizations: ["acme", "north", "studio"],
+      organizationTeams: [
+        { organization: "studio", teams: [] },
+        { organization: "unlisted", teams: ["ignore"] },
+        { organization: "acme", teams: ["admin", "engineering"] },
+      ],
+    },
+    expected: "ada\n\nOrganizations\n  acme (admin, engineering)\n  north (teams unavailable)\n  studio (no teams)",
+  },
+  {
+    state: "an older daemon's",
+    confirmed: true,
+    memberships: { organizations: ["acme"] },
+    expected: "ada\n\nOrganizations\n  acme (teams unavailable)",
+  },
   { state: "empty", confirmed: true, memberships: { organizations: [] }, expected: "ada\n\nNo organizations" },
   { state: "unavailable", confirmed: true, memberships: {}, expected: "ada\n\nOrganizations unavailable" },
   {
     state: "offline",
     confirmed: false,
-    memberships: { organizations: ["stale"] },
+    memberships: { organizations: ["stale"], organizationTeams: [{ organization: "stale", teams: ["private"] }] },
     expected: "ada (not confirmed: can't reach Jive's server)\n\nOrganizations unavailable",
   },
 ])("user whoami with $state memberships", async ({ confirmed, memberships, expected }) => {

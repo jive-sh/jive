@@ -67,7 +67,8 @@ test("package and user menus keep summaries separate from instructions", async (
   const pkg = await menu(["pkg"], ["create", "load", "on", "unload"]);
   expect(pkg).toContain("Create a package from an abstraction");
   expect(pkg).toContain("Load a package or repository into this workspace");
-  await menu(["user"], ["login", "logout", "whoami"]);
+  const user = await menu(["user"], ["login", "logout", "whoami"]);
+  expect(user).toContain("Show your handle, organizations and teams");
 });
 
 test("org offers init, SSH and lists connectors without a subcommand", async () => {

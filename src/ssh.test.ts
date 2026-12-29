@@ -399,14 +399,14 @@ describe("jive whoami asks the same daemon", () => {
     return { exitCode, stdout, stderr };
   };
 
-  test("prints the account the server confirms", async () => {
-    expect(await whoami()).toEqual({ exitCode: 0, stdout: "tester\n", stderr: "" });
+  test("the source CLI gets the confirmed account without privileged membership details", async () => {
+    expect(await whoami()).toEqual({ exitCode: 0, stdout: "tester\n\nOrganizations unavailable\n", stderr: "" });
   });
 
   test("offline, prints the saved account, marked unconfirmed", async () => {
     server.reachable = false;
     try {
-      expect(await whoami()).toEqual({ exitCode: 0, stdout: "tester (not confirmed: can't reach Jive's server)\n", stderr: "" });
+      expect(await whoami()).toEqual({ exitCode: 0, stdout: "tester (not confirmed: can't reach Jive's server)\n\nOrganizations unavailable\n", stderr: "" });
     } finally {
       server.reachable = true;
     }

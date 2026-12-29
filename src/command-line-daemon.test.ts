@@ -52,20 +52,39 @@ async function run(entrypoint: string, ...args: ReadonlyArray<string>) {
 }
 const end = '"expiresAt":"2100-01-01T00:00:00.000Z"';
 
+const membershipRequest = '{"protocolVersion":1,"requestId":"1","request":{"_tag":"WhoAmI","includeOrganizations":true}}\n';
+
+test.each([{ args: ["whoami"] }, { args: ["user", "whoami"] }])("$args lists teams beside each organization", async ({ args }) => {
+  daemon.answer = JSON.stringify({
+    _tag: "SignedIn",
+    username: "ada",
+    expiresAt: "2100-01-01T00:00:00.000Z",
+    confirmedByServer: true,
+    organizations: ["acme", "studio"],
+    organizationTeams: [{ organization: "acme", teams: ["admin", "engineering"] }],
+  });
+  expect(await run("jive.ts", ...args)).toEqual({
+    exitCode: 0,
+    stdout: "ada\n\nOrganizations\n  acme (admin, engineering)\n  studio (teams unavailable)\n",
+    stderr: "",
+  });
+  expect(daemon.asked).toBe(membershipRequest);
+});
+
 test.each([
-  { answer: `{"_tag":"SignedIn","username":"ada",${end},"confirmedByServer":true}`, stdout: "ada\n" },
+  { answer: `{"_tag":"SignedIn","username":"ada",${end},"confirmedByServer":true}`, stdout: "ada\n\nOrganizations unavailable\n" },
   {
     answer: `{"_tag":"SignedIn","username":"ada",${end},"confirmedByServer":false,"unreachableServerUrl":"https://api.jive.example"}`,
-    stdout: "ada (not confirmed: can't reach Jive's server)\n",
+    stdout: "ada (not confirmed: can't reach Jive's server)\n\nOrganizations unavailable\n",
   },
   {
     answer: `{"_tag":"SignedIn",${end},"confirmedByServer":false,"unreachableServerUrl":"https://api.jive.example"}`,
-    stdout: "an account whose name this machine has not saved yet (not confirmed: can't reach Jive's server)\n",
+    stdout: "an account whose name this machine has not saved yet (not confirmed: can't reach Jive's server)\n\nOrganizations unavailable\n",
   },
 ])("whoami, renewing the session, told $answer", async ({ answer, stdout }) => {
   daemon.answer = answer;
   expect(await run("jive.ts", "whoami")).toEqual({ exitCode: 0, stdout, stderr: "" });
-  expect(daemon.asked).toBe(asks("WhoAmI"));
+  expect(daemon.asked).toBe(membershipRequest);
 });
 
 test.each([

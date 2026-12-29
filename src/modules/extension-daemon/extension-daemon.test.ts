@@ -244,6 +244,16 @@ const fakeServer = JiveServerImpl.mockLayer({
     if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected directory session");
     return ["acme", "studio"];
   },
+  *listMemberships(session) {
+    if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected membership session");
+    return {
+      organizations: ["acme", "studio"],
+      organizationTeams: [
+        { organization: "acme", teams: ["admin", "engineering"] },
+        { organization: "studio", teams: [] },
+      ],
+    };
+  },
   *declaredGitHostOrganizations({ session, organization }) {
     if (session.sessionToken !== storedSessionToken()) throw new Error("Unexpected Git host session");
     return organization === "studio" ? ["acme-labs"] : [];
@@ -844,7 +854,7 @@ test("user whoami and logout use the daemon socket and the same personal session
     writeFileSync(paths.sessionFile, JSON.stringify({ sessionToken, expiresAt: server.sessionEndsAt }), { mode: 0o600 });
     expect(await run("whoami")).toEqual({
       exitCode: 0,
-      stdout: "tester\n\nOrganizations\n  acme\n  studio\n",
+      stdout: "tester\n\nOrganizations\n  acme (admin, engineering)\n  studio (no teams)\n",
       stderr: "",
     });
     expect(await run("logout")).toEqual({
