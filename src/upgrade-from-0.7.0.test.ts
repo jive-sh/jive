@@ -173,9 +173,13 @@ test.skipIf(!built)(
       new Response(install.stderr).text(),
       install.exited,
     ]);
-    expect({ installExit, installErrors }).toEqual({ installExit: 0, installErrors: expect.not.stringContaining("failed") });
-    expect(installOutput).toContain(`Removing daemon ${signingAgent.label}`);
-    expect(installOutput).toContain(`Removing daemon ${extensionDaemon.label}`);
+    expect({ installExit, installOutput, installErrors }).toEqual({
+      installExit: 0,
+      installOutput: "",
+      installErrors: expect.not.stringContaining("failed"),
+    });
+    expect(installErrors).toContain(`Removing daemon ${signingAgent.label}`);
+    expect(installErrors).toContain(`Removing daemon ${extensionDaemon.label}`);
 
     // Both old registrations are gone, and their daemons were told to stop and did.
     const calls = readFileSync(serviceLog, "utf8");
