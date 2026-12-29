@@ -2,7 +2,10 @@ import type { ValidatorJSON } from "convex/values";
 import * as e from "effect";
 import { WordReader, readFlagWord, type FlagWord } from "@/command-words";
 import type {
+  ConnectInputField,
+  ConnectOption,
   ConnectRequest,
+  DeviceStep,
   DiscoveredCatalog,
   DiscoveredConnection,
   DiscoveredConnector,
@@ -23,6 +26,7 @@ const PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const RESOURCE_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/;
 const ACTION_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]{0,60}$/;
 const ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const METHOD_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const CONNECTOR_PACKAGE_PREFIX = "jive-connector-";
 
 const decodeJson = e.Schema.decodeUnknownResult(e.Schema.fromJsonString(e.Schema.Unknown));
@@ -61,6 +65,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): e.Result.Result<C
   const inputs: Record<string, string> = {};
   const requested: Array<RequestedResource> = [];
   const reach: Array<string> = [];
+  let maybeMethod = e.Option.none<string>();
   let maybeBlob = e.Option.none<string>();
 
   const words = new WordReader(args);
@@ -74,6 +79,16 @@ export function parseConnectArgs(args: ReadonlyArray<string>): e.Result.Result<C
     }
     const flag = readFlagWord(word);
     switch (flag.name) {
+      case "method": {
+        if (e.Option.isSome(maybeMethod)) return e.Result.fail("--method was passed more than once");
+        const taken = requireFlagValue(words, flag);
+        if (e.Result.isFailure(taken)) return e.Result.fail(taken.failure);
+        if (!METHOD_PATTERN.test(taken.success)) {
+          return e.Result.fail(`--method "${taken.success}" must be a lowercase slug (letters, digits, and hyphens)`);
+        }
+        maybeMethod = e.Option.some(taken.success);
+        break;
+      }
       case "input": {
         const taken = requireFlagValue(words, flag);
         if (e.Result.isFailure(taken)) return e.Result.fail(taken.failure);
@@ -107,7 +122,7 @@ export function parseConnectArgs(args: ReadonlyArray<string>): e.Result.Result<C
         break;
       }
       default:
-        return e.Result.fail(`unknown flag "--${flag.name}" (supported: --input, --resource)`);
+        return e.Result.fail(`unknown flag "--${flag.name}" (supported: --method, --input, --resource)`);
     }
   }
 
@@ -123,7 +138,62 @@ export function parseConnectArgs(args: ReadonlyArray<string>): e.Result.Result<C
   if (e.Option.isSome(maybeId) && !ALIAS_PATTERN.test(maybeId.value)) {
     return e.Result.fail(`connection id "${maybeId.value}" must start with a letter or digit and use only letters, digits, hyphens, and underscores`);
   }
-  return e.Result.succeed({ connector: maybeConnector.value, maybeId, inputs, requested, maybeBlob, reach });
+  return e.Result.succeed({ connector: maybeConnector.value, maybeId, maybeMethod, inputs, requested, maybeBlob, reach });
+}
+
+/** Finds an installed connector in `catalog` by its system name, `jive-connector-<system>` package name, or mount. */
+export function findDiscoveredConnector(catalog: DiscoveredCatalog, name: string): e.Option.Option<DiscoveredConnector> {
+  const trimmed = name.trim();
+  const lower = trimmed.toLowerCase();
+  const stripped = lower.startsWith(CONNECTOR_PACKAGE_PREFIX) ? lower.slice(CONNECTOR_PACKAGE_PREFIX.length) : lower;
+  return e.Array.findFirst(catalog.connectors, (entry) => entry.connector.toLowerCase() === stripped || entry.mount === trimmed);
+}
+
+/** Validates `--input key=value` values against a selected connection option and returns any missing inputs to prompt for. */
+export function validateConnectInputs(
+  option: Pick<ConnectOption, "inputs">,
+  given: Readonly<Record<string, string>>,
+): e.Result.Result<{ readonly inputs: Record<string, string>; readonly missing: ReadonlyArray<ConnectInputField> }, string> {
+  const declared = new Map(option.inputs.map((field) => [field.name, field]));
+  const knownNames = option.inputs.map(({ name }) => name);
+  for (const key of Object.keys(given)) {
+    if (!declared.has(key)) {
+      const hint = knownNames.length > 0 ? ` (expected: ${knownNames.join(", ")})` : " (this option takes no inputs)";
+      return e.Result.fail(`unknown input "${key}"${hint}`);
+    }
+  }
+  const inputs: Record<string, string> = {};
+  const missing: Array<ConnectInputField> = [];
+  for (const field of option.inputs) {
+    const maybeValue = e.Record.get(given, field.name);
+    if (e.Option.isNone(maybeValue)) {
+      missing.push(field);
+      continue;
+    }
+    const value = maybeValue.value;
+    if (value.length > 2048) {
+      return e.Result.fail(`--input ${field.name} must be at most 2048 characters`);
+    }
+    if (field.input._tag === "Choice") {
+      if (!field.input.options.includes(value)) {
+        return e.Result.fail(`invalid value "${value}" for --input ${field.name}; expected one of: ${field.input.options.join(", ")}`);
+      }
+    } else if (value.trim().length === 0) {
+      return e.Result.fail(`--input ${field.name} must not be empty`);
+    }
+    inputs[field.name] = value;
+  }
+  return e.Result.succeed({ inputs, missing });
+}
+
+/** Formats the user-facing URL/code prompt for a `device-code` step, omitting code text when `userCode` is empty. */
+export function formatDeviceStepInstruction(step: Pick<DeviceStep, "verificationUrl" | "verificationUrlComplete" | "userCode">, verbAndTarget: string): string {
+  const { verificationUrl, verificationUrlComplete, userCode } = step;
+  const hasCode = userCode.trim().length > 0;
+  return e.Option.match(verificationUrlComplete, {
+    onNone: () => (hasCode ? `Open ${verificationUrl} and enter code ${userCode} to ${verbAndTarget}.` : `Open ${verificationUrl} to ${verbAndTarget}.`),
+    onSome: (url) => (hasCode ? `Open ${url} (or ${verificationUrl} with code ${userCode}) to ${verbAndTarget}.` : `Open ${url} to ${verbAndTarget}.`),
+  });
 }
 
 export interface ParsedDisconnectArgs {

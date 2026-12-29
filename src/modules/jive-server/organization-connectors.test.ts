@@ -372,6 +372,7 @@ test("propagates discovery refusals without exposing credentials echoed by the o
 const connecting = (connector: string): ConnectRequest => ({
   connector,
   maybeId: e.Option.none(),
+  maybeMethod: e.Option.none(),
   inputs: {},
   requested: [],
   maybeBlob: e.Option.none(),
@@ -404,6 +405,7 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
           organization: "acme",
           ...connecting("maple"),
           maybeId: e.Option.some("prod"),
+          maybeMethod: e.Option.some("jive-app"),
           requested: [{ provider: "observability", resourceType: "monitor" }],
         });
         const polled = yield* server.pollOrganizationConnect({
@@ -479,6 +481,7 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
     {
       connector: "maple",
       id: "prod",
+      method: "jive-app",
       requested: [{ provider: "observability", resourceType: "monitor" }],
       sessionToken: expectedOrgToken,
     },

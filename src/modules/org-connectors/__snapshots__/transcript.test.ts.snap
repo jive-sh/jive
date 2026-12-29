@@ -697,15 +697,15 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"demo","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Connected demo.default (Acme).
-exit 0"
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+Error Invalid --input: missing required inputs for demo; pass --input region=<us|eu>, --input label=<value>
+exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "prod" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"demo","id":"prod","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Connected demo.default (Acme).
-exit 0"
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+Error Invalid --input: missing required inputs for demo; pass --input region=<us|eu>, --input label=<value>
+exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "prod" "extra" 1`] = `
@@ -724,7 +724,8 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--input" "region=us" "--input=label=a=b" "--resource" "things.thing" "--resource=things.metric" "--reach" "a" "--reach=b" "--blob" "secret-blob" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"blob":"secret-blob","connector":"demo","inputs":{"label":"a=b","region":"us"},"reach":["a","b"],"requested":[{"provider":"things","resourceType":"thing"},{"provider":"things","resourceType":"metric"}],"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"blob":"secret-blob","connector":"demo","inputs":{"label":"a=b","region":"us"},"reach":["a","b"],"requested":[{"provider":"things","resourceType":"thing"},{"provider":"things","resourceType":"metric"}],"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Connected demo.default (Acme).
 exit 0"
 `;
@@ -750,9 +751,9 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--input" "region=" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"demo","inputs":{"region":""},"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Connected demo.default (Acme).
-exit 0"
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+Error Invalid --input: invalid value "" for --input region; expected one of: us, eu
+exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--input" "region=us" "--input" "region=eu" 1`] = `
@@ -796,7 +797,8 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--blob=" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"blob":"","connector":"demo","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"blob":"","connector":"demo","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Connected demo.default (Acme).
 exit 0"
 `;
@@ -807,12 +809,12 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--other" "x" 1`] = `
-"Error Invalid arguments: unknown flag "--other" (supported: --input, --resource)
+"Error Invalid arguments: unknown flag "--other" (supported: --method, --input, --resource)
 exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--other=x" 1`] = `
-"Error Invalid arguments: unknown flag "--other" (supported: --input, --resource)
+"Error Invalid arguments: unknown flag "--other" (supported: --method, --input, --resource)
 exit 1"
 `;
 
@@ -822,24 +824,27 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "demo" "--" 1`] = `
-"Error Invalid arguments: unknown flag "--" (supported: --input, --resource)
+"Error Invalid arguments: unknown flag "--" (supported: --method, --input, --resource)
 exit 1"
 `;
 
 exports[`"org" "acme" "connect" "installing" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"installing","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"installing","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Queued installation of connector installing (jive-connector-installing@1.0.0) in acme/org (commit abc). Wait for the organization deploy to finish, then run connect again.
 exit 0"
 `;
 
 exports[`"org" "acme" "connect" "pending" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"pending","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"pending","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Connector pending (jive-connector-pending@1.0.0) install is already pending in acme/org (commit abc). Wait for the organization deploy to finish, then run connect again.
 exit 0"
 `;
 
 exports[`"org" "acme" "connect" "device" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"device","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"device","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Open https://device.example and enter code ABCD to finish connecting device.default.
 sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:pollConnect","args":{"connector":"device","id":"default","requestId":"r1","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Connected demo.default (Acme).
@@ -847,7 +852,8 @@ exit 0"
 `;
 
 exports[`"org" "acme" "connect" "complete" "main" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"complete","id":"main","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"complete","id":"main","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Open https://device.example?code=ABCD (or https://device.example with code ABCD) to finish connecting device.default.
 sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:pollConnect","args":{"connector":"device","id":"default","requestId":"r1","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Connected demo.default (Acme).
@@ -855,7 +861,8 @@ exit 0"
 `;
 
 exports[`"org" "acme" "connect" "expired" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"expired","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"expired","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Open https://device.example and enter code ABCD to finish connecting device.default.
 Error Sign-in for device.default expired before it was approved.
 Fix: Run \`jive org acme connect expired\` again.
@@ -863,7 +870,8 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "expired" "main" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"expired","id":"main","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"expired","id":"main","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Info Open https://device.example and enter code ABCD to finish connecting device.default.
 Error Sign-in for device.default expired before it was approved.
 Fix: Run \`jive org acme connect expired main\` again.
@@ -871,13 +879,15 @@ exit 1"
 `;
 
 exports[`"org" "acme" "connect" "no-host" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"no-host","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"no-host","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Error Connect a git host first
 exit 1"
 `;
 
 exports[`"org" "acme" "connect" "refusing" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"refusing","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
+sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"refusing","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 Error No such connector
 exit 1"
 `;
@@ -3565,6 +3575,7 @@ exit 0"
 exports[`"--compgen" "org" "acme" "connect" "demo" "" 1`] = `
 "sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
 stdout --input
+--method
 --resource
 
 exit 0"
@@ -3753,9 +3764,9 @@ exit 1"
 
 exports[`as user of another organization 3`] = `
 ""org" "acme" "connect" "demo"
-sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:connect","args":{"connector":"demo","sessionToken":"jive_org_8vAlDjqV7Emnp3m0iHQOc9FQhvCESRhx8ZvDBZvS2ZM"},"format":"convex_encoded_json"}
-Info Connected demo.default (Acme).
-exit 0"
+sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_8vAlDjqV7Emnp3m0iHQOc9FQhvCESRhx8ZvDBZvS2ZM"},"format":"convex_encoded_json"}
+Error Only members see its connectors
+exit 1"
 `;
 
 exports[`as user of another organization 4`] = `

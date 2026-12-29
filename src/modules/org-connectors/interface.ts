@@ -19,6 +19,8 @@ export interface IOrgConnectors {
   listOrganizations(): EffectGen<ReadonlyArray<string>, OrgConnectorFailed>;
   /** Discovers installed connectors, live `connection.schema`, active connections, defaults, and bindings. */
   discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
+  /** Discovers installed connectors as a signed-in user before connecting (refuses CI jobs before hitting the server). */
+  discoverForConnect(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
   /** Connects an account for `connector` (or initiates auto-install if not yet installed). Owner-only. */
   connect(input: ConnectRequest & { readonly organization: string }): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed>;
   /** Polls an in-flight device-code connect request until connected, waiting, expired, or refused. Owner-only. */

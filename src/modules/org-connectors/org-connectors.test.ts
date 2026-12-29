@@ -10,6 +10,8 @@ import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
 import type { ConnectResult, DiscoveredCatalog, DisconnectResult, OnResult, SerializedResourceType } from "@/modules/jive-server/organization-connectors";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
+import { NoTerminalToAsk } from "@/modules/prompt/interface";
+import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
 import { jive } from "@/program";
@@ -18,11 +20,13 @@ import { OrgConnectorsImpl } from "./impl";
 import {
   buildOnPayload,
   coerceValueForValidator,
+  formatDeviceStepInstruction,
   parseConnectArgs,
   parseDisconnectArgs,
   parseOnRawArgs,
   resolveActionSchema,
   resolveDisconnectTarget,
+  validateConnectInputs,
 } from "./schema-args";
 
 /** What most resource types leave out. */
@@ -41,6 +45,7 @@ const catalog: DiscoveredCatalog = {
         inputs: [{ name: "region", input: { _tag: "Choice", options: ["us", "eu"] } }],
         steps: [{ kind: "device-code" }],
       }),
+      connectOptions: e.Option.none(),
       schemaAvailable: true,
       providers: [
         {
@@ -162,6 +167,7 @@ const catalog: DiscoveredCatalog = {
       mount: "datadog",
       name: "Datadog",
       connect: e.Option.none(),
+      connectOptions: e.Option.none(),
       schemaAvailable: true,
       providers: [
         {
@@ -201,7 +207,23 @@ const catalog: DiscoveredCatalog = {
       connector: "github",
       mount: "github",
       name: "GitHub",
-      connect: e.Option.some({ inputs: [], steps: [{ kind: "device-code" }] }),
+      connect: e.Option.none(),
+      connectOptions: e.Option.some([
+        {
+          id: "personal-account",
+          label: "Personal account",
+          description: "Connect your personal GitHub account via OAuth device code.",
+          inputs: [{ name: "scope", input: { _tag: "Choice", options: ["repo", "read"] } }],
+          steps: [{ kind: "device-code" }, { kind: "done" }],
+        },
+        {
+          id: "jive-app",
+          label: "Jive GitHub App",
+          description: "Install the Jive GitHub App on your repositories.",
+          inputs: [],
+          steps: [{ kind: "device-code" }, { kind: "done" }],
+        },
+      ]),
       schemaAvailable: true,
       providers: [
         {
@@ -274,11 +296,24 @@ const catalog: DiscoveredCatalog = {
 };
 
 describe("pure org connector parsing and schema coercion", () => {
-  test("parseConnectArgs handles connector, optional id, repeatable --input and --resource, and rejects bad shapes", () => {
-    expect(parseConnectArgs(["maple", "prod", "--input", "region=us", "--resource", "observability.monitor", "--resource=observability.metric"])).toEqual(
+  test("parseConnectArgs handles connector, optional id, --method, repeatable --input and --resource, and rejects bad shapes", () => {
+    expect(
+      parseConnectArgs([
+        "maple",
+        "prod",
+        "--method",
+        "jive-app",
+        "--input",
+        "region=us",
+        "--resource",
+        "observability.monitor",
+        "--resource=observability.metric",
+      ]),
+    ).toEqual(
       e.Result.succeed({
         connector: "maple",
         maybeId: e.Option.some("prod"),
+        maybeMethod: e.Option.some("jive-app"),
         inputs: { region: "us" },
         requested: [
           { provider: "observability", resourceType: "monitor" },
@@ -288,10 +323,84 @@ describe("pure org connector parsing and schema coercion", () => {
         reach: [],
       }),
     );
+    expect(parseConnectArgs(["github", "--method=personal-account"])).toEqual(
+      e.Result.succeed({
+        connector: "github",
+        maybeId: e.Option.none(),
+        maybeMethod: e.Option.some("personal-account"),
+        inputs: {},
+        requested: [],
+        maybeBlob: e.Option.none(),
+        reach: [],
+      }),
+    );
     expect(e.Result.isFailure(parseConnectArgs([]))).toBe(true);
+    expect(e.Result.isFailure(parseConnectArgs(["maple", "--method"]))).toBe(true);
+    expect(e.Result.isFailure(parseConnectArgs(["maple", "--method", "Bad_Slug"]))).toBe(true);
+    expect(e.Result.isFailure(parseConnectArgs(["maple", "--method", "a", "--method", "b"]))).toBe(true);
     expect(e.Result.isFailure(parseConnectArgs(["maple", "--input", "no-equals"]))).toBe(true);
     expect(e.Result.isFailure(parseConnectArgs(["maple", "--resource", "missingdot"]))).toBe(true);
     expect(e.Result.isFailure(parseConnectArgs(["maple", "--unknown", "x"]))).toBe(true);
+  });
+
+  test("formatDeviceStepInstruction omits code suffix when userCode is empty", () => {
+    expect(
+      formatDeviceStepInstruction(
+        {
+          verificationUrl: "https://github.com/login/device",
+          verificationUrlComplete: e.Option.none(),
+          userCode: "ABCD-1234",
+        },
+        "finish connecting github.default",
+      ),
+    ).toBe("Open https://github.com/login/device and enter code ABCD-1234 to finish connecting github.default.");
+    expect(
+      formatDeviceStepInstruction(
+        {
+          verificationUrl: "https://github.com/login/device",
+          verificationUrlComplete: e.Option.some("https://github.com/login/device?user_code=ABCD-1234"),
+          userCode: "ABCD-1234",
+        },
+        "finish connecting github.default",
+      ),
+    ).toBe(
+      "Open https://github.com/login/device?user_code=ABCD-1234 (or https://github.com/login/device with code ABCD-1234) to finish connecting github.default.",
+    );
+    expect(
+      formatDeviceStepInstruction(
+        {
+          verificationUrl: "https://github.com/apps/jive-sh/installations/new",
+          verificationUrlComplete: e.Option.some("https://github.com/apps/jive-sh/installations/new?state=abc"),
+          userCode: "",
+        },
+        "finish connecting github.default",
+      ),
+    ).toBe("Open https://github.com/apps/jive-sh/installations/new?state=abc to finish connecting github.default.");
+    expect(
+      formatDeviceStepInstruction(
+        {
+          verificationUrl: "https://github.com/apps/jive-sh/installations/new",
+          verificationUrlComplete: e.Option.none(),
+          userCode: "   ",
+        },
+        "finish connecting github.default",
+      ),
+    ).toBe("Open https://github.com/apps/jive-sh/installations/new to finish connecting github.default.");
+  });
+
+  test("validateConnectInputs validates choices, free text, unknown keys, and reports missing fields", () => {
+    const option = {
+      inputs: [
+        { name: "region", input: { _tag: "Choice" as const, options: ["us", "eu"] } },
+        { name: "label", input: { _tag: "FreeText" as const } },
+      ],
+    };
+    expect(validateConnectInputs(option, { region: "us" })).toEqual(
+      e.Result.succeed({ inputs: { region: "us" }, missing: [{ name: "label", input: { _tag: "FreeText" } }] }),
+    );
+    expect(e.Result.isFailure(validateConnectInputs(option, { region: "mars" }))).toBe(true);
+    expect(e.Result.isFailure(validateConnectInputs(option, { extra: "1" }))).toBe(true);
+    expect(e.Result.isFailure(validateConnectInputs(option, { label: "" }))).toBe(true);
   });
 
   test("parseDisconnectArgs and resolveDisconnectTarget handle explicit refs, unambiguous bare connectors, and ambiguous bare connectors", () => {
@@ -478,6 +587,12 @@ describe("dynamic Tab completion for jive org", () => {
     // Literal union value completion for `--severity`
     expect(completeOnWords({ catalog, typed: ["observability.monitor", "create", "--severity"], current: "" })).toEqual(["critical", "warn"]);
     expect(completeConnectWords({ catalog, typed: [], current: "" })).toEqual(["datadog", "github", "maple"]);
+    expect(completeConnectWords({ catalog, typed: ["github"], current: "" })).toEqual(["--input", "--method", "--resource"]);
+    expect(completeConnectWords({ catalog, typed: ["github", "--method"], current: "" })).toEqual(["jive-app", "personal-account"]);
+    expect(completeConnectWords({ catalog, typed: ["github", "--method", "personal-account"], current: "" })).toEqual(["--input", "--resource"]);
+    expect(completeConnectWords({ catalog, typed: ["github", "--method", "personal-account", "--input"], current: "" })).toEqual(["scope="]);
+    expect(completeConnectWords({ catalog, typed: ["github", "--method", "jive-app", "--input"], current: "" })).toEqual([]);
+    expect(completeConnectWords({ catalog, typed: ["maple", "--method"], current: "" })).toEqual(["default"]);
     expect(completeConnectWords({ catalog, typed: ["maple", "--resource"], current: "" })).toEqual(["observability.metric", "observability.monitor"]);
     expect(completeDisconnectWords({ catalog, typed: [], current: "" })).toEqual(["datadog.staging", "github.default", "maple.prod", "maple.staging"]);
   });
@@ -495,12 +610,19 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
+  interface PromptScript {
+    readonly interactive: boolean;
+    readonly choices: ReadonlyArray<e.Option.Option<string>>;
+    readonly answers: ReadonlyArray<string>;
+  }
+  const NON_INTERACTIVE_PROMPT: PromptScript = { interactive: false, choices: [], answers: [] };
   interface HarnessState {
     readonly mode: "user" | "ci" | "signedOut";
     readonly stdinText: string;
     readonly connectReply: ConnectResult;
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
+    readonly prompt: PromptScript;
   }
   const connected: ConnectResult = {
     status: "connected",
@@ -511,7 +633,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     connectionId: "maple:c1",
     account: { id: "m-1", name: "Maple Prod" },
   };
-  const SIGNED_IN: HarnessState = { mode: "user", stdinText: "", connectReply: connected, pollReplies: [connected] };
+  const SIGNED_IN: HarnessState = { mode: "user", stdinText: "", connectReply: connected, pollReplies: [connected], prompt: NON_INTERACTIVE_PROMPT };
   const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
 
   async function runOrgCli(args: ReadonlyArray<string>, state: HarnessState) {
@@ -523,7 +645,31 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const disconnect: Array<unknown> = [];
     const invokeUser: Array<unknown> = [];
     const invokeCi: Array<unknown> = [];
-    const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0 };
+    const promptQuestions: Array<{ readonly question: string; readonly maybeOptions: e.Option.Option<ReadonlyArray<string>> }> = [];
+    const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0, promptQuestions };
+    let choiceIndex = 0;
+    let answerIndex = 0;
+    const promptScript = state.prompt;
+    const fakePrompt = TerminalPromptImpl.mockLayer({
+      *isInteractive() {
+        return promptScript.interactive;
+      },
+      *ask(question) {
+        promptQuestions.push({ question, maybeOptions: e.Option.none() });
+        if (!promptScript.interactive) return yield* new NoTerminalToAsk();
+        return e.Option.getOrElse(e.Array.get(promptScript.answers, answerIndex++), () => "");
+      },
+      *askSecret(question) {
+        promptQuestions.push({ question, maybeOptions: e.Option.none() });
+        if (!promptScript.interactive) return yield* new NoTerminalToAsk();
+        return e.Option.getOrElse(e.Array.get(promptScript.answers, answerIndex++), () => "");
+      },
+      *choose({ question, options }) {
+        promptQuestions.push({ question, maybeOptions: e.Option.some(options) });
+        if (!promptScript.interactive) return yield* new NoTerminalToAsk();
+        return e.Option.getOrElse(e.Array.get(promptScript.choices, choiceIndex++), () => e.Option.none());
+      },
+    });
 
     const fakeSession = SessionImpl.mockLayer({
       *current() {
@@ -621,7 +767,13 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
           ]),
         ),
         e.Effect.provide(
-          e.pipe(OrgConnectorsImpl.Layer, e.Layer.provideMerge(fakeSession), e.Layer.provideMerge(fakeServer), e.Layer.provideMerge(fakePipelineIdentity)),
+          e.pipe(
+            OrgConnectorsImpl.Layer,
+            e.Layer.provideMerge(fakeSession),
+            e.Layer.provideMerge(fakeServer),
+            e.Layer.provideMerge(fakePipelineIdentity),
+            e.Layer.provideMerge(fakePrompt),
+          ),
         ),
         e.Effect.provide(ModulesLayer),
         e.Effect.provide(host),
@@ -707,7 +859,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(alreadyPending.exit).toEqual(e.Exit.void);
     expect(alreadyPending.logs.join("\n")).toContain("already pending");
 
-    const deviceFlow = await runOrgCli(["org", "jive-sh", "connect", "maple", "prod"], {
+    const deviceFlow = await runOrgCli(["org", "jive-sh", "connect", "maple", "prod", "--input", "region=us"], {
       ...SIGNED_IN,
       connectReply: {
         status: "waiting",
@@ -758,6 +910,103 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(deviceFlow.logs.join("\n")).toContain("WXYZ-9999");
     expect(deviceFlow.logs.join("\n")).toContain("Connected maple.prod (Maple Prod).");
     expect(deviceFlow.calls.poll).toHaveLength(2);
+  });
+
+  test("connect handles multi-option --method, interactive picker, non-interactive refusal, option inputs, and empty userCode URL", async () => {
+    // Non-interactive without --method refuses with valid --method IDs.
+    const nonInteractive = await runOrgCli(["org", "jive-sh", "connect", "github"], SIGNED_IN);
+    expect(errorsOf(nonInteractive.exit)).toEqual([
+      expect.objectContaining({
+        _tag: "BadArgumentError",
+        argument: "--method",
+        reason: expect.stringContaining("personal-account, jive-app"),
+      }),
+    ]);
+    expect(nonInteractive.calls.connect).toHaveLength(0);
+
+    // Unknown --method refuses with valid --method IDs.
+    const unknownMethod = await runOrgCli(["org", "jive-sh", "connect", "github", "--method", "bogus"], SIGNED_IN);
+    expect(errorsOf(unknownMethod.exit)).toEqual([
+      expect.objectContaining({
+        _tag: "BadArgumentError",
+        argument: "--method",
+        reason: expect.stringContaining("personal-account, jive-app"),
+      }),
+    ]);
+    expect(unknownMethod.calls.connect).toHaveLength(0);
+
+    // Explicit --method jive-app forwards method and prints clean one-line link when userCode is empty.
+    const appInstallUrl = "https://github.com/apps/jive-sh/installations/new?state=abc";
+    const appFlow = await runOrgCli(["org", "jive-sh", "connect", "github", "--method", "jive-app"], {
+      ...SIGNED_IN,
+      connectReply: {
+        status: "waiting",
+        connector: "github",
+        mount: "github",
+        id: "default",
+        ref: "github.default",
+        requestId: "req-gh-1",
+        step: {
+          kind: "device-code",
+          verificationUrl: "https://github.com/apps/jive-sh/installations/new",
+          verificationUrlComplete: e.Option.some(appInstallUrl),
+          userCode: "",
+          expiresAt: Date.now() + 60_000,
+          pollAfterMs: 1,
+        },
+      },
+      pollReplies: [
+        {
+          status: "connected",
+          connector: "github",
+          mount: "github",
+          id: "default",
+          ref: "github.default",
+          connectionId: "github:g2",
+          account: { id: "g-2", name: "jive-sh (GitHub App)" },
+        },
+      ],
+    });
+    expect(appFlow.exit).toEqual(e.Exit.void);
+    expect(appFlow.calls.connect).toMatchObject([{ connector: "github", maybeMethod: e.Option.some("jive-app"), inputs: {} }]);
+    expect(appFlow.logs).toContain(`Open ${appInstallUrl} to finish connecting github.default.`);
+    expect(appFlow.logs.join("\n")).not.toContain("with code");
+
+    // Interactive TTY without --method prompts with label + description and then prompts for selected option's inputs.
+    const interactiveFlow = await runOrgCli(["org", "jive-sh", "connect", "github"], {
+      ...SIGNED_IN,
+      prompt: {
+        interactive: true,
+        choices: [e.Option.some("Personal account (personal-account) — Connect your personal GitHub account via OAuth device code."), e.Option.some("repo")],
+        answers: [],
+      },
+    });
+    expect(interactiveFlow.exit).toEqual(e.Exit.void);
+    expect(interactiveFlow.calls.promptQuestions).toEqual([
+      {
+        question: "How would you like to connect GitHub?",
+        maybeOptions: e.Option.some([
+          "Personal account (personal-account) — Connect your personal GitHub account via OAuth device code.",
+          "Jive GitHub App (jive-app) — Install the Jive GitHub App on your repositories.",
+        ]),
+      },
+      {
+        question: "GitHub scope:",
+        maybeOptions: e.Option.some(["repo", "read"]),
+      },
+    ]);
+    expect(interactiveFlow.calls.connect).toMatchObject([{ connector: "github", maybeMethod: e.Option.some("personal-account"), inputs: { scope: "repo" } }]);
+
+    // Non-interactive with --method personal-account missing required input refuses clearly.
+    const missingInput = await runOrgCli(["org", "jive-sh", "connect", "github", "--method", "personal-account"], SIGNED_IN);
+    expect(errorsOf(missingInput.exit)).toEqual([
+      expect.objectContaining({
+        _tag: "BadArgumentError",
+        argument: "--input",
+        reason: expect.stringContaining("--input scope=<repo|read>"),
+      }),
+    ]);
+    expect(missingInput.calls.connect).toHaveLength(0);
   });
 
   test("disconnect supports <connector>.<id>, unambiguous bare <connector>, and refuses ambiguous bare <connector>", async () => {

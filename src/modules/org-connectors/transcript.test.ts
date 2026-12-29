@@ -9,6 +9,8 @@ import * as path from "node:path";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
+import { NoTerminalToAsk } from "@/modules/prompt/interface";
+import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
 import { jive } from "@/program";
@@ -183,6 +185,22 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
             GitHubActionsIdentityImpl.mockLayer({
               *idToken(audience: string) {
                 return `id-token-for-${audience}`;
+              },
+            }),
+          ),
+          e.Layer.provideMerge(
+            TerminalPromptImpl.mockLayer({
+              *isInteractive() {
+                return false;
+              },
+              *ask() {
+                return yield* new NoTerminalToAsk();
+              },
+              *askSecret() {
+                return yield* new NoTerminalToAsk();
+              },
+              *choose() {
+                return yield* new NoTerminalToAsk();
               },
             }),
           ),

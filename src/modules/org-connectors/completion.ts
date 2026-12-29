@@ -1,9 +1,10 @@
 import * as e from "effect";
 import { WordReader, readFlagWord } from "@/command-words";
-import type { DiscoveredCatalog, DiscoveredConnector } from "@/modules/jive-server/organization-connectors";
+import { discoveredConnectOptionsOf, type DiscoveredCatalog, type DiscoveredConnector } from "@/modules/jive-server/organization-connectors";
 import {
   actionInputSchemaOf,
   availableTargetsInCatalog,
+  findDiscoveredConnector,
   isValidatorJson,
   parseResourceTarget,
   resourceTypeOf,
@@ -179,8 +180,24 @@ export function completeConnectWords(input: {
     return [...new Set(catalog.connectors.map((c) => c.connector))].sort();
   }
   const name = maybeName.value;
-  const maybeConnector = e.Array.findFirst(catalog.connectors, (c) => c.connector === name || c.mount === name);
+  const maybeConnector = findDiscoveredConnector(catalog, name);
+  const options = e.Option.match(maybeConnector, { onNone: () => [], onSome: discoveredConnectOptionsOf });
+
+  let maybeChosenMethod = e.Option.none<string>();
+  const words = new WordReader(typed.slice(1));
+  for (const word of words.remaining()) {
+    if (!word.startsWith("--")) continue;
+    const flag = readFlagWord(word);
+    const maybeValue = takeFlagValue(words, flag);
+    if (flag.name === "method" && e.Option.isSome(maybeValue)) {
+      maybeChosenMethod = maybeValue;
+    }
+  }
+
   const maybeLast = e.Array.last(typed);
+  if (e.Option.contains(maybeLast, "--method")) {
+    return [...new Set(options.map((option) => option.id))].sort();
+  }
   if (e.Option.contains(maybeLast, "--resource")) {
     const resources = e.Option.match(maybeConnector, {
       onNone: () => [],
@@ -189,15 +206,13 @@ export function completeConnectWords(input: {
     return [...new Set(resources)].sort();
   }
   if (e.Option.contains(maybeLast, "--input")) {
-    return e.Option.match(
-      e.Option.flatMap(maybeConnector, ({ connect }) => connect),
-      {
-        onNone: () => [],
-        onSome: ({ inputs }) => inputs.map((field) => `${field.name}=`).sort(),
-      },
-    );
+    const selectedOptions = e.Option.match(maybeChosenMethod, {
+      onSome: (method) => options.filter((option) => option.id === method),
+      onNone: () => options,
+    });
+    return [...new Set(selectedOptions.flatMap((option) => option.inputs.map((field) => `${field.name}=`)))].sort();
   }
-  return ["--input", "--resource"];
+  return e.Option.isSome(maybeChosenMethod) ? ["--input", "--resource"] : ["--input", "--method", "--resource"];
 }
 
 export function completeDisconnectWords(input: {

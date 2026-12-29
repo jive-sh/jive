@@ -25,16 +25,19 @@ import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
 import { completeConnectWords, completeDisconnectWords, completeOnWords } from "@/modules/org-connectors/completion";
 import type { IOrgConnectors, OrgConnectorFailed } from "@/modules/org-connectors/interface";
-import { DiscoveredCatalog } from "@/modules/jive-server/organization-connectors";
+import { DiscoveredCatalog, discoveredConnectOptionsOf, type ConnectOption } from "@/modules/jive-server/organization-connectors";
 import {
   buildOnPayload,
+  findDiscoveredConnector,
   formatConnectorList,
+  formatDeviceStepInstruction,
   isExplicitConnectionSpecifier,
   parseConnectArgs,
   parseDisconnectArgs,
   parseOnRawArgs,
   resolveActionSchema,
   resolveDisconnectTarget,
+  validateConnectInputs,
   type ResolvedFlagOccurrence,
 } from "@/modules/org-connectors/schema-args";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
@@ -506,14 +509,17 @@ Use -G to print the SSH configuration without connecting.`,
     connect: Cli.passThroughCommand({
       description: `Connect an account to a connector
 
-Connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]\``,
+Connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--method <id>] [--input <key=value>…] [--resource <provider>.<resource>…]\``,
       maybeComplete: e.Option.some(function* ({ typed, current }) {
         const catalog = yield* discoverForCompletion(organization);
         return completeConnectWords({ catalog, typed, current });
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
-        const initial = yield* orgConnectorCall((orgConnectors) => orgConnectors.connect({ organization, ...parsed }));
+        const resolved = yield* resolveConnectMethodAndInputs({ organization, parsed });
+        const initial = yield* orgConnectorCall((orgConnectors) =>
+          orgConnectors.connect({ organization, ...parsed, maybeMethod: resolved.maybeMethod, inputs: resolved.inputs }),
+        );
         if (initial.status === "installing") {
           yield* e.Effect.log(formatInstallingConnector(initial));
           return;
@@ -527,13 +533,7 @@ Connect an account for <connector> on ${organization} (installing the connector 
         }
 
         let current = initial;
-        const { verificationUrl, verificationUrlComplete, userCode } = initial.step;
-        yield* e.Effect.log(
-          e.Option.match(verificationUrlComplete, {
-            onNone: () => `Open ${verificationUrl} and enter code ${userCode} to finish connecting ${initial.ref}.`,
-            onSome: (url) => `Open ${url} (or ${verificationUrl} with code ${userCode}) to finish connecting ${initial.ref}.`,
-          }),
-        );
+        yield* e.Effect.log(formatDeviceStepInstruction(initial.step, `finish connecting ${initial.ref}`));
 
         while (true) {
           const now = yield* e.Clock.currentTimeMillis;
@@ -713,6 +713,169 @@ export const jive = Cli.make(
 );
 
 const decodeJson = e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(e.Schema.Unknown));
+
+/**
+ * Resolves the connection option (`--method`) and option-specific `--input` fields for `jive org <org> connect`:
+ * discovers installed connector options, prompts interactively (or refuses clearly non-interactively) when multiple
+ * options exist and `--method` is omitted, and validates or prompts for any required option inputs.
+ */
+function resolveConnectMethodAndInputs({
+  organization,
+  parsed,
+}: {
+  readonly organization: string;
+  readonly parsed: e.Result.Result.Success<ReturnType<typeof parseConnectArgs>>;
+}) {
+  return e.Effect.gen(function* () {
+    const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discoverForConnect(organization));
+    const maybeConnector = findDiscoveredConnector(catalog, parsed.connector);
+    if (e.Option.isNone(maybeConnector)) {
+      return { maybeMethod: parsed.maybeMethod, inputs: parsed.inputs };
+    }
+    const connector = maybeConnector.value;
+    const options = discoveredConnectOptionsOf(connector);
+
+    let maybeSelectedOption = e.Option.none<ConnectOption>();
+    let maybeMethod = parsed.maybeMethod;
+
+    if (options.length === 0) {
+      if (e.Option.isSome(parsed.maybeMethod)) {
+        return yield* new BadArgumentError({
+          argument: "--method",
+          reason: `connector "${connector.connector}" does not support connection option "${parsed.maybeMethod.value}"`,
+        });
+      }
+    } else if (options.length === 1) {
+      const maybeOnly = e.Array.head(options);
+      if (e.Option.isSome(maybeOnly)) {
+        const only = maybeOnly.value;
+        if (e.Option.isSome(parsed.maybeMethod) && parsed.maybeMethod.value !== only.id) {
+          return yield* new BadArgumentError({
+            argument: "--method",
+            reason: `connector "${connector.connector}" has no connection option "${parsed.maybeMethod.value}"; valid options: ${only.id}`,
+          });
+        }
+        maybeSelectedOption = maybeOnly;
+      }
+    } else {
+      const validIds = options.map((option) => option.id).join(", ");
+      if (e.Option.isSome(parsed.maybeMethod)) {
+        const chosenId = parsed.maybeMethod.value;
+        const maybeMatched = e.Array.findFirst(options, (option) => option.id === chosenId);
+        if (e.Option.isNone(maybeMatched)) {
+          return yield* new BadArgumentError({
+            argument: "--method",
+            reason: `connector "${connector.connector}" has no connection option "${chosenId}"; valid options: ${validIds}`,
+          });
+        }
+        maybeSelectedOption = maybeMatched;
+      } else {
+        const prompt = yield* modules.prompt;
+        const interactive = yield* prompt.isInteractive();
+        if (!interactive) {
+          return yield* new BadArgumentError({
+            argument: "--method",
+            reason: `connector "${connector.connector}" has multiple connection options; pass --method <id> (valid options: ${validIds})`,
+          });
+        }
+        const entries = options.map((option) => ({
+          option,
+          display: `${option.label} (${option.id}) — ${option.description}`,
+        }));
+        const maybePicked = yield* e.pipe(
+          e.Effect.gen(() =>
+            prompt.choose({
+              question: `How would you like to connect ${connector.name}?`,
+              options: entries.map((entry) => entry.display),
+            }),
+          ),
+          e.Effect.mapError(
+            () =>
+              new BadArgumentError({
+                argument: "--method",
+                reason: `connector "${connector.connector}" has multiple connection options and there is no terminal to ask; pass --method <id> (valid options: ${validIds})`,
+              }),
+          ),
+        );
+        const maybeChosen = e.Option.flatMap(maybePicked, (picked) =>
+          e.Option.map(
+            e.Array.findFirst(entries, ({ option, display }) => display === picked || option.id === picked),
+            ({ option }) => option,
+          ),
+        );
+        if (e.Option.isNone(maybeChosen)) {
+          return yield* new BadArgumentError({
+            argument: "--method",
+            reason: `no connection option was chosen; pass --method <id> (valid options: ${validIds})`,
+          });
+        }
+        maybeSelectedOption = maybeChosen;
+        maybeMethod = e.Option.some(maybeChosen.value.id);
+      }
+    }
+
+    if (e.Option.isNone(maybeSelectedOption) || e.Option.isSome(parsed.maybeBlob)) {
+      return { maybeMethod, inputs: parsed.inputs };
+    }
+
+    const validated = yield* fromResult(validateConnectInputs(maybeSelectedOption.value, parsed.inputs), "--input");
+    const collected: Record<string, string> = { ...validated.inputs };
+    if (validated.missing.length === 0) {
+      return { maybeMethod, inputs: collected };
+    }
+
+    const prompt = yield* modules.prompt;
+    const interactive = yield* prompt.isInteractive();
+    if (!interactive) {
+      const needed = validated.missing
+        .map((field) => (field.input._tag === "Choice" ? `--input ${field.name}=<${field.input.options.join("|")}>` : `--input ${field.name}=<value>`))
+        .join(", ");
+      return yield* new BadArgumentError({
+        argument: "--input",
+        reason: `missing required input${validated.missing.length === 1 ? "" : "s"} for ${connector.connector}; pass ${needed}`,
+      });
+    }
+
+    for (const field of validated.missing) {
+      if (field.input._tag === "Choice") {
+        const optionsList = field.input.options;
+        const maybePicked = yield* e.pipe(
+          e.Effect.gen(() => prompt.choose({ question: `${connector.name} ${field.name}:`, options: optionsList })),
+          e.Effect.mapError(
+            () =>
+              new BadArgumentError({
+                argument: "--input",
+                reason: `missing required input "${field.name}" and there is no terminal to ask; pass --input ${field.name}=<${optionsList.join("|")}>`,
+              }),
+          ),
+        );
+        if (e.Option.isNone(maybePicked)) {
+          return yield* new BadArgumentError({
+            argument: "--input",
+            reason: `no value was chosen for "${field.name}"; pass --input ${field.name}=<${optionsList.join("|")}>`,
+          });
+        }
+        collected[field.name] = maybePicked.value;
+      } else {
+        const answer = yield* e.pipe(
+          e.Effect.gen(() => prompt.ask(`${connector.name} ${field.name}:`)),
+          e.Effect.mapError(
+            () =>
+              new BadArgumentError({
+                argument: "--input",
+                reason: `missing required input "${field.name}" and there is no terminal to ask; pass --input ${field.name}=<value>`,
+              }),
+          ),
+        );
+        if (answer.trim().length === 0) {
+          return yield* new BadArgumentError({ argument: "--input", reason: `${field.name} must not be empty` });
+        }
+        collected[field.name] = answer;
+      }
+    }
+    return { maybeMethod, inputs: collected };
+  });
+}
 
 /** Runs an `orgConnectors` call, translating `OrgConnectorFailed` into `BadPreconditionsError` while preserving `NotLoggedInError`. */
 function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed>) {

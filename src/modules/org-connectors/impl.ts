@@ -39,6 +39,15 @@ export class OrgConnectorsImpl
     return reply;
   }
 
+  *discoverForConnect(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {
+    const session = yield* this.requireOwnerSession("Connecting connectors");
+    const reply = yield* this.callAsUser(session, (liveSession) =>
+      this.dependencies.jiveServer.discoverOrganizationConnectors({ session: liveSession, organization }),
+    );
+    if (reply.status === "refused") return yield* failed(reply.reason);
+    return reply;
+  }
+
   *connect(input: Parameters<IOrgConnectors["connect"]>[0]): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed> {
     const session = yield* this.requireOwnerSession("Connecting connectors");
     return yield* this.callAsUser(session, (liveSession) => this.dependencies.jiveServer.connectOrganizationConnector({ ...input, session: liveSession }));

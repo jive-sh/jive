@@ -38,6 +38,19 @@ export const ConnectDeclaration = e.Schema.Struct({
 });
 export type ConnectDeclaration = typeof ConnectDeclaration.Type;
 
+export const ConnectOption = e.Schema.Struct({
+  id: e.Schema.String,
+  label: e.Schema.String,
+  description: e.Schema.String,
+  inputs: e.Schema.Array(ConnectInputField),
+  steps: e.Schema.Array(
+    e.Schema.Struct({
+      kind: e.Schema.Literals(["device-code", "oauth-pkce", "done"]),
+    }),
+  ),
+});
+export type ConnectOption = typeof ConnectOption.Type;
+
 export const SerializedIdArgument = e.Schema.Struct({
   argument: e.Schema.String,
   resourceType: e.Schema.String,
@@ -106,11 +119,34 @@ export const DiscoveredConnector = e.Schema.Struct({
   mount: e.Schema.String,
   name: e.Schema.String,
   connect: e.Schema.OptionFromNullOr(ConnectDeclaration),
+  connectOptions: e.Schema.OptionFromOptionalKey(e.Schema.Array(ConnectOption)),
   schemaAvailable: e.Schema.Boolean,
   providers: e.Schema.Array(ConnectorProviderSchema),
   connections: e.Schema.Array(DiscoveredConnection),
 });
 export type DiscoveredConnector = typeof DiscoveredConnector.Type;
+
+/**
+ * Effective connection options for a discovered connector, supporting both `0.83.0+` servers (`connectOptions`) and
+ * older organization servers that only return single-option `connect`.
+ */
+export function discoveredConnectOptionsOf(connector: DiscoveredConnector): ReadonlyArray<ConnectOption> {
+  if (e.Option.isSome(connector.connectOptions)) {
+    return connector.connectOptions.value;
+  }
+  return e.Option.match(connector.connect, {
+    onNone: () => [],
+    onSome: (declaration) => [
+      {
+        id: "default",
+        label: "Default",
+        description: "Connect with the default sign-in method.",
+        inputs: declaration.inputs,
+        steps: declaration.steps,
+      },
+    ],
+  });
+}
 
 export const ProviderDefault = e.Schema.Struct({
   provider: e.Schema.String,
@@ -256,6 +292,7 @@ export const connectorsDiscover = makeFunctionReference<"query", { readonly sess
 const ConnectArguments = e.Schema.Struct({
   connector: e.Schema.String,
   id: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  method: e.Schema.OptionFromOptionalKey(e.Schema.String),
   inputs: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
   requested: e.Schema.OptionFromOptionalKey(e.Schema.Array(RequestedResource)),
   blob: e.Schema.OptionFromOptionalKey(e.Schema.String),
@@ -271,6 +308,7 @@ export const connectorsConnect = makeFunctionReference<"action", typeof ConnectA
 export interface ConnectRequest {
   readonly connector: string;
   readonly maybeId: e.Option.Option<string>;
+  readonly maybeMethod: e.Option.Option<string>;
   readonly inputs: Readonly<Record<string, string>>;
   readonly requested: ReadonlyArray<RequestedResource>;
   /** A credential to connect with at once. Never logged. */
@@ -279,10 +317,11 @@ export interface ConnectRequest {
 }
 
 /** `connectors:connect`'s arguments: what the request leaves empty is left out. */
-export const connectArguments = ({ connector, maybeId, inputs, requested, maybeBlob, reach }: ConnectRequest) =>
+export const connectArguments = ({ connector, maybeId, maybeMethod, inputs, requested, maybeBlob, reach }: ConnectRequest) =>
   encodeConnectArguments({
     connector,
     id: maybeId,
+    method: maybeMethod,
     inputs: e.Option.liftPredicate(inputs, (given) => Object.keys(given).length > 0),
     requested: e.Option.liftPredicate(requested, (given) => given.length > 0),
     blob: maybeBlob,

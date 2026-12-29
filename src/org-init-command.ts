@@ -6,6 +6,7 @@ import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/err
 import { modules } from "@/modules";
 import { jiveServerFailure, type ConvexServerChoice, type IJiveServer, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import { isMissingServerFunction, type DeployingRepository, type PendingGitHostConnector, type PendingGitHostRepository } from "@/modules/jive-server/org-init";
+import { formatDeviceStepInstruction } from "@/modules/org-connectors/schema-args";
 import {
   defaultOrgNameFromRepo,
   HOSTING_CHOICES,
@@ -280,13 +281,7 @@ function* completePendingSignIn(input: {
 
   let current = initial;
   if (current.step.kind === "device-code") {
-    const { verificationUrl, verificationUrlComplete, userCode } = current.step;
-    yield* e.Effect.log(
-      e.Option.match(verificationUrlComplete, {
-        onNone: () => `Open ${verificationUrl} and enter code ${userCode} to sign in to ${connector.name}.`,
-        onSome: (url) => `Open ${url} (or ${verificationUrl} with code ${userCode}) to sign in to ${connector.name}.`,
-      }),
-    );
+    yield* e.Effect.log(formatDeviceStepInstruction(current.step, `sign in to ${connector.name}`));
   } else {
     yield* e.Effect.log(`Open ${current.step.authorizationUrl} to sign in to ${connector.name}.`);
   }
