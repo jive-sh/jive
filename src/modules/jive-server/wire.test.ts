@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
+import { expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { version } from "../../../package.json";
@@ -13,14 +13,6 @@ import { deriveOrgSessionToken } from "./org-session-token";
  * Every call jive makes to a server, sent over its real HTTP client and recorded: the address, the bearer token, the body
  * as it is written, and what came of the answer. The snapshots were recorded on 0.35.1.
  */
-
-const NOW = Date.UTC(2026, 0, 1);
-beforeAll(() => {
-  setSystemTime(NOW);
-});
-afterAll(() => {
-  setSystemTime();
-});
 
 const session = { sessionToken: "person-session-0123456789", expiresAt: 1 };
 const derivedAcmeToken = await deriveOrgSessionToken(session.sessionToken, "acme");
@@ -82,7 +74,7 @@ const managed = {
   hosting: "managed",
   url: "https://happy-otter-123.convex.cloud",
 };
-/** An organization's server, found via `organizations:list`, then answering (zero `organizations:accessToken` calls). */
+/** An organization's server, found via `organizations:list`. */
 const onOrganization = (...answers: ReadonlyArray<Response>) => [servers(managed), ...answers];
 
 interface Case {
@@ -646,76 +638,7 @@ const cases: ReadonlyArray<Case> = [
     ask: chooses,
   },
 
-  // ---- jive-sh's worker
-  ...[
-    {
-      name: "a worker's token",
-      granted: Response.json({ token: "worker-token", expiresAt: NOW + 1 }),
-    },
-    {
-      name: "a worker's token refused",
-      granted: Response.json({}, { status: 403 }),
-    },
-    {
-      name: "a worker's token refused in an answer that holds one",
-      granted: Response.json({ token: "worker-token", expiresAt: NOW + 1 }, { status: 403 }),
-    },
-    {
-      name: "a worker's token that has expired",
-      granted: Response.json({ token: "worker-token", expiresAt: NOW }),
-    },
-    {
-      name: "a worker's token that outlives the access",
-      granted: Response.json({
-        token: "worker-token",
-        expiresAt: NOW + 600_001,
-      }),
-    },
-    {
-      name: "a worker's token with no end",
-      granted: Response.json({ token: "worker-token" }),
-    },
-  ].map(({ name, granted }): Case => ({
-    name,
-    answers: [
-      convexSuccess({
-        workerDeployment: "https://happy-otter-123.convex.cloud",
-        token: "access-token-0123456789",
-        expiresAt: NOW + 600_000,
-      }),
-      granted,
-    ],
-    ask: (server) =>
-      server.workerToken({
-        session,
-        organization: "jive-sh",
-        purpose: "work",
-        *sign(message) {
-          return `signed<${message}>`;
-        },
-      }),
-  })),
-  {
-    name: "a worker's server at another address",
-    answers: [
-      convexSuccess({
-        workerDeployment: "https://convex.example",
-        token: "access-token-0123456789",
-        expiresAt: NOW + 600_000,
-      }),
-    ],
-    ask: (server) =>
-      server.workerToken({
-        session,
-        organization: "jive-sh",
-        purpose: "intake",
-        *sign(message) {
-          return message;
-        },
-      }),
-  },
-
-  // ---- worker proxy (zero /worker/token, zero worker JWTs)
+  // ---- worker proxy
   {
     name: "a worker function proxied through jive-daemon",
     answers: [convexSuccess([{ name: "jive-sh", convexServer: managed }]), convexSuccess([{ workflow: "skillRefinement", budgets: { agents: 1, cpu: 1 } }])],

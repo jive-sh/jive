@@ -4,7 +4,6 @@ import { modules } from "@/modules";
 import { organizationKeyFailure } from "@/modules/organization-key/interface";
 import {
   jiveServerFailure,
-  JiveServerRefused,
   ProvisionAnswer,
   SystemConnection,
   type JiveServerError,
@@ -94,47 +93,6 @@ export class ExtensionDaemonImpl
   }): EffectGen<DaemonResponse> {
     const { session, machineSignIn, npmCredentialPoster } = this.dependencies;
     switch (request._tag) {
-      case "GetWorkerToken": {
-        if (!isInstalled("skill-sync"))
-          return {
-            _tag: "Refused",
-            reason: "worker grants are available only to the installed skill-sync daemon",
-          };
-        const maybeSession = yield* session.current();
-        if (e.Option.isNone(maybeSession)) {
-          this.dependencies.jiveServer.clearOrganizationDirectoryCache();
-          return { _tag: "Refused", reason: "worker grants are unavailable" };
-        }
-        const { jiveServer, machineIdentity: identity } = this.dependencies;
-        const grant = yield* e.Effect.result(
-          e.Effect.gen(() =>
-            jiveServer.workerToken({
-              session: maybeSession.value,
-              organization: request.organization,
-              purpose: request.purpose,
-              *sign(message) {
-                return yield* e.pipe(
-                  e.Effect.gen(() => identity.sign(message)),
-                  e.Effect.mapError(
-                    () =>
-                      new JiveServerRefused({
-                        call: "/worker/token",
-                        reason: "This machine could not sign its worker request.",
-                      }),
-                  ),
-                );
-              },
-            }),
-          ),
-        );
-        if (e.Result.isFailure(grant)) return { _tag: "Refused", reason: "worker grants are unavailable" };
-        return {
-          _tag: "WorkerToken",
-          organization: request.organization,
-          purpose: request.purpose,
-          ...grant.success,
-        };
-      }
       case "ProxyOrganizationWorkerFunction": {
         if (!isInstalled("skill-sync")) {
           return {

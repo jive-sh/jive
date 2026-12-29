@@ -5,7 +5,6 @@ import { convexToJson, jsonToConvex } from "convex/values";
 import type { api } from "@jive-sh/server-client";
 import {
   ConnectorGroups,
-  OrganizationAccess,
   OrganizationRole,
   OrganizationServers,
   RepositoryChoices,
@@ -46,7 +45,6 @@ const contract: {
   readonly requiredResources: Decodes<typeof RequiredResources, typeof api.organizations.requiredResources>;
   readonly organizationRole: Decodes<typeof OrganizationRole, typeof api.organizationMemberships.list>;
   readonly organizationServers: Decodes<typeof OrganizationServers, typeof api.organizations.list>;
-  readonly organizationAccess: Decodes<typeof OrganizationAccess, typeof api.organizations.accessToken>;
   readonly organizationConnectorGroups: Decodes<typeof ConnectorGroups, typeof connectorGroups>;
   readonly organizationRepositoryChoices: Decodes<typeof RepositoryChoices, typeof repositoryChoices>;
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
@@ -60,7 +58,6 @@ const contract: {
   requiredResources: true,
   organizationRole: true,
   organizationServers: true,
-  organizationAccess: true,
   organizationConnectorGroups: true,
   organizationRepositoryChoices: true,
   account: true,

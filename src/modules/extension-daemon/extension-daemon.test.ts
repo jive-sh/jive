@@ -166,15 +166,6 @@ const { privateKey: signingKey, publicKey: verifyingKey } = await crypto.subtle.
 const signingSpki = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("spki", verifyingKey)));
 
 const fakeServer = JiveServerImpl.mockLayer({
-  *workerToken(input) {
-    if (input.session.sessionToken !== storedSessionToken() || !(yield* input.sign("fixture organization proof")))
-      throw new Error("fixture did not receive a machine-signed request");
-    return {
-      deployment: "https://fixture.convex.cloud",
-      token: "fixture.worker.token",
-      expiresAt: Date.now() + 180_000,
-    };
-  },
   *proxyOrganizationWorkerFunction(input) {
     if (input.session.sessionToken !== storedSessionToken()) throw new Error("fixture did not receive the stored session");
     return {
@@ -1214,7 +1205,7 @@ describe("creating an organization as the person", () => {
   });
 });
 
-test("only the installed skill-sync daemon can request worker grants or proxy worker calls, even when the caller is installed jive", async () => {
+test("only the installed skill-sync daemon can proxy worker calls, even when the caller is installed jive", async () => {
   const ask = (request: DaemonRequest, isInstalledSkillSync: boolean) =>
     e.Effect.runPromise(
       e.pipe(
@@ -1232,11 +1223,6 @@ test("only the installed skill-sync daemon can request worker grants or proxy wo
         e.Effect.provide(daemonLayer(recordingPoster)),
       ),
     );
-  const tokenReq: DaemonRequest = {
-    _tag: "GetWorkerToken",
-    organization: "ozyman42",
-    purpose: "work",
-  };
   const fnReq: DaemonRequest = {
     _tag: "ProxyOrganizationWorkerFunction",
     organization: "ozyman42",
@@ -1252,21 +1238,10 @@ test("only the installed skill-sync daemon can request worker grants or proxy wo
     contentType: e.Option.some("application/json"),
     bodyBase64: e.Option.some(Buffer.from('{"item":"i1","text":"hi"}').toString("base64")),
   };
-  expect((await ask(tokenReq, false)).response).toMatchObject({
-    _tag: "Refused",
-  });
   expect((await ask(fnReq, false)).response).toMatchObject({ _tag: "Refused" });
   expect((await ask(httpReq, false)).response).toMatchObject({
     _tag: "Refused",
   });
-  const tokenAnswer = await ask(tokenReq, true);
-  expect(tokenAnswer.response).toMatchObject({
-    _tag: "WorkerToken",
-    organization: "ozyman42",
-    purpose: "work",
-    token: "fixture.worker.token",
-  });
-  expect(JSON.stringify(tokenAnswer)).not.toContain(storedSessionToken());
   const fnAnswer = await ask(fnReq, true);
   expect(fnAnswer.response).toMatchObject({
     _tag: "ProxiedWorkerFunction",

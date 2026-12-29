@@ -9,10 +9,6 @@ export const OrganizationServers = e.Schema.Array(
     convexServer: e.Schema.OptionFromOptionalKey(CreatedOrganizationValue.fields.convexServer),
   }),
 );
-export const OrganizationAccess = e.Schema.Struct({
-  token: e.Schema.NonEmptyString,
-  expiresAt: e.Schema.Finite,
-});
 export const OrganizationRole = e.Schema.Struct({
   role: e.Schema.Literals(["owner", "member"]),
 });

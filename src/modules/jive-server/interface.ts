@@ -153,24 +153,6 @@ export interface IJiveServer {
     readonly idToken: (audience: string) => EffectGen<string, string>;
   }): EffectGen<ProvisionAnswer, JiveServerError>;
   /**
-   * Deprecated Phase 1 compatibility fallback for pre-0.50 `skill-sync`: exchanges a device-bound
-   * `organizations:accessToken` and machine-signed proof for a short-lived worker JWT on
-   * `POST <workerDeployment>/worker/token` with no local token cache.
-   */
-  workerToken(input: {
-    readonly session: Session;
-    readonly organization: string;
-    readonly purpose: "work" | "intake";
-    readonly sign: (message: string) => EffectGen<string, JiveServerError>;
-  }): EffectGen<
-    {
-      readonly deployment: string;
-      readonly token: string;
-      readonly expiresAt: number;
-    },
-    JiveServerError
-  >;
-  /**
    * Proxies an allowlisted worker Convex function (`workers:*`, `workflowComments:comment*`) to `organization`'s Convex
    * deployment using a locally derived per-organization session token (`jive_org_...`). Never returns any session
    * token or derived token to the caller.

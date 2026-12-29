@@ -39,16 +39,6 @@ export type OneTimeCode = typeof OneTimeCode.Type;
 
 export const DaemonRequest = e.Schema.Union([
   /**
-   * Deprecated Phase 1 compatibility fallback for pre-0.50 `skill-sync` daemons. Exchanges this machine's session for a
-   * device-bound `organizations:accessToken` and machine-signed `/worker/token` JWT. Available ONLY to the installed
-   * `skill-sync` daemon verified via `peer-program.ts`. New callers use `ProxyOrganizationWorkerFunction` and
-   * `ProxyOrganizationWorkerHttp`.
-   */
-  e.Schema.TaggedStruct("GetWorkerToken", {
-    organization: e.Schema.NonEmptyString,
-    purpose: e.Schema.Literals(["work", "intake"]),
-  }),
-  /**
    * Proxies an allowlisted worker Convex function (`workers:*`, `workflowComments:comment*`) to `organization`'s Convex
    * deployment using a derived per-organization session token held strictly inside `jive-daemon`. Available ONLY to
    * the installed `skill-sync` daemon/worker binary verified via `peer-program.ts`.
@@ -268,13 +258,6 @@ export const CreateOrganizationOutcome = e.Schema.Union([
 export type CreateOrganizationOutcome = typeof CreateOrganizationOutcome.Type;
 
 export const DaemonResponse = e.Schema.Union([
-  e.Schema.TaggedStruct("WorkerToken", {
-    organization: e.Schema.NonEmptyString,
-    purpose: e.Schema.Literals(["work", "intake"]),
-    deployment: e.Schema.String,
-    token: e.Schema.String,
-    expiresAt: e.Schema.Number,
-  }),
   e.Schema.TaggedStruct("ProxiedWorkerFunction", {
     status: e.Schema.Number,
     bodyJson: e.Schema.String,
@@ -356,7 +339,7 @@ export type ResponseEnvelope = typeof ResponseEnvelope.Type;
 
 /**
  * What `SignAsMachine` signs. Its first line is none of Jive's own machine messages' (`jive-sign-in-open`,
- * `jive-sign-in-claim`, `jive-device-check-in`, `jive-organization-worker`), and the program's name follows, so a
+ * `jive-sign-in-claim`, `jive-device-check-in`), and the program's name follows, so a
  * signature made for one program counts neither for Jive nor for another program. The program's service checks the
  * signature over this same text.
  */

@@ -156,7 +156,7 @@ component"). For npm, the steps `packages:provision` ran in the server moved int
 
 Organization P-256 signing passkeys and organization SSH keys live on each organization's own Convex server
 (`keys:createPasskey`, `keys:lookupPasskey`, `keys:listPasskeys`, `keys:signPasskeyAssertion`, `keys:sshPublicKey`,
-`keys:signWithSshKey`), called with a 10-minute `organizations:accessToken` bearer from `@jive-sh/server`.
+`keys:signWithSshKey`), called with a session token that `jive-daemon` derives locally for that organization.
 `keys:signPasskeyAssertion` returns the raw ECDSA P-256 SHA-256 signature (`r‖s`) over
 `authenticatorData || sha256(clientDataJSON)` rather than a WebAuthn assertion.
 

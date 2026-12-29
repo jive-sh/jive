@@ -142,15 +142,6 @@ const OrganizationDirectoryValue = e.Schema.OptionFromNullOr(
     url: e.Schema.NonEmptyString,
   }),
 );
-const DeviceBoundOrganizationAccess = e.Schema.Struct({
-  workerDeployment: e.Schema.String,
-  token: e.Schema.NonEmptyString,
-  expiresAt: e.Schema.Finite,
-});
-const WorkerGrantValue = e.Schema.Struct({
-  token: e.Schema.NonEmptyString,
-  expiresAt: e.Schema.Finite,
-});
 const NPM_PROVISION_PATH = "/ci/package-registry/provision";
 
 /** Exact Convex function paths local background workers (`skill-sync-daemon`) may invoke via `jive-daemon`. */
@@ -421,51 +412,6 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (response.status !== 200 && body.status !== "refused")
       return yield* refused(`the organization's npm provisioning route returned HTTP ${response.status}`);
     return provisionAnswer(body);
-  }
-
-  *workerToken({ session, organization, purpose, sign }: Parameters<IJiveServer["workerToken"]>[0]) {
-    const call = "/worker/token";
-    const refused = () =>
-      new JiveServerRefused({
-        call,
-        reason: "The organization could not grant worker access.",
-      });
-    const access = yield* this.call(
-      "action",
-      makeFunctionReference<"action">("organizations:accessToken"),
-      {
-        organization,
-        sessionToken: session.sessionToken,
-        deviceBound: true,
-      },
-      DeviceBoundOrganizationAccess,
-    );
-    if (!/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(access.workerDeployment)) return yield* refused();
-    const url = organizationActionsOrigin(access.workerDeployment) + call;
-    const signedAt = Date.now();
-    const tokenHash = new Bun.CryptoHasher("sha256").update(access.token).digest("hex");
-    const signature = yield* sign(["jive-organization-worker", organization, purpose, signedAt, tokenHash].join("\n"));
-    const request = e.pipe(
-      HttpClientRequest.post(url),
-      HttpClientRequest.bodyJsonUnsafe({ purpose, signedAt, signature }),
-      HttpClientRequest.bearerToken(access.token),
-    );
-    const response = yield* e.pipe(
-      this.getDependency(HttpClient.HttpClient).execute(request),
-      e.Effect.provideService(FetchHttpClient.RequestInit, {
-        redirect: "error",
-      }),
-      e.Effect.mapError(() => refused()),
-    );
-    if (response.status !== 200) return yield* refused();
-    const grant = yield* e.pipe(
-      HttpClientResponse.schemaBodyJson(WorkerGrantValue)(response),
-      e.Effect.mapError(() => refused()),
-    );
-    const credentials = [session.sessionToken, access.token].filter((credential) => credential !== "");
-    if (credentials.length > 0 && repeatsCredential(grant, credentials)) return yield* refused();
-    if (grant.expiresAt <= Date.now() || grant.expiresAt > access.expiresAt) return yield* refused();
-    return { deployment: access.workerDeployment, ...grant };
   }
 
   *proxyOrganizationWorkerFunction({
@@ -1274,7 +1220,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
   /**
    * Calls a function on `organization`'s Convex server authenticated with a locally derived per-organization session
-   * token (`jive_org_...`) passed in `args.sessionToken`. Zero calls to `organizations:accessToken` and zero token caching.
+   * token (`jive_org_...`) passed in `args.sessionToken`. The derived token is never cached.
    */
   private *callOrganizationServer<Kind extends "query" | "action" | "mutation", BaseArgs extends Record<string, unknown>, A>(input: {
     readonly session: Session;
@@ -1313,7 +1259,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     return yield* e.Effect.fail(attempt.failure);
   }
 
-  /** `kind` is the function's own (`F["_type"]`), passed because `api` only carries it in types. An organization's deployment accepts its own bearer token. */
+  /** `kind` is the function's own (`F["_type"]`), passed because `api` only carries it in types. */
   private *call<F extends FunctionReference<"query" | "action" | "mutation">, A>(
     kind: F["_type"],
     fn: F,

@@ -379,7 +379,7 @@ const connecting = (connector: string): ConnectRequest => ({
   reach: [],
 });
 
-test("user session calls org Convex connectors:discover, connect, pollConnect, disconnect, and on with cached org bearer", async () => {
+test("user session calls org Convex connectors:discover, connect, pollConnect, disconnect, and on with a locally derived session token", async () => {
   const { requests, layer } = makeServerHarness();
   const session = {
     sessionToken: "user-session-secret",
@@ -471,8 +471,10 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
     ref: e.Option.some("maple.prod"),
   });
 
-  // Zero organizations:accessToken exchanges — all 6 org calls use locally derived org sessionToken!
-  expect(requests.filter((request) => convexCall(request).path === "organizations:accessToken")).toHaveLength(0);
+  expect(requests.filter(({ url }) => url.startsWith(convexUrl)).map((request) => convexCall(request).path)).toEqual([
+    "organizations:list",
+    "organizations:list",
+  ]);
   const expectedOrgToken = await deriveOrgSessionToken(session.sessionToken, "acme");
   const orgCalls = requests.filter((r) => r.url.startsWith(deployment));
   expect(orgCalls.map((request) => convexCall(request).args)).toEqual([

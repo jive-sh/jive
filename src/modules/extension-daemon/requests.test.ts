@@ -336,12 +336,7 @@ test("an unsafe SSH cache cannot produce a successful logout or remove keys else
 describe("signed out", () => {
   const signedOut = "this machine is not signed in to Jive";
   const loginFirst = `${signedOut}; run \`jive user login\` first`;
-  test("the CLI cannot request worker grants or proxy worker calls and a signed-out skill-sync daemon is refused", async () => {
-    const tokenRequest = '{"_tag":"GetWorkerToken","organization":"jive-sh","purpose":"work"}';
-    expect(await answers(tokenRequest)).toEqual([
-      answered('{"_tag":"Refused","reason":"worker grants are available only to the installed skill-sync daemon"}'),
-    ]);
-    expect(await answersFor("skill-sync", tokenRequest)).toEqual([answered('{"_tag":"Refused","reason":"worker grants are unavailable"}')]);
+  test("the CLI cannot proxy worker calls and a signed-out skill-sync daemon is refused", async () => {
     const fnRequest = '{"_tag":"ProxyOrganizationWorkerFunction","organization":"jive-sh","kind":"query","path":"workers:budgets","argsJson":"{}"}';
     expect(await answers(fnRequest)).toEqual([
       answered('{"_tag":"Refused","reason":"worker proxy requests are available only to the installed skill-sync daemon"}'),

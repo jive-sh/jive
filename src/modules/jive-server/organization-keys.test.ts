@@ -44,7 +44,7 @@ function keysAnswer({ path, args }: OrganizationCall): Response {
   }
 }
 
-/** Jive's server, naming acme's deployment URL (zero `organizations:accessToken` calls), and acme's own server. */
+/** Jive's server, naming acme's deployment URL, and acme's own server. */
 function makeHarness({ answer }: { readonly answer: (call: OrganizationCall, callNumber: number) => Response }) {
   const coreCalls: Array<string> = [];
   const organizationCalls: Array<OrganizationCall> = [];
@@ -73,7 +73,7 @@ function makeHarness({ answer }: { readonly answer: (call: OrganizationCall, cal
   };
 }
 
-test("derives per-organization sessionToken locally with zero organizations:accessToken calls across all org keys APIs", async () => {
+test("derives the session token locally for every organization key operation", async () => {
   const { coreCalls, organizationCalls, layer } = makeHarness({
     answer: keysAnswer,
   });
@@ -142,7 +142,6 @@ test("derives per-organization sessionToken locally with zero organizations:acce
     maybeSshKey: e.Option.some(sshPublicKey),
     sshSignature: wireSignature,
   });
-  // Only organizations:list — NEVER organizations:accessToken!
   expect(coreCalls).toEqual(["organizations:list"]);
   expect(organizationCalls).toEqual([
     {
