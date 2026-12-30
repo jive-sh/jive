@@ -1,35 +1,15 @@
-/**
- * Emits `@jive-sh/jive`'s plan-driven CI/CD build plan (`jive:cicd:build:plan`) by running
- * `jive-library cicd build-plan` and pinning the post-matrix `assemble` job to `macos-latest`.
- *
- * The five per-platform AoT compilation legs cross-compile on `ubuntu-latest` in parallel, while
- * `assemble` (`JIVE_BUILD_TARGET=base`) runs on macOS so `native/secure-enclave/build.ts` can
- * compile the universal Swift `native/bin/jive-secure-enclave` helper before `jive-library`
- * copies `native/bin` into `dist/base/`.
- */
+/** The base package includes a universal Swift helper. Only that task needs a macOS runner. */
 import * as e from "effect";
 import { BuildPlan } from "jive-abstract-library";
 
-const ASSEMBLE_RUNNER = "macos-latest";
 const BuildPlanJson = e.Schema.fromJsonString(BuildPlan);
 
-/** Pins a `BuildPlan`'s post-matrix `assemble` runner to `macos-latest` when `assemble` is present. */
-export function pinMacosAssemble(plan: BuildPlan): BuildPlan {
-  const maybeAssemble = e.Option.fromUndefinedOr(plan.assemble);
-  if (e.Option.isNone(maybeAssemble)) return plan;
-  return {
-    ...plan,
-    assemble: {
-      ...maybeAssemble.value,
-      runsOn: ASSEMBLE_RUNNER,
-    },
-  };
-}
-
-/** Decodes `jive-library cicd build-plan` stdout, pins `assemble.runsOn` to macOS, and re-encodes it. */
 export function rewriteBuildPlanJson(stdout: string): string {
-  const decoded = e.Schema.decodeUnknownSync(BuildPlanJson, { onExcessProperty: "error" })(stdout.trim());
-  return e.Schema.encodeSync(BuildPlanJson)(pinMacosAssemble(decoded));
+  const plan = e.Schema.decodeUnknownSync(BuildPlanJson, { onExcessProperty: "error" })(stdout.trim());
+  return e.Schema.encodeSync(BuildPlanJson)({
+    ...plan,
+    tasks: plan.tasks.map((task) => (task.id === "base" ? { ...task, runsOn: "macos-latest" } : task)),
+  });
 }
 
 if (import.meta.main) {

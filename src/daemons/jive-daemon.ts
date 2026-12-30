@@ -14,8 +14,8 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
  * The one Jive daemon. It serves the SSH agent socket (`~/.jive/signing-agent.sock`) and its own API socket
  * (`~/.jive/jive-daemon.sock`), which `jive`, `jive-ssh-sign`, `skill-sync`, and local tools ask, in
  * this process, on one session. It holds no key: signing goes to `@jive-sh/server` with this machine's session. It
- * also watches npm for new versions of the abstracts `jive create` can use and keeps each one's create options in the
- * create cache, which its API socket answers (`modules/abstract-releases`). It tells the server which computer this
+ * refreshes the public completion index and the signed-in user's org catalogs in the background, answering Tab
+ * from local snapshots (`modules/completion-cache`). It tells the server which computer this
  * session is on (`modules/machine-check-in`). Starts at login.
  *
  * A source run stands down when this pidfile, or an older `jive-signing-agent` or `jive-extension-daemon` pidfile,
@@ -51,7 +51,7 @@ BunRuntime.runMain(
           serveSigningAgent(paths.agentSocket),
           runExtensionDaemon({ paths, legacyManifestDirs }),
           e.Effect.gen(function* () {
-            return yield* (yield* modules.abstractReleases).watch();
+            return yield* (yield* modules.completionCache).watch();
           }),
           e.Effect.gen(function* () {
             return yield* (yield* modules.machineCheckIn).watch();

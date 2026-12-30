@@ -48,6 +48,8 @@ export const jiveHomePaths = (homeDirectory: string) => {
      * (`modules/abstract-releases`), so a restarted daemon answers before it has asked npm again. Only the daemon writes it.
      */
     createCacheFile: path.join(jiveHome, "create-cache.json"),
+    /** Only public package metadata. Session-specific completions never go to disk. */
+    completionIndexFile: path.join(jiveHome, "completion-index.json"),
   };
 };
 export type JiveHomePaths = ReturnType<typeof jiveHomePaths>;

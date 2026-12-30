@@ -185,6 +185,12 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
+  *completions(input: { readonly organization?: string }): ReturnType<IDaemonClient["completions"]> {
+    const response = yield* this.ask({ _tag: "GetCompletions", ...input }, e.Duration.millis(300));
+    if (response._tag === "Completions") return response.snapshot;
+    return yield* new DaemonDidNotAnswer({ detail: response._tag === "Failed" ? response.message : `it answered GetCompletions with ${response._tag}` });
+  }
+
   *listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer> {
     const response = yield* this.ask({ _tag: "ListCreatablePackages" });
     if (response._tag === "CreatablePackages") return response.packages;

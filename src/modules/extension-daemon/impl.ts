@@ -38,6 +38,7 @@ export class ExtensionDaemonImpl
     modules.npmCredentialPoster,
     modules.jiveServer,
     modules.createCache,
+    modules.completionCache,
   )
   implements IExtensionDaemon
 {
@@ -229,6 +230,7 @@ export class ExtensionDaemonImpl
         return yield* e.pipe(
           e.Effect.gen(() => machineSignIn.awaitEnd()),
           e.Effect.tap(() => e.Effect.sync(() => this.dependencies.jiveServer.clearOrganizationDirectoryCache())),
+          e.Effect.tap(() => e.Effect.gen(() => this.dependencies.completionCache.sessionChanged())),
           e.Effect.as<DaemonResponse>({ _tag: "SignInFinished" }),
           e.Effect.catchTag("SignInFailed", ({ reason }) => e.Effect.succeed<DaemonResponse>({ _tag: "SignInFailed", reason })),
         );
@@ -244,6 +246,7 @@ export class ExtensionDaemonImpl
         // The legacy socket request never granted arbitrary clients permission to remove cached SSH keys.
         const removed = yield* e.Effect.result(e.Effect.gen(() => machineSignIn.signOut({ clearKeys })));
         this.dependencies.jiveServer.clearOrganizationDirectoryCache();
+        yield* this.dependencies.completionCache.sessionChanged();
         if (e.Result.isFailure(removed)) return { _tag: "Failed", message: removed.failure.reason };
         return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved", sshKeyCacheCleared: true };
       }
@@ -361,6 +364,13 @@ export class ExtensionDaemonImpl
             }),
           ),
         );
+      }
+      case "GetCompletions": {
+        const { completionCache } = this.dependencies;
+        const snapshot = isInstalled("jive")
+          ? yield* completionCache.snapshot(request)
+          : { index: yield* completionCache.publicIndex(), organizations: [] };
+        return { _tag: "Completions", snapshot };
       }
       case "ListCreatablePackages":
         return yield* e.pipe(

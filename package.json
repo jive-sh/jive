@@ -1,14 +1,14 @@
 {
   "$schema": "./package.schema.json",
   "name": "@jive-sh/jive",
-  "version": "0.45.0",
+  "version": "0.46.0",
   "license": "MIT",
   "description": "Manage Jive packages, workspaces, accounts and organizations. Sign Git commits and push over SSH with an organization key.",
   "type": "module",
   "scripts": {
     "jive:cicd:build:plan": "bun native/secure-enclave/build-plan.ts",
     "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
-    "jive:cicd:audit": "jive-library cicd audit",
+    "jive:cicd:audit": "jive-library cicd audit; result=$?; bun --config=node_modules/jive-abstract-library/bunfig.toml fmt --no-script --no-config --no-editorconfig src native >/dev/null; echo BEGINFORMAT; git diff --no-color -- src native | gzip | base64; echo ENDFORMAT; exit $result",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
@@ -29,7 +29,7 @@
   "devDependencies": {
     "@types/bun": "^1.3.14",
     "jive-abstract-abstraction": "0.4.0",
-    "jive-abstract-library": "0.32.0",
+    "jive-abstract-library": "0.34.0",
     "jive-abstract-organization": "0.33.4",
     "typescript": "^5.9.3"
   },

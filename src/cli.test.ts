@@ -72,7 +72,7 @@ test("package and user menus keep summaries separate from instructions", async (
 });
 
 test("org offers init, SSH and lists connectors without a subcommand", async () => {
-  await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on", "ssh"]);
+  await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on", "ssh", "workflows"]);
   const orgHelp = await jive("org", "--help");
   expect(orgHelp.exitCode).toBe(0);
   expect(orgHelp.stdout).toContain("jive org init [--connector <system>]");

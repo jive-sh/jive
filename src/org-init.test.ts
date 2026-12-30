@@ -3,6 +3,8 @@ import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, OSPlatformImpl } from "jive-abstract-library";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/errors";
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, type ConvexServerChoice } from "@/modules/jive-server/interface";
 import type {
@@ -272,9 +274,6 @@ async function runOrgInit(args: ReadonlyArray<string>, state: HarnessState = DEF
   });
 
   const fakeServer = JiveServerImpl.mockLayer({
-    *listOrganizations() {
-      return ["jive-sh"];
-    },
     *listPendingGitHostConnectors() {
       optionsCalls += 1;
       if (e.Option.isSome(state.maybeFailOptionsWith)) return yield* state.maybeFailOptionsWith.value;
@@ -328,6 +327,14 @@ async function runOrgInit(args: ReadonlyArray<string>, state: HarnessState = DEF
           e.Layer.provideMerge(fakeServer),
           e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
         ),
+      ),
+      e.Effect.provide(
+        DaemonClientImpl.mockLayer({
+          *completions() {
+            const snapshot: CompletionSnapshot = { index: { format: 1, packages: [] }, organizations: ["jive-sh"] };
+            return snapshot;
+          },
+        }),
       ),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(OSPlatformImpl.Layer),

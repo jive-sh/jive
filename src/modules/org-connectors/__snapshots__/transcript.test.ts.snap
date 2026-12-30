@@ -3167,8 +3167,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout ancient.relic
+"stdout ancient.relic
 sleep.nap
 things.loose
 things.metric
@@ -3178,8 +3177,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout create
+"stdout create
 get
 list
 poke
@@ -3191,20 +3189,17 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "nothing.here" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "ancient.relic" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout create
+"stdout create
 get
 list
 remove
@@ -3214,8 +3209,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --blob
+"stdout --blob
 --connector
 --count
 --exact
@@ -3245,8 +3239,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--name" "n" "--size=1" "--connector" "demo.prod" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --blob
+"stdout --blob
 --count
 --exact
 --extra
@@ -3273,8 +3266,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "update" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --connector
+"stdout --connector
 --id
 --input
 --note
@@ -3285,8 +3277,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.metric" "list" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --connector
+"stdout --connector
 --input
 --workflow
 
@@ -3294,8 +3285,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "vanish" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --connector
+"stdout --connector
 --input
 --workflow
 
@@ -3303,8 +3293,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "nothing.here" "get" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --connector
+"stdout --connector
 --input
 --workflow
 
@@ -3312,8 +3301,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout demo.prod
+"stdout demo.prod
 demo.staging
 other.default
 
@@ -3321,22 +3309,19 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--workflow" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout deploy
+"stdout deploy
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--input" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout -
+"stdout -
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector" "other.default" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --input
+"stdout --input
 --title
 --workflow
 
@@ -3344,8 +3329,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector=other.default" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --input
+"stdout --input
 --title
 --workflow
 
@@ -3353,8 +3337,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector=other:c1" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --input
+"stdout --input
 --title
 --workflow
 
@@ -3362,8 +3345,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--connector=missing.x" "--" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --blob
+"stdout --blob
 --count
 --exact
 --extra
@@ -3392,144 +3374,122 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "sleep.nap" "create" "--minutes" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 20
+"stdout 20
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "nothing.here" "create" "--minutes" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.metric" "list" "--parent" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "update" "--id" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--other" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "stray" "--live" "--kind" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout gear
+"stdout gear
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--owner" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--size" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--count" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--stamp" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--live" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout false
+"stdout false
 true
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--nothing" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout null
+"stdout null
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--kind" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout gear
+"stdout gear
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--level" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 3
+"stdout 3
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--exact" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout true
+"stdout true
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--void" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout null
+"stdout null
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--blob" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--tags" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--place" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--labels" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--limit" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout null
+"stdout null
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--severity" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout critical
+"stdout critical
 false
 true
 warn
@@ -3538,33 +3498,28 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--extra" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--hook" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--lists" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout null
+"stdout null
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "on" "things.thing" "create" "--unknown" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout demo
+"stdout demo
 idle
 old
 other
@@ -3573,8 +3528,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "demo" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --input
+"stdout --input
 --method
 --resource
 
@@ -3582,8 +3536,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "demo" "--resource" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout things.loose
+"stdout things.loose
 things.metric
 things.thing
 
@@ -3591,8 +3544,7 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "demoMount" "--resource" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout things.loose
+"stdout things.loose
 things.metric
 things.thing
 
@@ -3600,47 +3552,40 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "other" "--resource" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout things.thing
+"stdout things.thing
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "missing" "--resource" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "demo" "--input" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout label=
+"stdout label=
 region=
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "other" "--input" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "missing" "--input" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "connect" "idle" "--input" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "disconnect" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout demo.prod
+"stdout demo.prod
 demo.staging
 old.default
 other.default
@@ -3649,15 +3594,13 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "disconnect" "demo.prod" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout --forget-unreadable
+"stdout --forget-unreadable
 
 exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "disconnect" "demo.prod" "--forget-unreadable" "" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-stdout 
+"stdout 
 exit 0"
 `;
 
@@ -3733,9 +3676,7 @@ exit 3"
 
 exports[`as user whose session ended 11`] = `
 ""--compgen" "org" ""
-stdout 
-stderr 
-jive: could not list choices: The session token opens no live session.
+stdout init
 
 exit 0"
 `;
@@ -3743,9 +3684,6 @@ exit 0"
 exports[`as user whose session ended 12`] = `
 ""--compgen" "org" "acme" "on" ""
 stdout 
-stderr 
-jive: could not list choices: your Jive session has expired or was ended
-
 exit 0"
 `;
 
@@ -3821,19 +3759,13 @@ exit 1"
 exports[`as user of another organization 11`] = `
 ""--compgen" "org" ""
 stdout init
-acme
-unhosted
 
 exit 0"
 `;
 
 exports[`as user of another organization 12`] = `
 ""--compgen" "org" "acme" "on" ""
-sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_8vAlDjqV7Emnp3m0iHQOc9FQhvCESRhx8ZvDBZvS2ZM"},"format":"convex_encoded_json"}
 stdout 
-stderr 
-jive: could not list choices: Only members see its connectors
-
 exit 0"
 `;
 
@@ -3930,13 +3862,7 @@ exit 0"
 
 exports[`as job 12`] = `
 ""--compgen" "org" "acme" "on" ""
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-stdout ancient.relic
-sleep.nap
-things.loose
-things.metric
-things.thing
-
+stdout 
 exit 0"
 `;
 
@@ -4033,13 +3959,7 @@ exit 0"
 
 exports[`as job not signed in 12`] = `
 ""--compgen" "org" "acme" "on" ""
-sent POST https://acme-org.convex.site/ci/connectors/discover as Bearer id-token-for-jive-organization:acme: {}
-stdout ancient.relic
-sleep.nap
-things.loose
-things.metric
-things.thing
-
+stdout 
 exit 0"
 `;
 
@@ -4123,8 +4043,5 @@ exit 0"
 exports[`as nobody 12`] = `
 ""--compgen" "org" "acme" "on" ""
 stdout 
-stderr 
-jive: could not list choices: not logged in
-
 exit 0"
 `;

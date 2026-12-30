@@ -6,6 +6,7 @@ import type { NamedPipeline, NewOrganization, ProvisionAnswer } from "@/modules/
 import type { DaemonRequest, DaemonResponse, SessionStatus } from "@/modules/extension-daemon/protocol";
 import type { SignInFailed, SignInPage } from "@/modules/session/interface";
 import type { PackageNotCreatable } from "@/modules/create-cache/interface";
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 
 /**
@@ -54,6 +55,8 @@ export interface IDaemonClient {
   chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
   /** The one Jive organization whose server declares this Git host owner for the signed-in user. */
   resolveGitHostOrganization(owner: string): EffectGen<string, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused>;
+  /** One local snapshot for Tab. Missing private fields never trigger a remote lookup. */
+  completions(input: { readonly organization?: string }): EffectGen<CompletionSnapshot, DaemonNotRunning | DaemonDidNotAnswer>;
   /** The packages the daemon's create cache holds that `jive create` can use (`ListCreatablePackages`). */
   listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer>;
   /** One package and its create options from the daemon's create cache (`GetCreatablePackage`), loaded there first when it holds none. */

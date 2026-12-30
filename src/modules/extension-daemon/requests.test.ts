@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
+import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, JiveServerUnreachable, SignInClaim } from "@/modules/jive-server/interface";
@@ -46,6 +47,17 @@ const gitHostRequests: Array<{
 let maybeStalled = e.Option.none<e.Deferred.Deferred<boolean>>();
 const layer = e.pipe(
   ExtensionDaemonImpl.Layer,
+  e.Layer.provideMerge(
+    CompletionCacheImpl.mockLayer({
+      *publicIndex() {
+        return { format: 1 as const, packages: [] };
+      },
+      *snapshot({ organization }) {
+        return { index: { format: 1 as const, packages: [] }, organizations: ["acme"], workflows: organization === "acme" ? [{ name: "release" }] : [] };
+      },
+      *sessionChanged() {},
+    }),
+  ),
   e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer({})),
   e.Layer.provideMerge(
@@ -185,6 +197,17 @@ beforeEach(() => {
 
 const userIdentity = '{"_tag":"WhoAmI","includeOrganizations":true}';
 const logout = '{"_tag":"SignOutAndConfirm"}';
+
+test("only the installed CLI receives private completion data, and no Tab request asks a server", async () => {
+  const request = '{"_tag":"GetCompletions","organization":"acme"}';
+  const publicOnly = answered('{"_tag":"Completions","snapshot":{"index":{"format":1,"packages":[]},"organizations":[]}}');
+  expect(await answersFor("other", request)).toEqual([publicOnly]);
+  expect(await answersFor("skill-sync", request)).toEqual([publicOnly]);
+  expect(await answers(request)).toEqual([
+    answered('{"_tag":"Completions","snapshot":{"index":{"format":1,"packages":[]},"organizations":["acme"],"workflows":[{"name":"release"}]}}'),
+  ]);
+  expect(server.requestedMemberships).toEqual([]);
+});
 
 describe("Git host organization", () => {
   const request = '{"_tag":"ResolveGitHostOrganization","owner":"acme-Labs"}';

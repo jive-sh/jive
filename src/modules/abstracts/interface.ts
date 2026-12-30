@@ -60,12 +60,6 @@ export interface IAbstracts {
   release(input: { readonly name: string; readonly maybeVersion: e.Option.Option<string> }): EffectGen<AbstractRelease, AbstractUnavailable | NotAnAbstract>;
   /** The npm account that publishes `@jive-sh/jive`, whose code already runs here; none when npm names no account. */
   jivesPublisher(): EffectGen<e.Option.Option<string>, AbstractUnavailable>;
-  /**
-   * Every package on npm whose name is a `jive-abstract-<kind>` (`isAbstractName`), up to `MOST_ABSTRACTS`, from npm's
-   * name-sorted listing of all its packages, which holds a package from its first publish. npm's search is full text
-   * and lags, so it is not used.
-   */
-  publishedNames(): EffectGen<ReadonlyArray<string>, AbstractUnavailable>;
 }
 
 /** One version of a package, as npm's document for that version states it: read without downloading the package. */

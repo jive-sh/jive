@@ -7,6 +7,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import { DiscoveredCatalog } from "@/modules/jive-server/organization-connectors";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
@@ -25,6 +28,8 @@ import { OrgConnectorsImpl } from "./impl";
 const deployment = "https://acme-org.convex.cloud";
 const ciOrigin = "https://acme-org.convex.site";
 const catalog = readFileSync(path.join(import.meta.dir, "transcript.catalog.json"), "utf8");
+
+const cachedCatalog = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(DiscoveredCatalog))(catalog);
 
 const scratch = mkdtempSync(path.join(tmpdir(), "jive-org-transcript-"));
 beforeAll(() => {
@@ -111,7 +116,9 @@ function answerOf(request: FakeRequest): Response {
 
 async function transcript({ as, stdin, args }: Run): Promise<string> {
   const lines: Array<string> = [];
+  let requests = 0;
   const servers = fakeServers((request) => {
+    requests += 1;
     const { method, url, maybeAuthorization, text } = request;
     // Which organization server a name leads to, and the token for it, are the same in every run.
     if (!/"path":"(organizations:|organizationBuildPlan:)/.test(text)) {
@@ -206,6 +213,14 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
           ),
         ),
       ),
+      e.Effect.provide(
+        DaemonClientImpl.mockLayer({
+          *completions({ organization }) {
+            const snapshot: CompletionSnapshot = { index: { format: 1, packages: [] }, organizations: as === "user" ? ["acme", "unhosted"] : [] };
+            return as === "user" && organization === "acme" ? { ...snapshot, catalog: cachedCatalog } : snapshot;
+          },
+        }),
+      ),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(e.pipe(host, e.Layer.provide(OSPlatformImpl.Layer))),
       e.Effect.provide(
@@ -220,6 +235,7 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
       e.Effect.exit,
     ),
   );
+  if (args[0] === "--compgen") expect(requests).toBe(0);
   const outcome = e.Exit.match(exit, {
     onSuccess: () => "exit 0",
     onFailure: (cause) =>
