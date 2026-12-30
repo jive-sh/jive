@@ -8,14 +8,14 @@ type WorkflowRequest = { readonly _tag: "List" } | { readonly _tag: "Inspect"; r
 
 export function parseWorkflowWords(spelling: WorkflowSpelling, args: ReadonlyArray<string>): e.Result.Result<WorkflowRequest, string> {
   const singular = spelling === "workflow";
-  if (singular ? args.length === 1 && args[0] === "list" : args.length === 0) return e.Result.succeed({ _tag: "List" });
+  if (singular ? args.length === 1 && e.Option.contains(e.Array.head(args), "list") : args.length === 0) return e.Result.succeed({ _tag: "List" });
   const maybeName = e.Array.head(args);
-  if (e.Option.isNone(maybeName) || maybeName.value.startsWith("-") || (singular && args[1] !== "get")) {
+  if (e.Option.isNone(maybeName) || maybeName.value.startsWith("-") || (singular && !e.Option.contains(e.Array.get(args, 1), "get"))) {
     return e.Result.fail(singular ? "Use workflow list or workflow <name> get" : "Give a workflow name before --input");
   }
   const rest = args.slice(singular ? 2 : 1);
   const maybeField = e.Array.get(rest, 1);
-  if (rest.length !== 0 && (rest.length !== 2 || rest[0] !== "--input" || !e.Option.exists(maybeField, (name) => name !== "" && !name.startsWith("-")))) {
+  if (rest.length !== 0 && (rest.length !== 2 || !e.Option.contains(e.Array.head(rest), "--input") || !e.Option.exists(maybeField, (name) => name !== "" && !name.startsWith("-")))) {
     return e.Result.fail("Use --input <field> to inspect one input");
   }
   return e.Result.succeed({ _tag: "Inspect", name: maybeName.value, maybeField });
@@ -33,8 +33,7 @@ function resolveWorkflow(name: string, installed: WorkflowSummaries, index: Comp
   const candidates = publishedWorkflows(index).filter((entry) => {
     if (entry.name !== name) return false;
     if (e.Option.isNone(maybeInstalled)) return true;
-    const { packageName, version } = maybeInstalled.value;
-    return (packageName === undefined || entry.packageName === packageName) && (version === undefined || entry.version === version);
+    return e.Option.contains(e.Option.fromUndefinedOr(maybeInstalled.value.packageName), entry.packageName) && e.Option.contains(e.Option.fromUndefinedOr(maybeInstalled.value.version), entry.version);
   });
   const maybePublished = e.Option.filter(e.Array.head(candidates), () => candidates.length === 1);
   return { maybeInstalled, maybePublished, ambiguous: candidates.length > 1 };
@@ -62,11 +61,11 @@ export function completeWorkflowWords(
   if (singular && name === "list") return [];
   const { maybePublished, maybeInstalled } = resolveWorkflow(name, workflows, index);
   if (singular && typed.length === 1) return e.Option.isSome(maybeInstalled) || e.Option.isSome(maybePublished) ? ["get"] : [];
-  if (singular && typed[1] !== "get") return [];
+  if (singular && !e.Option.contains(e.Array.get(typed, 1), "get")) return [];
   if (e.Option.isNone(maybePublished) || maybePublished.value.inputs.length === 0) return [];
   const tail = typed.slice(singular ? 2 : 1);
   if (tail.length === 0) return ["--input"];
-  if (tail.length !== 1 || tail[0] !== "--input") return [];
+  if (tail.length !== 1 || !e.Option.contains(e.Array.head(tail), "--input")) return [];
   const { inputs } = maybePublished.value;
   if (!current.includes("=")) return inputs.map(({ name }) => name).sort();
   return inputs.flatMap((field) => (current.startsWith(field.name + "=") ? fieldValues(field).map((value) => `${field.name}=${value}`) : []));

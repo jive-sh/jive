@@ -26,7 +26,9 @@ test("the public index request carries no session and cannot follow a redirect",
     ),
   );
   expect(result).toEqual(index);
-  expect(requests).toEqual([{ url: `${convexSiteUrl}/completion-index`, method: "GET", maybeAuthorization: e.Option.none(), redirect: "error", text: "", body: {} }]);
+  expect(requests).toEqual([
+    { url: `${convexSiteUrl}/completion-index`, method: "GET", maybeAuthorization: e.Option.none(), redirect: "error", text: "", body: {} },
+  ]);
 });
 
 test("invalid package identifiers and terminal control characters cannot enter the cache", () => {
@@ -47,7 +49,7 @@ test("workflow discovery uses the org session and the installed npm version even
     request.url === `${convexUrl}/api/query`
       ? convexSuccess([{ name: organization, convexServer: { hosting: "managed", url } }])
       : convexSuccess([
-          { name: "draft", registered: null },
+          { name: "draft", registered: e.Option.getOrNull(e.Option.none()) },
           { name: "local", registered: { version: "2" } },
           { name: "build", registered: { version: "3", package: { name: "jive-agentic-workflow-build", version: "1.2.3" } } },
         ]),

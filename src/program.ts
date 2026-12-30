@@ -438,6 +438,9 @@ ${TOOL_NAME} org <organization> on <provider>.<resource> <action>
 ${TOOL_NAME} org <organization> ssh [options] <destination> [command...]
 ${TOOL_NAME} org <organization> workflows [<workflow> [--input <field>[=<choice>]]]`,
     *choices() {
+      // The CLI also asks for choices to explain invalid input. Only shell completion needs a daemon read.
+      const args = yield* (yield* e.Stdio.Stdio).args;
+      if (!e.Option.contains(e.Array.head(args), "--compgen")) return ["init"];
       const { organizations } = yield* completionSnapshot({});
       return ["init", ...organizations.filter((organization) => organization !== "init")];
     },
@@ -491,9 +494,9 @@ Connect an account for <connector> on ${organization} (installing the connector 
       maybeComplete: e.Option.some(function* (words) {
         const snapshot = yield* completionSnapshot({ organization });
         if (!snapshot.organizations.includes(organization)) return [];
-        const { index, catalog } = snapshot;
-        const installed = catalog?.organization === organization ? { catalog } : {};
-        return safeWords(completeAssignments(words, (normalized) => completeConnectWords({ ...installed, index, ...normalized })));
+        const { index } = snapshot;
+        const maybeInstalled = e.Option.filter(e.Option.fromUndefinedOr(snapshot.catalog), (entry) => entry.organization === organization);
+        return safeWords(completeAssignments(words, (normalized) => completeConnectWords(e.Option.match(maybeInstalled, { onNone: () => normalized, onSome: (catalog) => ({ catalog, ...normalized }) }), index)));
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
@@ -556,8 +559,11 @@ Connect an account for <connector> on ${organization} (installing the connector 
 
 Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${organization} disconnect <connector>[.<id>]\``,
       maybeComplete: e.Option.some(function* ({ typed, current }) {
-        const { catalog } = yield* completionSnapshot({ organization });
-        return catalog?.organization === organization ? safeWords(completeDisconnectWords({ catalog, typed, current })) : [];
+        const snapshot = yield* completionSnapshot({ organization });
+        return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
+          onNone: () => [],
+          onSome: (entry) => entry.organization === organization ? safeWords(completeDisconnectWords({ catalog: entry, typed, current })) : [],
+        });
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseDisconnectArgs(args), "arguments");
@@ -586,8 +592,11 @@ Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${
 
 Invoke a resource provider action on ${organization} using live connector schemas: \`${TOOL_NAME} org ${organization} on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - | --input @<path> | --<field> <value>…]\``,
       maybeComplete: e.Option.some(function* ({ typed, current }) {
-        const { catalog } = yield* completionSnapshot({ organization });
-        return catalog?.organization === organization ? safeWords(completeOnWords({ catalog, typed, current })) : [];
+        const snapshot = yield* completionSnapshot({ organization });
+        return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
+          onNone: () => [],
+          onSome: (entry) => entry.organization === organization ? safeWords(completeOnWords({ catalog: entry, typed, current })) : [],
+        });
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseOnRawArgs(args), "arguments");
@@ -982,10 +991,15 @@ const chooseKind = () =>
     );
     if (packages.length === 0)
       return yield* cannotList({ reason: "Jive has no cached abstractions yet. Try again after the daemon refreshes or specify the package kind" });
-    for (const { name, version, preview } of packages) {
-      const details = yield* e.Option.match(e.Option.fromUndefinedOr(preview), {
+    for (const item of packages) {
+      const { name, version } = item;
+      const details = yield* e.Option.match(e.Option.fromUndefinedOr(item.preview), {
         onSome: (inputs) => e.Effect.succeed({ name, version, inputs, hasCreateCode: false, otherPublisher: e.Option.none<string>() }),
-        onNone: () => e.pipe(e.Effect.gen(() => cache.getPackage({ name })), e.Effect.mapError(cannotList)),
+        onNone: () =>
+          e.pipe(
+            e.Effect.gen(() => cache.getPackage({ name })),
+            e.Effect.mapError(cannotList),
+          ),
       });
       yield* e.Effect.log(listingLine(details));
     }

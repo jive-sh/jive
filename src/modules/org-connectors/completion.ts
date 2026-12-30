@@ -1,3 +1,4 @@
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
 import * as e from "effect";
 import { WordReader, readFlagWord } from "@/command-words";
 import { fieldValues } from "@/completion-words";
@@ -172,18 +173,16 @@ function valueCandidatesForValidator(validator: unknown): ReadonlyArray<string> 
   return [];
 }
 
-export function completeConnectWords(input: {
-  readonly catalog?: DiscoveredCatalog;
-  readonly index?: CompletionIndex;
+export function completeConnectWords(input: Pick<CompletionSnapshot, "catalog"> & {
   readonly typed: ReadonlyArray<string>;
   readonly current: string;
-}): ReadonlyArray<string> {
+}, index: CompletionIndex = { format: 1, packages: [] }): ReadonlyArray<string> {
   const { typed, current } = input;
   const maybeCatalog = e.Option.fromUndefinedOr(input.catalog);
-  const published = (input.index?.packages ?? []).filter((pkg) => pkg.kind === "connector");
+  const published = index.packages.filter((pkg) => pkg.kind === "connector");
   const maybeName = e.Array.head(typed);
   if (e.Option.isNone(maybeName)) {
-    const names = (input.catalog?.connectors ?? []).map((entry) => entry.connector);
+    const names = e.Option.match(maybeCatalog, { onNone: () => [], onSome: (catalog) => catalog.connectors.map((entry) => entry.connector) });
     return [...new Set([...names, ...published.map((pkg) => pkg.name.slice(CONNECTOR_PACKAGE_PREFIX.length))])].sort();
   }
   const name = maybeName.value;

@@ -473,7 +473,6 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
 
   expect(requests.filter(({ url }) => url.startsWith(convexUrl)).map((request) => convexCall(request).path)).toEqual([
     "organizations:list",
-    "organizations:list",
   ]);
   const expectedOrgToken = await deriveOrgSessionToken(session.sessionToken, "acme");
   const orgCalls = requests.filter((r) => r.url.startsWith(deployment));

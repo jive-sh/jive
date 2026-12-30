@@ -830,10 +830,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         ),
         e.Effect.provide(
           DaemonClientImpl.mockLayer({
-            *completions({ organization }) {
-              if (organization === "offline") return yield* new DaemonNotRunning({ socketPath: "/missing" });
+            *completions(request) {
+              if (e.Option.contains(e.Option.fromUndefinedOr(request.organization), "offline")) return yield* new DaemonNotRunning({ socketPath: "/missing" });
               if (state.mode !== "user") return { index: snapshot.index, organizations: [] };
-              return organization === "jive-sh" ? snapshot : { index: snapshot.index, organizations: snapshot.organizations };
+              return e.Option.contains(e.Option.fromUndefinedOr(request.organization), "jive-sh") ? snapshot : { index: snapshot.index, organizations: snapshot.organizations };
             },
           }),
         ),
@@ -862,7 +862,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       ),
     );
 
-    if (args[0] === "--compgen") expect(calls.discoverUser + calls.discoverCi + calls.workflowReads).toBe(0);
+    if (e.Option.contains(e.Array.head(args), "--compgen")) expect(calls.discoverUser + calls.discoverCi + calls.workflowReads).toBe(0);
     const combined = stdout.join("") + stderr.join("") + logs.join("\n");
     expect(combined).not.toContain("user-tok-secret");
     expect(combined).not.toContain("ci-pipeline-secret");

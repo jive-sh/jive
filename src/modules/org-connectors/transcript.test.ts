@@ -215,9 +215,9 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
       ),
       e.Effect.provide(
         DaemonClientImpl.mockLayer({
-          *completions({ organization }) {
+          *completions(request) {
             const snapshot: CompletionSnapshot = { index: { format: 1, packages: [] }, organizations: as === "user" ? ["acme", "unhosted"] : [] };
-            return as === "user" && organization === "acme" ? { ...snapshot, catalog: cachedCatalog } : snapshot;
+            return as === "user" && e.Option.contains(e.Option.fromUndefinedOr(request.organization), "acme") ? { ...snapshot, catalog: cachedCatalog } : snapshot;
           },
         }),
       ),
@@ -235,7 +235,7 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
       e.Effect.exit,
     ),
   );
-  if (args[0] === "--compgen") expect(requests).toBe(0);
+  if (e.Option.contains(e.Array.head(args), "--compgen")) expect(requests).toBe(0);
   const outcome = e.Exit.match(exit, {
     onSuccess: () => "exit 0",
     onFailure: (cause) =>

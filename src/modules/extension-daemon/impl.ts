@@ -367,9 +367,7 @@ export class ExtensionDaemonImpl
       }
       case "GetCompletions": {
         const { completionCache } = this.dependencies;
-        const snapshot = isInstalled("jive")
-          ? yield* completionCache.snapshot(request)
-          : { index: yield* completionCache.publicIndex(), organizations: [] };
+        const snapshot = isInstalled("jive") ? yield* completionCache.snapshot(request) : { index: yield* completionCache.publicIndex(), organizations: [] };
         return { _tag: "Completions", snapshot };
       }
       case "ListCreatablePackages":

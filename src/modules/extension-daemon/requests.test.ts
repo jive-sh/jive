@@ -52,8 +52,8 @@ const layer = e.pipe(
       *publicIndex() {
         return { format: 1 as const, packages: [] };
       },
-      *snapshot({ organization }) {
-        return { index: { format: 1 as const, packages: [] }, organizations: ["acme"], workflows: organization === "acme" ? [{ name: "release" }] : [] };
+      *snapshot(request) {
+        return { index: { format: 1 as const, packages: [] }, organizations: ["acme"], workflows: e.Option.contains(e.Option.fromUndefinedOr(request.organization), "acme") ? [{ name: "release" }] : [] };
       },
       *sessionChanged() {},
     }),

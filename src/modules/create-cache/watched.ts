@@ -11,11 +11,13 @@ export class WatchedCreateCacheImpl extends implementing(modules.createCache).us
     const index = yield* this.dependencies.completionCache.publicIndex();
     return index.packages.flatMap((entry) =>
       entry.kind === "abstraction" && isAbstractName(entry.name)
-        ? [{
-            name: entry.name,
-            version: entry.version,
-            preview: entry.inputs.map(({ name, input }) => ({ name, input: input._tag === "Choice" ? input : { _tag: "FreeText" as const } })),
-          }]
+        ? [
+            {
+              name: entry.name,
+              version: entry.version,
+              preview: entry.inputs.map(({ name, input }) => ({ name, input: input._tag === "Choice" ? input : { _tag: "FreeText" as const } })),
+            },
+          ]
         : [],
     );
   }

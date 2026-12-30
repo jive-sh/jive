@@ -471,9 +471,11 @@ describe("from npm, through jive-daemon's create cache", () => {
     );
 
   test("listing metadata downloads nothing, and only explicitly selected packages are loaded without install scripts", async () => {
-    const names = await daemon.runPromise(e.Effect.gen(function* () {
-      return yield* (yield* modules.createCache).listPackages();
-    }));
+    const names = await daemon.runPromise(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.createCache).listPackages();
+      }),
+    );
     expect(names.map(({ name }) => name)).toEqual([LICENSED, "jive-abstract-plain"]);
     expect(npm.requested).toEqual([]);
     await loadPackage(LICENSED);
@@ -601,10 +603,14 @@ describe("from npm, through jive-daemon's create cache", () => {
   }, 120_000);
 
   test("a name no kind could be, and a document longer than the limit, stay out of the cache", async () => {
-    catalog.push(...["jive-abstract-", "jive-abstract-a/../b", "jive-abstract-Upper", "jive-abstract-a--b", "not-an-abstract"].map((name) => plain(name, "1.0.0")));
-    const listed = await daemon.runPromise(e.Effect.gen(function* () {
-      return yield* (yield* modules.createCache).listPackages();
-    }));
+    catalog.push(
+      ...["jive-abstract-", "jive-abstract-a/../b", "jive-abstract-Upper", "jive-abstract-a--b", "not-an-abstract"].map((name) => plain(name, "1.0.0")),
+    );
+    const listed = await daemon.runPromise(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.createCache).listPackages();
+      }),
+    );
     expect(listed.map(({ name }) => name)).toEqual([LICENSED, "jive-abstract-plain"]);
     catalog.splice(2);
     await npm.publishAs({

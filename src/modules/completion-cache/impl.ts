@@ -9,7 +9,7 @@ import type { JiveServerError, Session } from "@/modules/jive-server/interface";
 import { OrganizationNames } from "@/modules/jive-server/memberships";
 import type { DiscoveredCatalog } from "@/modules/jive-server/organization-connectors";
 import type { ICompletionCache } from "./interface";
-import type { CompletionSnapshot } from "./schema";
+import type { CompletionRequest, CompletionSnapshot } from "./schema";
 
 const interval = e.Duration.minutes(5);
 const staleAfter = e.Duration.toMillis(e.Duration.minutes(15));
@@ -48,7 +48,7 @@ export class CompletionCacheImpl
     return yield* e.Ref.get(this.index);
   }
 
-  *snapshot(input: { readonly organization?: string }): EffectGen<CompletionSnapshot> {
+  *snapshot(input: CompletionRequest): EffectGen<CompletionSnapshot> {
     const index = yield* this.publicIndex();
     const publicOnly: CompletionSnapshot = { index, organizations: [] };
     const maybeUser = yield* this.dependencies.session.currentUser();
@@ -89,12 +89,18 @@ export class CompletionCacheImpl
     const file = paths.completionIndexFile;
     const maybeSaved = yield* e.Effect.option(fs.readFileString(file));
     let maybePersisted = e.Option.flatMap(maybeSaved, decode);
-    yield* e.Ref.set(this.index, e.Option.getOrElse(maybePersisted, () => emptyIndex));
+    yield* e.Ref.set(
+      this.index,
+      e.Option.getOrElse(maybePersisted, () => emptyIndex),
+    );
 
     while (true) {
       yield* e.pipe(
         e.Effect.gen({ self: this }, function* () {
-          const next = yield* e.Effect.timeout(e.Effect.gen(() => this.dependencies.jiveServer.completionIndex()), deadline);
+          const next = yield* e.Effect.timeout(
+            e.Effect.gen(() => this.dependencies.jiveServer.completionIndex()),
+            deadline,
+          );
           yield* e.Ref.set(this.index, next);
           if (e.Option.contains(maybePersisted, next)) return;
           yield* fs.makeDirectory(paths.jiveHome, { recursive: true, mode: 0o700 });
@@ -114,7 +120,10 @@ export class CompletionCacheImpl
     while (true) {
       yield* this.changed.close;
       yield* e.pipe(
-        e.Effect.raceFirst(e.Effect.gen(() => this.refreshOrganizations()), this.changed.await),
+        e.Effect.raceFirst(
+          e.Effect.gen(() => this.refreshOrganizations()),
+          this.changed.await,
+        ),
         e.Effect.catchCause(() => e.Effect.logWarning("Could not refresh organization completions. Jive will retry in five minutes.")),
       );
       yield* e.Effect.timeoutOption(this.changed.await, interval);
@@ -128,11 +137,16 @@ export class CompletionCacheImpl
     if (e.Option.isNone(maybeUser) || maybeUser.value.expiresAt <= now) return yield* e.Ref.set(this.directory, e.Option.none());
     const user = maybeUser.value;
     const owner = ownerOf(user);
-    const previous = yield* e.Ref.get(this.directory);
-    const maybePrevious = e.Option.filter(previous, (directory) => directory.owner === owner && current(directory.names, now));
+    const maybeCached = yield* e.Ref.get(this.directory);
+    const maybePrevious = e.Option.filter(maybeCached, (directory) => directory.owner === owner && current(directory.names, now));
     yield* e.Ref.set(this.directory, maybePrevious);
     // A successful membership query confirms this session, without renewing it. A refusal invalidates every private row.
-    const result = yield* e.Effect.result(e.Effect.timeout(e.Effect.gen(() => jiveServer.listOrganizations(user)), deadline));
+    const result = yield* e.Effect.result(
+      e.Effect.timeout(
+        e.Effect.gen(() => jiveServer.listOrganizations(user)),
+        deadline,
+      ),
+    );
     if (e.Result.isFailure(result)) {
       if (result.failure._tag === "JiveServerRefused") yield* e.Ref.set(this.directory, e.Option.none());
       return;

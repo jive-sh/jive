@@ -1,11 +1,11 @@
 import * as e from "effect";
 import { WordReader } from "@/command-words";
 import { modules } from "@/modules";
-import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
+import type { CompletionRequest, CompletionSnapshot } from "@/modules/completion-cache/schema";
 import type { CompletionField } from "@/modules/jive-server/completion";
 
 /** Tab must work during a cold start or an upgrade without trying a server, npm or the interactive create path. */
-export function completionSnapshot(input: { readonly organization?: string }) {
+export function completionSnapshot(input: CompletionRequest) {
   return e.Effect.gen(function* () {
     const client = yield* modules.daemonClient;
     const answer = yield* e.Effect.result(e.Effect.gen(() => client.completions(input)));
