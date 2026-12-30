@@ -96,7 +96,6 @@ import {
   repositoryChoices,
 } from "./organization-repository";
 import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummaries } from "./completion";
-import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummaries } from "./completion";
 import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
 import { deriveOrgSessionToken } from "./org-session-token";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
