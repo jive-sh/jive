@@ -833,7 +833,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
             *completions(request) {
               if (e.Option.contains(e.Option.fromUndefinedOr(request.organization), "offline")) return yield* new DaemonNotRunning({ socketPath: "/missing" });
               if (state.mode !== "user") return { index: snapshot.index, organizations: [] };
-              return e.Option.contains(e.Option.fromUndefinedOr(request.organization), "jive-sh") ? snapshot : { index: snapshot.index, organizations: snapshot.organizations };
+              return e.Option.contains(e.Option.fromUndefinedOr(request.organization), "jive-sh")
+                ? snapshot
+                : { index: snapshot.index, organizations: snapshot.organizations };
             },
           }),
         ),

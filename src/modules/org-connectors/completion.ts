@@ -173,10 +173,13 @@ function valueCandidatesForValidator(validator: unknown): ReadonlyArray<string> 
   return [];
 }
 
-export function completeConnectWords(input: Pick<CompletionSnapshot, "catalog"> & {
-  readonly typed: ReadonlyArray<string>;
-  readonly current: string;
-}, index: CompletionIndex = { format: 1, packages: [] }): ReadonlyArray<string> {
+export function completeConnectWords(
+  input: Pick<CompletionSnapshot, "catalog"> & {
+    readonly typed: ReadonlyArray<string>;
+    readonly current: string;
+  },
+  index: CompletionIndex = { format: 1, packages: [] },
+): ReadonlyArray<string> {
   const { typed, current } = input;
   const maybeCatalog = e.Option.fromUndefinedOr(input.catalog);
   const published = index.packages.filter((pkg) => pkg.kind === "connector");

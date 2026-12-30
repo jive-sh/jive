@@ -137,7 +137,11 @@ test.skipIf(!built)(
     const platformPackage = path.join(path.dirname(packageDir), `jive-${process.platform}-${process.arch}`);
     mkdirSync(platformPackage, { recursive: true });
     writeFileSync(path.join(platformPackage, "package.json"), JSON.stringify({ os: [process.platform], cpu: [process.arch], version: "1.0.0" }));
-    writeFileSync(path.join(platformPackage, "multi-call-binary"), `#!/bin/sh\nexec ${Bun.$.escape(process.execPath)} ${Bun.$.escape(path.join(import.meta.dir, "entrypoints", "jive.ts"))} "$@"\n`, { mode: 0o755 });
+    writeFileSync(
+      path.join(platformPackage, "multi-call-binary"),
+      `#!/bin/sh\nexec ${Bun.$.escape(process.execPath)} ${Bun.$.escape(path.join(import.meta.dir, "entrypoints", "jive.ts"))} "$@"\n`,
+      { mode: 0o755 },
+    );
     for (const directory of [fakeBin, services, path.join(home, ".jive", "daemons"), path.join(home, "Library", "LaunchAgents")])
       mkdirSync(directory, { recursive: true });
     for (const name of ["launchctl", "systemctl", "loginctl"]) writeFileSync(path.join(fakeBin, name), FAKE_SERVICE_MANAGER, { mode: 0o755 });

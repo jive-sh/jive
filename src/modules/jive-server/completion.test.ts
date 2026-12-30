@@ -43,13 +43,14 @@ test("invalid package identifiers and terminal control characters cannot enter t
 
 test("workflow discovery uses the org session and the installed npm version even when graph versions differ", async () => {
   const session = { sessionToken: "personal-session-secret", expiresAt: Date.now() + 3_600_000 };
+  const draft = e.Schema.encodeSync(e.Schema.Struct({ name: e.Schema.String, registered: e.Schema.OptionFromNullOr(e.Schema.Never) }));
   const organization = "studio";
   const url = "https://studio.convex.cloud";
   const { requests, layer } = fakeServers((request) =>
     request.url === `${convexUrl}/api/query`
       ? convexSuccess([{ name: organization, convexServer: { hosting: "managed", url } }])
       : convexSuccess([
-          { name: "draft", registered: e.Option.getOrNull(e.Option.none()) },
+          draft({ name: "draft", registered: e.Option.none() }),
           { name: "local", registered: { version: "2" } },
           { name: "build", registered: { version: "3", package: { name: "jive-agentic-workflow-build", version: "1.2.3" } } },
         ]),

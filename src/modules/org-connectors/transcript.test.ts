@@ -217,7 +217,9 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
         DaemonClientImpl.mockLayer({
           *completions(request) {
             const snapshot: CompletionSnapshot = { index: { format: 1, packages: [] }, organizations: as === "user" ? ["acme", "unhosted"] : [] };
-            return as === "user" && e.Option.contains(e.Option.fromUndefinedOr(request.organization), "acme") ? { ...snapshot, catalog: cachedCatalog } : snapshot;
+            return as === "user" && e.Option.contains(e.Option.fromUndefinedOr(request.organization), "acme")
+              ? { ...snapshot, catalog: cachedCatalog }
+              : snapshot;
           },
         }),
       ),

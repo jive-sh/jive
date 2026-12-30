@@ -53,7 +53,11 @@ const layer = e.pipe(
         return { format: 1 as const, packages: [] };
       },
       *snapshot(request) {
-        return { index: { format: 1 as const, packages: [] }, organizations: ["acme"], workflows: e.Option.contains(e.Option.fromUndefinedOr(request.organization), "acme") ? [{ name: "release" }] : [] };
+        return {
+          index: { format: 1 as const, packages: [] },
+          organizations: ["acme"],
+          workflows: e.Option.contains(e.Option.fromUndefinedOr(request.organization), "acme") ? [{ name: "release" }] : [],
+        };
       },
       *sessionChanged() {},
     }),

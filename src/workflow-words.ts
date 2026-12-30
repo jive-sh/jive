@@ -15,7 +15,10 @@ export function parseWorkflowWords(spelling: WorkflowSpelling, args: ReadonlyArr
   }
   const rest = args.slice(singular ? 2 : 1);
   const maybeField = e.Array.get(rest, 1);
-  if (rest.length !== 0 && (rest.length !== 2 || !e.Option.contains(e.Array.head(rest), "--input") || !e.Option.exists(maybeField, (name) => name !== "" && !name.startsWith("-")))) {
+  if (
+    rest.length !== 0 &&
+    (rest.length !== 2 || !e.Option.contains(e.Array.head(rest), "--input") || !e.Option.exists(maybeField, (name) => name !== "" && !name.startsWith("-")))
+  ) {
     return e.Result.fail("Use --input <field> to inspect one input");
   }
   return e.Result.succeed({ _tag: "Inspect", name: maybeName.value, maybeField });
@@ -33,7 +36,10 @@ function resolveWorkflow(name: string, installed: WorkflowSummaries, index: Comp
   const candidates = publishedWorkflows(index).filter((entry) => {
     if (entry.name !== name) return false;
     if (e.Option.isNone(maybeInstalled)) return true;
-    return e.Option.contains(e.Option.fromUndefinedOr(maybeInstalled.value.packageName), entry.packageName) && e.Option.contains(e.Option.fromUndefinedOr(maybeInstalled.value.version), entry.version);
+    return (
+      e.Option.contains(e.Option.fromUndefinedOr(maybeInstalled.value.packageName), entry.packageName) &&
+      e.Option.contains(e.Option.fromUndefinedOr(maybeInstalled.value.version), entry.version)
+    );
   });
   const maybePublished = e.Option.filter(e.Array.head(candidates), () => candidates.length === 1);
   return { maybeInstalled, maybePublished, ambiguous: candidates.length > 1 };

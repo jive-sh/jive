@@ -496,7 +496,11 @@ Connect an account for <connector> on ${organization} (installing the connector 
         if (!snapshot.organizations.includes(organization)) return [];
         const { index } = snapshot;
         const maybeInstalled = e.Option.filter(e.Option.fromUndefinedOr(snapshot.catalog), (entry) => entry.organization === organization);
-        return safeWords(completeAssignments(words, (normalized) => completeConnectWords(e.Option.match(maybeInstalled, { onNone: () => normalized, onSome: (catalog) => ({ catalog, ...normalized }) }), index)));
+        return safeWords(
+          completeAssignments(words, (normalized) =>
+            completeConnectWords(e.Option.match(maybeInstalled, { onNone: () => normalized, onSome: (catalog) => ({ catalog, ...normalized }) }), index),
+          ),
+        );
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
@@ -562,7 +566,7 @@ Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${
         const snapshot = yield* completionSnapshot({ organization });
         return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
           onNone: () => [],
-          onSome: (entry) => entry.organization === organization ? safeWords(completeDisconnectWords({ catalog: entry, typed, current })) : [],
+          onSome: (entry) => (entry.organization === organization ? safeWords(completeDisconnectWords({ catalog: entry, typed, current })) : []),
         });
       }),
       *run({ args }) {
@@ -595,7 +599,7 @@ Invoke a resource provider action on ${organization} using live connector schema
         const snapshot = yield* completionSnapshot({ organization });
         return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
           onNone: () => [],
-          onSome: (entry) => entry.organization === organization ? safeWords(completeOnWords({ catalog: entry, typed, current })) : [],
+          onSome: (entry) => (entry.organization === organization ? safeWords(completeOnWords({ catalog: entry, typed, current })) : []),
         });
       }),
       *run({ args }) {
