@@ -34,11 +34,14 @@ const REQUESTS: ReadonlyArray<string> = [
   '{"_tag":"ChooseOrganizationRepository","name":"acme","repository":{"owner":"acme","name":"infra"}}',
   '{"_tag":"DescribeMachine"}',
   '{"_tag":"SignAsMachine","program":"skill-sync","message":"m"}',
+  '{"_tag":"GetCompletions"}',
+  '{"_tag":"GetCompletions","organization":"acme"}',
   '{"_tag":"ListCreatablePackages"}',
   '{"_tag":"GetCreatablePackage","name":"jive-abstract-library"}',
 ];
 
 const RESPONSES: ReadonlyArray<string> = [
+  '{"_tag":"Completions","snapshot":{"index":{"format":1,"packages":[]},"organizations":[]}}',
   '{"_tag":"ProxiedWorkerFunction","status":200,"bodyJson":"{}"}',
   '{"_tag":"ProxiedWorkerHttp","status":200,"bodyBase64":"e30="}',
   '{"_tag":"ProxiedWorkerHttp","status":200,"contentType":"application/json","bodyBase64":"e30="}',

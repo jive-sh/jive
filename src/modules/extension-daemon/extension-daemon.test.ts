@@ -36,6 +36,7 @@ import { SessionImpl } from "@/modules/session/impl";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { PackageNotCreatable } from "@/modules/create-cache/interface";
 import type { CreatablePackage } from "@/modules/create-cache/schema";
+import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { connectionCheck } from "./socket-server";
 import { peerIsInstalledJive, peerIsInstalledSkillSync } from "@/modules/caller-chain/peer-program";
@@ -413,6 +414,7 @@ const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
 const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) =>
   e.pipe(
     ExtensionDaemonImpl.Layer,
+    e.Layer.provideMerge(CompletionCacheImpl.Layer),
     e.Layer.provideMerge(OrganizationKeyImpl.Layer),
     e.Layer.provideMerge(heldCreateCache),
     e.Layer.provideMerge(poster),

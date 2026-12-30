@@ -1,7 +1,11 @@
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
 import * as e from "effect";
 import { WordReader, readFlagWord } from "@/command-words";
+import { fieldValues } from "@/completion-words";
+import type { CompletionField, CompletionIndex } from "@/modules/jive-server/completion";
 import { discoveredConnectOptionsOf, type DiscoveredCatalog, type DiscoveredConnector } from "@/modules/jive-server/organization-connectors";
 import {
+  CONNECTOR_PACKAGE_PREFIX,
   actionInputSchemaOf,
   availableTargetsInCatalog,
   findDiscoveredConnector,
@@ -15,8 +19,8 @@ import {
 } from "./schema-args";
 
 /**
- * Dynamic Tab completion candidates for `jive org <organization> on | connect | disconnect`. Pure: the caller
- * fetches the live `DiscoveredCatalog` from the organization's server.
+ * Tab reads only the daemon snapshot. Public connectors can be installed with connect, but on and disconnect
+ * operate only on the connectors already installed in this organization.
  */
 
 export function completeOnWords(input: {
@@ -169,48 +173,73 @@ function valueCandidatesForValidator(validator: unknown): ReadonlyArray<string> 
   return [];
 }
 
-export function completeConnectWords(input: {
-  readonly catalog: DiscoveredCatalog;
-  readonly typed: ReadonlyArray<string>;
-  readonly current: string;
-}): ReadonlyArray<string> {
-  const { catalog, typed } = input;
+export function completeConnectWords(
+  input: Pick<CompletionSnapshot, "catalog"> & {
+    readonly typed: ReadonlyArray<string>;
+    readonly current: string;
+  },
+  index: CompletionIndex = { format: 1, packages: [] },
+): ReadonlyArray<string> {
+  const { typed, current } = input;
+  const maybeCatalog = e.Option.fromUndefinedOr(input.catalog);
+  const published = index.packages.filter((pkg) => pkg.kind === "connector");
   const maybeName = e.Array.head(typed);
   if (e.Option.isNone(maybeName)) {
-    return [...new Set(catalog.connectors.map((c) => c.connector))].sort();
+    const names = e.Option.match(maybeCatalog, { onNone: () => [], onSome: (catalog) => catalog.connectors.map((entry) => entry.connector) });
+    return [...new Set([...names, ...published.map((pkg) => pkg.name.slice(CONNECTOR_PACKAGE_PREFIX.length))])].sort();
   }
   const name = maybeName.value;
-  const maybeConnector = findDiscoveredConnector(catalog, name);
-  const options = e.Option.match(maybeConnector, { onNone: () => [], onSome: discoveredConnectOptionsOf });
+  const maybeConnector = e.Option.flatMap(maybeCatalog, (catalog) => findDiscoveredConnector(catalog, name));
+  // An installed version can have different methods and choices from the latest public version.
+  const options: ReadonlyArray<{ readonly id: string; readonly inputs: ReadonlyArray<CompletionField> }> = e.Option.match(maybeConnector, {
+    onNone: () =>
+      e.Option.match(
+        e.Array.findFirst(published, (pkg) => pkg.name === name || pkg.name === CONNECTOR_PACKAGE_PREFIX + name),
+        { onNone: () => [], onSome: (pkg) => pkg.methods },
+      ),
+    onSome: discoveredConnectOptionsOf,
+  });
 
   let maybeChosenMethod = e.Option.none<string>();
+  const given = new Set<string>();
   const words = new WordReader(typed.slice(1));
   for (const word of words.remaining()) {
     if (!word.startsWith("--")) continue;
     const flag = readFlagWord(word);
     const maybeValue = takeFlagValue(words, flag);
-    if (flag.name === "method" && e.Option.isSome(maybeValue)) {
-      maybeChosenMethod = maybeValue;
+    if (e.Option.isNone(maybeValue)) continue;
+    if (flag.name === "method") maybeChosenMethod = maybeValue;
+    if (flag.name === "input") {
+      const equals = maybeValue.value.indexOf("=");
+      if (equals > 0) given.add(maybeValue.value.slice(0, equals));
     }
   }
 
   const maybeLast = e.Array.last(typed);
-  if (e.Option.contains(maybeLast, "--method")) {
-    return [...new Set(options.map((option) => option.id))].sort();
-  }
-  if (e.Option.contains(maybeLast, "--resource")) {
+  const matching = (flag: string) => e.Option.contains(maybeLast, flag) || current.startsWith(flag + "=");
+  const prefix = (flag: string) => (current.startsWith(flag + "=") ? flag + "=" : "");
+  if (matching("--method")) return [...new Set(options.map((option) => prefix("--method") + option.id))].sort();
+  if (matching("--resource")) {
     const resources = e.Option.match(maybeConnector, {
       onNone: () => [],
-      onSome: (connector) => connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${p.provider}.${rt.name}`)),
+      onSome: (connector) => connector.providers.flatMap((p) => p.resourceTypes.map((rt) => `${prefix("--resource")}${p.provider}.${rt.name}`)),
     });
     return [...new Set(resources)].sort();
   }
-  if (e.Option.contains(maybeLast, "--input")) {
-    const selectedOptions = e.Option.match(maybeChosenMethod, {
+  if (matching("--input")) {
+    const selected = e.Option.match(maybeChosenMethod, {
       onSome: (method) => options.filter((option) => option.id === method),
       onNone: () => options,
     });
-    return [...new Set(selectedOptions.flatMap((option) => option.inputs.map((field) => `${field.name}=`)))].sort();
+    const fields = selected.flatMap((option) => option.inputs).filter((field) => !given.has(field.name));
+    const start = prefix("--input");
+    const pair = current.slice(start.length);
+    const candidates = fields.flatMap((field) => {
+      const key = field.name + "=";
+      if (!pair.includes("=")) return [start + key];
+      return pair.startsWith(key) ? fieldValues(field).map((value) => start + key + value) : [];
+    });
+    return [...new Set(candidates)].sort();
   }
   return e.Option.isSome(maybeChosenMethod) ? ["--input", "--resource"] : ["--input", "--method", "--resource"];
 }

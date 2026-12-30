@@ -6,6 +6,7 @@ import type { IOrganizationKey } from "./organization-key/interface";
 import type { IBrowser } from "./browser/interface";
 import type { IBun } from "./bun/interface";
 import type { ICommandEcho } from "./command-echo/interface";
+import type { ICompletionCache } from "./completion-cache/interface";
 import type { ICreateCache } from "./create-cache/interface";
 import type { IDaemonClient } from "./daemon-client/interface";
 import type { IExtensionDaemon } from "./extension-daemon/interface";
@@ -34,6 +35,7 @@ export enum Module {
   browser = "browser",
   bun = "bun",
   commandEcho = "commandEcho",
+  completionCache = "completionCache",
   createCache = "createCache",
   daemonClient = "daemonClient",
   extensionDaemon = "extensionDaemon",
@@ -67,6 +69,7 @@ export const modules = interfaces<
     [Module.browser]: IBrowser;
     [Module.bun]: IBun;
     [Module.commandEcho]: ICommandEcho;
+    [Module.completionCache]: ICompletionCache;
     [Module.createCache]: ICreateCache;
     [Module.daemonClient]: IDaemonClient;
     [Module.extensionDaemon]: IExtensionDaemon;

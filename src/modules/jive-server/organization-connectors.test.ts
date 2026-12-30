@@ -471,10 +471,7 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
     ref: e.Option.some("maple.prod"),
   });
 
-  expect(requests.filter(({ url }) => url.startsWith(convexUrl)).map((request) => convexCall(request).path)).toEqual([
-    "organizations:list",
-    "organizations:list",
-  ]);
+  expect(requests.filter(({ url }) => url.startsWith(convexUrl)).map((request) => convexCall(request).path)).toEqual(["organizations:list"]);
   const expectedOrgToken = await deriveOrgSessionToken(session.sessionToken, "acme");
   const orgCalls = requests.filter((r) => r.url.startsWith(deployment));
   expect(orgCalls.map((request) => convexCall(request).args)).toEqual([

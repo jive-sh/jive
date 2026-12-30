@@ -2,7 +2,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import * as e from "effect";
 import { BunFileSystem, BunServices } from "@effect/platform-bun";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { TestClock } from "effect/testing";
+import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
+import type { CompletionIndex, CompletionPackage } from "@/modules/jive-server/completion";
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { buildTemplate } from "jive-abstract-abstraction";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -11,10 +14,10 @@ import { BadArgumentError } from "@/errors";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { AbstractCreateCodeImpl } from "@/modules/abstract-create-code/impl";
-import { AbstractReleasesImpl, RELEASE_CHECK_INTERVAL } from "@/modules/abstract-releases/impl";
+import { AbstractReleasesImpl } from "@/modules/abstract-releases/impl";
 import { CachedPackage } from "@/modules/abstract-releases/interface";
 import { PACKAGE_NAME } from "@/constants";
-import { AbstractsImpl, NPM_LISTING_URL, NPM_REGISTRY_URL } from "@/modules/abstracts/impl";
+import { AbstractsImpl, NPM_REGISTRY_URL } from "@/modules/abstracts/impl";
 import { BunImpl } from "@/modules/bun/impl";
 import { CommandEchoImpl } from "@/modules/command-echo/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
@@ -29,8 +32,8 @@ import { badPreconditions } from "@/test-refusal";
  * their build leaves them: `dist/base` holds the package.json, the emitted entrypoint exporting `abstractCreate`, and
  * the template jive-abstract-abstraction's own template step writes. The licensed abstract's create code offers a
  * license choice its template replaces and a copyright holder only its hook uses, and its hook writes LICENSE. A
- * published abstract comes from a fake npm, through jive-daemon's create cache, whose watch runs here on a test clock.
- * Only the workspace check, the person's pick, npm and the clock are fakes.
+ * published abstract comes from a fake npm, through jive-daemon's create cache, which loads only explicitly requested packages.
+ * Only the workspace check, the person's pick, npm and the public index are fakes.
  */
 
 const scratch = path.join(import.meta.dir, "..", "node_modules", ".cache", "create-from-abstract-test");
@@ -129,7 +132,6 @@ function fakeNpm() {
     ],
   ]);
   const requested: Array<string> = [];
-  const listed = new Set<string>();
   const broken = new Set<string>();
   const deprecations = new Map<string, string>();
   const routes = (): ReadonlyMap<string, string | Uint8Array> => {
@@ -185,10 +187,6 @@ function fakeNpm() {
     /** As `publishAs`, from jive's own account. */
     publish: (input: { readonly name: string; readonly version: string; readonly built: string }) =>
       publishAs({ ...input, publisher: { name: JIVES_ACCOUNT }, padding: "" }),
-    /** Puts a name in the listing that is on no registry, as anyone can publish any name. */
-    list(name: string) {
-      listed.add(name);
-    },
     /** Every URL asked for, in order. */
     requested,
     /** Takes `name` off the registry, whose listing may still hold it. */
@@ -209,9 +207,7 @@ function fakeNpm() {
         const isBroken = [...broken].some((name) => request.url.startsWith(`${NPM_REGISTRY_URL}/${name}/-/`));
         requested.push(request.url);
         if (isBroken) return e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })));
-        const maybeBody = request.url.startsWith(NPM_LISTING_URL)
-          ? e.Option.some(JSON.stringify({ rows: [...packages.keys(), ...listed].sort().map((id) => ({ id })) }))
-          : e.Option.fromUndefinedOr(routes().get(request.url));
+        const maybeBody = e.Option.fromUndefinedOr(routes().get(request.url));
         return e.Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
@@ -295,21 +291,42 @@ async function create(input: {
 }
 
 /** What `jive <words>`'s Tab answers, asked the way the shell asks it. */
-async function complete(input: {
-  readonly words: ReadonlyArray<string>;
-  readonly createCache: e.Layer.Layer<e.Context.Service.Identifier<typeof modules.createCache>>;
-}): Promise<string> {
+async function complete(words: ReadonlyArray<string>): Promise<string> {
+  const snapshot: CompletionSnapshot = {
+    organizations: [],
+    index: {
+      format: 1,
+      packages: [
+        {
+          kind: "abstraction",
+          name: LICENSED,
+          version: "1.1.0",
+          inputs: [
+            { name: "packageName", input: { _tag: "FreeText" } },
+            { name: "license", input: { _tag: "Choice", options: ["MIT", "Apache-2.0", "ISC"] } },
+            { name: "holder", input: { _tag: "FreeText" } },
+          ],
+        },
+      ],
+    },
+  };
   const stdout: Array<string> = [];
   await e.Effect.runPromise(
     e.pipe(
       Cli.run(jive, { version: "0.0.0-test" }),
-      e.Effect.provide(input.createCache),
+      e.Effect.provide(
+        DaemonClientImpl.mockLayer({
+          *completions() {
+            return snapshot;
+          },
+        }),
+      ),
       e.Effect.provide(pickApache),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(scratchHost),
       e.Effect.provide(
         e.Stdio.layerTest({
-          args: e.Effect.succeed(["--compgen", "create", ...input.words]),
+          args: e.Effect.succeed(["--compgen", "pkg", "create", ...words]),
           stdout: () =>
             e.Sink.forEach((chunk: string | Uint8Array) =>
               e.Effect.sync(() => {
@@ -390,7 +407,20 @@ describe("from the workspace's build of the abstract", () => {
 
 describe("from npm, through jive-daemon's create cache", () => {
   const npm = fakeNpm();
-  /** jive-daemon's create cache and its watch over npm, as the daemon composes them, on a test clock. */
+  const text = (name: string) => ({ name, input: { _tag: "FreeText" as const } });
+  const plain = (name: string, version: string): CompletionPackage => ({ kind: "abstraction", name, version, inputs: [text("packageName"), text("license")] });
+  const licensed = (version: string, options: string[]): CompletionPackage => ({
+    kind: "abstraction",
+    name: LICENSED,
+    version,
+    inputs: [text("packageName"), { name: "license", input: { _tag: "Choice", options } }, text("holder")],
+  });
+  const catalog: CompletionPackage[] = [licensed("1.0.0", ["MIT", "Apache-2.0"]), plain("jive-abstract-plain", "3.0.0")];
+  const publicIndex = CompletionCacheImpl.mockLayer({
+    *publicIndex(): Generator<never, CompletionIndex> {
+      return { format: 1, packages: catalog };
+    },
+  });
   const daemon = e.ManagedRuntime.make(
     e.pipe(
       WatchedCreateCacheImpl.Layer,
@@ -400,7 +430,7 @@ describe("from npm, through jive-daemon's create cache", () => {
       e.Layer.provideMerge(BunImpl.Layer),
       e.Layer.provideMerge(CommandEchoImpl.Layer),
       e.Layer.provideMerge(npm.layer),
-      e.Layer.provideMerge(TestClock.layer()),
+      e.Layer.provideMerge(publicIndex),
       e.Layer.provideMerge(scratchHost),
       e.Layer.provideMerge(BunServices.layer),
     ),
@@ -430,17 +460,26 @@ describe("from npm, through jive-daemon's create cache", () => {
     });
     const cache = await daemon.runPromise(modules.createCache);
     throughDaemon = e.Layer.succeed(modules.createCache, cache);
-    daemon.runFork(
-      e.Effect.gen(function* () {
-        return yield* (yield* modules.abstractReleases).watch();
-      }),
-    );
   }, 120_000);
   afterAll(() => daemon.dispose());
 
-  test("an abstract on npm is loaded into the cache with no one asking for it, installed with no install script run, and its folder removed", async () => {
-    await cacheFileHolds(LICENSED, "1.0.0");
-    await cacheFileHolds("jive-abstract-plain", "3.0.0");
+  const loadPackage = (name: string) =>
+    daemon.runPromise(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.createCache).getPackage({ name });
+      }),
+    );
+
+  test("listing metadata downloads nothing, and only explicitly selected packages are loaded without install scripts", async () => {
+    const names = await daemon.runPromise(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.createCache).listPackages();
+      }),
+    );
+    expect(names.map(({ name }) => name)).toEqual([LICENSED, "jive-abstract-plain"]);
+    expect(npm.requested).toEqual([]);
+    await loadPackage(LICENSED);
+    await loadPackage("jive-abstract-plain");
     expect(existsSync(postinstallRan)).toBe(false);
     expect(readdirSync(abstractsDirectory)).toEqual([]);
   }, 120_000);
@@ -456,7 +495,7 @@ describe("from npm, through jive-daemon's create cache", () => {
     expect(read("pinion", "LICENSE")).toBe("Apache-2.0 License, Copyright Acme\n");
   }, 120_000);
 
-  test("a new version reaches the cache at the watch's next check, and jive create offers its options from then on", async () => {
+  test("explicit creation rechecks the published package even while the completion index is stale", async () => {
     await cacheFileHolds(LICENSED, "1.0.0");
     await npm.publish({
       name: LICENSED,
@@ -470,23 +509,16 @@ describe("from npm, through jive-daemon's create cache", () => {
       }),
     });
 
-    // Until the next check, the cache still holds 1.0.0, and so does what jive create offers.
-    const before = await createThroughDaemon("licensed", "--packageName", "pawl", "--license", "ISC", "--holder", "Acme");
-    expect(before.maybeError).toEqual(
-      e.Option.some(new BadArgumentError({ argument: "--license", reason: '"ISC" is not one of its options: MIT, Apache-2.0' })),
-    );
-
-    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-    await cacheFileHolds(LICENSED, "1.1.0");
     const after = await createThroughDaemon("licensed", "--packageName", "pawl", "--license", "ISC", "--holder", "Acme");
     expect(after.exit).toEqual(e.Exit.void);
+    catalog[0] = licensed("1.1.0", ["MIT", "Apache-2.0", "ISC"]);
     expect(
       after.logs.some((line) => line.startsWith(`Creating from ${LICENSED} 1.1.0, downloaded from ${NPM_REGISTRY_URL}/${LICENSED}/-/${LICENSED}-1.1.0.tgz`)),
     ).toBe(true);
     expect(read("pawl", "LICENSE")).toBe("ISC License, Copyright Acme\n");
   }, 120_000);
 
-  test("an abstract first published while the daemon runs reaches the cache, and jive create, at the watch's next check", async () => {
+  test("browsing reflects additions and removals without fetching new packages from npm", async () => {
     await cacheFileHolds("jive-abstract-plain", "3.0.0");
     await npm.publish({
       name: "jive-abstract-brand-new",
@@ -495,21 +527,19 @@ describe("from npm, through jive-daemon's create cache", () => {
     });
     expect((await createThroughDaemon()).logs.join("\n")).not.toContain("brand new");
 
-    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-    await cacheFileHolds("jive-abstract-brand-new", "0.1.0");
+    const before = npm.requested.length;
+    catalog.push(plain("jive-abstract-brand-new", "0.1.0"));
     const listed = await createThroughDaemon();
     expect(listed.logs).toContain("brand new (jive-abstract-brand-new 0.1.0): --packageName <text> --license <text> --repository <owner>/<name>");
     expect(listed.logs.filter((line) => line.includes(PACKAGE_NAME))).toEqual([]);
 
+    expect(npm.requested.slice(before).some((url) => url.includes("brand-new"))).toBe(false);
     npm.unpublish("jive-abstract-brand-new");
-    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-    await waitFor({
-      what: "the unpublished abstract to leave the cache",
-      probe: () => (readFileSync(createCacheFile, "utf8").includes("brand-new") ? e.Option.none() : e.Option.some("gone")),
-    });
+    catalog.pop();
+    expect((await createThroughDaemon()).logs.join("\n")).not.toContain("brand new");
   }, 120_000);
 
-  test("an abstract another account or a CI's trusted publisher published is listed with who published it, and nothing of it is downloaded or run until jive create asks", async () => {
+  test("an explicit create checks the publisher and never executes another account's code inside the daemon", async () => {
     const strangersRan = path.join(home, "strangers-code-ran");
     const publishers = [
       { name: "jive-abstract-stranger", publisher: { name: "mallory" }, account: "mallory", maybeLicenses: e.Option.some(["MIT", "Apache-2.0"]) },
@@ -538,8 +568,8 @@ describe("from npm, through jive-daemon's create cache", () => {
       await npm.publishAs({ name, version: "1.0.0", built, publisher, padding: "" });
     }
     const requestedBefore = npm.requested.length;
-    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
     for (const { name, account } of publishers) {
+      await loadPackage(name);
       const held = await cacheFileHolds(name, "1.0.0");
       expect(held).toEqual({
         _tag: "Creatable",
@@ -557,10 +587,6 @@ describe("from npm, through jive-daemon's create cache", () => {
     }
     expect(existsSync(strangersRan)).toBe(false);
     expect(npm.requested.slice(requestedBefore).filter((url) => publishers.some(({ name }) => url.includes(`/${name}/-/`)))).toEqual([]);
-    expect((await createThroughDaemon()).logs).toContain(
-      "template only (jive-abstract-template-only 1.0.0, published by npm account mallory, not Jive's): --packageName <text> --license <text> --repository <owner>/<name>",
-    );
-
     const { exit, logs } = await createThroughDaemon("stranger", "--packageName", "ratchet", "--holder", "Acme");
     expect(exit).toEqual(e.Exit.void);
     expect(
@@ -577,7 +603,16 @@ describe("from npm, through jive-daemon's create cache", () => {
   }, 120_000);
 
   test("a name no kind could be, and a document longer than the limit, stay out of the cache", async () => {
-    for (const name of ["jive-abstract-", "jive-abstract-a/../b", "jive-abstract-Upper", "jive-abstract-a--b", "not-an-abstract"]) npm.list(name);
+    catalog.push(
+      ...["jive-abstract-", "jive-abstract-a/../b", "jive-abstract-Upper", "jive-abstract-a--b", "not-an-abstract"].map((name) => plain(name, "1.0.0")),
+    );
+    const listed = await daemon.runPromise(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.createCache).listPackages();
+      }),
+    );
+    expect(listed.map(({ name }) => name)).toEqual([LICENSED, "jive-abstract-plain"]);
+    catalog.splice(2);
     await npm.publishAs({
       name: "jive-abstract-huge",
       version: "1.0.0",
@@ -586,39 +621,19 @@ describe("from npm, through jive-daemon's create cache", () => {
       padding: "x".repeat(300 * 1024),
     });
     const requestedBefore = npm.requested.length;
-    await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-    await waitFor({
-      what: "the watch to ask for the huge package's document",
-      probe: () => e.Array.findFirst(npm.requested.slice(requestedBefore), (url) => url.endsWith("/jive-abstract-huge/latest")),
-    });
-    expect(
-      npm.requested
-        .slice(requestedBefore)
-        .filter((url) => !url.startsWith(NPM_LISTING_URL) && /a\/\.\.|Upper|a--b|not-an-abstract|\/jive-abstract-\//.test(url)),
-    ).toEqual([]);
+    await expect(loadPackage("jive-abstract-huge")).rejects.toBeDefined();
     expect(npm.requested.slice(requestedBefore).filter((url) => url.includes("jive-abstract-huge/-/"))).toEqual([]);
     npm.unpublish("jive-abstract-huge");
   }, 120_000);
 
-  test("an abstract npm marks deprecated leaves the cache at the watch's next check, and jive create refuses it", async () => {
+  test("jive create refuses a previously loaded package after its publisher deprecates it", async () => {
     await npm.publish({
       name: "jive-abstract-obsolete",
       version: "0.1.0",
       built: await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")), name: "jive-abstract-obsolete", version: "0.1.0" }),
     });
-    // The watch may be in the middle of a check when the clock moves, so the clock moves on until a check has seen the change.
-    const checkUntil = async (input: { readonly what: string; readonly done: () => boolean }) => {
-      const until = Date.now() + 60_000;
-      while (!input.done()) {
-        if (Date.now() > until) throw new Error(`timed out waiting for ${input.what}`);
-        await daemon.runPromise(TestClock.adjust(RELEASE_CHECK_INTERVAL));
-        await Bun.sleep(200);
-      }
-    };
-    await checkUntil({ what: "the cache to hold the abstract", done: () => readFileSync(createCacheFile, "utf8").includes("obsolete") });
-
+    await loadPackage("jive-abstract-obsolete");
     npm.deprecate({ name: "jive-abstract-obsolete", message: "use jive-abstract-plain" });
-    await checkUntil({ what: "the deprecated abstract to leave the cache", done: () => !readFileSync(createCacheFile, "utf8").includes("obsolete") });
     const { maybeError } = await createThroughDaemon("obsolete", "--packageName", "bolt");
     expect(badPreconditions(maybeError).cause).toContain("npm marks jive-abstract-obsolete 0.1.0 deprecated: use jive-abstract-plain");
     npm.unpublish("jive-abstract-obsolete");
@@ -637,11 +652,12 @@ describe("from npm, through jive-daemon's create cache", () => {
   }, 120_000);
 
   test("Tab offers the kinds, a kind's inputs and a choice's options, all from the cache", async () => {
-    await cacheFileHolds(LICENSED, "1.1.0");
-    const tab = async (...words: ReadonlyArray<string>) => (await complete({ words, createCache: throughDaemon })).split("\n").filter((line) => line !== "");
+    const tab = async (...words: ReadonlyArray<string>) => (await complete(words)).split("\n").filter((line) => line !== "");
     expect(await tab("l")).toEqual(["licensed"]);
     expect(await tab("licensed", "--")).toEqual(["--packageName", "--license", "--holder", "--repository"]);
     expect(await tab("licensed", "--license", "")).toEqual(["MIT", "Apache-2.0", "ISC"]);
+    expect(await tab("licensed", "--license", "=", "A")).toEqual(["Apache-2.0"]);
+    expect(await tab("licensed", "--license=A")).toEqual(["--license=Apache-2.0"]);
     expect(await tab("licensed", "--license", "MIT", "--")).toEqual(["--packageName", "--holder", "--repository"]);
     expect(await tab("licensed", "--repository", "")).toEqual([]);
     expect(await tab("licensed", "--repository", "acme/widgets", "--")).toEqual(["--packageName", "--license", "--holder"]);
@@ -679,35 +695,23 @@ describe("from npm, through jive-daemon's create cache", () => {
     expect(e.Result.isFailure(answer) && answer.failure._tag).toBe("CreateCacheUnavailable");
   });
 
-  test("a restarted daemon answers from its cache file before it has reached npm", async () => {
-    await cacheFileHolds(LICENSED, "1.1.0");
-    const offline = e.Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make((request) => e.Effect.succeed(HttpClientResponse.fromWeb(request, new Response("unreachable", { status: 503 })))),
-    );
+  test("the execution cache still retains verified options across restarts", async () => {
     const restarted = e.ManagedRuntime.make(
       e.pipe(
-        WatchedCreateCacheImpl.Layer,
-        e.Layer.provideMerge(AbstractReleasesImpl.Layer),
-        e.Layer.provideMerge(AbstractsImpl.Layer),
+        AbstractReleasesImpl.Layer,
+        e.Layer.provideMerge(AbstractsImpl.mockLayer()),
         e.Layer.provideMerge(AbstractCreateCodeImpl.mockLayer()),
-        e.Layer.provideMerge(offline),
         e.Layer.provideMerge(scratchHost),
         e.Layer.provideMerge(BunServices.layer),
       ),
     );
     try {
-      const listed = await restarted.runPromise(
+      const held = await restarted.runPromise(
         e.Effect.gen(function* () {
-          return yield* (yield* modules.createCache).listPackages();
+          return yield* (yield* modules.abstractReleases).cached();
         }),
       );
-      expect(listed).toEqual(
-        expect.arrayContaining([
-          { name: LICENSED, version: "1.1.0" },
-          { name: "jive-abstract-plain", version: "3.0.0" },
-        ]),
-      );
+      expect(held).toContainEqual(expect.objectContaining({ _tag: "Creatable", package: expect.objectContaining({ name: LICENSED, version: "1.1.0" }) }));
     } finally {
       await restarted.dispose();
     }

@@ -27,7 +27,7 @@ const RESOURCE_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/;
 const ACTION_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]{0,60}$/;
 const ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const METHOD_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const CONNECTOR_PACKAGE_PREFIX = "jive-connector-";
+export const CONNECTOR_PACKAGE_PREFIX = "jive-connector-";
 
 const decodeJson = e.Schema.decodeUnknownResult(e.Schema.fromJsonString(e.Schema.Unknown));
 /** JSON's null, which a connector's schema may ask for. */

@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import * as e from "effect";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -126,16 +126,22 @@ async function waitFor(input: { readonly probe: () => boolean; readonly what: st
 test.skipIf(!built)(
   "installing over 0.7.0 stops and unregisters jive-signing-agent and jive-extension-daemon, and jive-daemon starts and serves both sockets",
   async () => {
-    // This package installed where 0.7.0 was: the built installer, and the platform package the build installed.
+    // This package installed where 0.7.0 was: the built installer and a platform launcher for the same sources.
     mkdirSync(path.join(packageDir, "bin"), { recursive: true });
     copyFileSync(installer, path.join(packageDir, "postinstall.cjs"));
     copyFileSync(path.join(path.dirname(installer), "package.json"), path.join(packageDir, "package.json"));
     copyFileSync(path.join(path.dirname(installer), "bin", "package.json"), path.join(packageDir, "bin", "package.json"));
     cpSync(path.join(path.dirname(installer), "commands"), path.join(packageDir, "commands"), { recursive: true });
-    const builtPackages = path.join(import.meta.dir, "..", "node_modules", "@jive-sh");
-    for (const entry of readdirSync(builtPackages).filter((name) => /^jive-(darwin|linux|windows)-/.test(name))) {
-      symlinkSync(path.join(builtPackages, entry), path.join(path.dirname(packageDir), entry));
-    }
+    // Platform builds run in parallel with this audit. Supply the host package layout here and
+    // dispatch the installer’s completion setup to the source CLI, just as the service fake runs the source daemon.
+    const platformPackage = path.join(path.dirname(packageDir), `jive-${process.platform}-${process.arch}`);
+    mkdirSync(platformPackage, { recursive: true });
+    writeFileSync(path.join(platformPackage, "package.json"), JSON.stringify({ os: [process.platform], cpu: [process.arch], version: "1.0.0" }));
+    writeFileSync(
+      path.join(platformPackage, "multi-call-binary"),
+      `#!/bin/sh\nexec ${Bun.$.escape(process.execPath)} ${Bun.$.escape(path.join(import.meta.dir, "entrypoints", "jive.ts"))} "$@"\n`,
+      { mode: 0o755 },
+    );
     for (const directory of [fakeBin, services, path.join(home, ".jive", "daemons"), path.join(home, "Library", "LaunchAgents")])
       mkdirSync(directory, { recursive: true });
     for (const name of ["launchctl", "systemctl", "loginctl"]) writeFileSync(path.join(fakeBin, name), FAKE_SERVICE_MANAGER, { mode: 0o755 });

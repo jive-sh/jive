@@ -29,5 +29,10 @@ export const CreatablePackage = e.Schema.Struct({
 export type CreatablePackage = typeof CreatablePackage.Type;
 
 /** A package's name and the version the cache holds. */
-export const CreatablePackageVersion = e.Schema.Struct({ name: e.Schema.NonEmptyString, version: e.Schema.NonEmptyString });
+export const CreatablePackageVersion = e.Schema.Struct({
+  name: e.Schema.NonEmptyString,
+  version: e.Schema.NonEmptyString,
+  /** For browsing only. A pre-index daemon only supplies the name and version. */
+  preview: e.Schema.optionalKey(e.Schema.Array(CachedCreateInput)),
+});
 export type CreatablePackageVersion = typeof CreatablePackageVersion.Type;

@@ -7,6 +7,7 @@ import { OrganizationKeyImpl } from "./organization-key/impl";
 import { BrowserImpl } from "./browser/impl";
 import { BunImpl } from "./bun/impl";
 import { CommandEchoImpl } from "./command-echo/impl";
+import { CompletionCacheImpl } from "./completion-cache/impl";
 import { ThroughDaemonCreateCacheImpl } from "./create-cache/through-daemon";
 import { WatchedCreateCacheImpl } from "./create-cache/watched";
 import { DaemonClientImpl } from "./daemon-client/impl";
@@ -65,12 +66,13 @@ export const ModulesLayer = e.pipe(
 
 /**
  * `jive-daemon`'s two sockets, the signing agent and the API socket, on one session, which only it signs in, and the
- * create cache its API socket answers, which it fills by watching npm.
+ * completion snapshots and create options its API socket answers.
  */
 export const DaemonLayer = e.pipe(
   SigningAgentImpl.Layer,
   e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.Layer),
+  e.Layer.provideMerge(CompletionCacheImpl.Layer),
   e.Layer.provideMerge(AbstractReleasesImpl.Layer),
   e.Layer.provideMerge(AbstractsImpl.Layer),
   e.Layer.provideMerge(AbstractCreateCodeImpl.Layer),

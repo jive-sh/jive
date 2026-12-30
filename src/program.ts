@@ -5,6 +5,8 @@ import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRe
 import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
 import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
+import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
+import { completeWorkflowWords, parseWorkflowWords, workflowDescription, type WorkflowSpelling } from "@/workflow-words";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
@@ -16,6 +18,7 @@ import {
   abstractNameForKind,
   checkChoiceOptions,
   checkChoiceValue,
+  isAbstractName,
   newPackageName,
   parseCreateArguments,
   pinAbstractDependency,
@@ -152,22 +155,18 @@ Run ${TOOL_NAME} pkg create to browse abstractions on npm and answer the prompts
 For example, ${TOOL_NAME} pkg create library uses jive-abstract-library and
 ${TOOL_NAME} pkg create agentic workflow uses jive-abstract-agentic-workflow.
 Jive puts the new package in packages/<package-name>.`,
-    maybeComplete: e.Option.some(function* ({ typed, current }) {
-      const position = createPosition({ typed, current });
-      const cache = yield* modules.createCache;
-      const packages = yield* e.pipe(
-        e.Effect.gen(() => cache.listPackages()),
-        e.Effect.mapError(({ reason }) => new Error(reason)),
-      );
-      if (position._tag === "Kind") return nextKindWords({ packages, kindWords: position.kindWords });
-      const name = `${ABSTRACT_NAME_PREFIX}${position.kindWords.join("-")}`;
-      // One the cache doesn't hold is never loaded just because Tab was pressed.
-      if (!packages.some((cached) => cached.name === name)) return [];
-      const cached = yield* e.pipe(
-        e.Effect.gen(() => cache.getPackage({ name })),
-        e.Effect.mapError(({ reason }) => new Error(reason)),
-      );
-      return inputCandidates({ cached, flagWords: position.flagWords, current });
+    maybeComplete: e.Option.some(function* (words) {
+      const { index } = yield* completionSnapshot({});
+      const packages = index.packages.filter((pkg) => pkg.kind === "abstraction").filter((pkg) => isAbstractName(pkg.name));
+      return completeAssignments(words, ({ typed, current }) => {
+        const position = createPosition({ typed, current });
+        if (position._tag === "Kind") return nextKindWords({ packages, kindWords: position.kindWords });
+        const name = `${ABSTRACT_NAME_PREFIX}${position.kindWords.join("-")}`;
+        return e.Option.match(
+          e.Array.findFirst(packages, (pkg) => pkg.name === name),
+          { onNone: () => [], onSome: (cached) => inputCandidates({ cached, flagWords: position.flagWords, current }) },
+        );
+      });
     }),
     *run({ args }) {
       // Scoped so what loading the create code unpacked stays until its hook has run.
@@ -436,13 +435,13 @@ ${TOOL_NAME} org <organization> connectors
 ${TOOL_NAME} org <organization> connect <connector> [<id>]
 ${TOOL_NAME} org <organization> disconnect <connector>[.<id>]
 ${TOOL_NAME} org <organization> on <provider>.<resource> <action>
-${TOOL_NAME} org <organization> ssh [options] <destination> [command...]`,
+${TOOL_NAME} org <organization> ssh [options] <destination> [command...]
+${TOOL_NAME} org <organization> workflows [<workflow> [--input <field>[=<choice>]]]`,
     *choices() {
-      const orgConnectors = yield* modules.orgConnectors;
-      const organizations = yield* e.pipe(
-        e.Effect.gen(() => orgConnectors.listOrganizations()),
-        e.Effect.mapError(({ reason }) => new Error(reason)),
-      );
+      // The CLI also asks for choices to explain invalid input. Only shell completion needs a daemon read.
+      const args = yield* (yield* e.Stdio.Stdio).args;
+      if (!e.Option.contains(e.Array.head(args), "--compgen")) return ["init"];
+      const { organizations } = yield* completionSnapshot({});
       return ["init", ...organizations.filter((organization) => organization !== "init")];
     },
     next: (organization) => (organization === "init" ? orgInitCommand : organizationCommands(organization)),
@@ -467,6 +466,7 @@ function organizationCommands(organization: string) {
   });
   const commands = {
     connectors,
+    workflows: workflowCommand(organization, "workflows"),
     ssh: Cli.passThroughCommand({
       description: `Connect over SSH with the organization's key
 
@@ -491,9 +491,16 @@ Use -G to print the SSH configuration without connecting.`,
       description: `Connect an account to a connector
 
 Connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--method <id>] [--input <key=value>…] [--resource <provider>.<resource>…]\``,
-      maybeComplete: e.Option.some(function* ({ typed, current }) {
-        const catalog = yield* discoverForCompletion(organization);
-        return completeConnectWords({ catalog, typed, current });
+      maybeComplete: e.Option.some(function* (words) {
+        const snapshot = yield* completionSnapshot({ organization });
+        if (!snapshot.organizations.includes(organization)) return [];
+        const { index } = snapshot;
+        const maybeInstalled = e.Option.filter(e.Option.fromUndefinedOr(snapshot.catalog), (entry) => entry.organization === organization);
+        return safeWords(
+          completeAssignments(words, (normalized) =>
+            completeConnectWords(e.Option.match(maybeInstalled, { onNone: () => normalized, onSome: (catalog) => ({ catalog, ...normalized }) }), index),
+          ),
+        );
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
@@ -556,8 +563,11 @@ Connect an account for <connector> on ${organization} (installing the connector 
 
 Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${organization} disconnect <connector>[.<id>]\``,
       maybeComplete: e.Option.some(function* ({ typed, current }) {
-        const catalog = yield* discoverForCompletion(organization);
-        return completeDisconnectWords({ catalog, typed, current });
+        const snapshot = yield* completionSnapshot({ organization });
+        return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
+          onNone: () => [],
+          onSome: (entry) => (entry.organization === organization ? safeWords(completeDisconnectWords({ catalog: entry, typed, current })) : []),
+        });
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseDisconnectArgs(args), "arguments");
@@ -586,8 +596,11 @@ Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${
 
 Invoke a resource provider action on ${organization} using live connector schemas: \`${TOOL_NAME} org ${organization} on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - | --input @<path> | --<field> <value>…]\``,
       maybeComplete: e.Option.some(function* ({ typed, current }) {
-        const catalog = yield* discoverForCompletion(organization);
-        return completeOnWords({ catalog, typed, current });
+        const snapshot = yield* completionSnapshot({ organization });
+        return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
+          onNone: () => [],
+          onSome: (entry) => (entry.organization === organization ? safeWords(completeOnWords({ catalog: entry, typed, current })) : []),
+        });
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseOnRawArgs(args), "arguments");
@@ -674,7 +687,7 @@ Invoke a resource provider action on ${organization} using live connector schema
       },
     }),
   };
-  return Cli.withAliases(commands, { connector: { list: connectors } });
+  return Cli.withAliases(commands, { connector: { list: connectors }, workflow: workflowCommand(organization, "workflow") });
 }
 
 const pkg = Cli.group("Create, load and manage workspace packages", {
@@ -871,16 +884,32 @@ function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A
   });
 }
 
-function discoverForCompletion(organization: string) {
-  return e.Effect.gen(function* () {
-    const orgConnectors = yield* modules.orgConnectors;
-    return yield* e.pipe(
-      e.Effect.gen(() => orgConnectors.discover(organization)),
-      e.Effect.catchTags({
-        NotLoggedInError: ({ maybeReason }) => e.Effect.fail(new Error(e.Option.getOrElse(maybeReason, () => "not logged in"))),
-        OrgConnectorFailed: ({ reason }) => e.Effect.fail(new Error(reason)),
-      }),
-    );
+function workflowCommand(organization: string, spelling: WorkflowSpelling) {
+  const input = "--input <field>[=<choice>]";
+  const example = spelling === "workflows" ? `workflows [<workflow> [${input}]]` : `workflow list | workflow <workflow> get [${input}]`;
+  return Cli.passThroughCommand({
+    description: `List workflows and inspect their inputs
+
+${TOOL_NAME} org ${organization} ${example}
+
+The organization reports installed workflows. Give a name to inspect its
+indexed inputs, including those of a public workflow before installation.
+Use --input to inspect a field or check a choice without running anything.`,
+    maybeComplete: e.Option.some(function* (words) {
+      const snapshot = yield* completionSnapshot({ organization });
+      if (!snapshot.organizations.includes(organization)) return [];
+      return completeAssignments(words, ({ typed, current }) => completeWorkflowWords(spelling, typed, current, snapshot));
+    }),
+    *run({ args }) {
+      const request = yield* fromResult(parseWorkflowWords(spelling, args), "arguments");
+      const installed = yield* orgConnectorCall((orgConnectors) => orgConnectors.listWorkflows(organization));
+      if (request._tag === "List") {
+        const names = installed.map((entry) => entry.name).sort();
+        return yield* e.Effect.log(names.length === 0 ? "No workflows installed" : names.join("\n"));
+      }
+      const { index } = yield* completionSnapshot({});
+      yield* e.Effect.log(yield* fromResult(workflowDescription(request, installed, index), "workflow"));
+    },
   });
 }
 
@@ -965,16 +994,19 @@ const chooseKind = () =>
       e.Effect.mapError(cannotList),
     );
     if (packages.length === 0)
-      return yield* cannotList({ reason: "jive-daemon's create cache holds no abstract yet; it fills it from npm within a few minutes of starting" });
-    for (const { name } of packages)
-      yield* e.Effect.log(
-        listingLine(
-          yield* e.pipe(
+      return yield* cannotList({ reason: "Jive has no cached abstractions yet. Try again after the daemon refreshes or specify the package kind" });
+    for (const item of packages) {
+      const { name, version } = item;
+      const details = yield* e.Option.match(e.Option.fromUndefinedOr(item.preview), {
+        onSome: (inputs) => e.Effect.succeed({ name, version, inputs, hasCreateCode: false, otherPublisher: e.Option.none<string>() }),
+        onNone: () =>
+          e.pipe(
             e.Effect.gen(() => cache.getPackage({ name })),
             e.Effect.mapError(cannotList),
           ),
-        ),
-      );
+      });
+      yield* e.Effect.log(listingLine(details));
+    }
     const kindOf = ({ name }: { readonly name: string }) => kindWordsOf(name).join(" ");
     const notChosen = (why: string) => new BadArgumentError({ argument: "kind", reason: `not given, and ${why}; give one of the kinds above` });
     const prompt = yield* modules.prompt;

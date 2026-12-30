@@ -7,17 +7,10 @@ import { modules } from "@/modules";
 import { isBuildOfCheckout, packageRelativePath } from "@/modules/tool-state/workspace-layout";
 import { PACKAGE_NAME } from "@/constants";
 import { AbstractSource, AbstractUnavailable, NotAnAbstract, type Abstract, type AbstractRelease, type IAbstracts } from "./interface";
-import { ABSTRACT_NAME_PREFIX, isAbstractName } from "./new-package";
 
 export const NPM_REGISTRY_URL = "https://registry.npmjs.org";
 
-/** npm's name-sorted listing of every package (its replication API, https://github.com/orgs/community/discussions/152515). */
-export const NPM_LISTING_URL = "https://replicate.npmjs.com/registry/_all_docs";
-/** Sorts after every character a package name can hold, so it ends the range of names starting with a prefix. */
-const AFTER_EVERY_NAME = "\ufff0";
-/** The most rows npm answers a listing page with. */
-const LISTING_PAGE = 1_000;
-/** The most abstracts read from npm's listing, and kept in the create cache: anyone can publish one. */
+/** Bound the number of packages in the execution cache. */
 export const MOST_ABSTRACTS = 1_000;
 /** The most bytes read of npm's document for one version, which its publisher wrote. */
 const MOST_DOCUMENT_BYTES = 256 * 1024;
@@ -35,8 +28,6 @@ const Packument = e.Schema.Struct({
     e.Schema.Struct({ dist: e.Schema.Struct({ tarball: e.Schema.String }), deprecated: e.Schema.OptionFromOptionalKey(e.Schema.String) }),
   ),
 });
-
-const ListingPage = e.Schema.Struct({ rows: e.Schema.Array(e.Schema.Struct({ id: e.Schema.String })) });
 
 /**
  * npm's document for one version: who published it, and its package.json. A CI's trusted publisher (npm's OIDC
@@ -98,18 +89,6 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
     const { deprecated: maybeDeprecation, dist } = maybePublished.value;
     if (e.Option.isSome(maybeDeprecation)) return yield* new NotAnAbstract({ reason: deprecatedReason({ name, version, message: maybeDeprecation.value }) });
     return yield* this.fromTarball({ name, version, tarballUrl: dist.tarball });
-  }
-
-  *publishedNames(): EffectGen<ReadonlyArray<string>, AbstractUnavailable> {
-    const url = `${NPM_LISTING_URL}?${new URLSearchParams({ startkey: JSON.stringify(ABSTRACT_NAME_PREFIX), endkey: JSON.stringify(ABSTRACT_NAME_PREFIX + AFTER_EVERY_NAME), limit: String(LISTING_PAGE) })}`;
-    const page = yield* e.pipe(
-      this.getDependency(HttpClient.HttpClient).execute(HttpClientRequest.get(url)),
-      e.Effect.flatMap(HttpClientResponse.filterStatusOk),
-      e.Effect.flatMap(HttpClientResponse.schemaBodyJson(ListingPage)),
-      e.Effect.mapError(() => new AbstractUnavailable({ reason: `could not read npm's listing at ${url}` })),
-    );
-    // The listing is npm's, but the names in it are anyone's: they reach Tab, logs, URLs and a folder's name.
-    return [...new Set(page.rows.map(({ id }) => id).filter((name) => isAbstractName(name)))].sort().slice(0, MOST_ABSTRACTS);
   }
 
   *release({

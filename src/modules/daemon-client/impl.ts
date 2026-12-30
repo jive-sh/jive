@@ -1,3 +1,4 @@
+import type { CompletionRequest } from "@/modules/completion-cache/schema";
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform } from "jive-abstract-library";
@@ -183,6 +184,12 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
       default:
         return yield* new DaemonDidNotAnswer({ detail: `it answered ResolveGitHostOrganization with ${response._tag}` });
     }
+  }
+
+  *completions(input: CompletionRequest): ReturnType<IDaemonClient["completions"]> {
+    const response = yield* this.ask({ _tag: "GetCompletions", ...input }, e.Duration.millis(300));
+    if (response._tag === "Completions") return response.snapshot;
+    return yield* new DaemonDidNotAnswer({ detail: response._tag === "Failed" ? response.message : `it answered GetCompletions with ${response._tag}` });
   }
 
   *listCreatablePackages(): EffectGen<ReadonlyArray<CreatablePackageVersion>, DaemonNotRunning | DaemonDidNotAnswer> {

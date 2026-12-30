@@ -10,12 +10,6 @@ import { NotAnAbstract, otherPublisher, type Abstract, type AbstractRelease } fr
 import type { CachedCreateInput } from "@/modules/create-cache/schema";
 import { CachedPackage, ReleaseCheckFailed, type IAbstractReleases } from "./interface";
 
-/**
- * How often the watch asks npm again. A check costs one search and one small document per package, and a new
- * abstract version is rare, so a few minutes keeps the cache close behind npm for little traffic.
- */
-export const RELEASE_CHECK_INTERVAL = e.Duration.minutes(5);
-
 /** 2: each package says who published it when that isn't jive's own account. A file of another format is started again. */
 const CacheFile = e.Schema.fromJsonString(e.Schema.Struct({ format: e.Schema.Literal(2), packages: e.Schema.Array(CachedPackage) }));
 const decodeCacheFile = e.Schema.decodeUnknownOption(CacheFile);
@@ -50,9 +44,9 @@ export class AbstractReleasesImpl
 {
   /** The cache in memory, read from its file the first time it is needed; none until then. */
   private readonly packages = e.Ref.makeUnsafe(e.Option.none<ReadonlyArray<CachedPackage>>());
-  /** A request and the watch may both need the file at startup. Only one reads and migrates it. */
+  /** Concurrent requests may need the file at startup. Only one reads and migrates it. */
   private readonly reading = e.Semaphore.makeUnsafe(1);
-  /** One package loads at a time, so the watch and a `jive create` asking for a package not cached yet never load it twice. */
+  /** One package loads at a time, so concurrent create requests never load it twice. */
   private readonly loading = e.Semaphore.makeUnsafe(1);
 
   *cached(): EffectGen<ReadonlyArray<CachedPackage>> {
@@ -71,32 +65,6 @@ export class AbstractReleasesImpl
 
   *refresh({ name }: { readonly name: string }): EffectGen<CachedPackage, ReleaseCheckFailed | NotAnAbstract> {
     return yield* this.loading.withPermits(1)(e.Effect.gen(() => this.refreshNow(name)));
-  }
-
-  *watch(): EffectGen<never> {
-    return yield* e.Effect.forever(
-      e.pipe(
-        e.Effect.gen(() => this.refreshAll()),
-        e.Effect.andThen(e.Effect.sleep(RELEASE_CHECK_INTERVAL)),
-      ),
-    );
-  }
-
-  private *refreshAll(): EffectGen<void> {
-    const listed = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.abstracts.publishedNames()));
-    if (e.Result.isFailure(listed)) yield* e.Effect.logWarning(`Could not list the abstracts on npm: ${listed.failure.reason}`);
-    const names = new Set([...(e.Result.isSuccess(listed) ? listed.success : []), ...(yield* this.cached()).map(nameOf)]);
-    for (const name of [...names].sort()) {
-      const refreshed = yield* e.Effect.result(e.Effect.gen(() => this.refresh({ name })));
-      if (e.Result.isSuccess(refreshed)) continue;
-      // npm has no package of that name any more, or marks it deprecated, so nothing can be created from it. That is
-      // npm's answer, not a failed check, so it is no warning: a deprecated name stays in npm's listing for good.
-      if (refreshed.failure._tag === "NotAnAbstract") {
-        if ((yield* this.cached()).some((cached) => nameOf(cached) === name)) yield* this.drop(name);
-        continue;
-      }
-      yield* e.Effect.logWarning(`Could not check ${name} for a new version: ${refreshed.failure.reason}`);
-    }
   }
 
   private *refreshNow(name: string): EffectGen<CachedPackage, ReleaseCheckFailed | NotAnAbstract> {
@@ -177,13 +145,6 @@ export class AbstractReleasesImpl
     return { name: abstract.name, version: abstract.version, inputs, hasCreateCode: e.Option.isSome(maybeCreateCode), otherPublisher: e.Option.none() };
   }
 
-  /** Removes `name` from the cache, and writes the cache file. */
-  private *drop(name: string): EffectGen<void> {
-    const packages = (yield* this.cached()).filter((held) => nameOf(held) !== name);
-    yield* e.Ref.set(this.packages, e.Option.some(packages));
-    yield* this.writeCacheFile(packages);
-  }
-
   /** Puts `cached` in the cache in place of whatever it held for that package, and writes the cache file. */
   private *hold(cached: CachedPackage): EffectGen<CachedPackage> {
     const packages = [...(yield* this.cached()).filter((held) => nameOf(held) !== nameOf(cached)), cached].sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
@@ -196,7 +157,7 @@ export class AbstractReleasesImpl
     return jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory()).createCacheFile;
   }
 
-  /** The cache file's packages; none when there is no file yet, or it can't be read, as the watch fills it again. */
+  /** The cache file's packages; none when there is no file yet, or it can't be read, as the next create request fills it again. */
   private *readCacheFile(): EffectGen<ReadonlyArray<CachedPackage>> {
     const file = yield* this.cacheFile();
     const read = yield* e.Effect.result(this.getDependency(e.FileSystem.FileSystem).readFileString(file));
