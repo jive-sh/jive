@@ -16,7 +16,7 @@ const index: CompletionIndex = {
     { kind: "abstraction", name: "jive-abstract-library", version: "1.2.3", inputs: [{ name: "language", input: { _tag: "Choice", options: ["ts"] } }] },
   ],
 };
-const empty = { index: { format: 1, packages: [] }, organizations: [] };
+const empty = { index: { format: 1 as const, packages: [] }, organizations: [] };
 const acme = { organization: "acme" };
 const catalog: DiscoveredCatalog = { status: "discovered", organization: "acme", canManage: true, connectors: [], defaults: {}, bindings: [] };
 const workflows = [{ name: "release", packageName: "jive-agentic-workflow-release", version: "2.0.0" }];

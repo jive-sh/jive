@@ -8,7 +8,7 @@ import { JiveServerImpl } from "./impl";
 import { deriveOrgSessionToken } from "./org-session-token";
 
 test("the public index request carries no session and cannot follow a redirect", async () => {
-  const index = {
+  const index: CompletionIndex = {
     format: 1,
     packages: [
       { kind: "abstraction", name: "jive-abstract-library", version: "0.34.0", inputs: [] },
