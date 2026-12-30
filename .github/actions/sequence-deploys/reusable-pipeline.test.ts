@@ -9,8 +9,10 @@ type JobResult = "success" | "failure" | "cancelled" | "skipped";
 
 interface WorkflowStep {
   readonly maybeName: e.Option.Option<string>;
+  readonly maybeIfExpr: e.Option.Option<string>;
   readonly maybeUses: e.Option.Option<string>;
   readonly maybeRun: e.Option.Option<string>;
+  readonly withInputs: Readonly<Record<string, string>>;
   readonly env: Readonly<Record<string, string>>;
 }
 
@@ -19,13 +21,16 @@ interface WorkflowJob {
   readonly needs: ReadonlyArray<string>;
   readonly maybeIfExpr: e.Option.Option<string>;
   readonly maybeRunsOn: e.Option.Option<unknown>;
+  readonly permissions: Readonly<Record<string, string>>;
   readonly steps: ReadonlyArray<WorkflowStep>;
 }
 
 const WorkflowStepDefinition = e.Schema.Struct({
   name: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  if: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Boolean, e.Schema.Number])),
   uses: e.Schema.OptionFromOptionalKey(e.Schema.String),
   run: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  with: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.Unknown)),
   env: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
 });
 
@@ -33,6 +38,7 @@ const WorkflowJobDefinition = e.Schema.Struct({
   needs: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Array(e.Schema.String)])),
   if: e.Schema.OptionFromOptionalKey(e.Schema.Union([e.Schema.String, e.Schema.Boolean, e.Schema.Number])),
   "runs-on": e.Schema.OptionFromOptionalKey(e.Schema.Unknown),
+  permissions: e.Schema.OptionFromOptionalKey(e.Schema.Record(e.Schema.String, e.Schema.String)),
   steps: e.Schema.OptionFromOptionalKey(e.Schema.Array(WorkflowStepDefinition)),
 });
 
@@ -51,13 +57,19 @@ const loadWorkflowJobs = (): ReadonlyArray<WorkflowJob> => {
     }),
     maybeIfExpr: e.Option.map(def.if, (value) => String(value).trim()),
     maybeRunsOn: def["runs-on"],
+    permissions: e.Option.getOrElse(def.permissions, () => ({})),
     steps: e.Option.match(def.steps, {
       onNone: () => [],
       onSome: (steps) =>
         steps.map((step) => ({
           maybeName: step.name,
+          maybeIfExpr: e.Option.map(step.if, (value) => String(value).trim()),
           maybeUses: step.uses,
           maybeRun: step.run,
+          withInputs: e.Option.match(step.with, {
+            onNone: () => ({}),
+            onSome: (record) => Object.fromEntries(Object.entries(record).map(([k, v]) => [k, String(v)])),
+          }),
           env: e.Option.getOrElse(step.env, () => ({})),
         })),
     }),
@@ -454,6 +466,13 @@ const evalAst = (expr: Expr, ctx: EvalContext): EvalValue => {
         const parsed = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown))(String(arg));
         return toEvalValue(parsed);
       }
+      if (expr.name === "toJSON") {
+        const maybeFirstArg = e.Option.fromUndefinedOr(expr.args[0]);
+        if (e.Option.isNone(maybeFirstArg)) {
+          throw new Error("toJSON requires one argument");
+        }
+        return JSON.stringify(evalAst(maybeFirstArg.value, ctx));
+      }
       throw new Error(`Unsupported GitHub Actions function "${expr.name}"`);
     }
   }
@@ -600,9 +619,13 @@ describe("reusable-pipeline.yml DAG invariants", () => {
     expect(getRequiredMapEntry(byId, "read-deploy-plan", "workflow job").needs).toEqual(["context", "assemble"]);
   });
 
-  test("assemble job runs unconditionally on ubuntu-latest with zero build hooks, zero setup-secrets, and zero telemetry", () => {
+  test("assemble job runs unconditionally on ubuntu-latest with Setup Secrets (phase=build), zero build hooks, minimal permissions, and zero telemetry", () => {
     const assembleJob = getRequiredMapEntry(byId, "assemble", "workflow job");
     expect(assembleJob.maybeRunsOn).toEqual(e.Option.some("ubuntu-latest"));
+    expect(assembleJob.permissions).toEqual({
+      contents: "read",
+      "id-token": "write",
+    });
 
     const stepNames = e.Array.getSomes(assembleJob.steps.map((step) => step.maybeName));
     expect(stepNames).toEqual([
@@ -610,14 +633,56 @@ describe("reusable-pipeline.yml DAG invariants", () => {
       "Setup Bun",
       "Install Dependencies",
       "Download Platform Outputs",
+      "Setup Secrets",
       "Sequence Deploys",
       "Upload Artifacts",
       "Encode Outputs",
     ]);
 
+    const maybeSetupSecrets = e.Option.fromUndefinedOr(assembleJob.steps.find((step) => e.Option.exists(step.maybeName, (name) => name === "Setup Secrets")));
+    expect(e.Option.isSome(maybeSetupSecrets)).toBe(true);
+    if (e.Option.isSome(maybeSetupSecrets)) {
+      const setupSecrets = maybeSetupSecrets.value;
+      expect(setupSecrets.maybeIfExpr).toEqual(e.Option.some("${{ !inputs.prepare_workspace_in_deploy }}"));
+      expect(setupSecrets.maybeUses).toEqual(e.Option.some("jive-sh/jive/.github/actions/setup-secrets@main"));
+      expect(setupSecrets.withInputs).toEqual({
+        secrets: "${{ secrets.SECRETS || toJSON(secrets) }}",
+        phase: "build",
+        "required-secrets": "${{ toJSON(fromJSON(needs.context.outputs['build-plan']).assembleRequiredSecrets || fromJSON('[]')) }}",
+      });
+
+      const maybeRequiredSecretsExpr = e.Record.get(setupSecrets.withInputs, "required-secrets");
+      expect(e.Option.isSome(maybeRequiredSecretsExpr)).toBe(true);
+      if (e.Option.isSome(maybeRequiredSecretsExpr)) {
+        const evalRequiredSecrets = (buildPlanJson: string) =>
+          evalAst(parseExpression(maybeRequiredSecretsExpr.value), {
+            cancelled: false,
+            ancestorResults: new Map(),
+            needs: {
+              context: {
+                result: "success",
+                outputs: { "build-plan": buildPlanJson },
+              },
+            },
+            inputs: {},
+            github: {},
+          });
+
+        expect(
+          evalRequiredSecrets(
+            '{"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assembleRequiredSecrets":["CONVEX_DEPLOY_KEY"]}',
+          ),
+        ).toBe('["CONVEX_DEPLOY_KEY"]');
+        expect(
+          evalRequiredSecrets('{"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assembleRequiredSecrets":[]}'),
+        ).toBe("[]");
+        // Resilience when build-plan lacks assembleRequiredSecrets (e.g. unupdated load-context@main).
+        expect(evalRequiredSecrets('{"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel"}')).toBe("[]");
+      }
+    }
+
     for (const step of assembleJob.steps) {
       expect(e.Option.exists(step.maybeRun, (run) => run.includes("jive:cicd:build"))).toBe(false);
-      expect(e.Option.exists(step.maybeUses, (uses) => uses.includes("setup-secrets"))).toBe(false);
       expect(e.Record.has(step.env, "JIVE_BUILD_TARGET")).toBe(false);
     }
 

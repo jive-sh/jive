@@ -109,7 +109,7 @@ describe("hasBuildPlanScript", () => {
 describe("decodeBuildPlan", () => {
   const decode = (stdout: string) => e.Effect.runSync(e.Effect.result(decodeBuildPlan(stdout)));
 
-  test("accepts multi-platform plans without assemble, all runsOn shapes, and defaults omitted requiredSecrets to []", () => {
+  test("accepts multi-platform plans without assemble, all runsOn shapes, and defaults omitted requiredSecrets and assembleRequiredSecrets to []", () => {
     const raw = JSON.stringify({
       tasks: [
         { id: "base", runsOn: { labels: "ubuntu-latest" } },
@@ -129,6 +129,7 @@ describe("decodeBuildPlan", () => {
           { id: "linux-arm64", runsOn: { group: "arm-runners", labels: ["ubuntu-24.04-arm"] }, requiredSecrets: [] },
         ],
         ordering: "parallel",
+        assembleRequiredSecrets: [],
       }),
     );
     if (e.Result.isSuccess(result)) {
@@ -140,40 +141,81 @@ describe("decodeBuildPlan", () => {
           { id: "linux-arm64", runsOn: { group: "arm-runners", labels: ["ubuntu-24.04-arm"] }, requiredSecrets: [] },
         ],
         ordering: "parallel",
+        assembleRequiredSecrets: [],
       });
     }
   });
 
-  test("tolerates and strips legacy assemble field from unbumped 0.32.0 consumers", () => {
-    const withTasks = decode(
+  test("preserves canonical assembleRequiredSecrets without leaking tasks[].requiredSecrets", () => {
+    const raw = JSON.stringify({
+      tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: ["BUILD_ONLY_SECRET"] }],
+      ordering: "parallel",
+      assembleRequiredSecrets: ["CONVEX_DEPLOY_KEY", "UPLOAD_TOKEN", "CONVEX_DEPLOY_KEY"],
+    });
+    const result = decode(raw);
+    expect(result).toEqual(
+      e.Result.succeed({
+        tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: ["BUILD_ONLY_SECRET"] }],
+        ordering: "parallel",
+        assembleRequiredSecrets: ["CONVEX_DEPLOY_KEY", "UPLOAD_TOKEN"],
+      }),
+    );
+    if (e.Result.isSuccess(result)) {
+      expect(serializeBuildPlan(result.success)).toBe(
+        '{"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":["BUILD_ONLY_SECRET"]}],"ordering":"parallel","assembleRequiredSecrets":["CONVEX_DEPLOY_KEY","UPLOAD_TOKEN"]}',
+      );
+    }
+  });
+
+  test("strips legacy assemble.runsOn while migrating legacy assemble.requiredSecrets into assembleRequiredSecrets", () => {
+    const convexBackendPlan = decode(
+      JSON.stringify({
+        tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+        ordering: "parallel",
+        assemble: { runsOn: "macos-latest", requiredSecrets: ["CONVEX_DEPLOY_KEY"] },
+      }),
+    );
+    expect(convexBackendPlan).toEqual(
+      e.Result.succeed({
+        tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+        ordering: "parallel",
+        assembleRequiredSecrets: ["CONVEX_DEPLOY_KEY"],
+      }),
+    );
+    if (e.Result.isSuccess(convexBackendPlan)) {
+      expect(serializeBuildPlan(convexBackendPlan.success)).toBe(
+        '{"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assembleRequiredSecrets":["CONVEX_DEPLOY_KEY"]}',
+      );
+    }
+
+    const mergedPlan = decode(
       JSON.stringify({
         tasks: [{ id: "linux-x64", runsOn: "ubuntu-latest" }],
         ordering: "parallel",
-        assemble: { runsOn: "macos-latest", requiredSecrets: ["SIGNING_CERT"] },
+        assembleRequiredSecrets: ["A", "B"],
+        assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["B", "C"] },
       }),
     );
-    expect(withTasks).toEqual(
+    expect(mergedPlan).toEqual(
       e.Result.succeed({
         tasks: [{ id: "linux-x64", runsOn: "ubuntu-latest", requiredSecrets: [] }],
         ordering: "parallel",
+        assembleRequiredSecrets: ["A", "B", "C"],
       }),
     );
-    if (e.Result.isSuccess(withTasks)) {
-      expect(serializeBuildPlan(withTasks.success)).toBe('{"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel"}');
-    }
 
     const emptyWithAssemble = decode(JSON.stringify({ tasks: [], ordering: "parallel", assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["A"] } }));
-    expect(emptyWithAssemble).toEqual(e.Result.succeed({ tasks: [], ordering: "parallel" }));
+    expect(emptyWithAssemble).toEqual(e.Result.succeed({ tasks: [], ordering: "parallel", assembleRequiredSecrets: ["A"] }));
     if (e.Result.isSuccess(emptyWithAssemble)) {
-      expect(serializeBuildPlan(emptyWithAssemble.success)).toBe('{"tasks":[],"ordering":"parallel"}');
+      expect(serializeBuildPlan(emptyWithAssemble.success)).toBe('{"tasks":[],"ordering":"parallel","assembleRequiredSecrets":["A"]}');
     }
   });
 
   test("accepts empty tasks to skip build cleanly", () => {
     const withoutAssemble = decode(JSON.stringify({ tasks: [], ordering: "sequential" }));
-    expect(withoutAssemble).toEqual(e.Result.succeed({ tasks: [], ordering: "sequential" }));
+    expect(withoutAssemble).toEqual(e.Result.succeed({ tasks: [], ordering: "sequential", assembleRequiredSecrets: [] }));
     if (e.Result.isSuccess(withoutAssemble)) {
-      expect(serializeBuildPlan(withoutAssemble.success)).toBe('{"tasks":[],"ordering":"sequential"}');
+      expect(serializeBuildPlan(withoutAssemble.success)).toBe('{"tasks":[],"ordering":"sequential","assembleRequiredSecrets":[]}');
     }
   });
 
@@ -231,8 +273,20 @@ describe("decodeBuildPlan", () => {
       stdout: '{"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest","requiredSecrets":null}],"ordering":"parallel"}',
     },
     {
+      name: "null assembleRequiredSecrets",
+      stdout: '{"tasks":[],"ordering":"parallel","assembleRequiredSecrets":null}',
+    },
+    {
+      name: "empty string in assembleRequiredSecrets",
+      stdout: '{"tasks":[],"ordering":"parallel","assembleRequiredSecrets":[""]}',
+    },
+    {
       name: "null legacy assemble",
       stdout: '{"tasks":[],"ordering":"parallel","assemble":null}',
+    },
+    {
+      name: "null legacy assemble.requiredSecrets",
+      stdout: '{"tasks":[],"ordering":"parallel","assemble":{"runsOn":"ubuntu-latest","requiredSecrets":null}}',
     },
     {
       name: "extra unknown key at top level",
@@ -299,6 +353,7 @@ describe("loadContext", () => {
         buildPlan: {
           tasks: [{ id: "linux-x64", runsOn: "ubuntu-latest", requiredSecrets: [] }],
           ordering: "parallel",
+          assembleRequiredSecrets: [],
         },
       }),
     );
@@ -358,7 +413,7 @@ describe("the action's script", () => {
     };
   };
 
-  test("plan mode passes JIVE_PIPELINE_CONTEXT to build:plan, forwards stderr, and emits normalized outputs without assemble", () => {
+  test("plan mode passes JIVE_PIPELINE_CONTEXT to build:plan, forwards stderr, and emits normalized outputs with assembleRequiredSecrets", () => {
     const planJson = '{"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest"}],"ordering":"parallel"}';
     const { exitCode, stdout, stderr } = runAction({
       manifest: e.Option.some({
@@ -375,15 +430,16 @@ describe("the action's script", () => {
     expect(stdout).toBe(
       [
         `pipeline-context=${expectedContext}`,
-        'build-plan={"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel"}',
+        'build-plan={"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assembleRequiredSecrets":[]}',
         "has-build-tasks=true",
         "",
       ].join("\n"),
     );
   });
 
-  test("strips legacy assemble key from unbumped 0.32.0 build:plan stdout", () => {
-    const legacyPlanJson = '{"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest"}],"ordering":"parallel","assemble":{"runsOn":"macos-latest"}}';
+  test("strips legacy assemble.runsOn while preserving legacy assemble.requiredSecrets from unbumped 0.32.0 consumers", () => {
+    const legacyPlanJson =
+      '{"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assemble":{"runsOn":"macos-latest","requiredSecrets":["CONVEX_DEPLOY_KEY"]}}';
     const { exitCode, stdout, stderr } = runAction({
       manifest: e.Option.some({
         scripts: {
@@ -396,7 +452,7 @@ describe("the action's script", () => {
     expect(stdout).toBe(
       [
         'pipeline-context={"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"main","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"COMMIT"}}',
-        'build-plan={"tasks":[{"id":"linux-x64","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel"}',
+        'build-plan={"tasks":[{"id":"base","runsOn":"ubuntu-latest","requiredSecrets":[]}],"ordering":"parallel","assembleRequiredSecrets":["CONVEX_DEPLOY_KEY"]}',
         "has-build-tasks=true",
         "",
       ].join("\n"),
@@ -416,7 +472,7 @@ describe("the action's script", () => {
     expect(stdout).toBe(
       [
         'pipeline-context={"provider":"Github","repository":{"owner":"jive-sh","name":"example"},"sourceBranch":"main","sourceCommitSha":"a1b2c3d4e5f60718293a4b5c6d7e8f9012345678","event":{"type":"COMMIT"}}',
-        'build-plan={"tasks":[],"ordering":"sequential"}',
+        'build-plan={"tasks":[],"ordering":"sequential","assembleRequiredSecrets":[]}',
         "has-build-tasks=false",
         "",
       ].join("\n"),

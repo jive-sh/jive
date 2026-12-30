@@ -38,21 +38,24 @@ const BuildTaskId = e.Schema.NonEmptyString.check(
   ),
 );
 
+const RequiredSecrets = e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString));
+
 const BuildTaskInput = e.Schema.Struct({
   id: BuildTaskId,
   runsOn: RunsOn,
-  requiredSecrets: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
+  requiredSecrets: RequiredSecrets,
 });
 
 /**
  * Transitional wire shape for the retired `assemble` key still printed by unbumped
- * `jive-abstract-library@0.32.0` (and downstream abstract) consumers during rollout.
- * Accepted and stripped at decode time so unbumped repositories do not fail with an
- * excess-property error; never required and never emitted in `build-plan`.
+ * `jive-abstract-library@0.32.0` (and downstream abstract such as `jive-abstract-backend-convex@0.16.0`)
+ * consumers during rollout. `assemble.runsOn` is ignored and stripped (`assemble` always runs on
+ * `ubuntu-latest`), while `assemble.requiredSecrets` is migrated into `assembleRequiredSecrets` so
+ * `jive:cicd:deploy:plan` and `jive:cicd:upload-artifacts` continue receiving declared repository secrets.
  */
 const LegacyAssembleInput = e.Schema.Struct({
   runsOn: RunsOn,
-  requiredSecrets: e.Schema.optionalKey(e.Schema.Array(e.Schema.NonEmptyString)),
+  requiredSecrets: RequiredSecrets,
 });
 
 /** Wire schema accepted from `jive:cicd:build:plan` stdout. */
@@ -68,7 +71,9 @@ export const BuildPlanInput = e.Schema.Struct({
     }),
   ),
   ordering: BuildOrdering,
-  // Transitional compatibility for unbumped 0.32.0 consumers; stripped by `decodeBuildPlan`.
+  assembleRequiredSecrets: RequiredSecrets,
+  // Transitional compatibility for unbumped 0.32.0 consumers: `runsOn` is stripped and
+  // `requiredSecrets` is migrated into `assembleRequiredSecrets` by `decodeBuildPlan`.
   assemble: e.Schema.optionalKey(LegacyAssembleInput),
 });
 
@@ -83,6 +88,7 @@ export interface BuildTask {
 export interface BuildPlan {
   readonly tasks: ReadonlyArray<BuildTask>;
   readonly ordering: BuildOrdering;
+  readonly assembleRequiredSecrets: ReadonlyArray<string>;
 }
 
 export type PipelineEvent =
@@ -157,32 +163,56 @@ export function buildPipelineContext(githubContextJson: string): e.Effect.Effect
   });
 }
 
+function dedupeSecrets(secrets: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const result: Array<string> = [];
+  for (const secret of secrets) {
+    if (seen.has(secret)) continue;
+    seen.add(secret);
+    result.push(secret);
+  }
+  return result;
+}
+
 /**
  * Decodes and normalizes `jive:cicd:build:plan` stdout, rejecting unknown keys and malformed fields.
- * Tolerates and strips an optional legacy `assemble` key from unbumped `0.32.0` consumers during rollout.
+ * Tolerates an optional legacy `assemble` key from unbumped `0.32.0` consumers during rollout:
+ * `assemble.runsOn` is stripped and `assemble.requiredSecrets` is merged into `assembleRequiredSecrets`.
  */
 export function decodeBuildPlan(stdout: string): e.Effect.Effect<BuildPlan, string> {
   return e.pipe(
     e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(BuildPlanInput), { onExcessProperty: "error" })(stdout.trim()),
-    e.Effect.map((decoded) => ({
-      tasks: decoded.tasks.map((task) => ({
-        id: task.id,
-        runsOn: task.runsOn,
-        requiredSecrets: e.Option.getOrElse(e.Option.fromUndefinedOr(task.requiredSecrets), () => []),
-      })),
-      ordering: decoded.ordering,
-    })),
+    e.Effect.map((decoded) => {
+      const canonicalAssembleSecrets = e.Option.getOrElse(e.Option.fromUndefinedOr(decoded.assembleRequiredSecrets), () => []);
+      const legacyAssembleSecrets = e.Option.match(e.Option.fromUndefinedOr(decoded.assemble), {
+        onNone: () => [],
+        onSome: (assemble) => e.Option.getOrElse(e.Option.fromUndefinedOr(assemble.requiredSecrets), () => []),
+      });
+      return {
+        tasks: decoded.tasks.map((task) => ({
+          id: task.id,
+          runsOn: task.runsOn,
+          requiredSecrets: e.Option.getOrElse(e.Option.fromUndefinedOr(task.requiredSecrets), () => []),
+        })),
+        ordering: decoded.ordering,
+        assembleRequiredSecrets: dedupeSecrets([...canonicalAssembleSecrets, ...legacyAssembleSecrets]),
+      };
+    }),
     e.Effect.mapError(
       (error) =>
         `${BUILD_PLAN_HOOK} printed an invalid build plan: ${formatSchemaError(error.issue)}\n` +
-        `It must print JSON matching { tasks, ordering }; it printed:\n${stdout}`,
+        `It must print JSON matching { tasks, ordering, assembleRequiredSecrets? }; it printed:\n${stdout}`,
     ),
   );
 }
 
 /** Serializes a normalized `BuildPlan` into the single-line JSON written to `GITHUB_OUTPUT`. */
 export function serializeBuildPlan(plan: BuildPlan): string {
-  return JSON.stringify({ tasks: plan.tasks, ordering: plan.ordering });
+  return JSON.stringify({
+    tasks: plan.tasks,
+    ordering: plan.ordering,
+    assembleRequiredSecrets: plan.assembleRequiredSecrets,
+  });
 }
 
 const PackageScripts = e.Schema.fromJsonString(
