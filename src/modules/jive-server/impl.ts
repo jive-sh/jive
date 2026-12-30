@@ -95,6 +95,7 @@ import {
   mayCheckMissingGroups,
   repositoryChoices,
 } from "./organization-repository";
+import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummaries } from "./completion";
 import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
 import { deriveOrgSessionToken } from "./org-session-token";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
@@ -205,7 +206,43 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
   *listOrganizations(session: Session): EffectGen<ReadonlyArray<string>, JiveServerError> {
     const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
-    return namesOf(directory);
+    // Replace the whole directory on refresh so moves and revoked memberships invalidate old destinations.
+    const names = namesOf(directory);
+    if (!e.Schema.is(OrganizationNames)(names)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: "Invalid organization list" });
+    }
+    this.organizationUrlCache.clear();
+    this.maybeCachedOrganizationSessionToken = e.Option.some(session.sessionToken);
+    for (const name of names) {
+      const maybeUrl = e.Option.flatMap(serverOf(directory, name), organizationDeploymentUrl);
+      if (e.Option.isSome(maybeUrl)) this.organizationUrlCache.set(name, maybeUrl.value);
+    }
+    return names;
+  }
+
+  *completionIndex(): EffectGen<CompletionIndex, JiveServerError> {
+    const call = "GET /completion-index";
+    const url = `${convexSiteUrl}/completion-index`;
+    return yield* e.pipe(
+      this.getDependency(HttpClient.HttpClient).execute(HttpClientRequest.get(url)),
+      e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      e.Effect.flatMap(HttpClientResponse.filterStatusOk),
+      e.Effect.flatMap(HttpClientResponse.schemaBodyJson(CompletionIndex)),
+      e.Effect.catchTag("HttpClientError", (error) => e.Effect.fail(new JiveServerUnreachable({ call, url, transportFailure: error.reason._tag }))),
+      e.Effect.catchTag("SchemaError", () => e.Effect.fail(new JiveServerRefused({ call, reason: "Unexpected completion index format" }))),
+    );
+  }
+
+  *listOrganizationWorkflows(input: { readonly session: Session; readonly organization: string }): EffectGen<WorkflowSummaries, JiveServerError> {
+    const rows = yield* this.callOrganizationServer({ ...input, kind: "query", fn: workflowList, args: {}, value: InstalledWorkflows });
+    return rows.map((row) => {
+      const { name } = row;
+      const maybePkg = e.Option.flatMapNullishOr(e.Option.fromNullishOr(row.registered), (entry) => entry.package);
+      return e.Option.match(maybePkg, {
+        onNone: () => ({ name }),
+        onSome: (identity) => ({ name, packageName: identity.name, version: identity.version }),
+      });
+    });
   }
 
   *listMemberships(session: Session): EffectGen<Memberships, JiveServerError> {
@@ -1246,7 +1283,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       });
     }
     const url = maybeUrl.value;
-    this.organizationUrlCache.set(organization, url);
+    if (e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken)) this.organizationUrlCache.set(organization, url);
     return { url, fromCache: false };
   }
 

@@ -1,6 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { NotLoggedInError } from "@/errors";
+import type { WorkflowSummaries } from "@/modules/jive-server/completion";
 import type { ConnectRequest, ConnectResult, DiscoveredCatalog, OnRequest, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
 
 /** An organization connector operation failed or was refused by the organization's server. */
@@ -15,8 +16,8 @@ export class OrgConnectorFailed extends e.Data.TaggedError("OrgConnectorFailed")
  * `POST <orgHttpBase>/ci/connectors/discover` and `POST <orgHttpBase>/ci/connectors/on`).
  */
 export interface IOrgConnectors {
-  /** Lists organizations accessible to the current user session for Tab completion; returns empty when signed out or in CI. */
-  listOrganizations(): EffectGen<ReadonlyArray<string>, OrgConnectorFailed>;
+  /** Read the organization's current installed workflows for inspection, independently of the snapshot used by Tab. */
+  listWorkflows(organization: string): EffectGen<WorkflowSummaries, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors, live `connection.schema`, active connections, defaults, and bindings. */
   discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors as a signed-in user before connecting (refuses CI jobs before hitting the server). */

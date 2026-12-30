@@ -1,5 +1,7 @@
 import * as e from "effect";
 import { WordReader, readFlagWord } from "@/command-words";
+import { fieldValues } from "@/completion-words";
+import type { CompletionField } from "@/modules/jive-server/completion";
 import type { CreatablePackage, CreatablePackageVersion } from "@/modules/create-cache/schema";
 import { ABSTRACT_NAME_PREFIX, REPOSITORY_INPUT } from "./new-package";
 
@@ -42,7 +44,7 @@ export function nextKindWords(input: {
  * the inputs not given yet. Nothing where a free-text value is being typed.
  */
 export function inputCandidates(input: {
-  readonly cached: CreatablePackage;
+  readonly cached: { readonly inputs: ReadonlyArray<CompletionField> };
   readonly flagWords: ReadonlyArray<string>;
   readonly current: string;
 }): ReadonlyArray<string> {
@@ -59,9 +61,16 @@ export function inputCandidates(input: {
         e.Array.findFirst(input.cached.inputs, (cached) => cached.name === name),
         {
           onNone: () => [],
-          onSome: (asked) => (asked.input._tag === "Choice" ? asked.input.options : []),
+          onSome: fieldValues,
         },
       );
+    }
+  }
+  if (input.current.startsWith("--")) {
+    const flag = readFlagWord(input.current);
+    if (e.Option.isSome(flag.maybeInlineValue)) {
+      const maybeAsked = e.Array.findFirst(input.cached.inputs, (field) => field.name === flag.name);
+      return e.Option.match(maybeAsked, { onNone: () => [], onSome: (field) => fieldValues(field).map((value) => `--${field.name}=${value}`) });
     }
   }
   return [...input.cached.inputs.map(({ name }) => name), REPOSITORY_INPUT].filter((name) => !given.has(name)).map((name) => `--${name}`);

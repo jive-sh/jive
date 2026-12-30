@@ -18,14 +18,10 @@ export class OrgConnectorsImpl
   extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, modules.pipelineIdentity, OSPlatform)
   implements IOrgConnectors
 {
-  *listOrganizations(): EffectGen<ReadonlyArray<string>, OrgConnectorFailed> {
-    const maybeMode = yield* this.callerMode();
-    if (e.Option.isNone(maybeMode) || maybeMode.value._tag !== "User") return [];
-    const { session } = maybeMode.value;
-    return yield* e.pipe(
-      e.Effect.gen(() => this.dependencies.jiveServer.listOrganizations(session)),
-      e.Effect.mapError((error) => failed(jiveServerFailure(error))),
-    );
+  *listWorkflows(organization: string): ReturnType<IOrgConnectors["listWorkflows"]> {
+    const mode = yield* this.requireCallerMode();
+    if (mode._tag === "Ci") return yield* failed("Listing workflows requires a signed-in organization member. Run `jive user login` outside CI.");
+    return yield* this.callAsUser(mode.session, (session) => this.dependencies.jiveServer.listOrganizationWorkflows({ session, organization }));
   }
 
   *discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {

@@ -67,19 +67,11 @@ name as a flag value. Without that export, all inputs are free text.
 Jive reserves `--repository <owner>/<repo>` for the GitHub repository and asks for it if omitted. The package name
 comes from the manifest. Once the repository exists, you can [add it to the workspace](#workspace-layout).
 
-Run `jive pkg create` without a kind to choose from the abstracts on npm. Tab completes the kind, input names
-and choices from `jive-daemon`'s create cache (`~/.jive/create-cache.json`). Every 5 minutes the daemon reads the names of
-every `jive-abstract-*` package from npm's name-sorted listing (`replicate.npmjs.com/registry/_all_docs`; npm's search
-is full text and lags), and of each one's latest version. New kinds do not need a Jive release to be discovered.
-The daemon drops deprecated versions from the cache. `jive pkg create` refuses to use them and prints the
-deprecation message from npm. When the daemon sees a new version from Jive's own npm publisher,
-it unpacks the tarball under `~/.jive/abstracts`, installs runtime dependencies with optional dependencies and install
-scripts disabled in a temporary Bun cache removed right after install,
-imports `abstractCreate` and caches the inputs and choices. For other publishers, it lists the package and
-publisher without downloading code. When you select one, `jive pkg create` identifies its publisher before
-running its template or hook. For a workspace build, Jive imports the code from `packages/<name>/dist/base`
-and computes choices each time. If the daemon is unavailable, `jive pkg create` contacts npm directly and
-identifies the publisher before running code.
+Run `jive pkg create` without a kind to choose an abstraction. With [Tab completion](#tab-completion)
+enabled, press Tab to see package kinds, input flags and fixed choices. When you select a package, Jive
+checks the release and publisher before running its template or hook. Jive refuses deprecated versions and
+prints the deprecation message from npm. In a workspace, Jive can use a local build from `packages/<name>/dist/base`.
+
 For an npm download, the CLI unpacks the abstract under `~/.jive/abstracts`, installs its runtime dependencies with
 `bun install --production --ignore-scripts --omit=optional --no-cache --cache-dir=<temporary cache>` (with
 `BUN_INSTALL_CACHE_DIR` set to the same temporary cache, removed right after install) and removes the temporary copy
@@ -240,6 +232,8 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive upgrade` | Install `@jive-sh/jive@latest` with the package manager that installed Jive. |
 | `jive org init [--connector <system>] [--repo <owner>/<name>] [--name <org-name>] [--hosting <managed\|self-hosted>] [--self-hosted-url <url>] [--admin-key <key>]` | [Initialize a new Jive organization](#initializing-an-organization) backed by a `git-host` repository. Prompts interactively for any omitted input (reading self-hosted admin keys without echoing); pass all required flags to run non-interactively without a TTY. |
 | [`jive org <organization> ssh [options] <destination> [command…]`](#using-an-organization-key-outside-git) | Connect over SSH with the organization's key. Git uses this command for fetches and pushes. |
+| `jive org <organization> workflows` or `jive org <organization> workflow list` | List installed workflows. |
+| `jive org <organization> workflows <name>` or `jive org <organization> workflow <name> get` | Show a workflow’s installation status and indexed inputs. Use `--input <field>` to inspect one input or `--input <field>=<choice>` to check a fixed choice. Neither command runs the workflow. |
 | `jive org <organization> connectors [--json]` | List installed connectors, their active `<connector>.<id>` connections and the default connection for each provider. Pass `--json` to print the full `connectors:discover` response on stdout. |
 | `jive org <organization> connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]` | Connect an account as `<connector>.<id>`. The default ID is `default`. If installation is needed, `connectors:connect` queues `jive-connector-<connector>` and reports the package, version, commit and repository. Run the command again after deployment. For device sign-in, Jive prints the verification URL and user code and polls `connectors:pollConnect` for approval. Only owners can connect accounts. |
 | `jive org <organization> disconnect <connector>[.<id>] [--forget-unreadable]` | Disconnect one active account through `connectors:disconnect`. If multiple accounts match the connector, give the full `<connector>.<id>`. Only owners can disconnect accounts. |
@@ -263,6 +257,27 @@ git \
 Jive also installs [`jive-ssh-sign`](src/entrypoints/jive-ssh-sign.ts) as Git's SSH signing program.
 For `-Y sign`, Git supplies the organization's managed public key file with `-f`. Verification runs
 without a Jive session.
+
+## Tab completion
+
+Run `jive --setup-completion` and start a new shell. Try pressing Tab after each space in these examples.
+
+```sh
+jive pkg create
+jive org my-org connect
+jive org my-org workflows
+```
+
+Tab reads a local snapshot from `jive-daemon`. It never waits for npm, the core server or an organization.
+Every five minutes the daemon refreshes public package metadata from Jive and saves it in
+`~/.jive/completion-index.json`. A new machine may have no package suggestions until the first refresh.
+The index includes published input names, types and fixed choices that Jive can read without running package code.
+You still supply free text and values calculated at runtime.
+
+The daemon refreshes your organizations, installed connectors and workflows separately. They stay in memory,
+expire after 15 minutes without a successful refresh and clear when you switch accounts or sign out.
+Installed connector definitions take precedence. If the index lacks the installed workflow version,
+Jive omits its input suggestions. Running a command still checks your access with the organization.
 
 ## Workspace layout
 
@@ -567,6 +582,7 @@ request carries `protocolVersion`, and a mismatch is refused with which side to 
 | `WhoAmI { includeOrganizations? }` | As for `GetSession`, with a one-day renewal when the server confirms a personal session. Both forms of `whoami` set `includeOrganizations` to `true`. For the installed CLI, the daemon adds `organizations` to `SignedIn` when it can confirm memberships for the same personal session. An empty array means no memberships. An absent field means the list is unavailable. Each successful `teams:myTeams` query adds an `{ organization, teams }` entry to `organizationTeams`. A missing entry means the team list is unavailable. |
 | `StartSignIn` | `SigningIn`, or `SignInFailed { reason }` when Jive can't be reached. Opens this machine's sign-in request, or adds the asking program to the one waiting (see Signing in). `jive user login` sends it on the daemon socket directly. |
 | `AwaitSignIn` | `SignInFinished` once the sign-in under way stored its session, or `SignInFailed { reason }`. |
+| `GetCompletions { organization? }` | `Completions { snapshot }` returns the local public index and, for a verified CLI with a current session, organization suggestions. |
 | `SignOut` | `SignedOut` after cancelling any pending personal sign-in and removing this machine's personal session, or `Failed { message }` if removal fails. This request leaves cached SSH keys in place. |
 | `SignOutAndConfirm` | `jive user logout` also clears the cached Jive SSH public keys and requires `SessionRemoved { sshKeyCacheCleared: true }`. The daemon accepts this request only from the installed CLI. |
 | `GetNpmConnectionReadiness` | `Ready` or `NotReady { reason }`. |

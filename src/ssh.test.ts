@@ -11,6 +11,7 @@ import { PID_FILE_WAIT, stopProcess, waitForPidFile } from "@/test-pid-file";
 import { platformWithHome } from "@/test-platform";
 import { makeSshKey } from "@/test-ssh-key";
 import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
+import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
@@ -87,6 +88,7 @@ const daemonLayer = e.pipe(
   e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
   e.Layer.provideMerge(MachineIdentityImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
+  e.Layer.provideMerge(CompletionCacheImpl.mockLayer()),
   e.Layer.provideMerge(OrganizationKeyImpl.Layer),
   e.Layer.provideMerge(NpmCredentialPosterNotDecidedImpl.Layer),
   e.Layer.provideMerge(countingSignIn),

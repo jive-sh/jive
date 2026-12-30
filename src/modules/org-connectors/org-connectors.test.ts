@@ -6,6 +6,9 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/errors";
+import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
+import { DaemonClientImpl } from "@/modules/daemon-client/impl";
+import { DaemonNotRunning } from "@/modules/daemon-client/interface";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
 import type { ConnectResult, DiscoveredCatalog, DisconnectResult, OnResult, SerializedResourceType } from "@/modules/jive-server/organization-connectors";
@@ -636,6 +639,55 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
   const SIGNED_IN: HarnessState = { mode: "user", stdinText: "", connectReply: connected, pollReplies: [connected], prompt: NON_INTERACTIVE_PROMPT };
   const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
 
+  const workflowPackage = "jive-agentic-workflow-release";
+  const installed = [
+    { name: "release", packageName: workflowPackage, version: "1.0.0" },
+    { name: "outdated", packageName: workflowPackage, version: "0.8.0" },
+  ];
+  const snapshot: CompletionSnapshot = {
+    organizations: ["jive-sh"],
+    catalog,
+    workflows: installed,
+    index: {
+      format: 1,
+      packages: [
+        {
+          kind: "connector",
+          name: "jive-connector-sentry",
+          version: "1.0.0",
+          methods: [{ id: "oauth", inputs: [{ name: "mode", input: { _tag: "Choice", options: ["auto", "manual"] } }] }],
+        },
+        { kind: "connector", name: "jive-connector-maple", version: "2.0.0", methods: [] },
+        {
+          kind: "workflow",
+          name: "jive-agentic-workflow-other",
+          version: "1.0.0",
+          workflows: [
+            { name: "ambiguous", inputs: [{ name: "hidden", input: { _tag: "Number" } }] },
+            { name: "release", inputs: [{ name: "wrongPackage", input: { _tag: "FreeText" } }] },
+          ],
+        },
+        {
+          kind: "workflow",
+          name: workflowPackage,
+          version: "1.0.0",
+          workflows: [
+            {
+              name: "release",
+              inputs: [
+                { name: "dryRun", input: { _tag: "Boolean" } },
+                { name: "region", input: { _tag: "Choice", options: ["eu", "us"] } },
+              ],
+            },
+            { name: "ambiguous", inputs: [{ name: "other", input: { _tag: "FreeText" } }] },
+            { name: "preview", inputs: [{ name: "limit", input: { _tag: "Number" } }] },
+            { name: "outdated", inputs: [{ name: "newField", input: { _tag: "Json" } }] },
+          ],
+        },
+      ],
+    },
+  };
+
   async function runOrgCli(args: ReadonlyArray<string>, state: HarnessState) {
     const stdout: Array<string> = [];
     const stderr: Array<string> = [];
@@ -646,7 +698,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const invokeUser: Array<unknown> = [];
     const invokeCi: Array<unknown> = [];
     const promptQuestions: Array<{ readonly question: string; readonly maybeOptions: e.Option.Option<ReadonlyArray<string>> }> = [];
-    const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0, promptQuestions };
+    const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0, workflowReads: 0, promptQuestions };
     let choiceIndex = 0;
     let answerIndex = 0;
     const promptScript = state.prompt;
@@ -688,8 +740,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     });
 
     const fakeServer = JiveServerImpl.mockLayer({
-      *listOrganizations() {
-        return ["jive-sh"];
+      *listOrganizationWorkflows() {
+        calls.workflowReads += 1;
+        return installed;
       },
       *discoverOrganizationConnectors() {
         calls.discoverUser += 1;
@@ -775,6 +828,17 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
             e.Layer.provideMerge(fakePrompt),
           ),
         ),
+        e.Effect.provide(
+          DaemonClientImpl.mockLayer({
+            *completions(request) {
+              if (e.Option.contains(e.Option.fromUndefinedOr(request.organization), "offline")) return yield* new DaemonNotRunning({ socketPath: "/missing" });
+              if (state.mode !== "user") return { index: snapshot.index, organizations: [] };
+              return e.Option.contains(e.Option.fromUndefinedOr(request.organization), "jive-sh")
+                ? snapshot
+                : { index: snapshot.index, organizations: snapshot.organizations };
+            },
+          }),
+        ),
         e.Effect.provide(ModulesLayer),
         e.Effect.provide(host),
         e.Effect.provide(
@@ -800,6 +864,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       ),
     );
 
+    if (e.Option.contains(e.Array.head(args), "--compgen")) expect(calls.discoverUser + calls.discoverCi + calls.workflowReads).toBe(0);
     const combined = stdout.join("") + stderr.join("") + logs.join("\n");
     expect(combined).not.toContain("user-tok-secret");
     expect(combined).not.toContain("ci-pipeline-secret");
@@ -1104,5 +1169,48 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", "observability.monitor", "list", "--connector", ""], SIGNED_IN)).stdout).toBe(
       "datadog.staging\nmaple.prod\nmaple.staging\n",
     );
+  });
+
+  test("Tab combines public connectors with installed methods and inputs, scoped to a signed-in organization", async () => {
+    const tab = async (...words: ReadonlyArray<string>) => (await runOrgCli(["--compgen", "org", "jive-sh", "connect", ...words], SIGNED_IN)).stdout;
+    expect(await tab("")).toBe("datadog\ngithub\nmaple\nsentry\n");
+    expect(await tab("maple", "--input", "region=")).toBe("region=eu\nregion=us\n");
+    expect((await tab("maple", "--input", "region=us", "--input", "")).trim()).toBe("");
+    expect(await tab("maple", "--input", "region", "=", "e")).toBe("eu\n");
+    expect(await tab("sentry", "--method", "")).toBe("oauth\n");
+    expect(await tab("sentry", "--input", "mode=m")).toBe("mode=manual\n");
+    expect(await tab("sentry", "--input=mode=")).toBe("--input=mode=auto\n--input=mode=manual\n");
+    expect((await runOrgCli(["--compgen", "org", "elsewhere", "connect", ""], SIGNED_IN)).stdout.trim()).toBe("");
+    expect((await runOrgCli(["--compgen", "org", "jive-sh", "connect", ""], { ...SIGNED_IN, mode: "signedOut" })).stdout.trim()).toBe("");
+  });
+
+  test("Tab offers workflow inputs and choices only for a matching package version", async () => {
+    const tab = async (...words: ReadonlyArray<string>) => (await runOrgCli(["--compgen", "org", "jive-sh", "workflows", ...words], SIGNED_IN)).stdout;
+    expect(await tab("")).toBe("outdated\npreview\nrelease\n");
+    expect(await tab("preview", "--input", "")).toBe("limit\n");
+    expect(await tab("release", "--input", "")).toBe("dryRun\nregion\n");
+    expect(await tab("release", "--input", "dryRun=")).toBe("dryRun=false\ndryRun=true\n");
+    expect(await tab("release", "--input", "dryRun", "=", "t")).toBe("true\n");
+    expect(await tab("release", "--input", "region=u")).toBe("region=us\n");
+    expect((await tab("outdated", "--input", "")).trim()).toBe("");
+    expect((await tab("ambiguous", "--input", "")).trim()).toBe("");
+    const offline = await runOrgCli(["--compgen", "org", "offline", "workflows", ""], SIGNED_IN);
+    expect(offline.stdout + offline.stderr).toBe("");
+    expect(offline.exit).toEqual(e.Exit.void);
+  });
+
+  test("workflow inspection checks live installation, labels public workflows and never executes a workflow", async () => {
+    const run = (...args: ReadonlyArray<string>) => runOrgCli(["org", "jive-sh", ...args], SIGNED_IN);
+    for (const list of [await run("workflows"), await run("workflow", "list")]) {
+      expect(list.calls.workflowReads).toBe(1);
+      expect(list.logs).toContain("outdated\nrelease");
+    }
+    expect((await run("workflow", "release", "get")).logs.join("")).toContain("release (installed)");
+    expect((await run("workflows", "preview")).logs.join("")).toContain("preview (not installed)");
+    expect((await run("workflows", "release", "--input", "region=us")).logs.join("")).toContain("region accepts us");
+    expect(errorsOf((await run("workflows", "release", "--input", "region=mars")).exit)).toEqual(only(BadArgumentError));
+    expect(errorsOf((await run("workflows", "ambiguous")).exit)).toEqual(only(BadArgumentError));
+    expect((await run("workflows", "outdated")).logs.join("")).toContain("Inputs unavailable");
+    expect(errorsOf((await run("workflows", "outdated", "--input", "newField")).exit)).toEqual(only(BadArgumentError));
   });
 });

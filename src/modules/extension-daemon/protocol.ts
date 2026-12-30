@@ -1,4 +1,5 @@
 import * as e from "effect";
+import { CompletionRequest, CompletionSnapshot } from "../completion-cache/schema";
 import { Memberships } from "../jive-server/memberships";
 import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
 import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
@@ -167,6 +168,8 @@ export const DaemonRequest = e.Schema.Union([
     program: e.Schema.Literal("skill-sync"),
     message: e.Schema.NonEmptyString.check(e.Schema.isMaxLength(4096)),
   }),
+  /** A local-only completion read. The peer check gates private data, never a field of the request. */
+  e.Schema.TaggedStruct("GetCompletions", CompletionRequest.fields),
   /** The packages `jive create` can use, from the create cache. */
   e.Schema.TaggedStruct("ListCreatablePackages", {}),
   /** One package `jive create` can use and its create options, from the create cache, which loads it first when it holds none. */
@@ -311,6 +314,7 @@ export const DaemonResponse = e.Schema.Union([
     publicKey: e.Schema.NonEmptyString,
     publicKeyFile: e.Schema.NonEmptyString,
   }),
+  e.Schema.TaggedStruct("Completions", { snapshot: CompletionSnapshot }),
   /** The packages the create cache holds that `jive create` can use, at the versions it holds. */
   e.Schema.TaggedStruct("CreatablePackages", {
     packages: e.Schema.Array(CreatablePackageVersion),

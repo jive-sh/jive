@@ -11,6 +11,7 @@ import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerUnreachable, type Session } from "@/modules/jive-server/interface";
 import { ModulesLayer } from "@/modules/runtime";
+import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
@@ -291,6 +292,7 @@ beforeAll(async () => {
   const daemonLayer = e.pipe(
     SigningAgentImpl.Layer,
     e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+    e.Layer.provideMerge(CompletionCacheImpl.Layer),
     e.Layer.provideMerge(MachineIdentityImpl.Layer),
     e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),
     e.Layer.provideMerge(OrganizationKeyImpl.Layer),

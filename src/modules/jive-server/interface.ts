@@ -1,3 +1,4 @@
+import type { CompletionIndex, WorkflowSummaries } from "./completion";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
@@ -146,6 +147,9 @@ export function jiveServerFailure(error: JiveServerError): string {
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
 
 export interface IJiveServer {
+  /** Public data only, fetched without any machine or user credential. */
+  completionIndex(): EffectGen<CompletionIndex, JiveServerError>;
+  listOrganizationWorkflows(input: { readonly session: Session; readonly organization: string }): EffectGen<WorkflowSummaries, JiveServerError>;
   /** Directs a signed publishing job to its organization's npm provisioning route. */
   provisionOrganizationNpm(input: {
     readonly packageName: string;
