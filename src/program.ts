@@ -31,6 +31,7 @@ import type { IOrgConnectors, OrgConnectorFailed } from "@/modules/org-connector
 import { DiscoveredCatalog, discoveredConnectOptionsOf, type ConnectOption } from "@/modules/jive-server/organization-connectors";
 import {
   buildOnPayload,
+  CONNECT_INPUT_MAX_LENGTH,
   findDiscoveredConnector,
   formatConnectorList,
   formatDeviceStepInstruction,
@@ -812,7 +813,44 @@ function resolveConnectMethodAndInputs({
       return { maybeMethod, inputs: parsed.inputs };
     }
 
-    const validated = yield* fromResult(validateConnectInputs(maybeSelectedOption.value, parsed.inputs), "--input");
+    const selectedOption = maybeSelectedOption.value;
+    const isFlag = (maybeFlag: e.Option.Option<boolean>): boolean => e.Option.contains(maybeFlag, true);
+    const nonBlankText = (maybeText: e.Option.Option<string>): e.Option.Option<string> =>
+      e.Option.filter(
+        e.Option.map(maybeText, (value) => value.trim()),
+        (value) => value.length > 0,
+      );
+    const expandHome = (filePath: string) =>
+      e.Effect.gen(function* () {
+        if (filePath === "~" || filePath.startsWith("~/")) {
+          const osPlatform = yield* OSPlatform;
+          const homeDirectory = yield* osPlatform.getHomeDirectory();
+          return filePath === "~" ? homeDirectory : path.join(homeDirectory, filePath.slice(2));
+        }
+        return filePath;
+      });
+    const readConnectInputFile = (rawPath: string, fieldName: string) =>
+      e.Effect.gen(function* () {
+        const fs = yield* e.FileSystem.FileSystem;
+        const resolvedPath = yield* expandHome(rawPath.trim());
+        return yield* e.pipe(
+          fs.readFileString(resolvedPath),
+          e.Effect.mapError(
+            (error) => new BadArgumentError({ argument: "--input", reason: `could not read file for "${fieldName}" (${resolvedPath}): ${error.message}` }),
+          ),
+        );
+      });
+
+    const resolvedGivenInputs: Record<string, string> = { ...parsed.inputs };
+    for (const field of selectedOption.inputs) {
+      if (!isFlag(e.Option.fromUndefinedOr(field.file))) continue;
+      const maybeRaw = e.Record.get(resolvedGivenInputs, field.name);
+      if (e.Option.isSome(maybeRaw) && maybeRaw.value.startsWith("@") && maybeRaw.value.length > 1) {
+        resolvedGivenInputs[field.name] = yield* readConnectInputFile(maybeRaw.value.slice(1), field.name);
+      }
+    }
+
+    const validated = yield* fromResult(validateConnectInputs(selectedOption, resolvedGivenInputs), "--input");
     const collected: Record<string, string> = { ...validated.inputs };
     if (validated.missing.length === 0) {
       return { maybeMethod, inputs: collected };
@@ -821,20 +859,39 @@ function resolveConnectMethodAndInputs({
     const prompt = yield* modules.prompt;
     const interactive = yield* prompt.isInteractive();
     if (!interactive) {
-      const needed = validated.missing
+      const missingRequired = validated.missing.filter((field) => !isFlag(e.Option.fromUndefinedOr(field.optional)));
+      if (missingRequired.length === 0) {
+        return { maybeMethod, inputs: collected };
+      }
+      const needed = missingRequired
         .map((field) => (field.input._tag === "Choice" ? `--input ${field.name}=<${field.input.options.join("|")}>` : `--input ${field.name}=<value>`))
         .join(", ");
       return yield* new BadArgumentError({
         argument: "--input",
-        reason: `missing required input${validated.missing.length === 1 ? "" : "s"} for ${connector.connector}; pass ${needed}`,
+        reason: `missing required input${missingRequired.length === 1 ? "" : "s"} for ${connector.connector}; pass ${needed}`,
       });
     }
 
+    const maybeInstructions = nonBlankText(e.Option.fromUndefinedOr(selectedOption.instructions));
+    if (e.Option.isSome(maybeInstructions)) {
+      yield* e.Effect.log(maybeInstructions.value);
+    }
+
     for (const field of validated.missing) {
+      const isOptional = isFlag(e.Option.fromUndefinedOr(field.optional));
+      const isSecret = isFlag(e.Option.fromUndefinedOr(field.secret));
+      const isFile = isFlag(e.Option.fromUndefinedOr(field.file));
+      const fieldLabel = e.Option.getOrElse(nonBlankText(e.Option.fromUndefinedOr(field.label)), () => field.name);
+      const optionalSuffix = isOptional ? " (optional, press Enter to skip)" : "";
+      const question = `${connector.name} ${fieldLabel}${optionalSuffix}:`;
+      const maybeDescription = nonBlankText(e.Option.fromUndefinedOr(field.description));
+      if (e.Option.isSome(maybeDescription)) {
+        yield* e.Effect.log(maybeDescription.value);
+      }
       if (field.input._tag === "Choice") {
         const optionsList = field.input.options;
         const maybePicked = yield* e.pipe(
-          e.Effect.gen(() => prompt.choose({ question: `${connector.name} ${field.name}:`, options: optionsList })),
+          e.Effect.gen(() => prompt.choose({ question, options: optionsList })),
           e.Effect.mapError(
             () =>
               new BadArgumentError({
@@ -844,6 +901,7 @@ function resolveConnectMethodAndInputs({
           ),
         );
         if (e.Option.isNone(maybePicked)) {
+          if (isOptional) continue;
           return yield* new BadArgumentError({
             argument: "--input",
             reason: `no value was chosen for "${field.name}"; pass --input ${field.name}=<${optionsList.join("|")}>`,
@@ -851,8 +909,8 @@ function resolveConnectMethodAndInputs({
         }
         collected[field.name] = maybePicked.value;
       } else {
-        const answer = yield* e.pipe(
-          e.Effect.gen(() => prompt.ask(`${connector.name} ${field.name}:`)),
+        const rawAnswer = yield* e.pipe(
+          e.Effect.gen(() => (isSecret ? prompt.askSecret(question) : prompt.ask(question))),
           e.Effect.mapError(
             () =>
               new BadArgumentError({
@@ -861,10 +919,34 @@ function resolveConnectMethodAndInputs({
               }),
           ),
         );
-        if (answer.trim().length === 0) {
+        if (rawAnswer.trim().length === 0) {
+          if (isOptional) continue;
           return yield* new BadArgumentError({ argument: "--input", reason: `${field.name} must not be empty` });
         }
-        collected[field.name] = answer;
+        let value = rawAnswer;
+        if (isFile) {
+          if (rawAnswer.startsWith("@") && rawAnswer.length > 1) {
+            value = yield* readConnectInputFile(rawAnswer.slice(1), field.name);
+          } else if (!rawAnswer.includes("\n") && !rawAnswer.includes("-----BEGIN")) {
+            const fs = yield* e.FileSystem.FileSystem;
+            const candidatePath = yield* expandHome(rawAnswer.trim());
+            const exists = yield* e.Effect.orElseSucceed(fs.exists(candidatePath), () => false);
+            if (exists) {
+              value = yield* readConnectInputFile(candidatePath, field.name);
+            }
+          }
+        }
+        if (value.trim().length === 0) {
+          if (isOptional) continue;
+          return yield* new BadArgumentError({ argument: "--input", reason: `${field.name} must not be empty` });
+        }
+        if (value.length > CONNECT_INPUT_MAX_LENGTH) {
+          return yield* new BadArgumentError({
+            argument: "--input",
+            reason: `--input ${field.name} must be at most ${CONNECT_INPUT_MAX_LENGTH} characters`,
+          });
+        }
+        collected[field.name] = value;
       }
     }
     return { maybeMethod, inputs: collected };

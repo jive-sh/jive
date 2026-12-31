@@ -226,6 +226,32 @@ const catalog: DiscoveredCatalog = {
           inputs: [],
           steps: [{ kind: "device-code" }, { kind: "done" }],
         },
+        {
+          id: "custom-app",
+          label: "Custom GitHub App",
+          description: "Connect your organization's own GitHub App.",
+          instructions: "1. Create a GitHub App.\n2. Set Webhook URL to https://org-uuid.org.jive.sh/connectors/github/webhook.",
+          inputs: [
+            { name: "appId", input: { _tag: "FreeText" }, label: "GitHub App ID", description: "Numeric App ID from GitHub App settings." },
+            {
+              name: "privateKey",
+              input: { _tag: "FreeText" },
+              label: "Private key (.pem)",
+              description: "Pass @/path/to/key.pem or paste PEM/base64.",
+              secret: true,
+              file: true,
+              multiline: true,
+            },
+            {
+              name: "webhookSecret",
+              input: { _tag: "FreeText" },
+              label: "Webhook secret",
+              optional: true,
+              secret: true,
+            },
+          ],
+          steps: [{ kind: "done" }],
+        },
       ]),
       schemaAvailable: true,
       providers: [
@@ -591,7 +617,7 @@ describe("dynamic Tab completion for jive org", () => {
     expect(completeOnWords({ catalog, typed: ["observability.monitor", "create", "--severity"], current: "" })).toEqual(["critical", "warn"]);
     expect(completeConnectWords({ catalog, typed: [], current: "" })).toEqual(["datadog", "github", "maple"]);
     expect(completeConnectWords({ catalog, typed: ["github"], current: "" })).toEqual(["--input", "--method", "--resource"]);
-    expect(completeConnectWords({ catalog, typed: ["github", "--method"], current: "" })).toEqual(["jive-app", "personal-account"]);
+    expect(completeConnectWords({ catalog, typed: ["github", "--method"], current: "" })).toEqual(["custom-app", "jive-app", "personal-account"]);
     expect(completeConnectWords({ catalog, typed: ["github", "--method", "personal-account"], current: "" })).toEqual(["--input", "--resource"]);
     expect(completeConnectWords({ catalog, typed: ["github", "--method", "personal-account", "--input"], current: "" })).toEqual(["scope="]);
     expect(completeConnectWords({ catalog, typed: ["github", "--method", "jive-app", "--input"], current: "" })).toEqual([]);
@@ -697,7 +723,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const disconnect: Array<unknown> = [];
     const invokeUser: Array<unknown> = [];
     const invokeCi: Array<unknown> = [];
-    const promptQuestions: Array<{ readonly question: string; readonly maybeOptions: e.Option.Option<ReadonlyArray<string>> }> = [];
+    const promptQuestions: Array<{ readonly question: string; readonly maybeOptions: e.Option.Option<ReadonlyArray<string>>; readonly secret: boolean }> = [];
     const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0, workflowReads: 0, promptQuestions };
     let choiceIndex = 0;
     let answerIndex = 0;
@@ -707,17 +733,17 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         return promptScript.interactive;
       },
       *ask(question) {
-        promptQuestions.push({ question, maybeOptions: e.Option.none() });
+        promptQuestions.push({ question, maybeOptions: e.Option.none(), secret: false });
         if (!promptScript.interactive) return yield* new NoTerminalToAsk();
         return e.Option.getOrElse(e.Array.get(promptScript.answers, answerIndex++), () => "");
       },
       *askSecret(question) {
-        promptQuestions.push({ question, maybeOptions: e.Option.none() });
+        promptQuestions.push({ question, maybeOptions: e.Option.none(), secret: true });
         if (!promptScript.interactive) return yield* new NoTerminalToAsk();
         return e.Option.getOrElse(e.Array.get(promptScript.answers, answerIndex++), () => "");
       },
       *choose({ question, options }) {
-        promptQuestions.push({ question, maybeOptions: e.Option.some(options) });
+        promptQuestions.push({ question, maybeOptions: e.Option.some(options), secret: false });
         if (!promptScript.interactive) return yield* new NoTerminalToAsk();
         return e.Option.getOrElse(e.Array.get(promptScript.choices, choiceIndex++), () => e.Option.none());
       },
@@ -984,7 +1010,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       expect.objectContaining({
         _tag: "BadArgumentError",
         argument: "--method",
-        reason: expect.stringContaining("personal-account, jive-app"),
+        reason: expect.stringContaining("personal-account, jive-app, custom-app"),
       }),
     ]);
     expect(nonInteractive.calls.connect).toHaveLength(0);
@@ -995,7 +1021,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       expect.objectContaining({
         _tag: "BadArgumentError",
         argument: "--method",
-        reason: expect.stringContaining("personal-account, jive-app"),
+        reason: expect.stringContaining("personal-account, jive-app, custom-app"),
       }),
     ]);
     expect(unknownMethod.calls.connect).toHaveLength(0);
@@ -1053,11 +1079,14 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         maybeOptions: e.Option.some([
           "Personal account (personal-account) — Connect your personal GitHub account via OAuth device code.",
           "Jive GitHub App (jive-app) — Install the Jive GitHub App on your repositories.",
+          "Custom GitHub App (custom-app) — Connect your organization's own GitHub App.",
         ]),
+        secret: false,
       },
       {
         question: "GitHub scope:",
         maybeOptions: e.Option.some(["repo", "read"]),
+        secret: false,
       },
     ]);
     expect(interactiveFlow.calls.connect).toMatchObject([{ connector: "github", maybeMethod: e.Option.some("personal-account"), inputs: { scope: "repo" } }]);
@@ -1072,6 +1101,55 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       }),
     ]);
     expect(missingInput.calls.connect).toHaveLength(0);
+  });
+
+  test("connect renders guided instructions, masks secrets with askSecret, reads @file inputs, skips optional inputs, and accepts 16 KiB values", async () => {
+    const pemContent = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(3200)}\n-----END PRIVATE KEY-----\n`;
+    const pemFile = path.join(scratch, "custom-app.pem");
+    writeFileSync(pemFile, pemContent, "utf8");
+
+    // Non-interactive with --input privateKey=@<path> reads the PEM file (> 2048 chars) and omits optional webhookSecret cleanly.
+    const nonInteractiveDirect = await runOrgCli(
+      ["org", "jive-sh", "connect", "github", "--method", "custom-app", "--input", "appId=12345", "--input", `privateKey=@${pemFile}`],
+      SIGNED_IN,
+    );
+    expect(nonInteractiveDirect.exit).toEqual(e.Exit.void);
+    expect(nonInteractiveDirect.calls.connect).toMatchObject([
+      {
+        connector: "github",
+        maybeMethod: e.Option.some("custom-app"),
+        inputs: { appId: "12345", privateKey: pemContent },
+      },
+    ]);
+
+    // Interactive mode prints instructions + field descriptions, uses askSecret for secret fields, reads @<path>, and allows skipping optional webhookSecret.
+    const interactiveGuided = await runOrgCli(["org", "jive-sh", "connect", "github", "--method", "custom-app"], {
+      ...SIGNED_IN,
+      prompt: {
+        interactive: true,
+        choices: [],
+        answers: ["67890", `@${pemFile}`, ""],
+      },
+    });
+    expect(interactiveGuided.exit).toEqual(e.Exit.void);
+    expect(interactiveGuided.logs.join("\n")).toContain("https://org-uuid.org.jive.sh/connectors/github/webhook");
+    expect(interactiveGuided.logs.join("\n")).toContain("Numeric App ID from GitHub App settings.");
+    expect(interactiveGuided.calls.promptQuestions).toEqual([
+      { question: "GitHub GitHub App ID:", maybeOptions: e.Option.none(), secret: false },
+      { question: "GitHub Private key (.pem):", maybeOptions: e.Option.none(), secret: true },
+      { question: "GitHub Webhook secret (optional, press Enter to skip):", maybeOptions: e.Option.none(), secret: true },
+    ]);
+    expect(interactiveGuided.calls.connect).toMatchObject([
+      {
+        connector: "github",
+        maybeMethod: e.Option.some("custom-app"),
+        inputs: { appId: "67890", privateKey: pemContent },
+      },
+    ]);
+
+    // Rejects values > 16 KiB.
+    const oversized = validateConnectInputs({ inputs: [{ name: "privateKey", input: { _tag: "FreeText" } }] }, { privateKey: "X".repeat(16_385) });
+    expect(e.Result.isFailure(oversized)).toBe(true);
   });
 
   test("disconnect supports <connector>.<id>, unambiguous bare <connector>, and refuses ambiguous bare <connector>", async () => {

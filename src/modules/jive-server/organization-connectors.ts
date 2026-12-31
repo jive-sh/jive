@@ -25,10 +25,17 @@ export const ConnectInputField = e.Schema.Struct({
       options: e.Schema.Array(e.Schema.String),
     }),
   ]),
+  label: e.Schema.optionalKey(e.Schema.String),
+  description: e.Schema.optionalKey(e.Schema.String),
+  optional: e.Schema.optionalKey(e.Schema.Boolean),
+  secret: e.Schema.optionalKey(e.Schema.Boolean),
+  file: e.Schema.optionalKey(e.Schema.Boolean),
+  multiline: e.Schema.optionalKey(e.Schema.Boolean),
 });
 export type ConnectInputField = typeof ConnectInputField.Type;
 
 export const ConnectDeclaration = e.Schema.Struct({
+  instructions: e.Schema.optionalKey(e.Schema.String),
   inputs: e.Schema.Array(ConnectInputField),
   steps: e.Schema.Array(
     e.Schema.Struct({
@@ -42,6 +49,7 @@ export const ConnectOption = e.Schema.Struct({
   id: e.Schema.String,
   label: e.Schema.String,
   description: e.Schema.String,
+  instructions: e.Schema.optionalKey(e.Schema.String),
   inputs: e.Schema.Array(ConnectInputField),
   steps: e.Schema.Array(
     e.Schema.Struct({
@@ -141,6 +149,7 @@ export function discoveredConnectOptionsOf(connector: DiscoveredConnector): Read
         id: "default",
         label: "Default",
         description: "Connect with the default sign-in method.",
+        ...e.Record.getSomes({ instructions: e.Option.fromUndefinedOr(declaration.instructions) }),
         inputs: declaration.inputs,
         steps: declaration.steps,
       },

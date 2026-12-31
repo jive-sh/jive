@@ -149,6 +149,9 @@ export function findDiscoveredConnector(catalog: DiscoveredCatalog, name: string
   return e.Array.findFirst(catalog.connectors, (entry) => entry.connector.toLowerCase() === stripped || entry.mount === trimmed);
 }
 
+/** Maximum accepted length in characters for a single `--input` value during `connect` (16 KiB, enough for RSA PEM keys). */
+export const CONNECT_INPUT_MAX_LENGTH = 16_384;
+
 /** Validates `--input key=value` values against a selected connection option and returns any missing inputs to prompt for. */
 export function validateConnectInputs(
   option: Pick<ConnectOption, "inputs">,
@@ -171,8 +174,12 @@ export function validateConnectInputs(
       continue;
     }
     const value = maybeValue.value;
-    if (value.length > 2048) {
-      return e.Result.fail(`--input ${field.name} must be at most 2048 characters`);
+    if (value.length > CONNECT_INPUT_MAX_LENGTH) {
+      return e.Result.fail(`--input ${field.name} must be at most ${CONNECT_INPUT_MAX_LENGTH} characters`);
+    }
+    const isOptional = e.Option.contains(e.Option.fromUndefinedOr(field.optional), true);
+    if (isOptional && value.trim().length === 0) {
+      continue;
     }
     if (field.input._tag === "Choice") {
       if (!field.input.options.includes(value)) {
