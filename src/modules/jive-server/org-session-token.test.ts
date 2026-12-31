@@ -300,6 +300,59 @@ describe("deriveOrgSessionToken and worker proxy", () => {
     expect(e.Result.isFailure(badPath)).toBe(true);
   });
 
+  test("a worker never receives the organization directory's refusal text, tag or request details", async () => {
+    const { layer } = fakeServers(() =>
+      Response.json({ status: "error", errorMessage: "private request", errorData: { tag: "private tag", message: "private response" } }),
+    );
+    const failure = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const server = yield* modules.jiveServer;
+          return yield* server.liveWorkerQuery({
+            session: { sessionToken: "fixture-session", expiresAt: Date.now() + 3_600_000 },
+            organization: "jive-sh",
+            path: "workers:waiting",
+            argsJson: "{}",
+          });
+        }),
+        e.Effect.flip,
+        e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+      ),
+    );
+    expect(failure).toMatchObject({
+      _tag: "JiveServerRefused",
+      call: "organizations:list",
+      reason: "Jive could not confirm the worker's organization server. Check your organization membership and server settings.",
+    });
+    expect(JSON.stringify(failure)).not.toContain("private");
+  });
+
+  test("a worker HTTP transport failure identifies the site without the request query", async () => {
+    const { layer } = fakeServers((request) => {
+      if (request.url.startsWith(convexUrl)) return convexSuccess([{ name: "jive-sh", convexServer: { hosting: "managed", url: jiveShDeployment } }]);
+      throw new Error("private transport detail");
+    });
+    const failure = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const server = yield* modules.jiveServer;
+          return yield* server.proxyOrganizationWorkerHttp({
+            session: { sessionToken: "fixture-session", expiresAt: Date.now() + 3_600_000 },
+            organization: "jive-sh",
+            method: "GET",
+            pathAndQuery: "/worker/files?run=private-run&ref=private-file",
+            maybeContentType: e.Option.none(),
+            maybeBodyBase64: e.Option.none(),
+          });
+        }),
+        e.Effect.flip,
+        e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+      ),
+    );
+    expect(failure).toMatchObject({ _tag: "JiveServerUnreachable", call: "/worker/files", url: jiveShSite });
+    expect(JSON.stringify(failure)).not.toContain("private");
+  });
+
   test("liveWorkerQuery watches only workers:waiting, at the organization's deployment, with the derived token added", async () => {
     const session = { sessionToken: "jive_session_worker_owner", expiresAt: Date.now() + 3_600_000 };
     const expectedToken = await deriveOrgSessionToken(session.sessionToken, "jive-sh");
