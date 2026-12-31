@@ -1,23 +1,29 @@
-name: CI/CD Pipeline
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+name: Resolve CLI 44 lockfile
 on:
-  pull_request:
   push:
-  workflow_dispatch:
-
-# A reusable workflow can only reduce the caller's permissions, never raise them. The deploy job needs
-# id-token:write for trusted publishing and Jive provisioning, so the caller grants it here; without it GitHub
-# rejects the whole workflow before any job starts (startup_failure), with no logs to say why.
+    branches:
+      - check/cli-44-lock-only
 permissions:
   contents: read
-  id-token: write
-
 jobs:
-  pipeline:
-    name: Pipeline
-    uses: ./.github/workflows/reusable-pipeline.yml
-    secrets: inherit
+  resolve:
+    if: github.repository == 'jive-sh/jive' && github.ref == 'refs/heads/check/cli-44-lock-only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Resolve dependencies without lifecycle scripts
+        run: |
+          cp .github/cli-session-manifest.json package.json
+          bun install --lockfile-only --ignore-scripts
+          git diff -- bun.lock
+      - name: Save the lockfile for review
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-44-lock-${{ github.sha }}
+          path: bun.lock
+          if-no-files-found: error
+          retention-days: 1
