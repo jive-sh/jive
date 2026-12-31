@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { JIVE_API_AUDIENCE, jiveServerFailure, type JiveServerError, type JiveServerRefused, type Session } from "@/modules/jive-server/interface";
+import { ciDeployment } from "@/modules/jive-server/ci-exchange";
+import { CiJobSessions, type CiJobSession } from "./ci-job";
 import { SignedInAccount, SignInFailed, type ISession } from "./interface";
 import { SessionFiles } from "./files";
 
@@ -24,7 +26,7 @@ const StoredSession = e.Schema.Struct({
 const decodeStoredSession = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(StoredSession));
 const encodeStoredSession = e.Schema.encodeEffect(e.Schema.fromJsonString(StoredSession));
 const UNMARKED = { username: e.Option.none(), endedByServer: e.Option.none(), pipeline: e.Option.none() };
-const isLive = ({ endedByServer }: typeof StoredSession.Type): boolean => e.Option.isNone(endedByServer);
+const isPerson = (stored: typeof StoredSession.Type): boolean => e.Option.isNone(stored.endedByServer) && e.Option.isNone(stored.pipeline);
 
 const sessionOf = ({ sessionToken, expiresAt }: Session): Session => ({ sessionToken, expiresAt });
 
@@ -35,21 +37,21 @@ export class SessionImpl
   private readonly signingIn = e.Semaphore.makeUnsafe(1);
 
   *current(): EffectGen<e.Option.Option<Session>> {
-    return e.Option.map(e.Option.filter(yield* this.stored(), isLive), sessionOf);
+    return e.Option.map(yield* this.activeSession(), sessionOf);
   }
 
   *currentUser(): EffectGen<e.Option.Option<Session>> {
-    return e.Option.map(
-      e.Option.filter(yield* this.stored(), (stored) => isLive(stored) && e.Option.isNone(stored.pipeline)),
-      sessionOf,
-    );
+    return e.Option.map(e.Option.filter(yield* this.stored(), isPerson), sessionOf);
   }
 
   *currentPipeline(): EffectGen<e.Option.Option<Session>> {
-    return e.Option.map(
-      e.Option.filter(yield* this.stored(), (stored) => isLive(stored) && e.Option.isSome(stored.pipeline)),
-      sessionOf,
-    );
+    return e.Option.map(e.Option.filter(yield* this.activeSession(), (stored) => e.Option.isSome(stored.pipeline)), sessionOf);
+  }
+
+  /** Unlike renewable personal sessions, a pipeline credential has a fixed deadline. */
+  private *activeSession(): EffectGen<e.Option.Option<typeof StoredSession.Type>> {
+    const now = yield* e.Clock.currentTimeMillis;
+    return e.Option.filter(yield* this.stored(), (stored) => e.Option.isNone(stored.endedByServer) && (e.Option.isNone(stored.pipeline) || stored.expiresAt > now));
   }
 
   *signIn(): EffectGen<Session, SignInFailed> {
@@ -65,6 +67,40 @@ export class SessionImpl
 
   *adopt(session: Session): EffectGen<void, SignInFailed> {
     yield* (yield* this.files()).locked(() => this.store({ ...UNMARKED, ...sessionOf(session) }));
+  }
+
+  private jobSessions() {
+    return new CiJobSessions(this.getDependency(e.FileSystem.FileSystem), this.dependencies.OSPlatform);
+  }
+
+  *currentCiJob(organization: string): EffectGen<e.Option.Option<CiJobSession>> {
+    return yield* this.jobSessions().current(organization);
+  }
+
+  *signInCiJob(): EffectGen<CiJobSession, SignInFailed> {
+    const organization = e.Option.getOrElse(yield* this.dependencies.OSPlatform.readEnv("JIVE_ORGANIZATION"), () => "");
+    return yield* this.jobSessions().replace(organization, (repositoryId) => this.exchangeCiJob(organization, repositoryId));
+  }
+
+  private *exchangeCiJob(organization: string, repositoryId: string): EffectGen<CiJobSession, SignInFailed> {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(organization)) {
+      return yield* new SignInFailed({ reason: "Set JIVE_ORGANIZATION to the organization's name for this job" });
+    }
+    const { OSPlatform: os, pipelineIdentity, jiveServer } = this.dependencies;
+    const maybeUrl = e.Option.flatMap(yield* os.readEnv("JIVE_ORGANIZATION_HTTP_URL"), ciDeployment);
+    if (e.Option.isNone(maybeUrl)) {
+      return yield* new SignInFailed({ reason: "The trusted workflow must set JIVE_ORGANIZATION_HTTP_URL to the organization's HTTPS Convex site origin" });
+    }
+    const url = maybeUrl.value;
+    const idToken = yield* e.pipe(
+      e.Effect.gen(() => pipelineIdentity.idToken(`jive-organization:${organization}`)),
+      e.Effect.mapError(() => new SignInFailed({ reason: "GitHub did not issue an ID token. Check that the job has id-token: write" })),
+    );
+    const session = yield* e.pipe(
+      e.Effect.gen(() => jiveServer.exchangeCiJob({ url, idToken, repositoryId })),
+      e.Effect.mapError(() => new SignInFailed({ reason: "The organization did not issue a valid session for this job" })),
+    );
+    return { organization, url, sessionToken: session.sessionToken, expiresAt: session.expiresAt };
   }
 
   *signInAsPipeline(): EffectGen<Session, SignInFailed> {
@@ -98,6 +134,11 @@ export class SessionImpl
     session: Session,
     input: { readonly renew: boolean },
   ): EffectGen<e.Option.Option<{ readonly username: string; readonly session: Session }>, JiveServerError> {
+    if (!e.Option.exists(yield* this.currentUser(), (current) => current.sessionToken === session.sessionToken)) return e.Option.none();
+    return yield* this.checkPerson(session, input);
+  }
+
+  private *checkPerson(session: Session, input: { readonly renew: boolean }): ReturnType<ISession["checkWithServer"]> {
     const maybeAccount = yield* this.dependencies.jiveServer.accountOf(session, input);
     const renewed = {
       sessionToken: session.sessionToken,
@@ -115,8 +156,8 @@ export class SessionImpl
       e.Effect.gen(() =>
         files.locked(function* () {
           const maybeStored = yield* readStored();
-          if (e.Option.isSome(maybeStored) && isLive(maybeStored.value) && maybeStored.value.sessionToken === session.sessionToken) {
-            yield* writeStored({ ...checked, pipeline: maybeStored.value.pipeline });
+          if (e.Option.isSome(maybeStored) && isPerson(maybeStored.value) && maybeStored.value.sessionToken === session.sessionToken) {
+            yield* writeStored(checked);
           }
         }),
       ),
@@ -126,12 +167,12 @@ export class SessionImpl
   }
 
   *whoIsSignedIn({ renew }: { readonly renew: boolean }): EffectGen<SignedInAccount, JiveServerRefused> {
-    const maybeStored = e.Option.filter(yield* this.stored(), isLive);
+    const maybeStored = e.Option.filter(yield* this.stored(), isPerson);
     if (e.Option.isNone(maybeStored)) return SignedInAccount.SignedOut();
     const stored = maybeStored.value;
     const session = sessionOf(stored);
     return yield* e.pipe(
-      e.Effect.gen(() => this.checkWithServer(session, { renew: renew && e.Option.isNone(stored.pipeline) })),
+      e.Effect.gen(() => this.checkPerson(session, { renew })),
       e.Effect.map(
         e.Option.match({
           onNone: () => SignedInAccount.SignedOut(),

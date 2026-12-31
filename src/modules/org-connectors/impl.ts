@@ -6,21 +6,26 @@ import { modules } from "@/modules";
 import { jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type { ConnectResult, DiscoveredCatalog, OnResult, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
+import { ChallengeId } from "@/modules/jive-server/organization-two-factor";
+import { isCiContext } from "@/modules/session/ci-context";
+import type { CiJobSession } from "@/modules/session/ci-job";
 import { OrgConnectorFailed, type DiscoveredForConnect, type DiscoveredForOn, type IOrgConnectors } from "./interface";
 
-const ACTIONS_ID_TOKEN_REQUEST_URL = "ACTIONS_ID_TOKEN_REQUEST_URL";
-const ACTIONS_ID_TOKEN_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
-
-type CallerMode = { readonly _tag: "User"; readonly session: Session } | { readonly _tag: "Ci" };
+type CallerMode = e.Data.TaggedEnum<{
+  User: { readonly session: Session };
+  Ci: { readonly maybeSession: e.Option.Option<CiJobSession> };
+}>;
 
 const failed = (reason: string) => new OrgConnectorFailed({ reason, maybeFix: e.Option.none() });
 
+const isChallengeId = e.Schema.is(ChallengeId);
+
 export class OrgConnectorsImpl
-  extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, modules.pipelineIdentity, OSPlatform)
+  extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, OSPlatform)
   implements IOrgConnectors
 {
   *listWorkflows(organization: string): ReturnType<IOrgConnectors["listWorkflows"]> {
-    const mode = yield* this.requireCallerMode();
+    const mode = yield* this.requireCallerMode(organization);
     if (mode._tag === "Ci") return yield* failed("Listing workflows requires a signed-in organization member. Run `jive user login` outside CI.");
     return yield* this.callAsUser(mode.session, (session) => this.dependencies.jiveServer.listOrganizationWorkflows({ session, organization }));
   }
@@ -31,18 +36,18 @@ export class OrgConnectorsImpl
   }
 
   *discoverForOn(organization: string): EffectGen<DiscoveredForOn, NotLoggedInError | OrgConnectorFailed> {
-    const mode = yield* this.requireCallerMode();
+    const mode = yield* this.requireCallerMode(organization);
     const { jiveServer } = this.dependencies;
     const reply =
       mode._tag === "Ci"
-        ? yield* this.callAsJob((idToken) => jiveServer.discoverOrganizationConnectorsAsCi({ organization, idToken }))
+        ? yield* this.callAsJob(mode.maybeSession, (session) => jiveServer.discoverOrganizationConnectorsAsCi({ organization, session }))
         : yield* this.callAsUser(mode.session, (session) => jiveServer.discoverOrganizationConnectors({ session, organization }));
     if (reply.status === "refused") return yield* failed(reply.reason);
     return { catalog: reply, callerKind: mode._tag === "Ci" ? "ci" : "user" };
   }
 
   *discoverForConnect(organization: string): EffectGen<DiscoveredForConnect, NotLoggedInError | OrgConnectorFailed> {
-    const session = yield* this.requireOwnerSession("Connecting connectors");
+    const session = yield* this.requireOwnerSession(organization, "Connecting connectors");
     const reply = yield* this.callAsUser(session, (liveSession) =>
       this.dependencies.jiveServer.discoverOrganizationConnectors({ session: liveSession, organization }),
     );
@@ -55,19 +60,19 @@ export class OrgConnectorsImpl
   }
 
   *connect(input: Parameters<IOrgConnectors["connect"]>[0]): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed> {
-    const session = yield* this.requireOwnerSession("Connecting connectors");
+    const session = yield* this.requireOwnerSession(input.organization, "Connecting connectors");
     return yield* this.callAsUser(session, (liveSession) => this.dependencies.jiveServer.connectOrganizationConnector({ ...input, session: liveSession }));
   }
 
   *pollConnect(input: Parameters<IOrgConnectors["pollConnect"]>[0]): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed> {
-    const session = yield* this.requireOwnerSession("Connecting connectors");
+    const session = yield* this.requireOwnerSession(input.organization, "Connecting connectors");
     return yield* this.callAsUser(session, (liveSession) => this.dependencies.jiveServer.pollOrganizationConnect({ ...input, session: liveSession }));
   }
 
   *disconnect(
     input: Parameters<IOrgConnectors["disconnect"]>[0],
   ): EffectGen<{ readonly connectionId: string; readonly maybeRef: e.Option.Option<string> }, NotLoggedInError | OrgConnectorFailed> {
-    const session = yield* this.requireOwnerSession("Disconnecting connectors");
+    const session = yield* this.requireOwnerSession(input.organization, "Disconnecting connectors");
     const reply = yield* this.callAsUser(session, (liveSession) =>
       this.dependencies.jiveServer.disconnectOrganizationConnector({ ...input, session: liveSession }),
     );
@@ -78,48 +83,44 @@ export class OrgConnectorsImpl
   *invoke(
     input: Parameters<IOrgConnectors["invoke"]>[0],
   ): EffectGen<{ readonly connection: ResolvedConnection; readonly result: unknown }, NotLoggedInError | OrgConnectorFailed> {
-    const mode = yield* this.requireCallerMode();
+    const mode = yield* this.requireCallerMode(input.organization);
     const reply =
       mode._tag === "Ci"
-        ? yield* this.invokeAsJob(input)
+        ? yield* this.invokeAsJob(mode.maybeSession, input)
         : yield* this.callAsUser(mode.session, (liveSession) => this.dependencies.jiveServer.invokeOrganizationConnector({ ...input, session: liveSession }));
     if (reply.status === "refused") return yield* failed(reply.reason);
+    if (reply.status === "two_factor_required") {
+      if (mode._tag === "Ci") return yield* failed("This action requires approval. The CI job cannot approve it.");
+      if (!isChallengeId(reply.challengeId)) return yield* failed("The organization returned an invalid approval request ID.");
+      return yield* failed(`This action requires approval. Request ID: ${reply.challengeId}.`);
+    }
     return { connection: reply.connection, result: reply.result };
   }
 
-  private *invokeAsJob({ maybeWorkflow, ...request }: Parameters<IOrgConnectors["invoke"]>[0]): EffectGen<OnResult, OrgConnectorFailed> {
+  private *invokeAsJob(
+    maybeSession: e.Option.Option<CiJobSession>,
+    { maybeWorkflow, ...request }: Parameters<IOrgConnectors["invoke"]>[0],
+  ): EffectGen<OnResult, OrgConnectorFailed> {
     if (e.Option.isSome(maybeWorkflow)) {
       return yield* failed("CI jobs may not pass --workflow; organization repository bindings apply automatically");
     }
-    return yield* this.callAsJob((idToken) => this.dependencies.jiveServer.invokeOrganizationConnectorAsCi({ ...request, idToken }));
+    return yield* this.callAsJob(maybeSession, (session) => this.dependencies.jiveServer.invokeOrganizationConnectorAsCi({ ...request, session }));
   }
 
-  /** Who is asking: a CI/CD job, signed in or able to prove who it is, or the person signed in; none when nobody is. */
-  private *callerMode(): EffectGen<e.Option.Option<CallerMode>> {
+  /** A runner may have a saved personal session. CI markers only rule out using it, never authorize a request. */
+  private *requireCallerMode(organization: string): EffectGen<CallerMode, NotLoggedInError> {
     const { session, OSPlatform: os } = this.dependencies;
-    if (e.Option.isSome(yield* session.currentPipeline())) {
-      return e.Option.some({ _tag: "Ci" });
+    const maybeSession = yield* session.currentCiJob(organization);
+    if (e.Option.isSome(maybeSession) || (yield* isCiContext(os, session))) {
+      return { _tag: "Ci", maybeSession };
     }
-    const maybeUser = yield* session.current();
-    if (e.Option.isSome(maybeUser)) {
-      return e.Option.some({ _tag: "User", session: maybeUser.value });
-    }
-    const maybeUrl = yield* os.readEnv(ACTIONS_ID_TOKEN_REQUEST_URL);
-    const maybeToken = yield* os.readEnv(ACTIONS_ID_TOKEN_REQUEST_TOKEN);
-    if (e.Option.isSome(maybeUrl) && e.Option.isSome(maybeToken)) {
-      return e.Option.some({ _tag: "Ci" });
-    }
-    return e.Option.none();
+    const maybeUser = yield* session.currentUser();
+    if (e.Option.isNone(maybeUser)) return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
+    return { _tag: "User", session: maybeUser.value };
   }
 
-  private *requireCallerMode(): EffectGen<CallerMode, NotLoggedInError> {
-    const maybeMode = yield* this.callerMode();
-    if (e.Option.isNone(maybeMode)) return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
-    return maybeMode.value;
-  }
-
-  private *requireOwnerSession(action: string): EffectGen<Session, NotLoggedInError | OrgConnectorFailed> {
-    const mode = yield* this.requireCallerMode();
+  private *requireOwnerSession(organization: string, action: string): EffectGen<Session, NotLoggedInError | OrgConnectorFailed> {
+    const mode = yield* this.requireCallerMode(organization);
     if (mode._tag === "Ci") {
       return yield* new OrgConnectorFailed({
         reason: `${action} requires a signed-in organization owner, not a CI job.`,
@@ -129,11 +130,18 @@ export class OrgConnectorsImpl
     return mode.session;
   }
 
-  /** A call as this CI/CD job, which proves who it is with an ID token for each server it asks. */
-  private *callAsJob<A>(call: (idToken: (audience: string) => EffectGen<string, string>) => EffectGen<A, JiveServerError>): EffectGen<A, OrgConnectorFailed> {
-    const { pipelineIdentity } = this.dependencies;
+  private *callAsJob<A>(
+    maybeSession: e.Option.Option<CiJobSession>,
+    call: (session: CiJobSession) => EffectGen<A, JiveServerError>,
+  ): EffectGen<A, OrgConnectorFailed> {
+    if (e.Option.isNone(maybeSession)) {
+      return yield* new OrgConnectorFailed({
+        reason: "This job has no active CI session for the requested organization.",
+        maybeFix: e.Option.some("Run `jive login --ci` in this job before using connectors."),
+      });
+    }
     return yield* e.pipe(
-      e.Effect.gen(() => call((audience) => pipelineIdentity.idToken(audience))),
+      e.Effect.gen(() => call(maybeSession.value)),
       e.Effect.mapError((error) => failed(jiveServerFailure(error))),
     );
   }

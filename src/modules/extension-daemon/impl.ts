@@ -1,5 +1,6 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
+import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
 import { modules } from "@/modules";
 import { organizationKeyFailure } from "@/modules/organization-key/interface";
 import {
@@ -149,7 +150,7 @@ export class ExtensionDaemonImpl
             reason: "worker proxy requests are available only to the installed skill-sync daemon",
           };
         }
-        const maybeSession = yield* session.current();
+        const maybeSession = yield* (request.path === CONNECTORS_ON_ACTION ? session.currentUser() : session.current());
         if (e.Option.isNone(maybeSession)) {
           this.dependencies.jiveServer.clearOrganizationDirectoryCache();
           return {

@@ -84,6 +84,10 @@ const scratchHost = e.Layer.effect(
   e.Effect.gen(function* () {
     const real = yield* OSPlatform;
     return Object.assign(Object.create(real), {
+      *readEnv(name: string) {
+        if (name === "GITHUB_ACTIONS" || name.startsWith("ACTIONS_ID_TOKEN_REQUEST_")) return e.Option.none();
+        return yield* real.readEnv(name);
+      },
       *getHomeDirectory() {
         return home;
       },
@@ -123,6 +127,9 @@ const fakeServer = JiveServerImpl.mockLayer({
 });
 const session = { sessionToken: "jive_session", expiresAt: Date.now() + 3_600_000 };
 const signedIn = SessionImpl.mockLayer({
+  *currentPipeline() {
+    return e.Option.none();
+  },
   *currentUser() {
     return e.Option.some(session);
   },

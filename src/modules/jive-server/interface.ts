@@ -6,9 +6,11 @@ import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { PendingOrganizationChallenge } from "./organization-two-factor";
 import type { Memberships } from "./memberships";
 import type { OrganizationIdentity } from "./organization-domain";
 import type { OrganizationPasskey } from "./organization-keys";
+import type { CiJobSession } from "@/modules/session/ci-job";
 import type { ConnectRequest, ConnectResult, DisconnectResult, DiscoverResult, OnRequest, OnResult } from "./organization-connectors";
 import type {
   DeployingRepository,
@@ -144,6 +146,11 @@ export function jiveServerFailure(error: JiveServerError): string {
   }
 }
 
+export interface CiConnectorRequest {
+  readonly organization: string;
+  readonly session: CiJobSession;
+}
+
 /** The audience a CI/CD job's ID token is minted for: it names Jive's API, whichever deployment serves it. */
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
 
@@ -235,6 +242,8 @@ export interface IJiveServer {
    * with its reason.
    */
   signInPipeline(idToken: string): EffectGen<Session, JiveServerError>;
+  /** Sends a single organization-audience ID token to the CI exchange without retries or redirects. */
+  exchangeCiJob(input: { readonly url: string; readonly idToken: string; readonly repositoryId: string }): EffectGen<Session, JiveServerError>;
   /**
    * The session's account (`accounts:me`), or none when the server no longer honours the session (expired or revoked).
    * `renew` moves the session's end a day on (`sessions:renew`).
@@ -291,6 +300,17 @@ export interface IJiveServer {
   organizationIdentity(input: { readonly session: Session; readonly organization: string }): EffectGen<e.Option.Option<OrganizationIdentity>, JiveServerError>;
   /** Lists memberships and the caller’s own teams on each organization server that responds. */
   listMemberships(session: Session): EffectGen<Memberships, JiveServerError>;
+  /** Lists unexpired challenges visible to the signed-in member at the organization's server time. */
+  listPendingOrganizationChallenges(input: {
+    readonly session: Session;
+    readonly organization: string;
+  }): EffectGen<ReadonlyArray<PendingOrganizationChallenge>, JiveServerError>;
+  /** Deny exactly one request as the signed-in member. Never replay this decision on a different deployment. */
+  denyOrganizationChallenge(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly challengeId: string;
+  }): EffectGen<void, JiveServerError>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
   /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */
@@ -325,18 +345,10 @@ export interface IJiveServer {
       readonly maybeWorkflow: e.Option.Option<string>;
     },
   ): EffectGen<OnResult, JiveServerError>;
-  /** Discovers connectors on `organization` as a CI OIDC job (`POST <orgHttpBase>/ci/connectors/discover`). */
-  discoverOrganizationConnectorsAsCi(input: {
-    readonly organization: string;
-    readonly idToken: (audience: string) => EffectGen<string, string>;
-  }): EffectGen<DiscoverResult, JiveServerError>;
-  /** Invokes a dynamic resource provider action on `organization` as a CI OIDC job (`POST <orgHttpBase>/ci/connectors/on`). */
-  invokeOrganizationConnectorAsCi(
-    input: OnRequest & {
-      readonly organization: string;
-      readonly idToken: (audience: string) => EffectGen<string, string>;
-    },
-  ): EffectGen<OnResult, JiveServerError>;
+  /** Discovers connectors with the session issued for this job and organization. */
+  discoverOrganizationConnectorsAsCi(input: CiConnectorRequest): EffectGen<DiscoverResult, JiveServerError>;
+  /** The job session identifies the workflow. A caller cannot select another one. */
+  invokeOrganizationConnectorAsCi(input: CiConnectorRequest & OnRequest): EffectGen<OnResult, JiveServerError>;
   /**
    * Asks the server to make sure one instance of a resource kind exists (`provision`). The caller names the kind,
    * e.g. `connector-package-registry`, never the implementation: the organization has one configured. A person's session

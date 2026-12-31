@@ -5,6 +5,7 @@ import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRe
 import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
 import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
+import { twoFactorCommands } from "@/two-factor-commands";
 import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
 import { completeWorkflowWords, parseWorkflowWords, workflowDescription, type WorkflowSpelling } from "@/workflow-words";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
@@ -49,6 +50,7 @@ import type { OrganizationRepositoryRequest } from "@/modules/organizations/repo
 import { LoadOutcome } from "@/modules/git/interface";
 import { organizationKeyFailure, type OrganizationSshKey } from "@/modules/organization-key/interface";
 import { jiveServerFailure } from "@/modules/jive-server/interface";
+import { isCiContext } from "@/modules/session/ci-context";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import { runSsh } from "@/modules/ssh-wrappers/ssh";
 import { wrapperLogger } from "@/modules/ssh-wrappers/stderr-logger";
@@ -76,6 +78,15 @@ const workspaceOrgChoice = <E, R>(description: string, next: (org: string) => Cl
     },
     next,
   });
+
+function* requirePersonalWorkspace(command: string) {
+  if (yield* isCiContext(yield* OSPlatform, yield* modules.session)) {
+    return yield* new BadPreconditionsError({
+      cause: `\`jive ${command}\` configures Git for a person and cannot run in a CI job`,
+      fix: "Run this command outside CI in your own workspace",
+    });
+  }
+}
 
 const loadCommand = (command: ReadonlyArray<string>) =>
   Cli.choose({
@@ -106,6 +117,7 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
             const githubHasNoSuchOrg = e.Result.isSuccess(orgAnswer) && !orgAnswer.success;
             return yield* new UsageError({ command, problems: githubHasNoSuchOrg ? [`No access to an org named ${org}`] : [] });
           }
+          yield* requirePersonalWorkspace(command.join(" "));
           const repo = maybeRepo.value;
           const chosenRepo = new RepoIdentifier(org, repo);
           const resolveKey = yield* workspaceKeys();
@@ -333,13 +345,23 @@ Jive puts the new package in packages/<package-name>.`,
 
 const accountCommands = {
   login: Cli.command({
-    description: "Sign in to Jive with a passkey",
+    description: "Sign in with a passkey or a GitHub Actions job",
     flags: {
-      cicd: Cli.flag.boolean({ description: "Sign in with the GitHub Actions job's OIDC token" }),
+      ci: Cli.flag.boolean({ description: "Start an organization session for this GitHub Actions job" }),
+      cicd: Cli.flag.boolean({ description: "Sign in to the legacy provisioning pipeline" }),
     },
     *run({ flags, args }) {
-      if (args.length > 0) return yield* new BadArgumentError({ argument: "login", reason: "Use jive user login or jive user login --cicd" });
+      if (args.length > 0 || (flags.ci && flags.cicd)) {
+        return yield* new BadArgumentError({ argument: "login", reason: "Use jive user login, jive login --ci or jive user login --cicd separately" });
+      }
       const sessions = yield* modules.session;
+      if (flags.ci) {
+        const job = yield* e.pipe(
+          e.Effect.gen(() => sessions.signInCiJob()),
+          e.Effect.mapError(({ reason }) => new BadPreconditionsError({ cause: reason, fix: "Check the job's organization and OIDC settings, then run it again" })),
+        );
+        return yield* e.Effect.log(`Signed in to ${job.organization} for this job until ${new Date(job.expiresAt).toISOString()}`);
+      }
       const session = yield* e.pipe(
         e.Effect.gen(() => (flags.cicd ? sessions.signInAsPipeline() : sessions.signIn())),
         e.Effect.mapError(
@@ -384,6 +406,7 @@ missing submodules, normalizes .gitmodules URLs and links packages.`,
     flags: {},
     *run({ args }) {
       if (args.length > 0) return yield* new BadArgumentError({ argument: "init", reason: "Use jive init" });
+      yield* requirePersonalWorkspace("init");
       const directory = yield* (yield* OSPlatform).getCurrentDirectory();
       const maybeGitIdentity = yield* (yield* modules.organizationKey).workspaceIdentity();
       yield* initialize({ directory, maybeGitIdentity, resolveKey: yield* workspaceKeys(), fromProfile: e.Option.isSome(maybeGitIdentity) });
@@ -438,6 +461,8 @@ ${TOOL_NAME} org <organization> connect <connector> [<id>]
 ${TOOL_NAME} org <organization> disconnect <connector>[.<id>]
 ${TOOL_NAME} org <organization> on <provider>.<resource> <action>
 ${TOOL_NAME} org <organization> ssh [options] <destination> [command...]
+${TOOL_NAME} org <organization> two-factor list
+${TOOL_NAME} org <organization> two-factor deny <challenge-id>
 ${TOOL_NAME} org <organization> workflows [<workflow> [--input <field>[=<choice>]]]`,
     *choices() {
       // The CLI also asks for choices to explain invalid input. Only shell completion needs a daemon read.
@@ -468,6 +493,7 @@ function organizationCommands(organization: string) {
   });
   const commands = {
     connectors,
+    "two-factor": twoFactorCommands(organization),
     workflows: workflowCommand(organization, "workflows"),
     ssh: Cli.passThroughCommand({
       description: `Connect over SSH with the organization's key

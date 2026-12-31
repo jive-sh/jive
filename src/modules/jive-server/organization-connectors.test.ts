@@ -5,10 +5,10 @@ import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers, type FakeRequest } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
 import { deriveOrgSessionToken } from "./org-session-token";
-import { CI_CONNECTORS_DISCOVER_PATH, CI_CONNECTORS_ON_PATH, type ConnectRequest } from "./organization-connectors";
+import type { CiJobSession } from "@/modules/session/ci-job";
+import type { ConnectRequest } from "./organization-connectors";
 
 const deployment = "https://acme-org.convex.cloud";
-const actionsOrigin = "https://acme-org.convex.site";
 
 const JSON_NULL: unknown = JSON.parse("null");
 
@@ -167,29 +167,10 @@ function answerOrganizationCall(request: FakeRequest): Response {
   }
 }
 
-/** What the organization's server answers a CI/CD job. */
-function answerJob({ url }: FakeRequest): Response {
-  if (url === `${actionsOrigin}${CI_CONNECTORS_DISCOVER_PATH}`) return Response.json(sampleCatalog);
-  if (url === `${actionsOrigin}${CI_CONNECTORS_ON_PATH}`) {
-    return Response.json({
-      status: "answered",
-      connection: { ...answeringConnection, source: "binding" },
-      result: { status: "ingested", accepted: 3 },
-    });
-  }
-  throw new Error(`Unexpected URL: ${url}`);
-}
-
-const ANSWERS = {
-  answerOrganizationCall,
-  answerJob,
-  authenticatedUrl: deployment,
-};
-
-function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl }: typeof ANSWERS = ANSWERS) {
+function makeServerHarness(answer = answerOrganizationCall) {
   const { requests, layer } = fakeServers((request) => {
-    if (request.url.startsWith(deployment)) return answerOrganizationCall(request);
-    if (!request.url.startsWith(convexUrl)) return answerJob(request);
+    if (request.url.startsWith(deployment)) return answer(request);
+    if (!request.url.startsWith(convexUrl)) throw new Error(`Unexpected URL: ${request.url}`);
     const { path } = convexCall(request);
     switch (path) {
       case "organizations:list":
@@ -206,8 +187,6 @@ function makeServerHarness({ answerOrganizationCall, answerJob, authenticatedUrl
             convexServer: { hosting: "managed", url: deployment },
           },
         ]);
-      case "organizationBuildPlan:authenticatedUrl":
-        return convexSuccess(authenticatedUrl);
       default:
         throw new Error(`Unexpected core call: ${path}`);
     }
@@ -226,10 +205,7 @@ const gitHostOrganization = {
 };
 
 async function declaredOwners(answer: unknown) {
-  const { requests, layer } = makeServerHarness({
-    ...ANSWERS,
-    answerOrganizationCall: () => convexSuccess(answer),
-  });
+  const { requests, layer } = makeServerHarness(() => convexSuccess(answer));
   const result = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
@@ -505,159 +481,161 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
   }
 });
 
-test("CI OIDC path resolves org URL with api.jive.sh token and calls /ci/connectors/discover and /ci/connectors/on with org OIDC token", async () => {
-  const { requests, layer } = makeServerHarness();
-  const audiences: Array<string> = [];
+const job: CiJobSession = {
+  organization: "acme",
+  url: deployment,
+  sessionToken: "issued-job-session-secret",
+  expiresAt: Date.now() + 3_600_000,
+};
 
+const jobAction = {
+  organization: "acme",
+  provider: "observability",
+  resource: "monitor",
+  action: "list",
+  maybeConnector: e.Option.some("maple.prod"),
+  args: { parent: { namespace: "prod" } },
+};
+
+test("a CI job uses the same Convex functions as a person with the issued token and no workflow override", async () => {
+  const { requests, layer } = makeServerHarness();
   const outcome = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
         const server = yield* modules.jiveServer;
-        const idToken = function* (audience: string) {
-          audiences.push(audience);
-          return `oidc-jwt-for-${audience}`;
-        };
-        const discovered = yield* server.discoverOrganizationConnectorsAsCi({
-          organization: "acme",
-          idToken,
-        });
-        const invoked = yield* server.invokeOrganizationConnectorAsCi({
-          organization: "acme",
-          idToken,
-          provider: "observability",
-          resource: "metric",
-          action: "ingestBatch",
-          maybeConnector: e.Option.some("maple.prod"),
-          args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
-        });
+        const discovered = yield* server.discoverOrganizationConnectorsAsCi({ organization: "acme", session: job });
+        const request = { ...jobAction, session: job, maybeWorkflow: e.Option.some("another-workflow"), workflow: "another-workflow" };
+        const invoked = yield* server.invokeOrganizationConnectorAsCi(request);
         return { discovered, invoked };
       }),
       e.Effect.provide(layer),
     ),
   );
-
-  expect(outcome.discovered.status).toBe("discovered");
-  expect(outcome.invoked).toMatchObject({
-    status: "answered",
-    result: { status: "ingested", accepted: 3 },
-  });
-  expect(audiences).toEqual(["https://api.jive.sh", "jive-organization:acme", "https://api.jive.sh", "jive-organization:acme"]);
-  const maybeAsJive = e.Option.some("Bearer oidc-jwt-for-https://api.jive.sh");
-  const maybeAsOrganization = e.Option.some("Bearer oidc-jwt-for-jive-organization:acme");
-  expect(
-    requests.map(({ url, maybeAuthorization, redirect }) => ({
-      url,
-      maybeAuthorization,
-      redirect,
-    })),
-  ).toEqual([
+  expect(outcome.discovered).toMatchObject({ status: "discovered", organization: "acme" });
+  expect(outcome.invoked).toMatchObject({ status: "answered", result: { status: "listed", resources: [{ id: "mon-1" }] } });
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/query`, `${deployment}/api/action`]);
+  expect(requests.map(convexCall)).toEqual([
+    { path: "connectors:discover", args: { sessionToken: job.sessionToken } },
     {
-      url: `${convexUrl}/api/query`,
-      maybeAuthorization: maybeAsJive,
-      redirect: "error",
-    },
-    {
-      url: `${actionsOrigin}${CI_CONNECTORS_DISCOVER_PATH}`,
-      maybeAuthorization: maybeAsOrganization,
-      redirect: "error",
-    },
-    {
-      url: `${convexUrl}/api/query`,
-      maybeAuthorization: maybeAsJive,
-      redirect: "error",
-    },
-    {
-      url: `${actionsOrigin}${CI_CONNECTORS_ON_PATH}`,
-      maybeAuthorization: maybeAsOrganization,
-      redirect: "error",
+      path: "connectors:on",
+      args: {
+        sessionToken: job.sessionToken,
+        provider: jobAction.provider,
+        resource: jobAction.resource,
+        action: jobAction.action,
+        connector: "maple.prod",
+        args: jobAction.args,
+      },
     },
   ]);
-  expect(requests.filter(({ url }) => url.startsWith(actionsOrigin)).map(({ body }) => body)).toEqual([
-    {},
-    {
-      provider: "observability",
-      resource: "metric",
-      action: "ingestBatch",
-      connector: "maple.prod",
-      args: { id: "prod", samples: [{ name: "cpu", value: 0.5 }] },
-    },
-  ]);
+  for (const request of requests) {
+    expect(request.method).toBe("POST");
+    expect(request.body["format"]).toBe("convex_encoded_json");
+    expect(request.maybeAuthorization).toEqual(e.Option.none());
+    expect(request.redirect).toBe("error");
+  }
 });
 
-/** `discoverOrganizationConnectorsAsCi` on servers answering as `answers` says, and each audience a token was asked for. */
-async function discoverAsJob(answers: typeof ANSWERS) {
-  const audiences: Array<string> = [];
-  const { layer } = makeServerHarness(answers);
+test("an invalid job session never reaches a directory or an organization", async () => {
+  for (const session of [
+    { ...job, organization: "zeta" },
+    { ...job, expiresAt: 0 },
+    { ...job, sessionToken: "" },
+    { ...job, url: "https://evil.example.com" },
+    { ...job, url: "https://acme-org.convex.cloud.evil.example.com" },
+    { ...job, url: `${deployment}/other` },
+  ]) {
+    const { requests, layer } = makeServerHarness();
+    const results = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const server = yield* modules.jiveServer;
+          const discovery = yield* e.Effect.result(e.Effect.gen(() => server.discoverOrganizationConnectorsAsCi({ organization: "acme", session })));
+          const action = yield* e.Effect.result(e.Effect.gen(() => server.invokeOrganizationConnectorAsCi({ ...jobAction, session })));
+          return { discovery, action };
+        }),
+        e.Effect.provide(layer),
+      ),
+    );
+    expect(results.discovery).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "connectors:discover" })));
+    expect(results.action).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "connectors:on" })));
+    expect(requests).toEqual([]);
+  }
+});
+
+async function discoverAsJob(answer: () => Response) {
+  const { requests, layer } = makeServerHarness(answer);
   const result = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
-        return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi({
-          organization: "acme",
-          *idToken(audience) {
-            audiences.push(audience);
-            return `secret-jwt-${audience}`;
-          },
-        });
+        return yield* (yield* modules.jiveServer).discoverOrganizationConnectorsAsCi({ organization: "acme", session: job });
       }),
       e.Effect.result,
       e.Effect.provide(layer),
     ),
   );
-  return { result, audiences };
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/query`]);
+  return result;
 }
 
-test("CI OIDC path rejects echoed OIDC tokens and refuses invalid org origins before minting an org token", async () => {
-  const echoed = await discoverAsJob({
-    ...ANSWERS,
-    answerJob: ({ maybeAuthorization }) =>
-      Response.json(
-        {
-          status: "refused",
-          reason: `bad token ${e.Option.getOrElse(maybeAuthorization, () => "")}`,
-        },
-        { status: 403 },
-      ),
-  });
-  expect(echoed.result).toEqual(
-    e.Result.fail(
-      expect.objectContaining({
-        _tag: "JiveServerRefused",
-        reason: "The server returned a credential in its reply.",
-      }),
-    ),
-  );
-  expect(JSON.stringify(echoed.result)).not.toContain("secret-jwt");
-
-  const unsafe = await discoverAsJob({
-    ...ANSWERS,
-    authenticatedUrl: "https://evil.example.com/",
-  });
-  expect(e.Result.isFailure(unsafe.result)).toBe(true);
-  expect(unsafe.audiences).toEqual(["https://api.jive.sh"]);
+test("CI discovery preserves refusals and never retries a failed or mismatched reply through the directory", async () => {
+  const refused = { status: "refused", reason: "Not this repository" };
+  expect(await discoverAsJob(() => convexSuccess(refused))).toEqual(e.Result.succeed(refused));
+  for (const answer of [
+    () => convexSuccess({ ...sampleCatalog, organization: "zeta" }),
+    () => convexSuccess({ note: "neither" }),
+    () => Response.json({ status: "success", value: sampleCatalog }, { status: 500 }),
+    () => Response.json({ status: "error", errorMessage: "Session revoked" }),
+  ]) {
+    expect(e.Result.isFailure(await discoverAsJob(answer))).toBe(true);
+  }
 });
 
-test("a job's answer counts with HTTP 200, a refusal with any status, and nothing else", async () => {
-  const answering = (body: object, status: number) =>
-    discoverAsJob({
-      ...ANSWERS,
-      answerJob: () => Response.json(body, { status }),
-    });
-  expect((await answering({ status: "refused", reason: "Not this repository" }, 403)).result).toEqual(
-    e.Result.succeed({ status: "refused", reason: "Not this repository" }),
+test("CI replies cannot echo the job session in a failure, a refusal or a successful result", async () => {
+  for (const answer of [
+    () => Response.json({ status: "error", errorMessage: `rejected ${job.sessionToken}` }),
+    () => convexSuccess({ status: "refused", reason: `bad token ${job.sessionToken}` }),
+    () => convexSuccess({ ...sampleCatalog, defaults: { [job.sessionToken]: sampleCatalog.defaults.observability } }),
+  ]) {
+    const result = await discoverAsJob(answer);
+    expect(result).toEqual(
+      e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })),
+    );
+    expect(JSON.stringify(result)).not.toContain(job.sessionToken);
+  }
+});
+
+test("an echoed session in a CI action result is refused without retrying the action", async () => {
+  const { requests, layer } = makeServerHarness(() =>
+    convexSuccess({
+      status: "answered",
+      connection: { ...answeringConnection, source: "binding" },
+      result: { records: [{ value: job.sessionToken }] },
+    }),
   );
-  expect(e.Result.isFailure((await answering(sampleCatalog, 500)).result)).toBe(true);
-  expect(e.Result.isFailure((await answering({ note: "neither" }, 200)).result)).toBe(true);
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).invokeOrganizationConnectorAsCi({ ...jobAction, session: job });
+      }),
+      e.Effect.result,
+      e.Effect.provide(layer),
+    ),
+  );
+  expect(result).toEqual(
+    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })),
+  );
+  expect(JSON.stringify(result)).not.toContain(job.sessionToken);
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/action`]);
 });
 
 test("user connect rejects an echoed direct credential blob", async () => {
-  const { layer } = makeServerHarness({
-    ...ANSWERS,
-    answerOrganizationCall: () =>
-      Response.json({
-        status: "error",
-        errorMessage: "rejected blob super-secret-blob-value",
-      }),
-  });
+  const { layer } = makeServerHarness(() =>
+    Response.json({
+      status: "error",
+      errorMessage: "rejected blob super-secret-blob-value",
+    }),
+  );
   const result = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {
