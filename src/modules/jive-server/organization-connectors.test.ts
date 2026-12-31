@@ -579,7 +579,7 @@ async function discoverAsJob(answer: () => Response) {
 }
 
 test("CI discovery preserves refusals and never retries a failed or mismatched reply through the directory", async () => {
-  const refused = { status: "refused", reason: "Not this repository" };
+  const refused = { status: "refused", reason: "Not this repository" } as const;
   expect(await discoverAsJob(() => convexSuccess(refused))).toEqual(e.Result.succeed(refused));
   for (const answer of [
     () => convexSuccess({ ...sampleCatalog, organization: "zeta" }),

@@ -17,7 +17,7 @@ interface Fixture {
   readonly file: string;
 }
 
-const use = <E>(check: (fixture: Fixture) => EffectGen<void, E>) => {
+const use = (check: (fixture: Fixture) => EffectGen<void, e.PlatformError.PlatformError | SignInFailed>) => {
   const env = new Map(Object.entries({
     GITHUB_ACTIONS: "true",
     GITHUB_REPOSITORY: "acme/lib",

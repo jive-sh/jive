@@ -136,4 +136,4 @@ test("failed or invalid exchanges never retry, expose the response or save a ses
     expect(JSON.stringify(result.signedIn)).not.toContain(idToken);
     expect(JSON.stringify(result.signedIn)).not.toContain(token);
   }
-}
+});

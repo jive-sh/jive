@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
 import * as e from "effect";
-import type { TwoFactorChallengeSummary } from "jive-abstract-organization/app/index.js";
+import type { TwoFactorChallengeSummary } from "jive-abstract-organization/app/two-factor/tables.js";
 import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";

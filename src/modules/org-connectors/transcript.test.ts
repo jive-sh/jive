@@ -190,7 +190,6 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
           e.Layer.provideMerge(JiveServerImpl.Layer),
           e.Layer.provideMerge(servers.layer),
           e.Layer.provideMerge(
-          e.Layer.provideMerge(
             TerminalPromptImpl.mockLayer({
               *isInteractive() {
                 return false;

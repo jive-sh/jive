@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import * as e from "effect";
 import { TwoFactorActorSchema } from "jive-abstract-organization/app/connectors/on-client.js";
-import type { TwoFactorChallengeSummary } from "jive-abstract-organization/app/index.js";
+import type { TwoFactorChallengeSummary } from "jive-abstract-organization/app/two-factor/tables.js";
 
 export const listPendingChallenges = makeFunctionReference<"query", { readonly sessionToken: string }, Array<TwoFactorChallengeSummary>>(
   "twoFactor:listPending",
