@@ -16,7 +16,7 @@ import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
 import { jive } from "@/program";
-import { convexCall, fakeServers, type FakeRequest } from "@/test-servers";
+import { convexCall, convexSuccess, fakeServers, type FakeRequest } from "@/test-servers";
 import { OrgConnectorsImpl } from "./impl";
 
 /**
@@ -70,9 +70,10 @@ const CONNECTED =
 const FAR = "9000000000000";
 const ANOTHER_ORG_TOKEN = await deriveOrgSessionToken("another-session", "acme");
 
+const success = (value: string) => new Response(`{ "status": "success", "value": ${value} }`);
+
 function answerOf(request: FakeRequest): Response {
   const { url } = request;
-  const success = (value: string) => new Response(`{ "status": "success", "value": ${value} }`);
   if (!url.startsWith(`${convexUrl}/api/`) && !url.startsWith(`${deployment}/api/`)) throw new Error(`Unexpected request: ${url}`);
   const { path: name, args } = convexCall(request);
   switch (name) {
@@ -110,7 +111,7 @@ function answerOf(request: FakeRequest): Response {
   }
 }
 
-async function transcript({ as, stdin, args }: Run): Promise<string> {
+async function transcript({ as, stdin, args }: Run, answer: (request: FakeRequest) => Response = answerOf): Promise<string> {
   const lines: Array<string> = [];
   let requests = 0;
   const servers = fakeServers((request) => {
@@ -120,7 +121,7 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
     if (as.startsWith("job") || !text.includes('"path":"organizations:')) {
       lines.push(`sent ${method} ${url} as ${e.Option.getOrElse(maybeAuthorization, () => "nobody")}: ${text}`);
     }
-    return answerOf(request);
+    return answer(request);
   });
 
   const session = {
@@ -559,6 +560,34 @@ const show = (args: ReadonlyArray<string>) => args.map((word) => JSON.stringify(
 
 test.each(COMMAND_LINES.map((args) => ({ name: show(args), args })))("$name", async ({ args }) => {
   expect(await transcript({ as: "user", stdin: '{"name":"from stdin"}', args })).toMatchSnapshot();
+});
+
+test("CI validates against the repository's resource binding without overriding the server's connection choice", async () => {
+  // Only other.default offers spin. Both the provider-wide binding and the organization default select demo.prod.
+  const scope = { scopeKind: "repository", scopeId: "421", provider: "things" };
+  const requests: Array<FakeRequest> = [];
+  const result = await transcript({ as: "job", stdin: "", args: on("things.thing", "spin", "--id", "t1") }, (request) => {
+    requests.push(request);
+    if (convexCall(request).path === "connectors:discover") {
+      return convexSuccess({
+        ...e.Schema.encodeSync(DiscoveredCatalog)(cachedCatalog),
+        canManage: false,
+        bindings: [
+          { ...scope, ref: "demo.prod", connectionId: "demoMount:c1" },
+          { ...scope, resource: "thing", ref: "other.default", connectionId: "other:c1" },
+        ],
+      });
+    }
+    return success(
+      '{ "status": "answered", "connection": { "ref": "other.default", "connector": "other", "id": "default", "mount": "other", "connectionId": "other:c1", "source": "binding" }, "result": null }',
+    );
+  });
+  expect(result).toMatch(/exit 0$/);
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/query`, `${deployment}/api/action`]);
+  expect(requests.map(convexCall)).toEqual([
+    { path: "connectors:discover", args: { sessionToken: jobToken } },
+    { path: "connectors:on", args: { sessionToken: jobToken, provider: "things", resource: "thing", action: "spin", args: { id: "t1" } } },
+  ]);
 });
 
 const AS_OTHERS: ReadonlyArray<ReadonlyArray<string>> = [

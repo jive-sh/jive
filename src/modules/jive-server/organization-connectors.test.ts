@@ -598,9 +598,7 @@ test("CI replies cannot echo the job session in a failure, a refusal or a succes
     () => convexSuccess({ ...sampleCatalog, defaults: { [job.sessionToken]: sampleCatalog.defaults.observability } }),
   ]) {
     const result = await discoverAsJob(answer);
-    expect(result).toEqual(
-      e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })),
-    );
+    expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })));
     expect(JSON.stringify(result)).not.toContain(job.sessionToken);
   }
 });
@@ -622,9 +620,7 @@ test("an echoed session in a CI action result is refused without retrying the ac
       e.Effect.provide(layer),
     ),
   );
-  expect(result).toEqual(
-    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })),
-  );
+  expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", reason: "The server returned a credential in its reply." })));
   expect(JSON.stringify(result)).not.toContain(job.sessionToken);
   expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/action`]);
 });

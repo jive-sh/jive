@@ -366,7 +366,6 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       fn: denyChallenge,
       args: { challengeId: input.challengeId },
       value: DeniedChallenge,
-      replay: "never",
     });
     if (decision.challengeId !== input.challengeId) return yield* refused();
   }
@@ -633,7 +632,9 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (path === CONNECTORS_ON_ACTION) {
       const invalid = () => refused("The organization returned an invalid classifier response.");
       if (response.status !== 200) return yield* invalid();
-      const body = yield* e.pipe(response.json, e.Effect.mapError(invalid));
+      const maybeBody = yield* e.pipe(response.json, e.Effect.map(e.Option.fromNullOr), e.Effect.mapError(invalid));
+      if (e.Option.isNone(maybeBody)) return yield* invalid();
+      const body = maybeBody.value;
       if (repeatsCredential(body, [session.sessionToken, orgToken])) {
         return yield* refused("The server returned a credential in its reply.");
       }
@@ -901,7 +902,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     }
   }
 
-  *exchangeCiJob({ url, idToken, repositoryId }: { readonly url: string; readonly idToken: string; readonly repositoryId: string }): EffectGen<Session, JiveServerError> {
+  *exchangeCiJob({
+    url,
+    idToken,
+    repositoryId,
+  }: {
+    readonly url: string;
+    readonly idToken: string;
+    readonly repositoryId: string;
+  }): EffectGen<Session, JiveServerError> {
     const refused = () => new JiveServerRefused({ call: "CI session exchange", reason: "The organization did not issue a valid job session" });
     if (!isCiDeploymentUrl(url) || !idToken.trim()) return yield* refused();
     const endpoint = organizationActionsOrigin(url) + CI_SESSION_PATH;
@@ -918,7 +927,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       body.sessionToken.includes(idToken) ||
       body.expiresAt <= now ||
       body.expiresAt > now + 3_600_000
-    ) return yield* refused();
+    )
+      return yield* refused();
     return { sessionToken: body.sessionToken, expiresAt: body.expiresAt };
   }
 
@@ -1404,8 +1414,6 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     readonly fn: FunctionReference<Kind, "public", BaseArgs & { readonly sessionToken: string }>;
     readonly args: BaseArgs;
     readonly value: e.Schema.Codec<A, unknown>;
-    /** A decision may already have taken effect, even when no valid reply reached us. */
-    readonly replay?: "never";
   }): EffectGen<A, JiveServerError> {
     const first = yield* this.resolveOrganizationUrl({
       session: input.session,
@@ -1421,7 +1429,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (attempt.failure._tag === "JiveServerRefused") {
       this.organizationUrlCache.delete(input.organization);
       this.organizationIdentityCache.delete(input.organization);
-      if (first.fromCache && input.replay !== "never") {
+      // A mutation may already have taken effect even if its reply was invalid.
+      if (first.fromCache && input.kind !== "mutation") {
         const fresh = yield* this.resolveOrganizationUrl({
           session: input.session,
           organization: input.organization,

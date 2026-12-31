@@ -352,13 +352,15 @@ const accountCommands = {
     },
     *run({ flags, args }) {
       if (args.length > 0 || (flags.ci && flags.cicd)) {
-        return yield* new BadArgumentError({ argument: "login", reason: "Use jive user login, jive login --ci or jive user login --cicd separately" });
+        return yield* new UsageError({ command: ["user", "login"], problems: ["Use jive user login, jive login --ci or jive user login --cicd separately"] });
       }
       const sessions = yield* modules.session;
       if (flags.ci) {
         const job = yield* e.pipe(
           e.Effect.gen(() => sessions.signInCiJob()),
-          e.Effect.mapError(({ reason }) => new BadPreconditionsError({ cause: reason, fix: "Check the job's organization and OIDC settings, then run it again" })),
+          e.Effect.mapError(
+            ({ reason }) => new BadPreconditionsError({ cause: reason, fix: "Check the job's organization and OIDC settings, then run it again" }),
+          ),
         );
         return yield* e.Effect.log(`Signed in to ${job.organization} for this job until ${new Date(job.expiresAt).toISOString()}`);
       }

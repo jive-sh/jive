@@ -13,11 +13,9 @@ const ChallengeText = e.Schema.NonEmptyString.check(
 
 export const ChallengeId = ChallengeText.check(e.Schema.makeFilter((id) => /^tfa_[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(id)));
 
-export const denyChallenge = makeFunctionReference<
-  "mutation",
-  { readonly sessionToken: string; readonly challengeId: string },
-  TwoFactorChallengeSummary
->("twoFactor:deny");
+export const denyChallenge = makeFunctionReference<"mutation", { readonly sessionToken: string; readonly challengeId: string }, TwoFactorChallengeSummary>(
+  "twoFactor:deny",
+);
 
 export const DeniedChallenge = e.Schema.Struct({ challengeId: ChallengeId, status: e.Schema.Literal("denied") });
 

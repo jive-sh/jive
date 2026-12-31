@@ -29,7 +29,7 @@ const fileName = "session.json";
 const unsafe = () => new SignInFailed({ reason: "Could not use private CI session storage under RUNNER_TEMP" });
 const privateEntry = (info: e.FileSystem.File.Info, type: "File" | "Directory") =>
   info.type === type &&
-  e.Option.exists(info.uid, (uid) => uid === process.geteuid?.()) &&
+  e.Option.exists(e.Option.fromUndefinedOr(process.geteuid), (geteuid) => e.Option.contains(info.uid, geteuid.call(process))) &&
   (info.mode & 0o7777) === (type === "Directory" ? 0o700 : 0o600) &&
   (type === "Directory" || e.Option.contains(info.nlink, 1n));
 
@@ -63,7 +63,8 @@ export class CiJobSessions {
         saved.runId !== job.runId ||
         saved.attempt !== job.attempt ||
         session.expiresAt <= (yield* e.Clock.currentTimeMillis)
-      ) return yield* unsafe();
+      )
+        return yield* unsafe();
       return session;
     });
     return yield* e.Effect.option(e.Effect.scoped(read));
@@ -118,7 +119,8 @@ export class CiJobSessions {
       !maybeJob.value.job.trim() ||
       !/^[1-9]\d*$/.test(maybeJob.value.runId) ||
       !/^[1-9]\d*$/.test(maybeJob.value.attempt)
-    ) return yield* new SignInFailed({ reason: "The GitHub Actions repository, job, run ID or attempt is missing or invalid" });
+    )
+      return yield* new SignInFailed({ reason: "The GitHub Actions repository, job, run ID or attempt is missing or invalid" });
     return maybeJob.value;
   }
 
