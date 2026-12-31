@@ -45,13 +45,19 @@ export class SessionImpl
   }
 
   *currentPipeline(): EffectGen<e.Option.Option<Session>> {
-    return e.Option.map(e.Option.filter(yield* this.activeSession(), (stored) => e.Option.isSome(stored.pipeline)), sessionOf);
+    return e.Option.map(
+      e.Option.filter(yield* this.activeSession(), (stored) => e.Option.isSome(stored.pipeline)),
+      sessionOf,
+    );
   }
 
   /** Unlike renewable personal sessions, a pipeline credential has a fixed deadline. */
   private *activeSession(): EffectGen<e.Option.Option<typeof StoredSession.Type>> {
     const now = yield* e.Clock.currentTimeMillis;
-    return e.Option.filter(yield* this.stored(), (stored) => e.Option.isNone(stored.endedByServer) && (e.Option.isNone(stored.pipeline) || stored.expiresAt > now));
+    return e.Option.filter(
+      yield* this.stored(),
+      (stored) => e.Option.isNone(stored.endedByServer) && (e.Option.isNone(stored.pipeline) || stored.expiresAt > now),
+    );
   }
 
   *signIn(): EffectGen<Session, SignInFailed> {

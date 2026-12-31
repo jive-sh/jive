@@ -20,10 +20,7 @@ const failed = (reason: string) => new OrgConnectorFailed({ reason, maybeFix: e.
 
 const isChallengeId = e.Schema.is(ChallengeId);
 
-export class OrgConnectorsImpl
-  extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, OSPlatform)
-  implements IOrgConnectors
-{
+export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, OSPlatform) implements IOrgConnectors {
   *listWorkflows(organization: string): ReturnType<IOrgConnectors["listWorkflows"]> {
     const mode = yield* this.requireCallerMode(organization);
     if (mode._tag === "Ci") return yield* failed("Listing workflows requires a signed-in organization member. Run `jive user login` outside CI.");

@@ -358,7 +358,9 @@ const accountCommands = {
       if (flags.ci) {
         const job = yield* e.pipe(
           e.Effect.gen(() => sessions.signInCiJob()),
-          e.Effect.mapError(({ reason }) => new BadPreconditionsError({ cause: reason, fix: "Check the job's organization and OIDC settings, then run it again" })),
+          e.Effect.mapError(
+            ({ reason }) => new BadPreconditionsError({ cause: reason, fix: "Check the job's organization and OIDC settings, then run it again" }),
+          ),
         );
         return yield* e.Effect.log(`Signed in to ${job.organization} for this job until ${new Date(job.expiresAt).toISOString()}`);
       }

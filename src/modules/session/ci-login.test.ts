@@ -23,19 +23,21 @@ const approved = () => ({
 });
 
 async function login(answer: () => Response, origin = site) {
-  const env = new Map(Object.entries({
-    GITHUB_ACTIONS: "true",
-    GITHUB_REPOSITORY: "acme/lib",
-    GITHUB_REPOSITORY_ID: "421",
-    GITHUB_RUN_ID: "800",
-    GITHUB_RUN_ATTEMPT: "2",
-    GITHUB_JOB: "ci",
-    JIVE_ORGANIZATION: "acme",
-    JIVE_ORGANIZATION_HTTP_URL: origin,
-    ACTIONS_ID_TOKEN_REQUEST_URL: "https://identity.example/token?api-version=2",
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "github-request-credential",
-  }));
-  const { layer, requests } = fakeServers(({ method }) => method === "GET" ? Response.json({ value: idToken }) : answer());
+  const env = new Map(
+    Object.entries({
+      GITHUB_ACTIONS: "true",
+      GITHUB_REPOSITORY: "acme/lib",
+      GITHUB_REPOSITORY_ID: "421",
+      GITHUB_RUN_ID: "800",
+      GITHUB_RUN_ATTEMPT: "2",
+      GITHUB_JOB: "ci",
+      JIVE_ORGANIZATION: "acme",
+      JIVE_ORGANIZATION_HTTP_URL: origin,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://identity.example/token?api-version=2",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "github-request-credential",
+    }),
+  );
+  const { layer, requests } = fakeServers(({ method }) => (method === "GET" ? Response.json({ value: idToken }) : answer()));
   const result = await e.Effect.runPromise(
     e.pipe(
       e.Effect.gen(function* () {

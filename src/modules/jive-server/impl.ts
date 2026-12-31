@@ -902,7 +902,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     }
   }
 
-  *exchangeCiJob({ url, idToken, repositoryId }: { readonly url: string; readonly idToken: string; readonly repositoryId: string }): EffectGen<Session, JiveServerError> {
+  *exchangeCiJob({
+    url,
+    idToken,
+    repositoryId,
+  }: {
+    readonly url: string;
+    readonly idToken: string;
+    readonly repositoryId: string;
+  }): EffectGen<Session, JiveServerError> {
     const refused = () => new JiveServerRefused({ call: "CI session exchange", reason: "The organization did not issue a valid job session" });
     if (!isCiDeploymentUrl(url) || !idToken.trim()) return yield* refused();
     const endpoint = organizationActionsOrigin(url) + CI_SESSION_PATH;
@@ -919,7 +927,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       body.sessionToken.includes(idToken) ||
       body.expiresAt <= now ||
       body.expiresAt > now + 3_600_000
-    ) return yield* refused();
+    )
+      return yield* refused();
     return { sessionToken: body.sessionToken, expiresAt: body.expiresAt };
   }
 

@@ -63,7 +63,8 @@ export class CiJobSessions {
         saved.runId !== job.runId ||
         saved.attempt !== job.attempt ||
         session.expiresAt <= (yield* e.Clock.currentTimeMillis)
-      ) return yield* unsafe();
+      )
+        return yield* unsafe();
       return session;
     });
     return yield* e.Effect.option(e.Effect.scoped(read));
@@ -118,7 +119,8 @@ export class CiJobSessions {
       !maybeJob.value.job.trim() ||
       !/^[1-9]\d*$/.test(maybeJob.value.runId) ||
       !/^[1-9]\d*$/.test(maybeJob.value.attempt)
-    ) return yield* new SignInFailed({ reason: "The GitHub Actions repository, job, run ID or attempt is missing or invalid" });
+    )
+      return yield* new SignInFailed({ reason: "The GitHub Actions repository, job, run ID or attempt is missing or invalid" });
     return maybeJob.value;
   }
 

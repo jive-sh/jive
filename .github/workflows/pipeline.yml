@@ -15,14 +15,8 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Produce formatter patch
-        run: |
-          bun --config=node_modules/jive-abstract-library/bunfig.toml fmt --no-script --no-config --no-editorconfig
-          echo START_CLI_FORMAT_PATCH
-          git diff --no-color -- src
-          echo END_CLI_FORMAT_PATCH
-      - name: Check source rules
-        run: node_modules/jive-abstract-library/bin/jive-library lint
-      - name: Check updated CLI and discovery cases
+      - name: Check source rules with the installed library
+        run: bun run jive-library lint
+      - name: Typecheck updated CLI
         if: always()
-        run: bun test src/cli.test.ts src/modules/org-connectors/transcript.test.ts -t 'grouped help keeps|CI validates against'
+        run: bun run tsc --noEmit

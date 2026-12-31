@@ -150,7 +150,7 @@ export class ExtensionDaemonImpl
             reason: "worker proxy requests are available only to the installed skill-sync daemon",
           };
         }
-        const maybeSession = yield* (request.path === CONNECTORS_ON_ACTION ? session.currentUser() : session.current());
+        const maybeSession = yield* request.path === CONNECTORS_ON_ACTION ? session.currentUser() : session.current();
         if (e.Option.isNone(maybeSession)) {
           this.dependencies.jiveServer.clearOrganizationDirectoryCache();
           return {

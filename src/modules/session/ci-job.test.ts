@@ -18,14 +18,16 @@ interface Fixture {
 }
 
 const use = (check: (fixture: Fixture) => EffectGen<void, e.PlatformError.PlatformError | SignInFailed>) => {
-  const env = new Map(Object.entries({
-    GITHUB_ACTIONS: "true",
-    GITHUB_REPOSITORY: "acme/lib",
-    GITHUB_REPOSITORY_ID: "421",
-    GITHUB_JOB: "build",
-    GITHUB_RUN_ID: "120",
-    GITHUB_RUN_ATTEMPT: "1",
-  }));
+  const env = new Map(
+    Object.entries({
+      GITHUB_ACTIONS: "true",
+      GITHUB_REPOSITORY: "acme/lib",
+      GITHUB_REPOSITORY_ID: "421",
+      GITHUB_JOB: "build",
+      GITHUB_RUN_ID: "120",
+      GITHUB_RUN_ATTEMPT: "1",
+    }),
+  );
   const platform = OSPlatformImpl.mockLayer({
     *readEnv(name) {
       return e.Option.fromUndefinedOr(env.get(name));
@@ -60,7 +62,9 @@ test("a fresh reader can only reuse this job's private session and its original 
   use(function* ({ fs, store, reader, session, directory, file, env }) {
     expect(yield* store.current("acme")).toEqual(e.Option.none());
     expect(yield* fs.exists(directory)).toBe(false);
-    yield* store.replace("acme", function* () { return session; });
+    yield* store.replace("acme", function* () {
+      return session;
+    });
     expect((yield* fs.stat(directory)).mode & 0o777).toBe(0o700);
     expect((yield* fs.stat(file)).mode & 0o777).toBe(0o600);
     expect(yield* fs.readDirectory(directory)).toEqual(["session.json"]);
@@ -80,35 +84,54 @@ test.each([
   { key: "RUNNER_TEMP", changed: "relative/path" },
 ])("a different or missing $key cannot reuse the session", ({ key, changed }) =>
   use(function* ({ env, store, session }) {
-    yield* store.replace("acme", function* () { return session; });
+    yield* store.replace("acme", function* () {
+      return session;
+    });
     env.set(key, changed);
     expect(yield* store.current("acme")).toEqual(e.Option.none());
     env.delete(key);
     expect(yield* store.current("acme")).toEqual(e.Option.none());
     let exchanged = false;
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("acme", function* () {
-      exchanged = true;
-      return session;
-    })));
+    const login = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        store.replace("acme", function* () {
+          exchanged = true;
+          return session;
+        }),
+      ),
+    );
     expect(e.Result.isFailure(login)).toBe(true);
     expect(exchanged).toBe(false);
-  }));
+  }),
+);
 
 test("a refused exchange invalidates the old session before asking for another", () =>
   use(function* ({ fs, file, session, store }) {
-    yield* store.replace("acme", function* () { return session; });
+    yield* store.replace("acme", function* () {
+      return session;
+    });
     const refused = new SignInFailed({ reason: "refused" });
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("acme", function* () {
-      expect(yield* store.current("acme")).toEqual(e.Option.none());
-      return yield* refused;
-    })));
+    const login = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        store.replace("acme", function* () {
+          expect(yield* store.current("acme")).toEqual(e.Option.none());
+          return yield* refused;
+        }),
+      ),
+    );
     expect(login).toEqual(e.Result.fail(refused));
     expect(yield* fs.exists(file)).toBe(false);
   }));
 
 test("a response for another organization is never published", () =>
   use(function* ({ fs, store, session, file }) {
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("other", function* () { return session; })));
+    const login = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        store.replace("other", function* () {
+          return session;
+        }),
+      ),
+    );
     expect(e.Result.isFailure(login)).toBe(true);
     expect(yield* fs.exists(file)).toBe(false);
   }));
@@ -116,10 +139,18 @@ test("a response for another organization is never published", () =>
 test("expiry is an absolute millisecond timestamp, checked both on login and on reuse", () =>
   use(function* ({ store, fs, session, file }) {
     const expired = { ...session, expiresAt: yield* e.Clock.currentTimeMillis };
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("acme", function* () { return expired; })));
+    const login = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        store.replace("acme", function* () {
+          return expired;
+        }),
+      ),
+    );
     expect(e.Result.isFailure(login)).toBe(true);
     expect(yield* fs.exists(file)).toBe(false);
-    yield* store.replace("acme", function* () { return session; });
+    yield* store.replace("acme", function* () {
+      return session;
+    });
     const saved = yield* fs.readFileString(file);
     yield* fs.writeFileString(file, saved.replace(String(session.expiresAt), String(expired.expiresAt)));
     expect(yield* store.current("acme")).toEqual(e.Option.none());
@@ -127,54 +158,67 @@ test("expiry is an absolute millisecond timestamp, checked both on login and on 
     expect(yield* store.current("acme")).toEqual(e.Option.none());
   }));
 
-test.each([
-  { unsafe: "directory mode" },
-  { unsafe: "file mode" },
-  { unsafe: "directory symlink" },
-  { unsafe: "file symlink" },
-  { unsafe: "hard link" },
-])("rejects unsafe storage before exchange or reuse with $unsafe", ({ unsafe }) =>
-  use(function* ({ store, fs, directory, file, session }) {
-    yield* store.replace("acme", function* () { return session; });
-    const original = yield* fs.readFileString(file);
-    if (unsafe === "directory mode") yield* fs.chmod(directory, 0o755);
-    if (unsafe === "file mode") yield* fs.chmod(file, 0o640);
-    if (unsafe === "hard link") yield* fs.link(file, file + ".link");
-    if (unsafe === "directory symlink" || unsafe === "file symlink") {
-      const entry = unsafe === "directory symlink" ? directory : file;
-      yield* fs.rename(entry, entry + ".real");
-      yield* fs.symlink(entry + ".real", entry);
-    }
-    expect(yield* store.current("acme")).toEqual(e.Option.none());
-    let exchanged = false;
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("acme", function* () {
-      exchanged = true;
-      return session;
-    })));
-    expect(e.Result.isFailure(login)).toBe(true);
-    expect(exchanged).toBe(false);
-    expect(yield* fs.readFileString(file)).toBe(original);
-  }));
+test.each([{ unsafe: "directory mode" }, { unsafe: "file mode" }, { unsafe: "directory symlink" }, { unsafe: "file symlink" }, { unsafe: "hard link" }])(
+  "rejects unsafe storage before exchange or reuse with $unsafe",
+  ({ unsafe }) =>
+    use(function* ({ store, fs, directory, file, session }) {
+      yield* store.replace("acme", function* () {
+        return session;
+      });
+      const original = yield* fs.readFileString(file);
+      if (unsafe === "directory mode") yield* fs.chmod(directory, 0o755);
+      if (unsafe === "file mode") yield* fs.chmod(file, 0o640);
+      if (unsafe === "hard link") yield* fs.link(file, file + ".link");
+      if (unsafe === "directory symlink" || unsafe === "file symlink") {
+        const entry = unsafe === "directory symlink" ? directory : file;
+        yield* fs.rename(entry, entry + ".real");
+        yield* fs.symlink(entry + ".real", entry);
+      }
+      expect(yield* store.current("acme")).toEqual(e.Option.none());
+      let exchanged = false;
+      const login = yield* e.Effect.result(
+        e.Effect.gen(() =>
+          store.replace("acme", function* () {
+            exchanged = true;
+            return session;
+          }),
+        ),
+      );
+      expect(e.Result.isFailure(login)).toBe(true);
+      expect(exchanged).toBe(false);
+      expect(yield* fs.readFileString(file)).toBe(original);
+    }),
+);
 
 test("a directory replaced with a link during the exchange cannot redirect publication", () =>
   use(function* ({ store, fs, directory, session }) {
     const target = directory + ".other";
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("acme", function* () {
-      yield* e.Effect.orDie(fs.rename(directory, target));
-      yield* e.Effect.orDie(fs.symlink(target, directory));
-      return session;
-    })));
+    const login = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        store.replace("acme", function* () {
+          yield* e.Effect.orDie(fs.rename(directory, target));
+          yield* e.Effect.orDie(fs.symlink(target, directory));
+          return session;
+        }),
+      ),
+    );
     expect(e.Result.isFailure(login)).toBe(true);
     expect(yield* fs.readDirectory(target)).toEqual([]);
   }));
 
 test("a failed rename leaves no staging file, session or credential in the error", () =>
   use(function* ({ store, fs, directory, file, session }) {
-    yield* store.replace("acme", function* () { return session; });
-    const login = yield* e.Effect.result(e.Effect.gen(() => store.replace("acme", function* () {
-      yield* e.Effect.orDie(fs.makeDirectory(file));
+    yield* store.replace("acme", function* () {
       return session;
-    })));
+    });
+    const login = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        store.replace("acme", function* () {
+          yield* e.Effect.orDie(fs.makeDirectory(file));
+          return session;
+        }),
+      ),
+    );
     expect(e.Result.isFailure(login)).toBe(true);
     expect(JSON.stringify(login)).not.toContain(session.sessionToken);
     expect(yield* fs.readDirectory(directory)).toEqual(["session.json"]);
