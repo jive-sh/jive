@@ -108,7 +108,8 @@ async function run(setting: Setting) {
     file("bun"),
     [
       "#!/bin/sh",
-      `echo "$*" | sed "s|$PWD|FOLDER|" >> ${file("installs")}`,
+      `[ "$HOME" -ef "$PWD" ] || exit 1`,
+      `echo "$*" | sed "s|$HOME|FOLDER|" >> ${file("installs")}`,
       `env | cut -d= -f1 | grep -v -e '^_$' -e '^PWD$' -e '^OLDPWD$' -e '^SHLVL$' | sort | tr '\\n' ' ' >> ${file("installs")}`,
       `echo "$HOME" >> ${file("folder")}`,
       `case "$2" in`,
