@@ -65,9 +65,9 @@ async function login(answer: () => Response, origin = site) {
           e.Effect.gen(function* () {
             const sessions = yield* modules.session;
             const signedIn = yield* e.Effect.result(e.Effect.gen(() => sessions.signInCiJob()));
-            const stored = yield* sessions.currentCiJob("acme");
+            const maybeStored = yield* sessions.currentCiJob("acme");
             expect(yield* sessions.currentCiJob("other")).toEqual(e.Option.none());
-            return { signedIn, stored };
+            return { signedIn, maybeStored };
           }),
           e.Effect.provide(services),
         );
@@ -84,24 +84,26 @@ async function login(answer: () => Response, origin = site) {
 for (const kind of ["job", "ci-job"]) {
   test(`login exchanges one organization ID token for a ${kind} session without a directory request`, async () => {
     const reply = { ...approved(), kind, holder: kind === "job" ? "repository:421" : "ci-job:421" };
-    const { requests, signedIn, stored } = await login(() => Response.json(reply));
+    const { requests, signedIn, maybeStored } = await login(() => Response.json(reply));
     const expected = { sessionToken: token, organization: "acme", url: "https://acme-org.convex.cloud", expiresAt: reply.expiresAt };
     expect(signedIn).toEqual(e.Result.succeed(expected));
-    expect(stored).toEqual(e.Option.some(expected));
+    expect(maybeStored).toEqual(e.Option.some(expected));
     expect(requests).toHaveLength(2);
-    expect(requests[0]).toMatchObject({
-      method: "GET",
-      url: "https://identity.example/token?api-version=2&audience=jive-organization%3Aacme",
-      maybeAuthorization: e.Option.some("Bearer github-request-credential"),
-      redirect: "error",
-    });
-    expect(requests[1]).toMatchObject({
-      method: "POST",
-      url: `${site}/ci/session`,
-      text: "{}",
-      maybeAuthorization: e.Option.some(`Bearer ${idToken}`),
-      redirect: "error",
-    });
+    expect(requests).toMatchObject([
+      {
+        method: "GET",
+        url: "https://identity.example/token?api-version=2&audience=jive-organization%3Aacme",
+        maybeAuthorization: e.Option.some("Bearer github-request-credential"),
+        redirect: "error",
+      },
+      {
+        method: "POST",
+        url: `${site}/ci/session`,
+        text: "{}",
+        maybeAuthorization: e.Option.some(`Bearer ${idToken}`),
+        redirect: "error",
+      },
+    ]);
   });
 }
 
@@ -110,7 +112,7 @@ test("CI login refuses invalid origins before asking for OIDC", async () => {
     const result = await login(() => Response.json(approved()), url);
     expect(result.requests).toEqual([]);
     expect(e.Result.isFailure(result.signedIn)).toBe(true);
-    expect(result.stored).toEqual(e.Option.none());
+    expect(result.maybeStored).toEqual(e.Option.none());
   }
 });
 
@@ -132,7 +134,7 @@ test("failed or invalid exchanges never retry, expose the response or save a ses
     const result = await login(answer);
     expect(result.requests).toHaveLength(2);
     expect(e.Result.isFailure(result.signedIn)).toBe(true);
-    expect(result.stored).toEqual(e.Option.none());
+    expect(result.maybeStored).toEqual(e.Option.none());
     expect(JSON.stringify(result.signedIn)).not.toContain(idToken);
     expect(JSON.stringify(result.signedIn)).not.toContain(token);
   }

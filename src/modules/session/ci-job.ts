@@ -29,7 +29,7 @@ const fileName = "session.json";
 const unsafe = () => new SignInFailed({ reason: "Could not use private CI session storage under RUNNER_TEMP" });
 const privateEntry = (info: e.FileSystem.File.Info, type: "File" | "Directory") =>
   info.type === type &&
-  e.Option.exists(info.uid, (uid) => uid === process.geteuid?.()) &&
+  e.Option.exists(e.Option.fromUndefinedOr(process.geteuid), (geteuid) => e.Option.contains(info.uid, geteuid.call(process))) &&
   (info.mode & 0o7777) === (type === "Directory" ? 0o700 : 0o600) &&
   (type === "Directory" || e.Option.contains(info.nlink, 1n));
 

@@ -39,13 +39,14 @@ export function twoFactorCommands(organization: string) {
       description: "Deny one pending two-factor request by its challenge ID",
       flags: {},
       *run({ args }) {
-        const challengeId = args[0];
-        if (args.length !== 1 || !e.Schema.is(ChallengeId)(challengeId)) {
+        const maybeChallengeId = e.Option.filter(e.Array.head(args), e.Schema.is(ChallengeId));
+        if (args.length !== 1 || e.Option.isNone(maybeChallengeId)) {
           return yield* new UsageError({
             command: ["org", organization, "two-factor", "deny"],
             problems: ["Give exactly one challenge ID from the two-factor list"],
           });
         }
+        const challengeId = maybeChallengeId.value;
         const session = yield* personSession("deny");
         const server = yield* modules.jiveServer;
         const result = yield* e.Effect.result(

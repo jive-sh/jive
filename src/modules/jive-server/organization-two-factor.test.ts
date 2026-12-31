@@ -89,7 +89,7 @@ test("a valid empty list is distinct from a refusal", async () => {
 test.each([
   { name: "non-array", value: summary },
   { name: "unknown actor", value: [{ ...summary, actor: "pipeline" }] },
-  { name: "missing server clock", value: [{ ...summary, serverNow: undefined }] },
+  { name: "missing server clock", value: [e.Record.remove(summary, "serverNow")] },
   { name: "expired at server time", value: [{ ...summary, expiresAt: summary.serverNow }] },
   { name: "invalid creation time", value: [{ ...summary, createdAt: summary.serverNow + 1 }] },
   { name: "invalid timestamp", value: [{ ...summary, expiresAt: Number.MAX_SAFE_INTEGER }] },
@@ -137,14 +137,15 @@ async function deny(response: Response) {
 
 test("denies exactly the selected challenge with the derived member session and discards the returned secrets", async () => {
   const { result, requests } = await deny(convexSuccess({ ...summary, status: "denied" }));
-  expect(result).toEqual(e.Result.succeed(undefined));
+  expect(e.Result.getOrThrow(result)).toBeUndefined();
   const sessionToken = await deriveOrgSessionToken(session.sessionToken, "acme");
   expect(requests.map(convexCall)).toEqual([
     { path: "organizations:list", args: { sessionToken: session.sessionToken } },
     { path: "twoFactor:listPending", args: { sessionToken } },
     { path: "twoFactor:deny", args: { sessionToken, challengeId: pending.challengeId } },
   ]);
-  expect(requests.at(-1)).toMatchObject({ url: deployment + "/api/mutation", redirect: "error", maybeAuthorization: e.Option.none() });
+  const denial = e.Option.getOrThrow(e.Array.last(requests));
+  expect(denial).toMatchObject({ url: deployment + "/api/mutation", redirect: "error", maybeAuthorization: e.Option.none() });
 });
 
 test.each([
