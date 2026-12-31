@@ -9,6 +9,7 @@ import {
   actionInputSchemaOf,
   availableTargetsInCatalog,
   findDiscoveredConnector,
+  findMatchingBinding,
   isValidatorJson,
   parseResourceTarget,
   resourceTypeOf,
@@ -49,9 +50,10 @@ export function completeOnWords(input: {
     return [...new Set([...STANDARD_CRUD_ACTIONS, ...resourceTypes.flatMap(({ operations }) => operations.map(({ name }) => name))])].sort();
   }
 
-  // Track flags already given, and find `--connector` value if already chosen so schema lookup uses that connector.
+  // Track flags already given, and find `--connector` or `--workflow` if already chosen so schema lookup uses that connector.
   const givenFlags = new Set<string>();
   let maybeExplicitConnector = e.Option.none<string>();
+  let maybeWorkflow = e.Option.none<string>();
   // The flag whose value is being typed: the last word, when it is a flag given without a value.
   let maybePendingFlag = e.Option.none<string>();
 
@@ -62,6 +64,7 @@ export function completeOnWords(input: {
     if (e.Option.isNone(flag.maybeInlineValue) && e.Option.isNone(words.peek())) maybePendingFlag = e.Option.some(flag.name);
     const maybeValue = takeFlagValue(words, flag);
     if (flag.name === "connector" && e.Option.isSome(maybeValue)) maybeExplicitConnector = maybeValue;
+    if (flag.name === "workflow" && e.Option.isSome(maybeValue)) maybeWorkflow = maybeValue;
   }
 
   // Completing the value of `--connector`: filter strictly to active connections implementing `<resource-provider>`.
@@ -88,7 +91,7 @@ export function completeOnWords(input: {
 
   // Find resource schema for completing dynamic field names and field values.
   const maybeActionSchema = e.pipe(
-    connectorForCompletion({ catalog, provider, resource, maybeExplicitConnector }),
+    connectorForCompletion({ catalog, provider, resource, maybeExplicitConnector, maybeWorkflow }),
     e.Option.flatMap((connector) => resourceTypeOf(connector, provider, resource)),
     e.Option.flatMap((resourceType) => e.Result.getSuccess(actionInputSchemaOf(resourceType, maybeAction.value))),
   );
@@ -121,30 +124,32 @@ export function completeOnWords(input: {
   return [...candidates].sort();
 }
 
-/** The connector named, or else the provider's default, a connected one or any that provides the resource, in that order. */
+/** The connector named, or else a matching workflow binding, the provider's default, a connected one or any that provides the resource, in that order. */
 function connectorForCompletion(input: {
   readonly catalog: DiscoveredCatalog;
   readonly provider: string;
   readonly resource: string;
   readonly maybeExplicitConnector: e.Option.Option<string>;
+  readonly maybeWorkflow: e.Option.Option<string>;
 }): e.Option.Option<DiscoveredConnector> {
-  const {
-    catalog: { connectors, defaults },
-    provider,
-    resource,
-    maybeExplicitConnector,
-  } = input;
+  const { catalog, provider, resource, maybeExplicitConnector, maybeWorkflow } = input;
+  const { connectors, defaults } = catalog;
   const provides = (connector: DiscoveredConnector) => e.Option.isSome(resourceTypeOf(connector, provider, resource));
+  const byConnection = (connectionId: string) =>
+    e.Array.findFirst(connectors, (connector) => connector.connections.some((conn) => conn.connectionId === connectionId) && provides(connector));
   return e.pipe(
     maybeExplicitConnector,
     e.Option.flatMap((named) =>
       e.Array.findFirst(connectors, ({ connections }) => connections.some((conn) => conn.ref === named || conn.connectionId === named)),
     ),
     e.Option.orElse(() =>
-      e.Option.flatMap(e.Record.get(defaults, provider), ({ connectionId }) =>
-        e.Array.findFirst(connectors, (connector) => connector.connections.some((conn) => conn.connectionId === connectionId) && provides(connector)),
+      e.pipe(
+        maybeWorkflow,
+        e.Option.flatMap((workflow) => findMatchingBinding({ catalog, provider, resource, scope: { kind: "workflow", workflow } })),
+        e.Option.flatMap(({ connectionId }) => byConnection(connectionId)),
       ),
     ),
+    e.Option.orElse(() => e.Option.flatMap(e.Record.get(defaults, provider), ({ connectionId }) => byConnection(connectionId))),
     e.Option.orElse(() => e.Array.findFirst(connectors, (connector) => connector.connections.length > 0 && provides(connector))),
     e.Option.orElse(() => e.Array.findFirst(connectors, provides)),
   );

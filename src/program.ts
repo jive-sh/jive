@@ -605,7 +605,7 @@ Invoke a resource provider action on ${organization} using live connector schema
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseOnRawArgs(args), "arguments");
-        const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization));
+        const { catalog, callerKind } = yield* orgConnectorCall((orgConnectors) => orgConnectors.discoverForOn(organization));
         const resolvedSchema = yield* fromResult(
           resolveActionSchema({
             catalog,
@@ -613,6 +613,8 @@ Invoke a resource provider action on ${organization} using live connector schema
             resource: parsed.resource,
             action: parsed.action,
             maybeConnector: parsed.maybeConnector,
+            maybeWorkflow: parsed.maybeWorkflow,
+            callerKind,
           }),
           `${parsed.provider}.${parsed.resource} ${parsed.action}`,
         );

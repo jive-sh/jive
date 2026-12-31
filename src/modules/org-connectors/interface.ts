@@ -10,6 +10,15 @@ export class OrgConnectorFailed extends e.Data.TaggedError("OrgConnectorFailed")
   readonly maybeFix: e.Option.Option<string>;
 }> {}
 
+/** Whether a connector call runs for a signed-in person or a CI job (whose discovery payload filters bindings to its repository). */
+export type OrgCallerKind = "user" | "ci";
+
+/** Discovery payload together with which caller mode fetched it, so `on` applies repository bindings only in CI jobs. */
+export interface DiscoveredForOn {
+  readonly catalog: DiscoveredCatalog;
+  readonly callerKind: OrgCallerKind;
+}
+
 /**
  * Orchestrates CLI v2 `jive org <organization>` connector discovery, connect/disconnect, and dynamic `on` dispatch
  * across both signed-in user sessions (via `@jive-sh/server` + org Convex functions) and CI OIDC jobs (via
@@ -20,6 +29,8 @@ export interface IOrgConnectors {
   listWorkflows(organization: string): EffectGen<WorkflowSummaries, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors, live `connection.schema`, active connections, defaults, and bindings. */
   discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
+  /** Discovers installed connectors, live schemas, defaults, bindings, and caller mode for `jive org <organization> on`. */
+  discoverForOn(organization: string): EffectGen<DiscoveredForOn, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors as a signed-in user before connecting (refuses CI jobs before hitting the server). */
   discoverForConnect(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
   /** Connects an account for `connector` (or initiates auto-install if not yet installed). Owner-only. */

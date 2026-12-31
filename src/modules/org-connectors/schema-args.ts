@@ -6,6 +6,7 @@ import type {
   ConnectOption,
   ConnectRequest,
   DeviceStep,
+  DiscoveredBinding,
   DiscoveredCatalog,
   DiscoveredConnection,
   DiscoveredConnector,
@@ -13,6 +14,7 @@ import type {
   SerializedObjectField,
   SerializedResourceType,
 } from "@/modules/jive-server/organization-connectors";
+import type { OrgCallerKind } from "./interface";
 
 /**
  * Pure parsing, schema resolution, Convex `ValidatorJSON` coercion/validation, and formatting for
@@ -490,6 +492,35 @@ interface ActionTarget extends ResourceTarget {
   readonly catalog: DiscoveredCatalog;
 }
 
+export type BindingScope = { readonly kind: "workflow"; readonly workflow: string } | { readonly kind: "repository" };
+
+/**
+ * Selects the unique highest-precedence binding in `catalog.bindings` matching `scope`, mirroring `app/connectors/on.ts`:
+ * exact `<resource>` beats provider-wide (`resource` omitted), and for CI repository scopes an immutable repository ID
+ * (no `/`) beats `owner/name`. Returns `none` when no binding matches or when multiple distinct connections tie at the
+ * highest precedence.
+ */
+export function findMatchingBinding(input: ActionTarget & { readonly scope: BindingScope }): e.Option.Option<DiscoveredBinding> {
+  const { catalog, provider, resource, scope } = input;
+  const isExactResource = (binding: DiscoveredBinding): boolean => e.Option.contains(binding.resource, resource);
+  const matches = catalog.bindings.filter((binding) => {
+    if (binding.provider !== provider) return false;
+    if (e.Option.isSome(binding.resource) && !isExactResource(binding)) return false;
+    if (scope.kind === "workflow") return binding.scopeKind === "workflow" && binding.scopeId === scope.workflow;
+    return binding.scopeKind === "repository";
+  });
+  const rankOf = (binding: DiscoveredBinding): number => {
+    const resourcePenalty = isExactResource(binding) ? 0 : 1;
+    return scope.kind === "repository" ? (binding.scopeId.includes("/") ? 2 : 0) + resourcePenalty : resourcePenalty;
+  };
+  const ranked = e.Array.sortWith(matches, rankOf, e.Order.Number);
+  const maybeBest = e.Array.head(ranked);
+  if (e.Option.isNone(maybeBest)) return e.Option.none();
+  const bestRank = rankOf(maybeBest.value);
+  const tiedConnectionIds = new Set(ranked.filter((binding) => rankOf(binding) === bestRank).map((binding) => binding.connectionId));
+  return tiedConnectionIds.size === 1 ? maybeBest : e.Option.none();
+}
+
 /** The connector of the connection a person named, when it provides the resource. */
 function connectorOfConnection({ catalog, provider, resource }: ActionTarget, specifier: string): e.Result.Result<DiscoveredConnector, string> {
   const maybeMatch = findConnectionInCatalog(catalog, specifier);
@@ -504,6 +535,18 @@ function connectorOfConnection({ catalog, provider, resource }: ActionTarget, sp
   return e.Option.isSome(resourceTypeOf(connector, provider, resource))
     ? e.Result.succeed(connector)
     : e.Result.fail(`connection "${connection.ref}" does not provide ${provider}.${resource}`);
+}
+
+/** The connector of a matching repository or workflow binding, when its connection is active and provides the resource. */
+function connectorByBinding({ catalog, provider, resource }: ActionTarget, binding: DiscoveredBinding): e.Result.Result<DiscoveredConnector, string> {
+  const maybeMatch = e.Option.orElse(findConnectionInCatalog(catalog, binding.connectionId), () => findConnectionInCatalog(catalog, binding.ref));
+  if (e.Option.isNone(maybeMatch)) {
+    return e.Result.fail(`bound connection "${binding.ref}" for ${binding.scopeKind} "${binding.scopeId}" is not active on ${catalog.organization}`);
+  }
+  const { connector, connection } = maybeMatch.value;
+  return e.Option.isSome(resourceTypeOf(connector, provider, resource))
+    ? e.Result.succeed(connector)
+    : e.Result.fail(`bound connection "${connection.ref}" does not provide ${provider}.${resource}`);
 }
 
 /** The connector an action goes to when no connection is named: the provider's default, or else the first connected one that provides the resource. */
@@ -530,12 +573,23 @@ export function resolveActionSchema(
   input: ActionTarget & {
     readonly action: string;
     readonly maybeConnector: e.Option.Option<string>;
+    readonly maybeWorkflow: e.Option.Option<string>;
+    readonly callerKind: OrgCallerKind;
   },
 ): e.Result.Result<ResolvedActionSchema, string> {
-  const { provider, resource, action, maybeConnector } = input;
+  const { catalog, provider, resource, action, maybeConnector, maybeWorkflow, callerKind } = input;
+  const maybeScope: e.Option.Option<BindingScope> =
+    callerKind === "ci"
+      ? e.Option.some({ kind: "repository" as const })
+      : e.Option.map(maybeWorkflow, (workflow): BindingScope => ({ kind: "workflow", workflow }));
+  const maybeBinding = e.Option.flatMap(maybeScope, (scope) => findMatchingBinding({ catalog, provider, resource, scope }));
   const chosen = e.Option.match(maybeConnector, {
-    onNone: () => connectorByDefault(input),
     onSome: (specifier) => connectorOfConnection(input, specifier),
+    onNone: () =>
+      e.Option.match(maybeBinding, {
+        onSome: (binding) => connectorByBinding(input, binding),
+        onNone: () => connectorByDefault(input),
+      }),
   });
   if (e.Result.isFailure(chosen)) return e.Result.fail(chosen.failure);
   const connector = chosen.success;

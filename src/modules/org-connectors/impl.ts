@@ -5,7 +5,7 @@ import { NotLoggedInError } from "@/errors";
 import { modules } from "@/modules";
 import { jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import type { ConnectResult, DiscoveredCatalog, OnResult, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
-import { OrgConnectorFailed, type IOrgConnectors } from "./interface";
+import { OrgConnectorFailed, type DiscoveredForOn, type IOrgConnectors } from "./interface";
 
 const ACTIONS_ID_TOKEN_REQUEST_URL = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const ACTIONS_ID_TOKEN_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
@@ -25,6 +25,11 @@ export class OrgConnectorsImpl
   }
 
   *discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {
+    const { catalog } = yield* this.discoverForOn(organization);
+    return catalog;
+  }
+
+  *discoverForOn(organization: string): EffectGen<DiscoveredForOn, NotLoggedInError | OrgConnectorFailed> {
     const mode = yield* this.requireCallerMode();
     const { jiveServer } = this.dependencies;
     const reply =
@@ -32,7 +37,7 @@ export class OrgConnectorsImpl
         ? yield* this.callAsJob((idToken) => jiveServer.discoverOrganizationConnectorsAsCi({ organization, idToken }))
         : yield* this.callAsUser(mode.session, (session) => jiveServer.discoverOrganizationConnectors({ session, organization }));
     if (reply.status === "refused") return yield* failed(reply.reason);
-    return reply;
+    return { catalog: reply, callerKind: mode._tag === "Ci" ? "ci" : "user" };
   }
 
   *discoverForConnect(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {

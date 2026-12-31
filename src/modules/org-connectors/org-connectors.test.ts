@@ -11,7 +11,14 @@ import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonNotRunning } from "@/modules/daemon-client/interface";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
-import type { ConnectResult, DiscoveredCatalog, DisconnectResult, OnResult, SerializedResourceType } from "@/modules/jive-server/organization-connectors";
+import type {
+  ConnectResult,
+  DiscoveredBinding,
+  DiscoveredCatalog,
+  DisconnectResult,
+  OnResult,
+  SerializedResourceType,
+} from "@/modules/jive-server/organization-connectors";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
@@ -514,7 +521,15 @@ describe("pure org connector parsing and schema coercion", () => {
   });
 
   test("buildOnPayload handles CRUD wrapping, custom operations, repeated array flags, --no-<bool>, and rejects connection/caller in --input", () => {
-    const createSchema = resolveActionSchema({ catalog, provider: "observability", resource: "monitor", action: "create", maybeConnector: e.Option.none() });
+    const createSchema = resolveActionSchema({
+      catalog,
+      provider: "observability",
+      resource: "monitor",
+      action: "create",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "user",
+    });
     expect(e.Result.isSuccess(createSchema)).toBe(true);
     if (e.Result.isSuccess(createSchema)) {
       const built = buildOnPayload({
@@ -536,7 +551,15 @@ describe("pure org connector parsing and schema coercion", () => {
       );
     }
 
-    const listNullParent = resolveActionSchema({ catalog, provider: "observability", resource: "metric", action: "list", maybeConnector: e.Option.none() });
+    const listNullParent = resolveActionSchema({
+      catalog,
+      provider: "observability",
+      resource: "metric",
+      action: "list",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "user",
+    });
     expect(e.Result.isSuccess(listNullParent)).toBe(true);
     if (e.Result.isSuccess(listNullParent)) {
       expect(buildOnPayload({ actionSchema: listNullParent.success.input, maybeBaseInput: e.Option.none(), flags: [] })).toEqual(
@@ -550,6 +573,8 @@ describe("pure org connector parsing and schema coercion", () => {
       resource: "metric",
       action: "ingestBatch",
       maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "user",
     });
     expect(e.Result.isSuccess(ingestSchema)).toBe(true);
     if (e.Result.isSuccess(ingestSchema)) {
@@ -590,8 +615,419 @@ test("an action goes to the provider's default connection, though another connec
     resource: "monitor",
     action: "get",
     maybeConnector: e.Option.none(),
+    maybeWorkflow: e.Option.none(),
+    callerKind: "user",
   });
   expect(e.Result.map(resolved, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("datadog"));
+});
+
+const staticSiteResource = (name: string, operations: SerializedResourceType["operations"]): SerializedResourceType => ({
+  ...RESOURCE_TYPE,
+  name,
+  module: `${name}s`,
+  label: name,
+  description: name,
+  permissions: ["read", "write"],
+  requires: { create: "write", get: "read", list: "read", update: "write", remove: "write" },
+  spec: { type: "object", value: { name: { fieldType: { type: "string" }, optional: false } } },
+  resource: { type: "object", value: { id: { fieldType: { type: "string" }, optional: false } } },
+  changes: { type: "object", value: {} },
+  parent: { type: "null" },
+  operations,
+});
+
+const staticSiteCatalog = (bindings: ReadonlyArray<DiscoveredBinding>): DiscoveredCatalog => ({
+  status: "discovered",
+  organization: "jive-sh",
+  canManage: false,
+  connectors: [
+    {
+      connector: "github",
+      mount: "github",
+      name: "GitHub",
+      connect: e.Option.none(),
+      connectOptions: e.Option.none(),
+      schemaAvailable: true,
+      providers: [{ provider: "static-site-host", resourceTypes: [staticSiteResource("site", [])] }],
+      connections: [
+        {
+          ref: "github.default",
+          connector: "github",
+          id: "default",
+          mount: "github",
+          connectionId: "github:gh1",
+          account: { id: "gh-1", name: "jive-sh" },
+          expiresAt: e.Option.none(),
+          enabled: [{ provider: "static-site-host", resourceType: "site" }],
+        },
+      ],
+    },
+    {
+      connector: "cloudflare",
+      mount: "cloudflare",
+      name: "Cloudflare",
+      connect: e.Option.none(),
+      connectOptions: e.Option.none(),
+      schemaAvailable: true,
+      providers: [
+        {
+          provider: "static-site-host",
+          resourceTypes: [
+            staticSiteResource("site", [
+              {
+                name: "stagePreviewFiles",
+                requires: "preview",
+                authorizeAt: e.Option.none(),
+                idArguments: [],
+                args: {
+                  files: {
+                    fieldType: {
+                      type: "array",
+                      value: {
+                        type: "object",
+                        value: {
+                          path: { fieldType: { type: "string" }, optional: false },
+                          sha256: { fieldType: { type: "string" }, optional: false },
+                        },
+                      },
+                    },
+                    optional: false,
+                  },
+                },
+                returns: { type: "object", value: { staged: { fieldType: { type: "number" }, optional: false } } },
+              },
+            ]),
+            staticSiteResource("domain", []),
+          ],
+        },
+      ],
+      connections: [
+        {
+          ref: "cloudflare.pages",
+          connector: "cloudflare",
+          id: "pages",
+          mount: "cloudflare",
+          connectionId: "cloudflare:cf1",
+          account: { id: "cf-1", name: "jive-sh" },
+          expiresAt: e.Option.none(),
+          enabled: [
+            { provider: "static-site-host", resourceType: "site" },
+            { provider: "static-site-host", resourceType: "domain" },
+          ],
+        },
+      ],
+    },
+    {
+      connector: "netlify",
+      mount: "netlify",
+      name: "Netlify",
+      connect: e.Option.none(),
+      connectOptions: e.Option.none(),
+      schemaAvailable: true,
+      providers: [
+        {
+          provider: "static-site-host",
+          resourceTypes: [
+            staticSiteResource("site", [
+              {
+                name: "purgeEdge",
+                requires: "write",
+                authorizeAt: e.Option.none(),
+                idArguments: [],
+                args: { region: { fieldType: { type: "string" }, optional: false } },
+                returns: { type: "null" },
+              },
+            ]),
+          ],
+        },
+      ],
+      connections: [
+        {
+          ref: "netlify.alt",
+          connector: "netlify",
+          id: "alt",
+          mount: "netlify",
+          connectionId: "netlify:n1",
+          account: { id: "n-1", name: "jive-sh" },
+          expiresAt: e.Option.none(),
+          enabled: [{ provider: "static-site-host", resourceType: "site" }],
+        },
+      ],
+    },
+  ],
+  defaults: {
+    "static-site-host": {
+      provider: "static-site-host",
+      ref: "github.default",
+      connector: "github",
+      id: "default",
+      mount: "github",
+      connectionId: "github:gh1",
+      source: "configured",
+    },
+  },
+  bindings,
+});
+
+describe("action schema binding precedence", () => {
+  const repoBinding: DiscoveredBinding = {
+    scopeKind: "repository",
+    scopeId: "1444982662",
+    provider: "static-site-host",
+    resource: e.Option.none(),
+    ref: "cloudflare.pages",
+    connectionId: "cloudflare:cf1",
+  };
+  const workflowBinding: DiscoveredBinding = {
+    scopeKind: "workflow",
+    scopeId: "preview-docs",
+    provider: "static-site-host",
+    resource: e.Option.none(),
+    ref: "cloudflare.pages",
+    connectionId: "cloudflare:cf1",
+  };
+
+  test("CI repository binding overrides org default so connector-specific actions like stagePreviewFiles validate cleanly", () => {
+    const discovered = staticSiteCatalog([repoBinding]);
+    const ciResolved = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "stagePreviewFiles",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(ciResolved, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("cloudflare"));
+
+    // Interactive users without `--workflow` do not inherit repository bindings and keep the org default (`github`).
+    const userResolved = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "stagePreviewFiles",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "user",
+    });
+    expect(e.Result.isFailure(userResolved)).toBe(true);
+  });
+
+  test("workflow binding overrides org default for matching --workflow and powers Tab completion", () => {
+    const discovered = staticSiteCatalog([workflowBinding]);
+    const bound = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "stagePreviewFiles",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.some("preview-docs"),
+      callerKind: "user",
+    });
+    expect(e.Result.map(bound, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("cloudflare"));
+
+    const unbound = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "get",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.some("other-workflow"),
+      callerKind: "user",
+    });
+    expect(e.Result.map(unbound, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("github"));
+
+    const completedFlags = completeOnWords({
+      catalog: discovered,
+      typed: ["static-site-host.site", "stagePreviewFiles", "--workflow", "preview-docs"],
+      current: "--",
+    });
+    expect(completedFlags).toContain("--files");
+  });
+
+  test("explicit --connector overrides both repository and workflow bindings", () => {
+    const discovered = staticSiteCatalog([repoBinding, workflowBinding]);
+    const ciExplicit = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "get",
+      maybeConnector: e.Option.some("github.default"),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(ciExplicit, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("github"));
+
+    const workflowExplicit = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "get",
+      maybeConnector: e.Option.some("github.default"),
+      maybeWorkflow: e.Option.some("preview-docs"),
+      callerKind: "user",
+    });
+    expect(e.Result.map(workflowExplicit, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("github"));
+  });
+
+  test("resource-specific binding overrides provider-wide binding and repository ID beats owner/name", () => {
+    const discovered = staticSiteCatalog([
+      repoBinding,
+      {
+        scopeKind: "repository",
+        scopeId: "1444982662",
+        provider: "static-site-host",
+        resource: e.Option.some("site"),
+        ref: "netlify.alt",
+        connectionId: "netlify:n1",
+      },
+      workflowBinding,
+      {
+        scopeKind: "workflow",
+        scopeId: "preview-docs",
+        provider: "static-site-host",
+        resource: e.Option.some("site"),
+        ref: "netlify.alt",
+        connectionId: "netlify:n1",
+      },
+    ]);
+    const ciSite = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "purgeEdge",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(ciSite, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("netlify"));
+
+    // Unrelated resource still matches the provider-wide repository binding (`cloudflare`).
+    const ciDomain = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "domain",
+      action: "get",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(ciDomain, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("cloudflare"));
+
+    const workflowSite = resolveActionSchema({
+      catalog: discovered,
+      provider: "static-site-host",
+      resource: "site",
+      action: "purgeEdge",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.some("preview-docs"),
+      callerKind: "user",
+    });
+    expect(e.Result.map(workflowSite, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("netlify"));
+
+    // Repository ID binding (no `/`) outranks `owner/name` binding even when the name binding names the resource.
+    const idBeatsName = staticSiteCatalog([
+      {
+        scopeKind: "repository",
+        scopeId: "jive-sh/docs",
+        provider: "static-site-host",
+        resource: e.Option.some("site"),
+        ref: "netlify.alt",
+        connectionId: "netlify:n1",
+      },
+      repoBinding,
+    ]);
+    const resolvedById = resolveActionSchema({
+      catalog: idBeatsName,
+      provider: "static-site-host",
+      resource: "site",
+      action: "stagePreviewFiles",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(resolvedById, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("cloudflare"));
+  });
+
+  test("ambiguous same-rank bindings fall back cleanly to org default, while inactive or non-providing bindings refuse", () => {
+    const ambiguous = staticSiteCatalog([
+      repoBinding,
+      {
+        scopeKind: "repository",
+        scopeId: "9999999999",
+        provider: "static-site-host",
+        resource: e.Option.none(),
+        ref: "netlify.alt",
+        connectionId: "netlify:n1",
+      },
+    ]);
+    const fallback = resolveActionSchema({
+      catalog: ambiguous,
+      provider: "static-site-host",
+      resource: "site",
+      action: "get",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(fallback, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("github"));
+
+    const agreeing = staticSiteCatalog([repoBinding, { ...repoBinding, scopeId: "2222222222" }]);
+    const agreed = resolveActionSchema({
+      catalog: agreeing,
+      provider: "static-site-host",
+      resource: "site",
+      action: "stagePreviewFiles",
+      maybeConnector: e.Option.none(),
+      maybeWorkflow: e.Option.none(),
+      callerKind: "ci",
+    });
+    expect(e.Result.map(agreed, ({ connector }) => connector.connector)).toEqual(e.Result.succeed("cloudflare"));
+
+    const disconnected = staticSiteCatalog([
+      {
+        scopeKind: "repository",
+        scopeId: "1444982662",
+        provider: "static-site-host",
+        resource: e.Option.none(),
+        ref: "vercel.gone",
+        connectionId: "vercel:v1",
+      },
+    ]);
+    expect(
+      resolveActionSchema({
+        catalog: disconnected,
+        provider: "static-site-host",
+        resource: "site",
+        action: "get",
+        maybeConnector: e.Option.none(),
+        maybeWorkflow: e.Option.none(),
+        callerKind: "ci",
+      }),
+    ).toEqual(e.Result.fail('bound connection "vercel.gone" for repository "1444982662" is not active on jive-sh'));
+
+    const missingResource = staticSiteCatalog([
+      {
+        scopeKind: "repository",
+        scopeId: "1444982662",
+        provider: "static-site-host",
+        resource: e.Option.none(),
+        ref: "github.default",
+        connectionId: "github:gh1",
+      },
+    ]);
+    expect(
+      resolveActionSchema({
+        catalog: missingResource,
+        provider: "static-site-host",
+        resource: "domain",
+        action: "get",
+        maybeConnector: e.Option.none(),
+        maybeWorkflow: e.Option.none(),
+        callerKind: "ci",
+      }),
+    ).toEqual(e.Result.fail('bound connection "github.default" does not provide static-site-host.domain'));
+  });
 });
 
 describe("dynamic Tab completion for jive org", () => {
@@ -652,6 +1088,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
     readonly prompt: PromptScript;
+    readonly discoveredCatalog: DiscoveredCatalog;
   }
   const connected: ConnectResult = {
     status: "connected",
@@ -662,7 +1099,14 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     connectionId: "maple:c1",
     account: { id: "m-1", name: "Maple Prod" },
   };
-  const SIGNED_IN: HarnessState = { mode: "user", stdinText: "", connectReply: connected, pollReplies: [connected], prompt: NON_INTERACTIVE_PROMPT };
+  const SIGNED_IN: HarnessState = {
+    mode: "user",
+    stdinText: "",
+    connectReply: connected,
+    pollReplies: [connected],
+    prompt: NON_INTERACTIVE_PROMPT,
+    discoveredCatalog: catalog,
+  };
   const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
 
   const workflowPackage = "jive-agentic-workflow-release";
@@ -772,7 +1216,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
       *discoverOrganizationConnectors() {
         calls.discoverUser += 1;
-        return catalog;
+        return state.discoveredCatalog;
       },
       *discoverOrganizationConnectorsAsCi({ idToken }) {
         calls.discoverCi += 1;
@@ -781,7 +1225,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
           e.Effect.gen(() => idToken("jive-organization:jive-sh")),
           e.Effect.mapError((reason) => new JiveServerRefused({ call: "/ci/connectors/discover", reason })),
         );
-        return catalog;
+        return state.discoveredCatalog;
       },
       *connectOrganizationConnector(input) {
         calls.connect.push(input);
@@ -1237,6 +1681,65 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
     const signedOut = await runOrgCli(["org", "jive-sh", "connector", "list"], { ...SIGNED_IN, mode: "signedOut" });
     expect(errorsOf(signedOut.exit)).toEqual(only(NotLoggedInError));
+  });
+
+  test("CI and workflow on commands validate action schemas against matching catalog.bindings instead of org defaults", async () => {
+    const boundCatalog = staticSiteCatalog([
+      {
+        scopeKind: "repository",
+        scopeId: "1444982662",
+        provider: "static-site-host",
+        resource: e.Option.none(),
+        ref: "cloudflare.pages",
+        connectionId: "cloudflare:cf1",
+      },
+      {
+        scopeKind: "workflow",
+        scopeId: "preview-docs",
+        provider: "static-site-host",
+        resource: e.Option.none(),
+        ref: "cloudflare.pages",
+        connectionId: "cloudflare:cf1",
+      },
+    ]);
+    const previewInput = JSON.stringify({ id: "jive-sh-docs", files: [{ path: "/index.html", sha256: "abc123" }] });
+
+    const ciStaged = await runOrgCli(["org", "jive-sh", "on", "static-site-host.site", "stagePreviewFiles", "--input", "-"], {
+      ...AS_JOB,
+      stdinText: previewInput,
+      discoveredCatalog: boundCatalog,
+    });
+    expect(ciStaged.exit).toEqual(e.Exit.void);
+    expect(ciStaged.calls.invokeCi).toMatchObject([
+      {
+        organization: "jive-sh",
+        provider: "static-site-host",
+        resource: "site",
+        action: "stagePreviewFiles",
+        maybeConnector: e.Option.none(),
+        args: { id: "jive-sh-docs", files: [{ path: "/index.html", sha256: "abc123" }] },
+      },
+    ]);
+
+    const workflowStaged = await runOrgCli(
+      ["org", "jive-sh", "on", "static-site-host.site", "stagePreviewFiles", "--workflow", "preview-docs", "--input", "-"],
+      {
+        ...SIGNED_IN,
+        stdinText: previewInput,
+        discoveredCatalog: boundCatalog,
+      },
+    );
+    expect(workflowStaged.exit).toEqual(e.Exit.void);
+    expect(workflowStaged.calls.invokeUser).toMatchObject([
+      {
+        organization: "jive-sh",
+        provider: "static-site-host",
+        resource: "site",
+        action: "stagePreviewFiles",
+        maybeWorkflow: e.Option.some("preview-docs"),
+        args: { id: "jive-sh-docs", files: [{ path: "/index.html", sha256: "abc123" }] },
+      },
+    ]);
   });
 
   test("compgen dynamically completes orgs, targets, actions, flags, and provider-filtered --connector values", async () => {
