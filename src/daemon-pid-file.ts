@@ -1,19 +1,39 @@
 import * as e from "effect";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { peerProgramOfPid } from "./modules/caller-chain/peer-program";
+import { parsePid } from "./pid";
+
+const readText = e.Option.liftThrowable((pidFile: string) => readFileSync(pidFile, "utf-8"));
+const readPid = (pidFile: string) => e.Option.flatMap(readText(pidFile), parsePid);
+const missingProcess = e.Schema.is(e.Schema.Struct({ code: e.Schema.Literal("ESRCH") }));
+const readProgram = e.Option.liftThrowable(peerProgramOfPid);
+
+/** Signal zero sends nothing. Only ESRCH confirms that the process is gone. */
+export function mayBeRunning(pid: number, probe: (pid: number) => void = (value) => process.kill(value, 0)): boolean {
+  try {
+    probe(pid);
+    return true;
+  } catch (error) {
+    return !missingProcess(error);
+  }
+}
 
 /**
- * How each jive daemon keeps to one per person when several copies of jive are installed, each registering its own:
- * the first records its pid, and a later one that finds that pid alive stands down.
+ * Installed Jive commands share one binary, so the command is identified by argv[0] even across different installs.
+ * A source daemon runs under Bun. Preserve a possible source owner or unreadable process, including during startup
+ * before it can accept connections. A reused PID for a different command cannot own this daemon's socket.
  */
-
-const readPid = e.Option.liftThrowable((pidFile: string) => Number.parseInt(readFileSync(pidFile, "utf-8"), 10));
-/** Signal 0 sends nothing; it only asks whether the process exists, and throws when it doesn't. */
-const askWhetherRunning = e.Option.liftThrowable((pid: number) => process.kill(pid, 0));
-
-/** The live daemon the pidfile names, unless it is this process; none when no pidfile can be read, or nothing runs under its pid. */
-const incumbentPid = (pidFile: string): e.Option.Option<number> =>
-  e.Option.filter(readPid(pidFile), (pid) => Number.isInteger(pid) && pid !== process.pid && e.Option.isSome(askWhetherRunning(pid)));
+const incumbentPid = ({ pidFile, daemonName }: { readonly pidFile: string; readonly daemonName: string }): e.Option.Option<number> =>
+  e.Option.filter(readPid(pidFile), (pid) => {
+    if (pid === process.pid || !mayBeRunning(pid)) return false;
+    const maybeProgram = readProgram(pid);
+    if (e.Option.isNone(maybeProgram)) return true;
+    const command = path.basename(maybeProgram.value.argument0);
+    if (command === daemonName || command === "bun" || command === "bun-debug" || command === "bun-profile") return true;
+    // If a new daemon claimed the file while we inspected its predecessor, leave its sockets alone.
+    return !e.Option.contains(readPid(pidFile), pid);
+  });
 
 /**
  * Exits when another daemon already serves `served`, from a second installed copy of jive. Exiting zero is what keeps
@@ -21,7 +41,7 @@ const incumbentPid = (pidFile: string): e.Option.Option<number> =>
  * socket.
  */
 export function standDownIfAnotherServes(input: { readonly daemonName: string; readonly pidFile: string; readonly served: string }): void {
-  const maybeIncumbent = incumbentPid(input.pidFile);
+  const maybeIncumbent = incumbentPid(input);
   if (e.Option.isNone(maybeIncumbent)) return;
   process.stderr.write(`${input.daemonName} ${maybeIncumbent.value} already serves ${input.served}; standing down\n`);
   process.exit(0);
@@ -54,6 +74,10 @@ export function standDownIfStillServedAfter(input: {
   readonly waitMs: number;
 }): void {
   const deadline = Date.now() + input.waitMs;
-  while (e.Option.isSome(incumbentPid(input.pidFile)) && Date.now() < deadline) Bun.sleepSync(100);
+  const maybeOlder = incumbentPid(input);
+  if (e.Option.isNone(maybeOlder)) return;
+  while (Date.now() < deadline && e.Option.contains(readPid(input.pidFile), maybeOlder.value) && mayBeRunning(maybeOlder.value)) {
+    Bun.sleepSync(100);
+  }
   standDownIfAnotherServes(input);
 }

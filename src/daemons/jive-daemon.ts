@@ -19,7 +19,7 @@ import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
  * session is on (`modules/machine-check-in`). Starts at login.
  *
  * A source run stands down when this pidfile, or an older `jive-signing-agent` or `jive-extension-daemon` pidfile,
- * names a live process, so it does not remove that process's socket.
+ * may belong to a running daemon, so it does not remove that daemon's socket.
  */
 
 const paths = jiveHomePaths(homedir());

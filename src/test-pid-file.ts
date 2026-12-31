@@ -1,16 +1,12 @@
 import * as e from "effect";
 import { readFileSync } from "node:fs";
+import { parsePid } from "./pid";
+
+export { parsePid };
 
 const decodeCoded = e.Schema.decodeUnknownOption(e.Schema.Struct({ code: e.Schema.String }));
 /** Whether a caught error is the system's own `code`, such as `ENOENT`. */
 const hasCode = (error: unknown, code: string): boolean => e.Option.exists(decodeCoded(error), (coded) => coded.code === code);
-
-/** Parses pidfile text strictly as a positive safe integer PID. */
-export function parsePid(raw: string): e.Option.Option<number> {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return e.Option.none();
-  return e.Option.liftPredicate(Number(trimmed), (pid) => Number.isSafeInteger(pid) && pid > 0);
-}
 
 /** What a pidfile holds; none when there is no such file. */
 function readText(pidFile: string): e.Option.Option<string> {
