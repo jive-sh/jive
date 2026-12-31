@@ -19,6 +19,22 @@ test.each([
     expected: "ada\n\nOrganizations\n  acme (admin, engineering)\n  north (teams unavailable)\n  studio (no teams)",
   },
   {
+    state: "domains",
+    confirmed: true,
+    memberships: {
+      organizations: ["acme", "north"],
+      organizationTeams: [{ organization: "acme", teams: ["admin"] }],
+      organizationDomains: [
+        {
+          organization: "acme",
+          uuid: "11111111-2222-4333-8444-555555555555",
+          domain: "11111111-2222-4333-8444-555555555555.org.jive.sh",
+        },
+      ],
+    },
+    expected: "ada\n\nOrganizations\n  acme (admin) — 11111111-2222-4333-8444-555555555555.org.jive.sh\n  north (teams unavailable)",
+  },
+  {
     state: "an older daemon's",
     confirmed: true,
     memberships: { organizations: ["acme"] },

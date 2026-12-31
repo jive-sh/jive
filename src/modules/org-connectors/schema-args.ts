@@ -1,6 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 import * as e from "effect";
 import { WordReader, readFlagWord, type FlagWord } from "@/command-words";
+import { parseOrganizationDomain } from "@/modules/jive-server/organization-domain";
 import type {
   ConnectInputField,
   ConnectOption,
@@ -193,6 +194,30 @@ export function validateConnectInputs(
     inputs[field.name] = value;
   }
   return e.Result.succeed({ inputs, missing });
+}
+
+const ORG_UUID_DOMAIN_PLACEHOLDER = "<org-uuid>.org.jive.sh";
+const WEBHOOK_URL_PLACEHOLDER = "{{webhookUrl}}";
+
+/**
+ * Renders guided connector setup `instructions` for display in `jive org <org> connect`:
+ * when the organization's immutable `<uuid>.org.jive.sh` domain is known (from `organizations:list`), substitutes
+ * `<org-uuid>.org.jive.sh` placeholders (and any unrendered `{{webhookUrl}}` token) with the concrete org domain /
+ * `https://<uuid>.org.jive.sh/connectors/<mount>/webhook`. Never substitutes `.convex.site` or invalid hostnames;
+ * leaves instructions unchanged when no valid `<uuid>.org.jive.sh` domain is available.
+ */
+export function renderConnectInstructionsForDisplay(input: {
+  readonly instructions: string;
+  readonly mount: string;
+  readonly maybeDomain: e.Option.Option<string>;
+}): string {
+  const maybeValidDomain = e.Option.flatMap(input.maybeDomain, parseOrganizationDomain);
+  if (e.Option.isNone(maybeValidDomain)) {
+    return input.instructions;
+  }
+  const domain = maybeValidDomain.value;
+  const webhookUrl = `https://${domain}/connectors/${encodeURIComponent(input.mount)}/webhook`;
+  return input.instructions.replaceAll(ORG_UUID_DOMAIN_PLACEHOLDER, domain).replaceAll(WEBHOOK_URL_PLACEHOLDER, webhookUrl);
 }
 
 /** Formats the user-facing URL/code prompt for a `device-code` step, omitting code text when `userCode` is empty. */

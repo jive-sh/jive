@@ -26,12 +26,18 @@ export const userWhoami = Cli.command({
         if (names.length === 0) return "No organizations";
         const memberships = e.Option.getOrElse(e.Option.fromUndefinedOr(status.organizationTeams), () => []);
         const byName = new Map(memberships.map(({ organization, teams }) => [organization, teams] as const));
+        const domains = e.Option.getOrElse(e.Option.fromUndefinedOr(status.organizationDomains), () => []);
+        const domainByName = new Map(domains.map(({ organization, domain }) => [organization, domain] as const));
         const rows = names.map((name) => {
           const summary = e.Option.match(e.Option.fromUndefinedOr(byName.get(name)), {
             onNone: () => "teams unavailable",
             onSome: (teams) => (teams.length === 0 ? "no teams" : teams.join(", ")),
           });
-          return `  ${name} (${summary})`;
+          const domainSuffix = e.Option.match(e.Option.fromUndefinedOr(domainByName.get(name)), {
+            onNone: () => "",
+            onSome: (domain) => ` — ${domain}`,
+          });
+          return `  ${name} (${summary})${domainSuffix}`;
         });
         return ["Organizations", ...rows].join("\n");
       },

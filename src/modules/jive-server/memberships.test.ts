@@ -135,3 +135,82 @@ test("a late directory and a stalled team server still return the organizations 
   );
   expect(result).toEqual({ organizations: ["studio"], organizationTeams: [] });
 });
+
+test("whoami decodes optional org uuid and domain while ignoring invalid or .convex.site values", async () => {
+  const acmeUuid = "11111111-2222-4333-8444-555555555555";
+  const studioUuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const { result } = await memberships(({ url }) => {
+    if (url === directoryUrl) {
+      return convexSuccess([
+        { ...managed("acme"), uuid: acmeUuid, domain: `${acmeUuid}.org.jive.sh` },
+        { ...managed("studio"), uuid: studioUuid.toUpperCase() },
+        { ...managed("unsafe"), domain: "unsafe.convex.site" },
+        { ...managed("legacy") },
+      ]);
+    }
+    return convexSuccess({ teams: ["engineering"] });
+  });
+  expect(result).toEqual(
+    e.Result.succeed({
+      organizations: ["acme", "legacy", "studio", "unsafe"],
+      organizationTeams: [
+        { organization: "acme", teams: ["engineering"] },
+        { organization: "legacy", teams: ["engineering"] },
+        { organization: "studio", teams: ["engineering"] },
+        { organization: "unsafe", teams: ["engineering"] },
+      ],
+      organizationDomains: [
+        { organization: "acme", uuid: acmeUuid, domain: `${acmeUuid}.org.jive.sh` },
+        { organization: "studio", uuid: studioUuid, domain: `${studioUuid}.org.jive.sh` },
+      ],
+    }),
+  );
+});
+
+test("organizationIdentity decodes uuid/domain from organizations:list, reuses the directory cache, and refuses .convex.site", async () => {
+  const acmeUuid = "22222222-3333-4444-8555-666666666666";
+  const studioUuid = "99999999-8888-4777-8666-555555555555";
+  const { requests, layer } = fakeServers(({ url }) => {
+    if (url === directoryUrl) {
+      return convexSuccess([
+        { ...managed("acme"), uuid: acmeUuid, domain: `${acmeUuid}.org.jive.sh` },
+        { ...managed("studio"), uuid: studioUuid },
+        { ...managed("convex-only"), domain: "convex-only.convex.site" },
+        managed("legacy"),
+      ]);
+    }
+    return convexSuccess({
+      status: "discovered",
+      organization: "acme",
+      canManage: true,
+      connectors: [],
+      defaults: {},
+      bindings: [],
+    });
+  });
+
+  const outcome = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        yield* server.discoverOrganizationConnectors({ session, organization: "acme" });
+        const maybeAcme = yield* server.organizationIdentity({ session, organization: "acme" });
+        const maybeStudio = yield* server.organizationIdentity({ session, organization: "studio" });
+        const maybeConvexOnly = yield* server.organizationIdentity({ session, organization: "convex-only" });
+        const maybeLegacy = yield* server.organizationIdentity({ session, organization: "legacy" });
+        return { maybeAcme, maybeStudio, maybeConvexOnly, maybeLegacy };
+      }),
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+    ),
+  );
+
+  expect(outcome).toEqual({
+    maybeAcme: e.Option.some({ uuid: acmeUuid, domain: `${acmeUuid}.org.jive.sh` }),
+    maybeStudio: e.Option.some({ uuid: studioUuid, domain: `${studioUuid}.org.jive.sh` }),
+    maybeConvexOnly: e.Option.none(),
+    maybeLegacy: e.Option.none(),
+  });
+  // `acme` hit the cache populated by `discoverOrganizationConnectors` (no extra organizations:list call for acme).
+  const directoryCalls = requests.filter(({ url }) => url === directoryUrl);
+  expect(directoryCalls).toHaveLength(4);
+});

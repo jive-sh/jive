@@ -115,3 +115,35 @@ test("organization key decoders round-trip through convex_encoded_json", () => {
     e.Option.some({ publicKey: "ssh-ed25519 AAAA jive.sh" }),
   );
 });
+
+test("organization servers decode optional uuid and domain backward-compatibly", () => {
+  const uuid = "11111111-2222-4333-8444-555555555555";
+  const domain = `${uuid}.org.jive.sh`;
+  const decoded = read(OrganizationServers)(
+    written([
+      { name: "modern", uuid, domain, convexServer: { hosting: "managed", url: "https://modern.convex.cloud" } },
+      { name: "uuid-only", uuid },
+      { name: "legacy" },
+    ]),
+  );
+  expect(decoded).toEqual([
+    {
+      name: "modern",
+      uuid: e.Option.some(uuid),
+      domain: e.Option.some(domain),
+      convexServer: e.Option.some({ hosting: "managed", url: "https://modern.convex.cloud" }),
+    },
+    {
+      name: "uuid-only",
+      uuid: e.Option.some(uuid),
+      domain: e.Option.none(),
+      convexServer: e.Option.none(),
+    },
+    {
+      name: "legacy",
+      uuid: e.Option.none(),
+      domain: e.Option.none(),
+      convexServer: e.Option.none(),
+    },
+  ]);
+});

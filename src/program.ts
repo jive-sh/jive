@@ -39,6 +39,7 @@ import {
   parseConnectArgs,
   parseDisconnectArgs,
   parseOnRawArgs,
+  renderConnectInstructionsForDisplay,
   resolveActionSchema,
   resolveDisconnectTarget,
   validateConnectInputs,
@@ -724,7 +725,7 @@ function resolveConnectMethodAndInputs({
   readonly parsed: e.Result.Result.Success<ReturnType<typeof parseConnectArgs>>;
 }) {
   return e.Effect.gen(function* () {
-    const catalog = yield* orgConnectorCall((orgConnectors) => orgConnectors.discoverForConnect(organization));
+    const { catalog, maybeIdentity } = yield* orgConnectorCall((orgConnectors) => orgConnectors.discoverForConnect(organization));
     const maybeConnector = findDiscoveredConnector(catalog, parsed.connector);
     if (e.Option.isNone(maybeConnector)) {
       return { maybeMethod: parsed.maybeMethod, inputs: parsed.inputs };
@@ -876,7 +877,13 @@ function resolveConnectMethodAndInputs({
 
     const maybeInstructions = nonBlankText(e.Option.fromUndefinedOr(selectedOption.instructions));
     if (e.Option.isSome(maybeInstructions)) {
-      yield* e.Effect.log(maybeInstructions.value);
+      yield* e.Effect.log(
+        renderConnectInstructionsForDisplay({
+          instructions: maybeInstructions.value,
+          mount: connector.mount,
+          maybeDomain: e.Option.map(maybeIdentity, ({ domain }) => domain),
+        }),
+      );
     }
 
     for (const field of validated.missing) {

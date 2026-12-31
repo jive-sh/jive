@@ -53,6 +53,7 @@ const RESPONSES: ReadonlyArray<string> = [
   '{"_tag":"SessionRemoved","sshKeyCacheCleared":true}',
   '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true,"organizations":["acme"]}',
   '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true,"organizations":["acme"],"organizationTeams":[{"organization":"acme","teams":["admin","engineering"]}]}',
+  '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true,"organizations":["acme"],"organizationTeams":[{"organization":"acme","teams":["admin"]}],"organizationDomains":[{"organization":"acme","uuid":"11111111-2222-4333-8444-555555555555","domain":"11111111-2222-4333-8444-555555555555.org.jive.sh"}]}',
   '{"_tag":"SigningIn","loginUrl":"https://jive.sh/login","expiresAt":"2026-12-26T00:00:00.000Z"}',
   '{"_tag":"SigningIn","loginUrl":"https://jive.sh/login","expiresAt":"2026-12-26T00:00:00.000Z","approvalDevices":0}',
   '{"_tag":"SignedIn","username":"ada","expiresAt":"2026-12-26T00:00:00.000Z","confirmedByServer":true}',

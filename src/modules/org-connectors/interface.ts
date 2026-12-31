@@ -2,6 +2,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { NotLoggedInError } from "@/errors";
 import type { WorkflowSummaries } from "@/modules/jive-server/completion";
+import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type { ConnectRequest, ConnectResult, DiscoveredCatalog, OnRequest, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
 
 /** An organization connector operation failed or was refused by the organization's server. */
@@ -19,6 +20,12 @@ export interface DiscoveredForOn {
   readonly callerKind: OrgCallerKind;
 }
 
+/** Discovery payload together with the organization's immutable UUID/domain when available, for rendering connect instructions. */
+export interface DiscoveredForConnect {
+  readonly catalog: DiscoveredCatalog;
+  readonly maybeIdentity: e.Option.Option<OrganizationIdentity>;
+}
+
 /**
  * Orchestrates CLI v2 `jive org <organization>` connector discovery, connect/disconnect, and dynamic `on` dispatch
  * across both signed-in user sessions (via `@jive-sh/server` + org Convex functions) and CI OIDC jobs (via
@@ -32,7 +39,7 @@ export interface IOrgConnectors {
   /** Discovers installed connectors, live schemas, defaults, bindings, and caller mode for `jive org <organization> on`. */
   discoverForOn(organization: string): EffectGen<DiscoveredForOn, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors as a signed-in user before connecting (refuses CI jobs before hitting the server). */
-  discoverForConnect(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
+  discoverForConnect(organization: string): EffectGen<DiscoveredForConnect, NotLoggedInError | OrgConnectorFailed>;
   /** Connects an account for `connector` (or initiates auto-install if not yet installed). Owner-only. */
   connect(input: ConnectRequest & { readonly organization: string }): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed>;
   /** Polls an in-flight device-code connect request until connected, waiting, expired, or refused. Owner-only. */

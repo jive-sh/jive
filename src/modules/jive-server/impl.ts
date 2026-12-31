@@ -97,6 +97,7 @@ import {
 } from "./organization-repository";
 import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummaries } from "./completion";
 import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
+import { organizationIdentityOf, type OrganizationIdentity } from "./organization-domain";
 import { deriveOrgSessionToken } from "./org-session-token";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
@@ -199,12 +200,14 @@ const signInCaller = (caller: SignInCaller) => ({
 });
 
 export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpClient.HttpClient) implements IJiveServer {
-  /** Caches only organization deployment URLs per session (never any auth tokens). */
+  /** Caches only organization deployment URLs and public domain identities per session (never any auth tokens). */
   private readonly organizationUrlCache = new Map<string, string>();
+  private readonly organizationIdentityCache = new Map<string, e.Option.Option<OrganizationIdentity>>();
   private maybeCachedOrganizationSessionToken = e.Option.none<string>();
 
   clearOrganizationDirectoryCache(): void {
     this.organizationUrlCache.clear();
+    this.organizationIdentityCache.clear();
     this.maybeCachedOrganizationSessionToken = e.Option.none();
   }
 
@@ -216,12 +219,38 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       return yield* new JiveServerRefused({ call: getFunctionName(api.organizations.list), reason: "Invalid organization list" });
     }
     this.organizationUrlCache.clear();
+    this.organizationIdentityCache.clear();
     this.maybeCachedOrganizationSessionToken = e.Option.some(session.sessionToken);
     for (const name of names) {
       const maybeUrl = e.Option.flatMap(serverOf(directory, name), organizationDeploymentUrl);
       if (e.Option.isSome(maybeUrl)) this.organizationUrlCache.set(name, maybeUrl.value);
+      this.organizationIdentityCache.set(name, identityOf(directory, name));
     }
     return names;
+  }
+
+  *organizationIdentity({
+    session,
+    organization,
+  }: {
+    readonly session: Session;
+    readonly organization: string;
+  }): EffectGen<e.Option.Option<OrganizationIdentity>, JiveServerError> {
+    if (!e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken)) {
+      this.organizationUrlCache.clear();
+      this.organizationIdentityCache.clear();
+      this.maybeCachedOrganizationSessionToken = e.Option.some(session.sessionToken);
+    }
+    const maybeCached = e.Option.fromUndefinedOr(this.organizationIdentityCache.get(organization));
+    if (e.Option.isSome(maybeCached)) return maybeCached.value;
+    const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
+    const maybeIdentity = identityOf(directory, organization);
+    if (e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken)) {
+      this.organizationIdentityCache.set(organization, maybeIdentity);
+      const maybeUrl = e.Option.flatMap(serverOf(directory, organization), organizationDeploymentUrl);
+      if (e.Option.isSome(maybeUrl)) this.organizationUrlCache.set(organization, maybeUrl.value);
+    }
+    return maybeIdentity;
   }
 
   *completionIndex(): EffectGen<CompletionIndex, JiveServerError> {
@@ -264,7 +293,20 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       (organization) => e.Effect.gen(() => this.membershipTeams(session, directory, organization, deadline)),
       { concurrency: 8 },
     );
-    return { organizations, organizationTeams: e.Array.getSomes(rows) };
+    const organizationDomains = e.Array.getSomes(
+      organizations.map((organization) =>
+        e.Option.map(identityOf(directory, organization), ({ uuid, domain }) => ({
+          organization,
+          uuid,
+          domain,
+        })),
+      ),
+    );
+    return {
+      organizations,
+      organizationTeams: e.Array.getSomes(rows),
+      ...(organizationDomains.length > 0 ? { organizationDomains } : {}),
+    };
   }
 
   private *membershipTeams(session: Session, directory: typeof OrganizationServers.Type, organization: string, deadline: number) {
@@ -1296,6 +1338,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }): EffectGen<{ readonly url: string; readonly fromCache: boolean }, JiveServerError> {
     if (!e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken)) {
       this.organizationUrlCache.clear();
+      this.organizationIdentityCache.clear();
       this.maybeCachedOrganizationSessionToken = e.Option.some(session.sessionToken);
     }
     const maybeCached = e.Option.fromUndefinedOr(this.organizationUrlCache.get(organization));
@@ -1309,7 +1352,10 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       });
     }
     const url = maybeUrl.value;
-    if (e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken)) this.organizationUrlCache.set(organization, url);
+    if (e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken)) {
+      this.organizationUrlCache.set(organization, url);
+      this.organizationIdentityCache.set(organization, identityOf(directory, organization));
+    }
     return { url, fromCache: false };
   }
 
@@ -1338,6 +1384,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (e.Result.isSuccess(attempt)) return attempt.success;
     if (attempt.failure._tag === "JiveServerRefused") {
       this.organizationUrlCache.delete(input.organization);
+      this.organizationIdentityCache.delete(input.organization);
       if (first.fromCache) {
         const fresh = yield* this.resolveOrganizationUrl({
           session: input.session,
@@ -1346,7 +1393,10 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
         if (fresh.url !== first.url) {
           const retry = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), fresh.url)));
           if (e.Result.isSuccess(retry)) return retry.success;
-          if (retry.failure._tag === "JiveServerRefused") this.organizationUrlCache.delete(input.organization);
+          if (retry.failure._tag === "JiveServerRefused") {
+            this.organizationUrlCache.delete(input.organization);
+            this.organizationIdentityCache.delete(input.organization);
+          }
           return yield* e.Effect.fail(retry.failure);
         }
       }
@@ -1426,6 +1476,12 @@ const namesOf = (directory: typeof OrganizationServers.Type) => [...new Set(dire
 /** The server the directory names for an organization it lists once. */
 const serverOf = (directory: typeof OrganizationServers.Type, organization: string) =>
   e.Option.flatMap(onlyOne(directory.filter(({ name }) => name === organization)), ({ convexServer }) => convexServer);
+
+/** The validated UUID and `<uuid>.org.jive.sh` domain the directory names for an organization it lists once. */
+const identityOf = (directory: typeof OrganizationServers.Type, organization: string): e.Option.Option<OrganizationIdentity> =>
+  e.Option.flatMap(onlyOne(directory.filter(({ name }) => name === organization)), (entry) =>
+    organizationIdentityOf({ maybeUuid: entry.uuid, maybeDomain: entry.domain }),
+  );
 
 /** A call's arguments in `convex_encoded_json`, and a value read from it. */
 const encodeArguments = e.flow(convexToJson, e.Schema.decodeUnknownSync(e.Schema.Record(e.Schema.String, e.Schema.Unknown)));

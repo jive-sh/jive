@@ -4,8 +4,9 @@ import { OSPlatform } from "jive-abstract-library";
 import { NotLoggedInError } from "@/errors";
 import { modules } from "@/modules";
 import { jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
+import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type { ConnectResult, DiscoveredCatalog, OnResult, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
-import { OrgConnectorFailed, type DiscoveredForOn, type IOrgConnectors } from "./interface";
+import { OrgConnectorFailed, type DiscoveredForConnect, type DiscoveredForOn, type IOrgConnectors } from "./interface";
 
 const ACTIONS_ID_TOKEN_REQUEST_URL = "ACTIONS_ID_TOKEN_REQUEST_URL";
 const ACTIONS_ID_TOKEN_REQUEST_TOKEN = "ACTIONS_ID_TOKEN_REQUEST_TOKEN";
@@ -40,13 +41,17 @@ export class OrgConnectorsImpl
     return { catalog: reply, callerKind: mode._tag === "Ci" ? "ci" : "user" };
   }
 
-  *discoverForConnect(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {
+  *discoverForConnect(organization: string): EffectGen<DiscoveredForConnect, NotLoggedInError | OrgConnectorFailed> {
     const session = yield* this.requireOwnerSession("Connecting connectors");
     const reply = yield* this.callAsUser(session, (liveSession) =>
       this.dependencies.jiveServer.discoverOrganizationConnectors({ session: liveSession, organization }),
     );
     if (reply.status === "refused") return yield* failed(reply.reason);
-    return reply;
+    const maybeIdentity = yield* e.Effect.orElseSucceed(
+      e.Effect.gen(() => this.dependencies.jiveServer.organizationIdentity({ session, organization })),
+      () => e.Option.none<OrganizationIdentity>(),
+    );
+    return { catalog: reply, maybeIdentity };
   }
 
   *connect(input: Parameters<IOrgConnectors["connect"]>[0]): EffectGen<ConnectResult, NotLoggedInError | OrgConnectorFailed> {

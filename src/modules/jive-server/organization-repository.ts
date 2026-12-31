@@ -6,6 +6,8 @@ import { CreatedOrganizationValue } from "./contract";
 export const OrganizationServers = e.Schema.Array(
   e.Schema.Struct({
     name: e.Schema.String,
+    uuid: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    domain: e.Schema.OptionFromOptionalKey(e.Schema.String),
     convexServer: e.Schema.OptionFromOptionalKey(CreatedOrganizationValue.fields.convexServer),
   }),
 );

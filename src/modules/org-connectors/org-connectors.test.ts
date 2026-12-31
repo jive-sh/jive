@@ -11,6 +11,7 @@ import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonNotRunning } from "@/modules/daemon-client/interface";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
+import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type {
   ConnectResult,
   DiscoveredBinding,
@@ -34,6 +35,7 @@ import {
   parseConnectArgs,
   parseDisconnectArgs,
   parseOnRawArgs,
+  renderConnectInstructionsForDisplay,
   resolveActionSchema,
   resolveDisconnectTarget,
   validateConnectInputs,
@@ -1089,6 +1091,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     readonly pollReplies: ReadonlyArray<ConnectResult>;
     readonly prompt: PromptScript;
     readonly discoveredCatalog: DiscoveredCatalog;
+    readonly maybeOrganizationIdentity: e.Option.Option<OrganizationIdentity>;
   }
   const connected: ConnectResult = {
     status: "connected",
@@ -1106,6 +1109,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     pollReplies: [connected],
     prompt: NON_INTERACTIVE_PROMPT,
     discoveredCatalog: catalog,
+    maybeOrganizationIdentity: e.Option.none(),
   };
   const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
 
@@ -1213,6 +1217,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       *listOrganizationWorkflows() {
         calls.workflowReads += 1;
         return installed;
+      },
+      *organizationIdentity() {
+        return state.maybeOrganizationIdentity;
       },
       *discoverOrganizationConnectors() {
         calls.discoverUser += 1;
@@ -1594,6 +1601,89 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     // Rejects values > 16 KiB.
     const oversized = validateConnectInputs({ inputs: [{ name: "privateKey", input: { _tag: "FreeText" } }] }, { privateKey: "X".repeat(16_385) });
     expect(e.Result.isFailure(oversized)).toBe(true);
+  });
+
+  test("connect substitutes concrete <org-uuid>.org.jive.sh webhook URL when org identity is known and falls back when absent", async () => {
+    const orgUuid = "11111111-2222-4333-8444-555555555555";
+    const orgDomain = `${orgUuid}.org.jive.sh`;
+    const placeholderInstructions =
+      "1. Create a GitHub App.\n2. Set Webhook URL to https://<org-uuid>.org.jive.sh/connectors/github/webhook.\n3. Verify https://<org-uuid>.org.jive.sh/connectors/github/webhook.";
+
+    // Pure helper unit assertions: concrete domain, {{webhookUrl}}, absent fallback, and refusal of .convex.site.
+    expect(
+      renderConnectInstructionsForDisplay({
+        instructions: placeholderInstructions,
+        mount: "github",
+        maybeDomain: e.Option.some(orgDomain),
+      }),
+    ).toBe(
+      `1. Create a GitHub App.\n2. Set Webhook URL to https://${orgDomain}/connectors/github/webhook.\n3. Verify https://${orgDomain}/connectors/github/webhook.`,
+    );
+    expect(
+      renderConnectInstructionsForDisplay({
+        instructions: "Set Webhook URL to {{webhookUrl}}.",
+        mount: "github",
+        maybeDomain: e.Option.some(orgDomain),
+      }),
+    ).toBe(`Set Webhook URL to https://${orgDomain}/connectors/github/webhook.`);
+    expect(
+      renderConnectInstructionsForDisplay({
+        instructions: placeholderInstructions,
+        mount: "github",
+        maybeDomain: e.Option.none(),
+      }),
+    ).toBe(placeholderInstructions);
+    expect(
+      renderConnectInstructionsForDisplay({
+        instructions: placeholderInstructions,
+        mount: "github",
+        maybeDomain: e.Option.some("happy-otter-123.convex.site"),
+      }),
+    ).toBe(placeholderInstructions);
+
+    const placeholderCatalog: DiscoveredCatalog = {
+      ...catalog,
+      connectors: catalog.connectors.map((entry) =>
+        entry.connector !== "github"
+          ? entry
+          : {
+              ...entry,
+              connectOptions: e.Option.map(entry.connectOptions, (options) =>
+                options.map((option) => (option.id !== "custom-app" ? option : { ...option, instructions: placeholderInstructions })),
+              ),
+            },
+      ),
+    };
+
+    const pemFile = path.join(scratch, "placeholder-app.pem");
+    writeFileSync(pemFile, "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n", "utf8");
+
+    const withConcreteDomain = await runOrgCli(["org", "jive-sh", "connect", "github", "--method", "custom-app"], {
+      ...SIGNED_IN,
+      discoveredCatalog: placeholderCatalog,
+      maybeOrganizationIdentity: e.Option.some({ uuid: orgUuid, domain: orgDomain }),
+      prompt: {
+        interactive: true,
+        choices: [],
+        answers: ["12345", `@${pemFile}`, ""],
+      },
+    });
+    expect(withConcreteDomain.exit).toEqual(e.Exit.void);
+    expect(withConcreteDomain.logs.join("\n")).toContain(`https://${orgDomain}/connectors/github/webhook`);
+    expect(withConcreteDomain.logs.join("\n")).not.toContain("<org-uuid>.org.jive.sh");
+
+    const withoutIdentity = await runOrgCli(["org", "jive-sh", "connect", "github", "--method", "custom-app"], {
+      ...SIGNED_IN,
+      discoveredCatalog: placeholderCatalog,
+      maybeOrganizationIdentity: e.Option.none(),
+      prompt: {
+        interactive: true,
+        choices: [],
+        answers: ["12345", `@${pemFile}`, ""],
+      },
+    });
+    expect(withoutIdentity.exit).toEqual(e.Exit.void);
+    expect(withoutIdentity.logs.join("\n")).toContain("https://<org-uuid>.org.jive.sh/connectors/github/webhook");
   });
 
   test("disconnect supports <connector>.<id>, unambiguous bare <connector>, and refuses ambiguous bare <connector>", async () => {

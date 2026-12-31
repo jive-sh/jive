@@ -1,6 +1,6 @@
 import * as e from "effect";
 import { CompletionRequest, CompletionSnapshot } from "../completion-cache/schema";
-import { Memberships } from "../jive-server/memberships";
+import { Memberships, OrganizationDomains } from "../jive-server/memberships";
 import { CreatablePackage, CreatablePackageVersion } from "../create-cache/schema";
 import { OrganizationRepositoryRequest, RepositorySelection } from "../organizations/repository";
 
@@ -224,6 +224,7 @@ export const SessionStatus = e.Schema.Union([
     unreachableServerUrl: e.Schema.OptionFromOptionalKey(e.Schema.String),
     organizations: e.Schema.optionalKey(Memberships.fields.organizations),
     organizationTeams: e.Schema.optionalKey(Memberships.fields.organizationTeams),
+    organizationDomains: e.Schema.optionalKey(OrganizationDomains),
   }),
 ]);
 export type SessionStatus = typeof SessionStatus.Type;
