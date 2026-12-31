@@ -13,6 +13,7 @@ import type { IExtensionDaemon } from "./extension-daemon/interface";
 import type { IGit } from "./git/interface";
 import type { IGitHub } from "./github/interface";
 import type { IJiveServer } from "./jive-server/interface";
+import type { ILiveQuery } from "./live-query/interface";
 import type { IMachineCheckIn } from "./machine-check-in/interface";
 import type { IMachineIdentity } from "./machine-identity/interface";
 import type { IMachineSignIn } from "./machine-sign-in/interface";
@@ -42,6 +43,7 @@ export enum Module {
   git = "git",
   github = "github",
   jiveServer = "jiveServer",
+  liveQuery = "liveQuery",
   machineCheckIn = "machineCheckIn",
   machineIdentity = "machineIdentity",
   machineSignIn = "machineSignIn",
@@ -76,6 +78,7 @@ export const modules = interfaces<
     [Module.git]: IGit;
     [Module.github]: IGitHub;
     [Module.jiveServer]: IJiveServer;
+    [Module.liveQuery]: ILiveQuery;
     [Module.machineCheckIn]: IMachineCheckIn;
     [Module.machineIdentity]: IMachineIdentity;
     [Module.machineSignIn]: IMachineSignIn;

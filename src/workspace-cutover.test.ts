@@ -14,6 +14,7 @@ import { ModulesLayer } from "@/modules/runtime";
 import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { ExtensionDaemonImpl } from "@/modules/extension-daemon/impl";
+import { ConvexLiveQueryImpl } from "@/modules/live-query/convex";
 import { serveExtensionDaemon } from "@/modules/extension-daemon/socket-server";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
 import { NpmCredentialPosterNotDecidedImpl } from "@/modules/npm-credential-poster/not-decided";
@@ -292,6 +293,7 @@ beforeAll(async () => {
   const daemonLayer = e.pipe(
     SigningAgentImpl.Layer,
     e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+    e.Layer.provideMerge(ConvexLiveQueryImpl.mockLayer({})),
     e.Layer.provideMerge(CompletionCacheImpl.Layer),
     e.Layer.provideMerge(MachineIdentityImpl.Layer),
     e.Layer.provideMerge(WatchedCreateCacheImpl.mockLayer()),

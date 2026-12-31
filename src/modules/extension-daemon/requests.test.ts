@@ -20,6 +20,7 @@ import { SessionImpl } from "@/modules/session/impl";
 import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
 import { platformWithHome } from "@/test-platform";
 import { ExtensionDaemonImpl } from "./impl";
+import { ConvexLiveQueryImpl } from "@/modules/live-query/convex";
 import { ResponseEnvelope } from "./protocol";
 import { LEGACY_NATIVE_HOST_MANIFEST_FILENAME, runExtensionDaemon } from "./run";
 
@@ -47,6 +48,7 @@ const gitHostRequests: Array<{
 let maybeStalled = e.Option.none<e.Deferred.Deferred<boolean>>();
 const layer = e.pipe(
   ExtensionDaemonImpl.Layer,
+  e.Layer.provideMerge(ConvexLiveQueryImpl.mockLayer({})),
   e.Layer.provideMerge(
     CompletionCacheImpl.mockLayer({
       *publicIndex() {

@@ -154,6 +154,7 @@ const ALLOWED_WORKER_FUNCTIONS: ReadonlySet<string> = new Set([
   "workers:heartbeat",
   "workers:findTasks",
   "workers:budgets",
+  "workers:reportModels",
   "workers:resourceCall",
   "workers:commentGet",
   "workers:commentReact",
@@ -164,6 +165,9 @@ const ALLOWED_WORKER_FUNCTIONS: ReadonlySet<string> = new Set([
   "workflowComments:commentReply",
   "workflowComments:commentEdit",
 ]);
+
+/** Worker queries a local background worker (`skill-sync-daemon`) may wait on live through `jive-daemon` (`liveWorkerQuery`). */
+const ALLOWED_WORKER_LIVE_QUERIES: ReadonlySet<string> = new Set(["workers:waiting"]);
 
 /** Exact `.convex.site` HTTP routes local background workers (`skill-sync-daemon`) may invoke via `jive-daemon`. */
 const ALLOWED_WORKER_HTTP_PATHS: Readonly<Record<"GET" | "POST", ReadonlySet<string>>> = {
@@ -537,6 +541,28 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       return yield* refused("The server returned a credential in its reply.");
     }
     return { status: response.status, bodyJson: bodyText };
+  }
+
+  *liveWorkerQuery({
+    session,
+    organization,
+    path,
+    argsJson,
+  }: Parameters<IJiveServer["liveWorkerQuery"]>[0]): EffectGen<
+    { readonly url: string; readonly args: Readonly<Record<string, unknown>>; readonly withheld: ReadonlyArray<string> },
+    JiveServerError
+  > {
+    const refused = (reason: string) => new JiveServerRefused({ call: path, reason });
+    if (!ALLOWED_WORKER_LIVE_QUERIES.has(path)) {
+      return yield* refused(`Worker proxy does not allow watching ${path}.`);
+    }
+    const maybeArgs = decodeWorkerArgsObject(argsJson);
+    if (e.Option.isNone(maybeArgs)) {
+      return yield* refused("Worker proxy arguments must be a JSON object.");
+    }
+    const { url } = yield* this.resolveOrganizationUrl({ session, organization });
+    const orgToken = yield* e.Effect.promise(() => deriveOrgSessionToken(session.sessionToken, organization));
+    return { url, args: { ...maybeArgs.value, sessionToken: orgToken }, withheld: [session.sessionToken, orgToken] };
   }
 
   *proxyOrganizationWorkerHttp({

@@ -170,6 +170,18 @@ export interface IJiveServer {
     readonly argsJson: string;
   }): EffectGen<{ readonly status: number; readonly bodyJson: string }, JiveServerError>;
   /**
+   * Where an allowlisted worker query (`workers:waiting`) is watched live on `organization`'s Convex deployment, and with
+   * what: its URL and its arguments with a locally derived per-organization `sessionToken` (`jive_org_...`). Only for
+   * `jive-daemon`'s own subscription (`liveQuery`): nothing it returns leaves the daemon, and an answer holding any of
+   * `withheld` is refused.
+   */
+  liveWorkerQuery(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly path: string;
+    readonly argsJson: string;
+  }): EffectGen<{ readonly url: string; readonly args: Readonly<Record<string, unknown>>; readonly withheld: ReadonlyArray<string> }, JiveServerError>;
+  /**
    * Proxies an allowlisted worker HTTP request (`/worker/files`, `/worker/feedback`, `/worker/feedback/retract`) to
    * `organization`'s `.convex.site` deployment with `Authorization: Bearer <derivedOrgToken>`. Never returns any
    * session token or derived token to the caller.

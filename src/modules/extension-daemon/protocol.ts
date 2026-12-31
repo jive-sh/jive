@@ -64,6 +64,20 @@ export const DaemonRequest = e.Schema.Union([
     bodyBase64: e.Schema.OptionFromOptionalKey(e.Schema.String),
   }),
   /**
+   * Waits on an allowlisted worker query (`workers:waiting`) of `organization`'s Convex deployment, live, with a derived
+   * per-organization session token held strictly inside `jive-daemon`, and answers its first answer that differs from
+   * `skipJson`, or that the wait ended after `waitSeconds` (10 minutes at most). Available ONLY to the installed
+   * `skill-sync` daemon verified via `peer-program.ts`. One wait per organization and program: a new one ends the one
+   * before, and a wait ends with the connection that asked it.
+   */
+  e.Schema.TaggedStruct("AwaitOrganizationWorkerQuery", {
+    organization: e.Schema.NonEmptyString,
+    path: e.Schema.NonEmptyString,
+    argsJson: e.Schema.String,
+    skipJson: e.Schema.OptionFromOptionalKey(e.Schema.String),
+    waitSeconds: e.Schema.Number,
+  }),
+  /**
    * Whether this machine is signed in to Jive and as whom, checked with the server, or waiting for a sign-in. Never
    * returns the token.
    */
@@ -271,6 +285,10 @@ export const DaemonResponse = e.Schema.Union([
     contentType: e.Schema.OptionFromOptionalKey(e.Schema.String),
     bodyBase64: e.Schema.String,
   }),
+  /** A watched worker query's answer that differs from the one skipped, as JSON. */
+  e.Schema.TaggedStruct("WorkerQueryAnswer", { valueJson: e.Schema.String }),
+  /** A wait on a worker query that ended with no new answer: its time ran out, or a newer wait replaced it. */
+  e.Schema.TaggedStruct("WorkerQueryWaitEnded", {}),
   ...SessionStatus.members,
   e.Schema.TaggedStruct("SessionRemoved", {
     sshKeyCacheCleared: e.Schema.Literal(true),

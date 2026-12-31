@@ -299,4 +299,69 @@ describe("deriveOrgSessionToken and worker proxy", () => {
     );
     expect(e.Result.isFailure(badPath)).toBe(true);
   });
+
+  test("liveWorkerQuery watches only workers:waiting, at the organization's deployment, with the derived token added", async () => {
+    const session = { sessionToken: "jive_session_worker_owner", expiresAt: Date.now() + 3_600_000 };
+    const expectedToken = await deriveOrgSessionToken(session.sessionToken, "jive-sh");
+    const reportedArgs: Array<Record<string, unknown>> = [];
+    const { layer } = fakeServers((request) => {
+      if (request.url.startsWith(convexUrl)) {
+        const { path } = convexCall(request);
+        if (path === "organizations:list") return convexSuccess([{ name: "jive-sh", convexServer: { hosting: "managed", url: jiveShDeployment } }]);
+        throw new Error(`Unexpected core call: ${path}`);
+      }
+      if (request.url.startsWith(jiveShDeployment)) {
+        const { path, args } = convexCall(request);
+        reportedArgs.push({ path, ...args });
+        return convexSuccess({ renewInMs: 120_000 });
+      }
+      throw new Error(`Unexpected request: ${request.url}`);
+    });
+    const fullLayer = e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer));
+    const watch = (path: string, argsJson: string) =>
+      e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const server = yield* modules.jiveServer;
+            return yield* e.Effect.result(e.Effect.gen(() => server.liveWorkerQuery({ session, organization: "jive-sh", path, argsJson })));
+          }),
+          e.Effect.provide(fullLayer),
+        ),
+      );
+    const steps = [{ workflow: "skillRefinement", step: "draft" }];
+    const watched = await watch("workers:waiting", JSON.stringify({ steps, sessionToken: "spoofed_token" }));
+    expect(e.Result.isSuccess(watched) ? watched.success : "refused").toEqual({
+      url: jiveShDeployment,
+      args: { steps, sessionToken: expectedToken },
+      withheld: [session.sessionToken, expectedToken],
+    });
+    for (const [path, argsJson] of [
+      ["workers:take", "{}"],
+      ["workers:budgets", "{}"],
+      ["keys:sshPublicKey", "{}"],
+      ["workers:waiting", "[]"],
+      ["workers:waiting", "not json"],
+    ] as const) {
+      expect(e.Result.isFailure(await watch(path, argsJson))).toBe(true);
+    }
+
+    // The renewal of a waiting machine's model report goes through the one-shot proxy.
+    const renewed = await e.Effect.runPromise(
+      e.pipe(
+        e.Effect.gen(function* () {
+          const server = yield* modules.jiveServer;
+          return yield* server.proxyOrganizationWorkerFunction({
+            session,
+            organization: "jive-sh",
+            kind: "mutation",
+            path: "workers:reportModels",
+            argsJson: JSON.stringify({ packageVersions: {}, modelOffers: [] }),
+          });
+        }),
+        e.Effect.provide(fullLayer),
+      ),
+    );
+    expect(renewed.status).toBe(200);
+    expect(reportedArgs).toEqual([{ path: "workers:reportModels", packageVersions: {}, modelOffers: [], sessionToken: expectedToken }]);
+  });
 });

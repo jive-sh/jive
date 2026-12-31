@@ -49,12 +49,14 @@ export const serveExtensionDaemon = (
   e.Effect.gen(function* () {
     const daemon = yield* modules.extensionDaemon;
     const context = yield* e.Effect.context<never>();
-    const answer = (input: Parameters<IExtensionDaemon["answerLine"]>[0]) =>
+    // A request still being answered when its connection closes is interrupted: a held wait ends with its caller.
+    const answer = (input: Parameters<IExtensionDaemon["answerLine"]>[0], signal: AbortSignal) =>
       e.Effect.runPromiseWith(context)(
         e.Effect.map(
           e.Effect.gen(() => daemon.answerLine(input)),
           encodeResponseLine,
         ),
+        { signal },
       );
     // The kernel's limit on a unix socket path, terminator included (`sun_path`): 104 bytes on macOS, 108 on Linux.
     const limit = process.platform === "darwin" ? 104 : 108;
@@ -66,11 +68,20 @@ export const serveExtensionDaemon = (
       e.Effect.try({
         try: () => {
           rmSync(socketPath, { force: true });
-          const listener = Bun.listen<{ decoder: TextDecoder; received: string; answered: Promise<void>; peer: Peer }>({
+          const listener = Bun.listen<{ decoder: TextDecoder; received: string; answered: Promise<void>; peer: Peer; closed: AbortController }>({
             unix: socketPath,
             socket: {
               open(socket) {
-                socket.data = { decoder: new TextDecoder(), received: "", answered: Promise.resolve(), peer: peerOf(socket, verify) };
+                socket.data = {
+                  decoder: new TextDecoder(),
+                  received: "",
+                  answered: Promise.resolve(),
+                  peer: peerOf(socket, verify),
+                  closed: new AbortController(),
+                };
+              },
+              close(socket) {
+                socket.data.closed.abort();
               },
               data(socket, chunk) {
                 // Streaming, so a character split across chunks decodes whole.
@@ -80,8 +91,15 @@ export const serveExtensionDaemon = (
                   const line = socket.data.received.slice(0, newline).trim();
                   socket.data.received = socket.data.received.slice(newline + 1);
                   if (line === "") continue;
+                  const { closed } = socket.data;
                   socket.data.answered = socket.data.answered.then(async () => {
-                    socket.write(`${await answer({ line, ...socket.data.peer })}\n`);
+                    if (closed.signal.aborted) return;
+                    const maybeAnswered = await answer({ line, ...socket.data.peer }, closed.signal).then(
+                      (response) => e.Option.some(response),
+                      // Only an interrupted request fails here: its connection closed, so nobody waits for its answer.
+                      () => e.Option.none<string>(),
+                    );
+                    if (e.Option.isSome(maybeAnswered) && !closed.signal.aborted) socket.write(`${maybeAnswered.value}\n`);
                   });
                 }
               },

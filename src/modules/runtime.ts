@@ -12,6 +12,7 @@ import { ThroughDaemonCreateCacheImpl } from "./create-cache/through-daemon";
 import { WatchedCreateCacheImpl } from "./create-cache/watched";
 import { DaemonClientImpl } from "./daemon-client/impl";
 import { ExtensionDaemonImpl } from "./extension-daemon/impl";
+import { ConvexLiveQueryImpl } from "./live-query/convex";
 import { GitImpl } from "./git/impl";
 import { GitHubImpl } from "./github/impl";
 import { JiveServerImpl } from "./jive-server/impl";
@@ -71,6 +72,7 @@ export const ModulesLayer = e.pipe(
 export const DaemonLayer = e.pipe(
   SigningAgentImpl.Layer,
   e.Layer.provideMerge(ExtensionDaemonImpl.Layer),
+  e.Layer.provideMerge(ConvexLiveQueryImpl.Layer),
   e.Layer.provideMerge(WatchedCreateCacheImpl.Layer),
   e.Layer.provideMerge(CompletionCacheImpl.Layer),
   e.Layer.provideMerge(AbstractReleasesImpl.Layer),

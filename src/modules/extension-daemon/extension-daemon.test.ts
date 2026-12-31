@@ -13,6 +13,8 @@ import { platformWithHome } from "@/test-platform";
 import { modules } from "@/modules";
 import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
+import { ConvexLiveQueryImpl } from "@/modules/live-query/convex";
+import { LiveQueryFailed } from "@/modules/live-query/interface";
 import {
   JiveServerRefused,
   JiveServerUnreachable,
@@ -157,7 +159,8 @@ const server = {
 };
 
 /** Whether the daemon takes whoever connects for the installed jive; none to decide as it does for real. */
-const peer: { maybeIsJive: e.Option.Option<boolean> } = {
+const peer: { maybeIsJive: e.Option.Option<boolean>; maybeIsSkillSync: e.Option.Option<boolean> } = {
+  maybeIsSkillSync: e.Option.none(),
   maybeIsJive: e.Option.some(true),
 };
 let commandChecks = 0;
@@ -166,7 +169,60 @@ const CREDENTIAL_ID = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
 const { privateKey: signingKey, publicKey: verifyingKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
 const signingSpki = bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("spki", verifyingKey)));
 
+/** The token the fake server derives for an organization's worker calls. */
+const DERIVED_TOKEN = "jive_org_derived";
+
+/**
+ * The live queries the daemon holds: how many are open now, what each was asked, and how to answer the oldest still
+ * waiting (with none, as a wait that ran out).
+ */
+const live = {
+  open: 0,
+  asked: list<{
+    readonly url: string;
+    readonly path: string;
+    readonly args: Readonly<Record<string, unknown>>;
+    readonly maybeSkipJson: e.Option.Option<string>;
+    readonly untilMs: number;
+  }>(),
+  waiting: list<(answer: e.Effect.Effect<e.Option.Option<string>, LiveQueryFailed>) => void>(),
+};
+const fakeLiveQuery = ConvexLiveQueryImpl.mockLayer({
+  *nextDifferent({ url, path, args, maybeSkipJson, untilMs }) {
+    live.asked.push({ url, path, args, maybeSkipJson, untilMs });
+    live.open += 1;
+    return yield* e.Effect.ensuring(
+      e.Effect.callback<e.Option.Option<string>, LiveQueryFailed>((resume) => {
+        live.waiting.push(resume);
+        // An interrupted wait is answered by nobody.
+        return e.Effect.sync(() => {
+          live.waiting.splice(live.waiting.indexOf(resume), 1);
+        });
+      }),
+      e.Effect.sync(() => {
+        live.open -= 1;
+      }),
+    );
+  },
+});
+/** What the newest live query was asked. */
+const lastAsked = () => e.Option.getOrThrow(e.Option.fromUndefinedOr(live.asked.at(-1)));
+const decodeArgs = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.Unknown)));
+/** Answers the oldest live query still waiting. */
+const answerLive = (answer: e.Effect.Effect<e.Option.Option<string>, LiveQueryFailed>) => {
+  const maybeResume = e.Option.fromUndefinedOr(live.waiting.shift());
+  if (e.Option.isNone(maybeResume)) throw new Error("no live query waits");
+  maybeResume.value(answer);
+};
+
 const fakeServer = JiveServerImpl.mockLayer({
+  *liveWorkerQuery(input) {
+    if (input.session.sessionToken !== storedSessionToken()) throw new Error("fixture did not receive the stored session");
+    if (input.path !== "workers:waiting")
+      return yield* new JiveServerRefused({ call: input.path, reason: `Worker proxy does not allow watching ${input.path}.` });
+    const args: Readonly<Record<string, unknown>> = { ...decodeArgs(input.argsJson), sessionToken: DERIVED_TOKEN };
+    return { url: `https://${input.organization}.convex.cloud`, args, withheld: [input.session.sessionToken, DERIVED_TOKEN] };
+  },
   *proxyOrganizationWorkerFunction(input) {
     if (input.session.sessionToken !== storedSessionToken()) throw new Error("fixture did not receive the stored session");
     return {
@@ -414,6 +470,7 @@ const heldCreateCache = WatchedCreateCacheImpl.mockLayer({
 const daemonLayer = (poster: typeof recordingPoster | typeof NpmCredentialPosterNotDecidedImpl.Layer) =>
   e.pipe(
     ExtensionDaemonImpl.Layer,
+    e.Layer.provideMerge(fakeLiveQuery),
     e.Layer.provideMerge(CompletionCacheImpl.Layer),
     e.Layer.provideMerge(OrganizationKeyImpl.Layer),
     e.Layer.provideMerge(heldCreateCache),
@@ -435,7 +492,9 @@ const startDaemon = () =>
     runExtensionDaemon({ paths, legacyManifestDirs: [manifestDir] }, (fd, command) => {
       commandChecks++;
       // This test process stands in for the installed jive, unless a test says otherwise.
-      return command === "jive" ? e.Option.getOrElse(peer.maybeIsJive, () => peerIsInstalledJive(fd)) : peerIsInstalledSkillSync(fd);
+      return command === "jive"
+        ? e.Option.getOrElse(peer.maybeIsJive, () => peerIsInstalledJive(fd))
+        : e.Option.getOrElse(peer.maybeIsSkillSync, () => peerIsInstalledSkillSync(fd));
     }),
   );
 async function startServing(serving: ReturnType<typeof runExtensionDaemon>): Promise<() => Promise<void>> {
@@ -1266,6 +1325,129 @@ test("only the installed skill-sync daemon can proxy worker calls, even when the
     status: 200,
   });
   expect(JSON.stringify(httpAnswer)).not.toContain(storedSessionToken());
+});
+
+describe("a live wait on a worker query", () => {
+  const waitRequest = (more: object = {}): WireRequest => ({
+    _tag: "AwaitOrganizationWorkerQuery",
+    organization: "acme",
+    path: "workers:waiting",
+    argsJson: JSON.stringify({ steps: [{ workflow: "review", step: "write" }] }),
+    waitSeconds: 600,
+    ...more,
+  });
+  const ANSWER = JSON.stringify([{ workflow: "review", step: "write", heads: ["f1"] }]);
+  /** Runs `run` with this test process taken for the installed skill-sync daemon. */
+  const asSkillSync = async <A>(run: () => Promise<A>): Promise<A> => {
+    const maybePrevious = peer.maybeIsSkillSync;
+    peer.maybeIsSkillSync = e.Option.some(true);
+    try {
+      return await run();
+    } finally {
+      peer.maybeIsSkillSync = maybePrevious;
+    }
+  };
+  /** Waits for what the daemon does on its own time, a second at most. */
+  const until = async (check: () => boolean) => {
+    for (let tries = 0; tries < 200 && !check(); tries++) await Bun.sleep(5);
+    expect(check()).toBe(true);
+  };
+
+  test("answers the first answer that differs, with the session added inside the daemon and never in its answer", () =>
+    asSkillSync(async () => {
+      const waiter = connectSocket();
+      try {
+        const pending = waiter.request(waitRequest({ skipJson: "[]" }));
+        await until(() => live.open === 1);
+        expect(lastAsked()).toMatchObject({
+          url: "https://acme.convex.cloud",
+          path: "workers:waiting",
+          args: { steps: [{ workflow: "review", step: "write" }], sessionToken: DERIVED_TOKEN },
+          maybeSkipJson: e.Option.some("[]"),
+        });
+        answerLive(e.Effect.succeed(e.Option.some(ANSWER)));
+        const response = await pending;
+        expect(response).toEqual({ _tag: "WorkerQueryAnswer", valueJson: ANSWER });
+        expect(JSON.stringify(response)).not.toContain(DERIVED_TOKEN);
+        expect(JSON.stringify(response)).not.toContain(storedSessionToken());
+        await until(() => live.open === 0);
+      } finally {
+        waiter.close();
+      }
+    }));
+
+  test("waits ten minutes at most, and then says it ended", () =>
+    asSkillSync(async () => {
+      const waiter = connectSocket();
+      try {
+        const pending = waiter.request(waitRequest({ waitSeconds: 86_400 }));
+        await until(() => live.open === 1);
+        expect(lastAsked().untilMs).toBeLessThanOrEqual(Date.now() + 600_000);
+        answerLive(e.Effect.succeed(e.Option.none()));
+        expect(await pending).toEqual({ _tag: "WorkerQueryWaitEnded" });
+      } finally {
+        waiter.close();
+      }
+    }));
+
+  test("holds one wait per organization: a newer one ends the one before it", () =>
+    asSkillSync(async () => {
+      const first = connectSocket();
+      const second = connectSocket();
+      try {
+        const earlier = first.request(waitRequest());
+        await until(() => live.open === 1);
+        const later = second.request(waitRequest());
+        expect(await earlier).toEqual({ _tag: "WorkerQueryWaitEnded" });
+        await until(() => live.open === 1 && live.waiting.length === 1);
+        answerLive(e.Effect.succeed(e.Option.some(ANSWER)));
+        expect(await later).toEqual({ _tag: "WorkerQueryAnswer", valueJson: ANSWER });
+        await until(() => live.open === 0);
+      } finally {
+        first.close();
+        second.close();
+      }
+    }));
+
+  test("ends its subscription as soon as the connection that asked closes", () =>
+    asSkillSync(async () => {
+      const waiter = connectSocket();
+      // Never answered: its connection closes first.
+      const abandoned = waiter.request(waitRequest());
+      await until(() => live.open === 1);
+      waiter.close();
+      await until(() => live.open === 0 && live.waiting.length === 0);
+      expect(abandoned).toBeInstanceOf(Promise);
+    }));
+
+  test("passes on the deployment's refusal, and refuses an answer holding a credential", () =>
+    asSkillSync(async () => {
+      const waiter = connectSocket();
+      try {
+        const refused = waiter.request(waitRequest());
+        await until(() => live.open === 1);
+        answerLive(e.Effect.fail(new LiveQueryFailed({ reason: "WorkerRefused: This worker's token doesn't allow this." })));
+        expect(await refused).toEqual({ _tag: "Refused", reason: "WorkerRefused: This worker's token doesn't allow this." });
+        const echoed = waiter.request(waitRequest());
+        await until(() => live.open === 1);
+        answerLive(e.Effect.succeed(e.Option.some(JSON.stringify([DERIVED_TOKEN]))));
+        expect(await echoed).toEqual({ _tag: "Refused", reason: "The server returned a credential in its reply." });
+      } finally {
+        waiter.close();
+      }
+    }));
+
+  test("is refused to any program but the installed skill-sync daemon, and for a query it may not watch", async () => {
+    const asked = live.asked.length;
+    expect(await client.request(waitRequest())).toMatchObject({ _tag: "Refused", reason: expect.stringContaining("installed skill-sync daemon") });
+    await asSkillSync(async () => {
+      expect(await client.request(waitRequest({ path: "workers:take" }))).toEqual({
+        _tag: "Refused",
+        reason: "Worker proxy does not allow watching workers:take.",
+      });
+    });
+    expect(live.asked.length).toBe(asked);
+  });
 });
 
 describe("signing as this machine for skill-sync", () => {

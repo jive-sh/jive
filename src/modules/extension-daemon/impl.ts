@@ -28,6 +28,11 @@ import {
 
 const decodeRequestLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(RequestEnvelope));
 const isoTime = (epochMs: number): string => new Date(epochMs).toISOString();
+/**
+ * The longest a worker waits on one subscription. A query reads the clock only when it runs, so a session that expires
+ * during a wait is refused when the worker subscribes again, at most this long later.
+ */
+const MAX_WORKER_QUERY_WAIT_MS = 10 * 60_000;
 
 export class ExtensionDaemonImpl
   extends implementing(modules.extensionDaemon).uses(
@@ -39,9 +44,13 @@ export class ExtensionDaemonImpl
     modules.jiveServer,
     modules.createCache,
     modules.completionCache,
+    modules.liveQuery,
   )
   implements IExtensionDaemon
 {
+  /** The wait each organization and program has on a worker query now, ended early by completing it. */
+  private readonly workerQueryWaits = new Map<string, e.Deferred.Deferred<boolean>>();
+
   *answerLine({ line, caller, isInstalled }: Parameters<IExtensionDaemon["answerLine"]>[0]): EffectGen<ResponseEnvelope> {
     // A decode error would quote the line, which can hold a token or secret, so none is kept.
     const maybeEnvelope = decodeRequestLine(line);
@@ -81,6 +90,45 @@ export class ExtensionDaemonImpl
         ),
       ),
     };
+  }
+
+  /**
+   * One wait on a worker query, live: its first answer that differs from the skipped one, or that it ended with none.
+   * There is one wait per organization and program, in `workerQueryWaits`: a new one ends the one before it, and the
+   * subscription ends with the wait, whether it answers, runs out, is replaced, or its connection closes (which
+   * interrupts it). An answer holding a credential is refused.
+   */
+  private *awaitWorkerQuery(input: {
+    readonly key: string;
+    readonly url: string;
+    readonly path: string;
+    readonly args: Readonly<Record<string, unknown>>;
+    readonly withheld: ReadonlyArray<string>;
+    readonly maybeSkipJson: e.Option.Option<string>;
+    readonly untilMs: number;
+  }): EffectGen<DaemonResponse> {
+    const { key, withheld } = input;
+    const replaced = yield* e.Deferred.make<boolean>();
+    const maybeEarlier = e.Option.fromUndefinedOr(this.workerQueryWaits.get(key));
+    if (e.Option.isSome(maybeEarlier)) yield* e.Deferred.succeed(maybeEarlier.value, true);
+    this.workerQueryWaits.set(key, replaced);
+    const watched = yield* e.pipe(
+      e.Effect.raceFirst(
+        e.Effect.gen(() => this.dependencies.liveQuery.nextDifferent(input)),
+        e.Effect.as(e.Deferred.await(replaced), e.Option.none<string>()),
+      ),
+      e.Effect.result,
+      e.Effect.ensuring(
+        e.Effect.sync(() => {
+          if (e.Option.contains(e.Option.fromUndefinedOr(this.workerQueryWaits.get(key)), replaced)) this.workerQueryWaits.delete(key);
+        }),
+      ),
+    );
+    if (e.Result.isFailure(watched)) return { _tag: "Refused", reason: watched.failure.reason };
+    if (e.Option.isNone(watched.success)) return { _tag: "WorkerQueryWaitEnded" };
+    const valueJson = watched.success.value;
+    if (withheld.some((credential) => valueJson.includes(credential))) return { _tag: "Refused", reason: "The server returned a credential in its reply." };
+    return { _tag: "WorkerQueryAnswer", valueJson };
   }
 
   private *answer({
@@ -161,6 +209,43 @@ export class ExtensionDaemonImpl
           contentType: answer.success.maybeContentType,
           bodyBase64: answer.success.bodyBase64,
         };
+      }
+      case "AwaitOrganizationWorkerQuery": {
+        if (!isInstalled("skill-sync")) {
+          return {
+            _tag: "Refused",
+            reason: "worker proxy requests are available only to the installed skill-sync daemon",
+          };
+        }
+        const maybeSession = yield* session.current();
+        if (e.Option.isNone(maybeSession)) {
+          this.dependencies.jiveServer.clearOrganizationDirectoryCache();
+          return {
+            _tag: "Refused",
+            reason: "this machine is not signed in to Jive",
+          };
+        }
+        const target = yield* e.Effect.result(
+          e.Effect.gen(() =>
+            this.dependencies.jiveServer.liveWorkerQuery({
+              session: maybeSession.value,
+              organization: request.organization,
+              path: request.path,
+              argsJson: request.argsJson,
+            }),
+          ),
+        );
+        if (e.Result.isFailure(target)) return { _tag: "Refused", reason: jiveServerFailure(target.failure) };
+        const now = yield* e.Clock.currentTimeMillis;
+        return yield* e.Effect.gen(() =>
+          this.awaitWorkerQuery({
+            key: JSON.stringify([request.organization, caller.executableNames]),
+            path: request.path,
+            ...target.success,
+            maybeSkipJson: request.skipJson,
+            untilMs: now + Math.min(Math.max(0, request.waitSeconds * 1000), MAX_WORKER_QUERY_WAIT_MS),
+          }),
+        );
       }
       case "GetSession":
       case "WhoAmI": {
