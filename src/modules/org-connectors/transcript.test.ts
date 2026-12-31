@@ -590,6 +590,28 @@ test("CI validates against the repository's resource binding without overriding 
   ]);
 });
 
+test.each([
+  { ref: "demoMount:gone", connectionId: "demoMount:gone", unavailable: true },
+  { ref: "other:c1", connectionId: "other:c1", unavailable: true },
+  { ref: "other.default", connectionId: "other:gone" },
+])("CI rejects the inactive repository binding $connectionId before validating against another account", async (binding) => {
+  // The default lacks spin, while the live account that reused other.default offers it. Neither can replace the bound account.
+  const requests: Array<FakeRequest> = [];
+  const result = await transcript({ as: "job", stdin: "", args: on("things.thing", "spin", "--id", "t1") }, (request) => {
+    requests.push(request);
+    if (convexCall(request).path !== "connectors:discover") return answerOf(request);
+    return convexSuccess({
+      ...e.Schema.encodeSync(DiscoveredCatalog)(cachedCatalog),
+      canManage: false,
+      bindings: [{ scopeKind: "repository", scopeId: "421", provider: "things", resource: "thing", ...binding }],
+    });
+  });
+  expect(result).toContain("is not active");
+  expect(result).toMatch(/exit 1$/);
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/query`]);
+  expect(requests.map(convexCall)).toEqual([{ path: "connectors:discover", args: { sessionToken: jobToken } }]);
+});
+
 const AS_OTHERS: ReadonlyArray<ReadonlyArray<string>> = [
   ["org", "acme", "connector", "list"],
   ["org", "nowhere", "connector", "list"],

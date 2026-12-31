@@ -175,6 +175,7 @@ export const DiscoveredBinding = e.Schema.Struct({
   resource: e.Schema.OptionFromOptionalKey(e.Schema.String),
   ref: e.Schema.String,
   connectionId: e.Schema.String,
+  unavailable: e.Schema.optionalKey(e.Schema.Literal(true)),
 });
 export type DiscoveredBinding = typeof DiscoveredBinding.Type;
 
