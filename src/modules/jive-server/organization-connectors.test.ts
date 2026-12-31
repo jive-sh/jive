@@ -225,6 +225,40 @@ const gitHostOrganization = {
   id: "Acme-Labs",
 };
 
+async function userCatalog(answer: unknown) {
+  const { layer } = makeServerHarness({ ...ANSWERS, answerOrganizationCall: () => convexSuccess(answer) });
+  return e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).discoverOrganizationConnectors({
+          session: { sessionToken: "user-session-secret", expiresAt: Date.now() + 3_600_000 },
+          organization: "acme",
+        });
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
+}
+
+test("ordinary discovery preserves declarations when provided and accepts older catalogs without them", async () => {
+  const declarations = [{ ...gitHostOrganization, name: "Acme", immutableId: "123" }];
+  const discovered = await userCatalog({ ...sampleCatalog, declaredResources: declarations });
+  expect(discovered).toMatchObject({
+    status: "discovered",
+    declaredResources: [{ ...gitHostOrganization, name: e.Option.some("Acme"), immutableId: e.Option.some("123") }],
+  });
+  expect(await userCatalog(sampleCatalog)).not.toHaveProperty("declaredResources");
+  expect(await userCatalog({ ...sampleCatalog, declaredResources: [] })).toMatchObject({ declaredResources: [] });
+});
+
+test("neither discovery route returns a different organization's catalog", async () => {
+  const wrong = { ...sampleCatalog, organization: "elsewhere", declaredResources: [gitHostOrganization] };
+  const refusal = { status: "refused", reason: "The server returned a catalog for a different organization." };
+  expect(await userCatalog(wrong)).toEqual(refusal);
+  const job = await discoverAsJob({ ...ANSWERS, answerJob: () => Response.json(wrong) });
+  expect(job.result).toEqual(e.Result.succeed(refusal));
+});
+
 async function declaredOwners(answer: unknown) {
   const { requests, layer } = makeServerHarness({
     ...ANSWERS,

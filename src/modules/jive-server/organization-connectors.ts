@@ -178,6 +178,14 @@ export const DiscoveredBinding = e.Schema.Struct({
 });
 export type DiscoveredBinding = typeof DiscoveredBinding.Type;
 
+const DeclaredResource = e.Schema.Struct({
+  ...RequestedResource.fields,
+  connectorMount: e.Schema.NonEmptyString,
+  id: e.Schema.NonEmptyString,
+  immutableId: e.Schema.OptionFromOptionalKey(e.Schema.String),
+  name: e.Schema.OptionFromOptionalKey(e.Schema.String),
+});
+
 export const DiscoveredCatalog = e.Schema.Struct({
   status: e.Schema.Literal("discovered"),
   organization: e.Schema.String,
@@ -185,6 +193,7 @@ export const DiscoveredCatalog = e.Schema.Struct({
   connectors: e.Schema.Array(DiscoveredConnector),
   defaults: e.Schema.Record(e.Schema.String, ProviderDefault),
   bindings: e.Schema.Array(DiscoveredBinding),
+  declaredResources: e.Schema.optionalKey(e.Schema.Array(DeclaredResource)),
 });
 export type DiscoveredCatalog = typeof DiscoveredCatalog.Type;
 
@@ -195,14 +204,6 @@ const RefusedValue = e.Schema.Struct({
 
 export const DiscoverResultValue = e.Schema.Union([DiscoveredCatalog, RefusedValue]);
 export type DiscoverResult = typeof DiscoverResultValue.Type;
-
-const DeclaredResource = e.Schema.Struct({
-  ...RequestedResource.fields,
-  connectorMount: e.Schema.NonEmptyString,
-  id: e.Schema.NonEmptyString,
-  immutableId: e.Schema.OptionFromOptionalKey(e.Schema.String),
-  name: e.Schema.OptionFromOptionalKey(e.Schema.String),
-});
 
 /** Only this lookup requires declarations. Older catalogs still support ordinary connector discovery. */
 export const DeclaredResourcesResultValue = e.Schema.Union([

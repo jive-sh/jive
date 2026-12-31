@@ -655,6 +655,8 @@ export class ExtensionDaemonImpl
       };
     const user = maybeSession.value;
     const wanted = owner.toLowerCase();
+    // Keep each outstanding lookup until it answers. One refusal must not hide the other organizations that need attention.
+    const problems = new Map<string, string>();
     const directory = yield* e.pipe(
       e.Effect.gen(function* () {
         const organizations = yield* jiveServer.listOrganizations(user);
@@ -663,10 +665,18 @@ export class ExtensionDaemonImpl
           new Set(organizations),
           (organization) =>
             e.Effect.gen(function* () {
-              const owners = yield* jiveServer.declaredGitHostOrganizations({
-                session: user,
-                organization,
-              });
+              problems.set(organization, `Git host lookup timed out waiting for ${organization}. Try again.`);
+              const lookup = yield* e.Effect.result(e.Effect.gen(() => jiveServer.declaredGitHostOrganizations({ session: user, organization })));
+              if (e.Result.isFailure(lookup)) {
+                const reason =
+                  lookup.failure._tag === "JiveServerUnreachable"
+                    ? `Could not reach ${organization} to check its Git host declarations. Check the connection and try again.`
+                    : `Could not read Git host declarations for ${organization}. Check access and the organization server version.`;
+                problems.set(organization, reason);
+                return { organization, matches: false };
+              }
+              problems.delete(organization);
+              const owners = lookup.success;
               return {
                 organization,
                 matches: owners.some((name) => name.toLowerCase() === wanted),
@@ -678,16 +688,17 @@ export class ExtensionDaemonImpl
       e.Effect.timeout(e.Duration.seconds(10)),
       e.Effect.result,
     );
-    if (e.Result.isFailure(directory)) {
-      return {
-        _tag: "Refused",
-        reason: "Could not confirm the Git host organization. Check access to Jive and your organization servers and try again.",
-      };
-    }
     if (!e.Option.exists(yield* session.currentUser(), (current) => current.sessionToken === user.sessionToken)) {
       return {
         _tag: "Refused",
         reason: "The signed-in session changed during the Git host lookup. Try again.",
+      };
+    }
+    if (problems.size > 0) return { _tag: "Refused", reason: [...problems.values()].sort().join(" ") };
+    if (e.Result.isFailure(directory)) {
+      return {
+        _tag: "Refused",
+        reason: "Could not confirm the Git host organization. Check access to Jive and your organization servers and try again.",
       };
     }
     const matches = directory.success.filter((entry) => entry.matches);

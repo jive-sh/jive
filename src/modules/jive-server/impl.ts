@@ -323,7 +323,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   *discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError> {
-    return yield* this.callOrganizationServer({
+    const reply = yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
       kind: "query",
@@ -331,6 +331,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       args: {},
       value: DiscoverResultValue,
     });
+    return catalogFor(input.organization, reply);
   }
 
   *declaredGitHostOrganizations(input: { readonly session: Session; readonly organization: string }): EffectGen<ReadonlyArray<string>, JiveServerError> {
@@ -439,13 +440,14 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     readonly organization: string;
     readonly idToken: (audience: string) => EffectGen<string, string>;
   }): EffectGen<DiscoverResult, JiveServerError> {
-    return yield* this.callOrganizationCiHttp({
+    const reply = yield* this.callOrganizationCiHttp({
       organization: input.organization,
       idToken: input.idToken,
       path: CI_CONNECTORS_DISCOVER_PATH,
       body: {},
       value: DiscoverResultValue,
     });
+    return catalogFor(input.organization, reply);
   }
 
   *invokeOrganizationConnectorAsCi(
@@ -1470,6 +1472,13 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
 /** The one value there is; none when there is no value, or more than one to choose from. */
 const onlyOne = <A>(values: ReadonlyArray<A>): e.Option.Option<A> => (values.length === 1 ? e.Array.head(values) : e.Option.none());
+
+function catalogFor(organization: string, reply: DiscoverResult): DiscoverResult {
+  if (reply.status === "discovered" && reply.organization !== organization) {
+    return { status: "refused", reason: "The server returned a catalog for a different organization." };
+  }
+  return reply;
+}
 
 const namesOf = (directory: typeof OrganizationServers.Type) => [...new Set(directory.map((entry) => entry.name))].sort();
 
