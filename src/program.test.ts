@@ -606,6 +606,76 @@ describe("jive in the nearest git repository", () => {
     expect(existsSync(path.join(root, "packages"))).toBe(false);
   }, 30_000);
 
+  for (const mode of ["init", "pkg load"] as const) {
+    test(`${mode} resolves unpublished workspace pins transitively without asking npm`, async () => {
+      const root = monorepo({
+        name: mode === "init" ? "unpublished-init" : "unpublished-load",
+        submodules: [
+          { url: acme("decomp-project-image"), path: "packages/decomp-project-image" },
+          { url: acme("inner"), path: "packages/@acme/inner" },
+          { url: acme("aoe2-in-browser"), path: "packages/@acme/aoe2-in-browser" },
+        ],
+      });
+      const app = path.join(root, "packages/decomp-project-image");
+      const inner = path.join(root, "packages/@acme/inner");
+      const leaf = path.join(root, "packages/@acme/aoe2-in-browser");
+      const requests: Array<string> = [];
+      const registry = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request): Response {
+          requests.push(new URL(request.url).pathname);
+          return new Response("unpublished", { status: 404 });
+        },
+      });
+      try {
+        const port = e.Option.getOrThrow(e.Option.fromUndefinedOr(registry.port));
+        const version = "0.0.0-unpublished.40";
+        const manifests = [
+          [app, { name: "decomp-project-image", version, dependencies: { "@acme/inner": version }, scripts: { postinstall: "bun run check-links.js" } }],
+          [inner, { name: "@acme/inner", version, main: "index.js", dependencies: { "@acme/aoe2-in-browser": version } }],
+          [leaf, { name: "@acme/aoe2-in-browser", version, main: "index.js" }],
+        ] as const;
+        const lock = JSON.stringify({ lockfileVersion: 1, workspaces: { "": { name: "decomp-project-image" } }, packages: {} });
+        writeFileSync(path.join(app, "bun.lock"), lock);
+        for (const [folder, manifest] of manifests) {
+          writeFileSync(path.join(folder, ".npmrc"), `registry=http://127.0.0.1:${port}/\n`);
+          writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
+          expect(existsSync(path.join(folder, "node_modules"))).toBe(false);
+        }
+        writeFileSync(path.join(leaf, "index.js"), 'module.exports = "from checkout";');
+        writeFileSync(path.join(inner, "index.js"), 'module.exports = require("@acme/aoe2-in-browser");');
+        writeFileSync(
+          path.join(app, "check-links.js"),
+          'require("node:fs").appendFileSync("resolved.txt", JSON.stringify([process.cwd(), require("@acme/inner")]));',
+        );
+
+        const args = mode === "init" ? ["init"] : ["pkg", "load", "acme", "decomp-project-image"];
+        const runAndCheck = async () => {
+          const outcome = await runJiveIn(root, args);
+          expect(requests).toEqual([]);
+          succeeded(outcome);
+          expect(readFileSync(path.join(app, "bun.lock"), "utf8")).toBe(lock);
+          for (const folder of [inner, leaf]) expect(existsSync(path.join(folder, "bun.lock"))).toBe(false);
+          for (const [folder, manifest] of manifests) expect(readFileSync(path.join(folder, "package.json"), "utf8")).toBe(JSON.stringify(manifest));
+        };
+        await runAndCheck();
+        await runAndCheck();
+        expect(realpathSync(path.join(app, "node_modules/@acme/inner"))).toBe(inner);
+        expect(realpathSync(path.join(inner, "node_modules/@acme/aoe2-in-browser"))).toBe(leaf);
+        if (mode === "pkg load") {
+          expect(readFileSync(path.join(app, "resolved.txt"), "utf8")).toBe(JSON.stringify([app, "from checkout"]).repeat(2));
+        } else {
+          expect(existsSync(path.join(app, "resolved.txt"))).toBe(false);
+        }
+        expect(gitConfigIn(app, "user.signingKey")).toBe(path.join(scratch, "studio.pub"));
+        expect(gitConfigIn(app, "core.sshCommand")).toBe(sshCommand("studio"));
+      } finally {
+        registry.stop(true);
+      }
+    }, 30_000);
+  }
+
   test("in a monorepo shaped like open-empires, load puts the repo at packages/<package name>", async () => {
     const root = monorepo({
       name: "open-empires",

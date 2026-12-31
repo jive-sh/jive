@@ -17,7 +17,7 @@ export type LinkResult = e.Data.TaggedEnum<{
   Linked: { readonly target: string };
   /** The dependent already names a local copy itself (`link:`, `file:`, `workspace:`), so its choice stands. */
   LocalSpecifier: {};
-  /** `bun install` hasn't put the dependency in the dependent's node_modules (a peer dependency, or no install yet). */
+  /** The dependent has no installed copy and the workspace cannot safely supply one before installation. */
   NotInstalled: {};
   /** The dependency publishes only what its build makes (no entry point in its source package.json), and it has no build. */
   NotBuilt: {};
@@ -40,9 +40,16 @@ export interface WorkspaceLink {
   readonly result: LinkResult;
 }
 
+export interface WorkspaceInstall {
+  readonly directory: string;
+  readonly packageName: string;
+  readonly workspaceRoot: string;
+  readonly repositories: ReadonlyArray<string>;
+}
+
 export interface IBun {
-  /** Runs `bun install` in the package in `directory`; `packageName` names it in what jive prints. */
-  install(input: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError>;
+  /** Install in the loaded checkout. Supply reachable workspace packages as links without saving local pins. */
+  install(input: WorkspaceInstall): EffectGen<void, BadPreconditionsError>;
   /**
    * Installs the runtime dependencies of the published package unpacked in `directory`, so its code can be imported:
    * no devDependencies, no optionalDependencies (such as platform binaries), no install scripts, and an isolated
@@ -57,7 +64,8 @@ export interface IBun {
    * (or to the checkout's build, for a package that publishes only its build). The checkout wins over whatever the
    * dependent pins, and nothing is written to any package.json or bun.lock, so each repository's own install and CI
    * stay as they are. A later `bun install` or `bun add` in a dependent puts the registry copy back; linking again
-   * restores the symlinks.
+   * restores the symlinks. A full workspace pass may also supply a missing runtime or development dependency when
+   * the checkout satisfies its version. Missing optional and peer-only dependencies stay absent.
    */
   linkWorkspace(input: {
     readonly repositories: ReadonlyArray<string>;

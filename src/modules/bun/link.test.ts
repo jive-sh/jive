@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { EffectGen } from "effective-modules";
 import { modules } from "@/modules";
@@ -111,6 +111,24 @@ const resultOf = (links: ReadonlyArray<WorkspaceLink>, dependent: string, depend
 const pointsAt = (dependent: string, dependency: string) =>
   lstatSync(installedIn(dependent, dependency)).isSymbolicLink() ? realpathSync(installedIn(dependent, dependency)) : "registry copy";
 
+test("load prepares only the reachable links and substitutes the direct pin for the real checkout's install", async () => {
+  writePackage("fresh", { dependencies: { "@acme/inner": "1.0.0" } });
+  writePackage("@acme/inner", { version: "1.0.0", main: "index.js", dependencies: { built: "^1.0.0" } });
+  writePackage("unrelated", { dependencies: { built: "^1.0.0" } });
+  writePackage("built", { version: "1.0.0", dependencies: { "@acme/inner": "1.0.0" }, devDependencies: { peer: "1.0.0" } });
+  const packages = ["fresh", "@acme/inner", "built", "unrelated", "peer"].map(directory);
+  const load = () => run((bun) => bun.install({ directory: directory("fresh"), packageName: "fresh", workspaceRoot: workspace, repositories: packages }));
+  await load();
+  await load();
+  expect(pointsAt("fresh", "@acme/inner")).toBe(directory("@acme/inner"));
+  expect(pointsAt("@acme/inner", "built")).toBe(path.join(directory("built"), "dist", "base"));
+  expect(pointsAt("built", "@acme/inner")).toBe(directory("@acme/inner"));
+  expect(existsSync(installedIn("built", "peer"))).toBe(false);
+  expect(existsSync(installedIn("unrelated", "built"))).toBe(false);
+  const install = { command: "bun", args: ["add", "--no-save", "@acme/inner@link:./../@acme/inner"], maybeCwd: e.Option.some(directory("fresh")) };
+  expect(spawned).toEqual([install, install]);
+});
+
 describe("linking the workspace's packages", () => {
   test("each dependency on a workspace package points at its checkout, or at its build when only the build is importable", async () => {
     const links = await linkAll();
@@ -142,6 +160,54 @@ describe("linking the workspace's packages", () => {
     for (const dependency of ["stale", "unbuilt", "twin", "not-in-workspace"]) expect(pointsAt("app", dependency)).toBe("registry copy");
     expect(pointsAt("pinned-locally", "@acme/source")).toBe("registry copy");
     expect(existsSync(installedIn("app", "peer"))).toBe(false);
+  });
+
+  test("init links missing required packages all the way down a fresh workspace without installing", async () => {
+    writePackage("fresh", { dependencies: { "@acme/inner": "1.0.0" }, optionalDependencies: { peer: "^1.0.0" } });
+    writePackage("@acme/inner", { version: "1.0.0", main: "index.js", dependencies: { built: "^1.0.0" } });
+    const packages = ["fresh", "@acme/inner", "built", "peer"].map(directory);
+    const link = () => run((bun) => bun.linkWorkspace({ repositories: packages, scope: LinkScope.Workspace() }));
+    const first = await link();
+    expect(pointsAt("fresh", "@acme/inner")).toBe(directory("@acme/inner"));
+    expect(pointsAt("@acme/inner", "built")).toBe(path.join(directory("built"), "dist", "base"));
+    expect(existsSync(installedIn("fresh", "peer"))).toBe(false);
+    expect(await link()).toEqual(first);
+    expect(spawned).toEqual([]);
+  });
+
+  test("init refuses a redirected scope even when the other directory already has the package", async () => {
+    writePackage("fresh", { dependencies: { "@acme/source": "2.0.0" } });
+    const target = installedIn("app", "@acme/source");
+    const before = readFileSync(path.join(target, "package.json"), "utf8");
+    mkdirSync(path.join(directory("fresh"), "node_modules"));
+    symlinkSync(path.dirname(target), installedIn("fresh", "@acme"), "dir");
+    const packages = ["fresh", "@acme/source"].map(directory);
+    await expect(run((bun) => bun.linkWorkspace({ repositories: packages, scope: LinkScope.Workspace() }))).rejects.toBeDefined();
+    expect(readFileSync(path.join(target, "package.json"), "utf8")).toBe(before);
+    expect(pointsAt("app", "@acme/source")).toBe("registry copy");
+  });
+
+  test("init never replaces an unrelated package occupying a workspace dependency's path", async () => {
+    const manifest = path.join(installedIn("app", "built"), "package.json");
+    writeFileSync(manifest, '{"name":"some-other-package"}');
+    await expect(linkAll()).rejects.toBeDefined();
+    expect(readFileSync(manifest, "utf8")).toBe('{"name":"some-other-package"}');
+  });
+
+  test("init leaves missing incompatible, local and optional packages alone, and load keeps its installed-only scope", async () => {
+    writePackage("fresh", {
+      dependencies: { "@acme/source": "1.0.0", peer: "file:../peer" },
+      devDependencies: { built: "^1.0.0" },
+      optionalDependencies: { built: "^1.0.0" },
+    });
+    const packages = ["fresh", "@acme/source", "peer", "built"].map(directory);
+    await run((bun) => bun.linkWorkspace({ repositories: packages, scope: LinkScope.Workspace() }));
+    expect(existsSync(path.join(directory("fresh"), "node_modules"))).toBe(false);
+    writePackage("fresh", { devDependencies: { built: "^1.0.0" } });
+    await run((bun) => bun.linkWorkspace({ repositories: packages, scope: LinkScope.Touching({ directory: directory("fresh") }) }));
+    expect(existsSync(installedIn("fresh", "built"))).toBe(false);
+    await run((bun) => bun.linkWorkspace({ repositories: packages, scope: LinkScope.Workspace() }));
+    expect(pointsAt("fresh", "built")).toBe(path.join(directory("built"), "dist", "base"));
   });
 
   test("no package.json changes, nothing runs, and linking again changes nothing", async () => {
