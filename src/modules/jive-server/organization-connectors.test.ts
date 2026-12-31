@@ -253,7 +253,7 @@ test("ordinary discovery preserves declarations when provided and accepts older 
 
 test("neither discovery route returns a different organization's catalog", async () => {
   const wrong = { ...sampleCatalog, organization: "elsewhere", declaredResources: [gitHostOrganization] };
-  const refusal = { status: "refused", reason: "The server returned a catalog for a different organization." };
+  const refusal = { status: "refused", reason: "The server returned a catalog for a different organization." } as const;
   expect(await userCatalog(wrong)).toEqual(refusal);
   const job = await discoverAsJob({ ...ANSWERS, answerJob: () => Response.json(wrong) });
   expect(job.result).toEqual(e.Result.succeed(refusal));
