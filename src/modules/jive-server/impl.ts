@@ -385,7 +385,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   *discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError> {
-    return yield* this.callOrganizationServer({
+    const reply = yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
       kind: "query",
@@ -393,6 +393,10 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       args: {},
       value: DiscoverResultValue,
     });
+    if (reply.status === "discovered" && reply.organization !== input.organization) {
+      return { status: "refused", reason: "The server returned a catalog for a different organization." };
+    }
+    return reply;
   }
 
   *declaredGitHostOrganizations(input: { readonly session: Session; readonly organization: string }): EffectGen<ReadonlyArray<string>, JiveServerError> {

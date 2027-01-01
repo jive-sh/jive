@@ -37,6 +37,7 @@ afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 const server = {
   reachable: true,
+  studioUnreachable: false,
   passkeyRefusal: "",
   replaceSession: false,
   requestedMemberships: e.Array.empty<string>(),
@@ -137,6 +138,13 @@ const layer = e.pipe(
           yield* e.Deferred.succeed(maybeStalled.value, true);
           return yield* e.Effect.never;
         }
+        if (organization === "studio" && server.studioUnreachable) {
+          return yield* new JiveServerUnreachable({
+            call: "connectors:discover",
+            url: "https://private.example.invalid",
+            transportFailure: "private transport detail",
+          });
+        }
         const maybeOwners = e.Option.fromUndefinedOr(declarations.get(organization));
         if (e.Option.isNone(maybeOwners))
           return yield* new JiveServerRefused({
@@ -213,6 +221,7 @@ beforeEach(() => {
   rmSync(paths.sessionFile, { force: true });
   Object.assign(server, {
     reachable: true,
+    studioUnreachable: false,
     passkeyRefusal: "",
     replaceSession: false,
     requestedMemberships: [],
@@ -311,7 +320,33 @@ describe("Git host organization", () => {
     expect(gitHostRequests).toEqual([]);
     server.reachable = true;
     declarations.delete("studio");
-    expect(await answers(request)).toEqual([unconfirmed]);
+    expect(await answers(request)).toEqual([
+      answered('{"_tag":"Refused","reason":"Could not read Git host declarations for studio. Check access and the organization server version."}'),
+    ]);
+  });
+
+  test("an unreachable server names the organization without its URL or transport detail", async () => {
+    signIn();
+    server.studioUnreachable = true;
+    expect(await answers(request)).toEqual([
+      answered('{"_tag":"Refused","reason":"Could not reach studio to check its Git host declarations. Check the connection and try again."}'),
+    ]);
+  });
+
+  test("reports every organization that failed without disclosing server details", async () => {
+    signIn();
+    declarations.clear();
+    const reply = e.Option.getOrThrow(e.Array.head(await answers(request)));
+    expect(reply).toContain("Could not read Git host declarations for acme.");
+    expect(reply).toContain("Could not read Git host declarations for studio.");
+    expect(reply).not.toContain("Private server detail");
+  });
+
+  test("a session change also discards the previous session's organization diagnostics", async () => {
+    signIn();
+    server.replaceSession = true;
+    declarations.delete("studio");
+    expect(await answers(request)).toEqual([answered('{"_tag":"Refused","reason":"The signed-in session changed during the Git host lookup. Try again."}')]);
   });
 
   test("an organization that never answers cannot hold the request open", async () => {
@@ -340,7 +375,7 @@ describe("Git host organization", () => {
         e.Effect.provide(TestClock.layer()),
       ),
     );
-    expect(encodeLine(reply)).toBe(unconfirmed);
+    expect(encodeLine(reply)).toBe(answered('{"_tag":"Refused","reason":"Git host lookup timed out waiting for studio. Try again."}'));
   });
 
   test("only the installed CLI can ask, and a pipeline session cannot substitute for a user", async () => {
