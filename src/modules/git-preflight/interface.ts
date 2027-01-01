@@ -31,8 +31,7 @@ export const ActiveRepositoryRead = e.Schema.Struct({
 export type ActiveRepositoryRead = typeof ActiveRepositoryRead.Type;
 
 export type RepositoryReadResult =
-  | ActiveRepositoryRead
-  | { readonly status: "unavailable" | "unbound" | "ambiguous" | "conflict" | "refused"; readonly reason: string };
+  ActiveRepositoryRead | { readonly status: "unavailable" | "unbound" | "ambiguous" | "conflict" | "refused"; readonly reason: string };
 
 export interface CheckoutTree extends RepositorySelection {
   readonly complete: boolean;
