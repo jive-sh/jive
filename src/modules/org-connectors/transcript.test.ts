@@ -1382,6 +1382,62 @@ test.each(COMMAND_LINES.map((args) => ({ name: show(args), args })))("$name", as
   expect(await transcript({ as: "user", stdin: '{"name":"from stdin"}', args })).toMatchSnapshot();
 });
 
+test.each([
+  { name: "the action failed", canManage: true, reason: "The installation request failed.", threw: true },
+  { name: "installation failed", canManage: true, reason: "Could not install jive-connector-missing.", threw: false },
+  { name: "a member cannot install", canManage: false, reason: "Only an owner of this organization may manage connectors.", threw: false },
+  {
+    name: "automatic installation is unavailable",
+    canManage: true,
+    reason: "Connector jive-connector-missing is not installed and automatic connector installation is not enabled on this organization.",
+    threw: false,
+  },
+])("connect reports why $name without retrying or polling", async ({ canManage, reason, threw }) => {
+  const actions: Array<FakeRequest> = [];
+  const result = await transcript({ as: "user", stdin: "", args: ["org", "acme", "connect", "missing"] }, (request) => {
+    if (request.url.endsWith("/api/action")) actions.push(request);
+    const { path } = convexCall(request);
+    if (path === "connectors:discover") return convexSuccess({ ...base, canManage });
+    if (path !== "connectors:connect") return answerOf(request);
+    if (threw) return Response.json({ status: "error", errorMessage: "Uncaught ConvexError", errorData: reason });
+    return convexSuccess({ status: "refused", reason });
+  });
+  expect(actions.map(convexCall)).toEqual([{ path: "connectors:connect", args: { sessionToken, connector: "missing" } }]);
+  expect(result).toEndWith(`Error ${reason}\nexit 1`);
+  expect(result).not.toMatch(/Connected |Queued installation|already pending/);
+});
+
+// The CLI accepts the same result union from connect and pollConnect, including installation replies.
+const deviceInstall = {
+  status: "installing",
+  connector: "device",
+  package: "jive-connector-device",
+  version: "1.0.0",
+  commit: "abc",
+  repository: "acme/org",
+};
+const wrongOwner = "This connect request belongs to another owner.";
+
+test.each([
+  { name: "queued installation", reply: { ...deviceInstall, alreadyPending: false }, message: "Queued installation of connector device", exit: 0 },
+  { name: "pending installation", reply: { ...deviceInstall, alreadyPending: true }, message: "install is already pending", exit: 0 },
+  { name: "owner refusal", reply: { status: "refused", reason: wrongOwner }, message: wrongOwner, exit: 1 },
+])("connect stops polling on $name", async ({ reply, message, exit }) => {
+  const actions: Array<FakeRequest> = [];
+  const result = await transcript({ as: "user", stdin: "", args: ["org", "acme", "connect", "device"] }, (request) => {
+    if (request.url.endsWith("/api/action")) actions.push(request);
+    if (convexCall(request).path === "connectors:pollConnect" && actions.length === 2) return convexSuccess(reply);
+    return answerOf(request);
+  });
+  expect(actions.map(convexCall)).toEqual([
+    { path: "connectors:connect", args: { sessionToken, connector: "device" } },
+    { path: "connectors:pollConnect", args: { sessionToken, connector: "device", id: "default", requestId: "r1" } },
+  ]);
+  expect(result).toContain(message);
+  expect(result).toEndWith(`exit ${exit}`);
+  expect(result).not.toContain("Connected ");
+});
+
 test("CI validates against the repository's resource binding without overriding the server's connection choice", async () => {
   // Only other.default offers spin. Both the provider-wide binding and the organization default select demo.prod.
   const scope = { scopeKind: "repository", scopeId: "421", provider: "things" };
