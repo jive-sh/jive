@@ -1,4 +1,4 @@
-import type * as e from "effect";
+import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { BadPreconditionsError } from "@/errors";
 import type { GitIdentity } from "@/modules/git/identity";
@@ -21,14 +21,17 @@ export interface VerifiedAuthor extends AuthorSelection {
   readonly gitIdentity: GitIdentity;
 }
 
+export const ActiveRepositoryRead = e.Schema.Struct({
+  status: e.Schema.Literal("active"),
+  source: e.Schema.Literals(["binding", "unique"]),
+  connectionId: e.Schema.String.check(e.Schema.isPattern(/^[^:@/\\\s\p{Cc}\p{Cf}\p{Cs}]+:[^:@/\\\s\p{Cc}\p{Cf}\p{Cs}]+$/u)),
+  ref: e.Schema.String.check(e.Schema.isPattern(/^github\.[^:@/\\\s\p{Cc}\p{Cf}\p{Cs}]+$/u)),
+  mount: e.Schema.NonEmptyString,
+});
+export type ActiveRepositoryRead = typeof ActiveRepositoryRead.Type;
+
 export type RepositoryReadResult =
-  | {
-      readonly status: "active";
-      readonly source: "binding" | "unique";
-      readonly connectionId: string;
-      readonly ref: string;
-      readonly mount: string;
-    }
+  | ActiveRepositoryRead
   | { readonly status: "unavailable" | "unbound" | "ambiguous" | "conflict" | "refused"; readonly reason: string };
 
 export interface CheckoutTree extends RepositorySelection {
@@ -48,15 +51,19 @@ export interface IGitSetupReader {
     readonly session: Session;
   }): EffectGen<e.Result.Result<VerifiedAuthor, GitAuthorFailure>, BadPreconditionsError>;
   /** Only the organization can see both disconnected and numeric bindings. A missing query fails closed. */
-  resolveRepositoryReadConnection(input: RepositorySelection & {
-    readonly session: Session;
-  }): EffectGen<RepositoryReadResult, BadPreconditionsError>;
+  resolveRepositoryReadConnection(
+    input: RepositorySelection & {
+      readonly session: Session;
+    },
+  ): EffectGen<RepositoryReadResult, BadPreconditionsError>;
   /** Read exactly this repository and connection once, under the same member session. */
-  checkoutTree(input: RepositorySelection & {
-    readonly session: Session;
-    readonly connection: Extract<RepositoryReadResult, { status: "active" }>;
-    readonly maybeCommit: e.Option.Option<string>;
-  }): EffectGen<CheckoutTree, BadPreconditionsError>;
+  checkoutTree(
+    input: RepositorySelection & {
+      readonly session: Session;
+      readonly connection: ActiveRepositoryRead;
+      readonly maybeCommit: e.Option.Option<string>;
+    },
+  ): EffectGen<CheckoutTree, BadPreconditionsError>;
 }
 
 export interface PlannedRepository extends VerifiedAuthor {

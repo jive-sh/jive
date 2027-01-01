@@ -1,11 +1,11 @@
 import * as e from "effect";
 import { BadPreconditionsError } from "@/errors";
 import { containsCredential } from "./connections";
-import type { RepositoryReadResult, RepositorySelection } from "./interface";
+import { ActiveRepositoryRead, type RepositoryReadResult, type RepositorySelection } from "./interface";
 
 export interface RepositoryRead {
   readonly target: RepositorySelection;
-  readonly connection: Extract<RepositoryReadResult, { status: "active" }>;
+  readonly connection: ActiveRepositoryRead;
 }
 
 export function unavailableRead({ repo }: RepositorySelection) {
@@ -15,17 +15,15 @@ export function unavailableRead({ repo }: RepositorySelection) {
   });
 }
 
+const decodeActive = e.Schema.decodeUnknownOption(ActiveRepositoryRead, { onExcessProperty: "error" });
+
 /** A ref labels a connection. Only the mount-qualified component ID can select it for the read. */
 export function repositoryRead(target: RepositorySelection, result: RepositoryReadResult, sessionToken: string) {
-  if (result?.status !== "active" || (result.source !== "binding" && result.source !== "unique")) return e.Option.none<RepositoryRead>();
-  const { connectionId, mount, ref, source } = result;
-  if (
-    Object.keys(result).some((key) => !["status", "source", "connectionId", "mount", "ref"].includes(key)) ||
-    typeof connectionId !== "string" || typeof mount !== "string" || typeof ref !== "string" ||
-    !/^[^:@/\\\s\p{Cc}\p{Cf}\p{Cs}]+:[^:@/\\\s\p{Cc}\p{Cf}\p{Cs}]+$/u.test(connectionId) ||
-    !connectionId.startsWith(mount + ":") ||
-    !/^github\.[^:@/\\\s\p{Cc}\p{Cf}\p{Cs}]+$/u.test(ref) ||
-    containsCredential(connectionId, sessionToken) || containsCredential(ref, sessionToken)
-  ) return e.Option.none<RepositoryRead>();
-  return e.Option.some<RepositoryRead>({ target, connection: { status: "active", source, mount, connectionId, ref } });
+  const maybeConnection = decodeActive(result);
+  if (e.Option.isNone(maybeConnection)) return e.Option.none<RepositoryRead>();
+  const { connectionId, mount, ref } = maybeConnection.value;
+  if (!connectionId.startsWith(mount + ":") || containsCredential(connectionId, sessionToken) || containsCredential(ref, sessionToken)) {
+    return e.Option.none<RepositoryRead>();
+  }
+  return e.Option.some<RepositoryRead>({ target, connection: maybeConnection.value });
 }

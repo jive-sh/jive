@@ -35,10 +35,11 @@ import type { IGitPreflight, PlannedRepository, RepositorySelection } from "./in
 const matches = (requested: RepositorySelection, returned: RepositorySelection) =>
   requested.organization === returned.organization && sameRepository(requested.repo, returned.repo);
 
-const signInChanged = () => new BadPreconditionsError({
-  cause: "Git author selection requires the same personal Jive sign-in throughout setup",
-  fix: "Run `jive user login` outside CI and retry",
-});
+const signInChanged = () =>
+  new BadPreconditionsError({
+    cause: "Git author selection requires the same personal Jive sign-in throughout setup",
+    fix: "Run `jive user login` outside CI and retry",
+  });
 
 export class GitPreflightImpl
   extends implementing(modules.gitPreflight).uses(
@@ -72,8 +73,8 @@ export class GitPreflightImpl
       if ([repo.org, repo.repo, relativePath].some((value) => containsCredential(value, user.sessionToken))) return yield* checkoutConflict("the checkout");
       paths.add(key);
       const login = repo.org.toLowerCase();
-      const known = owners.get(login);
-      const organization = known !== undefined ? known : yield* this.resolveOwner(repo.org);
+      const maybeKnown = e.Option.fromUndefinedOr(owners.get(login));
+      const organization = e.Option.isSome(maybeKnown) ? maybeKnown.value : yield* this.resolveOwner(repo.org);
       if (!/^[a-z0-9][a-z0-9-]*$/.test(organization) || containsCredential(organization, user.sessionToken)) return yield* checkoutConflict("the checkout");
       if (source._tag === "Existing") yield* this.requireSameUser(user, organization);
       owners.set(login, organization);
@@ -82,9 +83,9 @@ export class GitPreflightImpl
       if (source._tag !== "Existing") {
         const maybePin = source._tag === "Gitlink" ? e.Option.some(source.commit) : e.Option.none<string>();
         const read = yield* this.resolveRead(selection, user);
-        const response = yield* e.Effect.result(e.Effect.gen(() =>
-          gitSetupReader.checkoutTree({ ...read.target, session: user, connection: read.connection, maybeCommit: maybePin }),
-        ));
+        const response = yield* e.Effect.result(
+          e.Effect.gen(() => gitSetupReader.checkoutTree({ ...read.target, session: user, connection: read.connection, maybeCommit: maybePin })),
+        );
         yield* this.requireSameUser(user, organization);
         if (e.Result.isFailure(response)) return yield* unavailableRead(selection);
         const tree = response.success;
@@ -118,10 +119,11 @@ export class GitPreflightImpl
     const ambiguous = choices.filter(({ candidates }) => candidates.length > 1);
     let answer = "";
     if (ambiguous.length > 0) {
-      const terminalRequired = () => new BadPreconditionsError({
-        cause: "Several Git host connections are available for " + ambiguous.map(({ target }) => repositoryLabel(target)).join(", "),
-        fix: "Retry in an interactive terminal to choose a Git author connection for each repository",
-      });
+      const terminalRequired = () =>
+        new BadPreconditionsError({
+          cause: "Several Git host connections are available for " + ambiguous.map(({ target }) => repositoryLabel(target)).join(", "),
+          fix: "Retry in an interactive terminal to choose a Git author connection for each repository",
+        });
       if (!(yield* prompt.isInteractive())) return yield* terminalRequired();
       answer = yield* e.pipe(
         e.Effect.gen(() => prompt.ask(reviewQuestion(ambiguous))),
@@ -130,7 +132,7 @@ export class GitPreflightImpl
     }
     const selected = selectConnections({ choices, answer });
     if (e.Result.isFailure(selected)) return yield* selected.failure;
-    yield* this.requireSameUser(user);
+    for (const organization of new Set(owners.values())) yield* this.requireSameUser(user, organization);
 
     const reviewed: Selected[] = [];
     // The terminal can stay open indefinitely. Check the original choices by identity, never by row number again.
@@ -142,8 +144,11 @@ export class GitPreflightImpl
       yield* this.confirmReads(reads, user);
       const fresh = yield* this.choices({ inventory, user });
       for (const [index, { target, connection }] of selected.success.entries()) {
-        const current = fresh[index];
-        if (current === undefined || (choices[index]?.candidates.length === 1 && current.candidates.length !== 1)) {
+        const maybeCurrent = e.Array.get(fresh, index);
+        const maybeOriginal = e.Array.get(choices, index);
+        if (e.Option.isNone(maybeCurrent) || e.Option.isNone(maybeOriginal)) return yield* this.changed(repositoryLabel(target));
+        const current = maybeCurrent.value;
+        if (maybeOriginal.value.candidates.length === 1 && current.candidates.length !== 1) {
           return yield* this.changed(repositoryLabel(target));
         }
         const maybeConnection = e.Array.findFirst(
@@ -177,9 +182,7 @@ export class GitPreflightImpl
 
   private *resolveRead(target: RepositorySelection, user: Session): EffectGen<RepositoryRead, BadPreconditionsError> {
     yield* this.requireSameUser(user, target.organization);
-    const response = yield* e.Effect.result(e.Effect.gen(() =>
-      this.dependencies.gitSetupReader.resolveRepositoryReadConnection({ ...target, session: user }),
-    ));
+    const response = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.gitSetupReader.resolveRepositoryReadConnection({ ...target, session: user })));
     yield* this.requireSameUser(user, target.organization);
     if (e.Result.isFailure(response)) return yield* unavailableRead(target);
     const maybeRead = repositoryRead(target, response.success, user.sessionToken);
@@ -192,9 +195,12 @@ export class GitPreflightImpl
     for (const { target, connection } of reads) {
       const { connection: current } = yield* this.resolveRead(target, user);
       if (
-        current.source !== connection.source || current.connectionId !== connection.connectionId ||
-        current.mount !== connection.mount || current.ref !== connection.ref
-      ) return yield* unavailableRead(target);
+        current.source !== connection.source ||
+        current.connectionId !== connection.connectionId ||
+        current.mount !== connection.mount ||
+        current.ref !== connection.ref
+      )
+        return yield* unavailableRead(target);
     }
   }
 
@@ -212,10 +218,10 @@ export class GitPreflightImpl
     );
   }
 
-  private *requireSameUser(expected: Session, organization?: string): EffectGen<void, BadPreconditionsError> {
+  private *requireSameUser(expected: Session, organization: string): EffectGen<void, BadPreconditionsError> {
     const { session, OSPlatform: os } = this.dependencies;
     if (yield* isCiContext(os, session)) return yield* signInChanged();
-    if (organization !== undefined && e.Option.isSome(yield* session.currentCiJob(organization))) return yield* signInChanged();
+    if (e.Option.isSome(yield* session.currentCiJob(organization))) return yield* signInChanged();
     if (!sameGitAuthorMember({ session: expected, maybeCurrent: yield* session.currentUser() })) return yield* signInChanged();
   }
 
@@ -226,7 +232,10 @@ export class GitPreflightImpl
     });
   }
 
-  private *choices({ inventory, user }: {
+  private *choices({
+    inventory,
+    user,
+  }: {
     readonly inventory: ReadonlyArray<Target>;
     readonly user: Session;
   }): EffectGen<ReadonlyArray<Choice>, BadPreconditionsError> {
@@ -237,36 +246,37 @@ export class GitPreflightImpl
     for (const target of inventory) {
       const { organization, repo } = target;
       const owner = repo.org.toLowerCase();
-      let candidates = byOwner.get(owner);
-      if (candidates === undefined) {
-        let catalog = catalogs.get(organization);
-        if (catalog === undefined) {
-          yield* this.requireSameUser(user, organization);
-          const response = yield* e.Effect.result(e.Effect.gen(() => jiveServer.discoverOrganizationConnectors({ session: user, organization })));
-          yield* this.requireSameUser(user, organization);
-          if (e.Result.isFailure(response) || response.success.status === "refused") {
-            return yield* new BadPreconditionsError({
-              cause: "Jive could not read Git host connections for " + repositoryLabel(target),
-              fix: "Check your sign-in, membership and access to the organization server, then retry",
-            });
-          }
-          catalog = response.success;
-          catalogs.set(organization, catalog);
-        }
-        const eligible = eligibleConnections({ catalog, target, sessionToken: user.sessionToken, now: yield* e.Clock.currentTimeMillis });
-        if (e.Result.isFailure(eligible)) return yield* eligible.failure;
-        candidates = eligible.success;
-        byOwner.set(owner, candidates);
+      const maybeCandidates = e.Option.fromUndefinedOr(byOwner.get(owner));
+      if (e.Option.isSome(maybeCandidates)) {
+        choices.push({ target, candidates: maybeCandidates.value });
+        continue;
       }
-      choices.push({ target, candidates });
+      const maybeCatalog = e.Option.fromUndefinedOr(catalogs.get(organization));
+      let catalog: DiscoveredCatalog;
+      if (e.Option.isSome(maybeCatalog)) {
+        catalog = maybeCatalog.value;
+      } else {
+        yield* this.requireSameUser(user, organization);
+        const response = yield* e.Effect.result(e.Effect.gen(() => jiveServer.discoverOrganizationConnectors({ session: user, organization })));
+        yield* this.requireSameUser(user, organization);
+        if (e.Result.isFailure(response) || response.success.status === "refused") {
+          return yield* new BadPreconditionsError({
+            cause: "Jive could not read Git host connections for " + repositoryLabel(target),
+            fix: "Check your sign-in, membership and access to the organization server, then retry",
+          });
+        }
+        catalog = response.success;
+        catalogs.set(organization, catalog);
+      }
+      const eligible = eligibleConnections({ catalog, target, sessionToken: user.sessionToken, now: yield* e.Clock.currentTimeMillis });
+      if (e.Result.isFailure(eligible)) return yield* eligible.failure;
+      byOwner.set(owner, eligible.success);
+      choices.push({ target, candidates: eligible.success });
     }
     return choices;
   }
 
-  private *readAuthor({ selected, user }: {
-    readonly selected: Selected;
-    readonly user: Session;
-  }): EffectGen<PlannedRepository, BadPreconditionsError> {
+  private *readAuthor({ selected, user }: { readonly selected: Selected; readonly user: Session }): EffectGen<PlannedRepository, BadPreconditionsError> {
     const { target, connection } = selected;
     const { repo, organization } = target;
     const { connectionId, mount } = connection;
