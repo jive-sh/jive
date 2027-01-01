@@ -1,4 +1,7 @@
+import { Database } from "bun:sqlite";
 import * as e from "effect";
+import { createHash } from "node:crypto";
+import { rmdirSync } from "node:fs";
 import * as path from "node:path";
 import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
@@ -9,6 +12,22 @@ import { PACKAGES_DIRECTORY, isPackageName, packageRelativePath } from "@/module
 import { shellQuote } from "@/modules/command-echo/shell-command";
 import { GITHUB_HTTPS, GITHUB_SSH, githubHttpsUrl, repoOfGitHubRemote } from "./github-remote";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
+import {
+  CommitId,
+  creationMarker,
+  PackageCreation,
+  FirstCommitLookup,
+  type FirstCommitTarget,
+  OrganizationName,
+  PendingFirstCommit,
+  sameSelection,
+  sameTarget,
+  type FirstCommitIntent,
+  type FirstCommitPins,
+  type FirstCommitPlan,
+  type FirstCommitRequest,
+  type VerifiedFirstCommit,
+} from "./first-commit";
 import type { GitIdentity } from "./identity";
 import {
   LoadOutcome,
@@ -36,8 +55,25 @@ interface CreatedPackage {
   readonly packageName: string;
   readonly key: string;
   readonly value: string;
+  readonly identity: string;
+  readonly maybeCreation: e.Option.Option<PackageCreation>;
+  readonly maybeFirstCommit: e.Option.Option<PendingFirstCommit>;
   readonly file: string;
 }
+
+const matchesSetup = (
+  maybeCreation: CreatedPackage["maybeCreation"],
+  selection: Pick<FirstCommitRequest, "packageName" | "visibility" | "branch">,
+) => e.Option.exists(e.Option.flatMap(maybeCreation, (creation) => creation.maybeSetup), (setup) =>
+  setup.packageName === selection.packageName && setup.branch === selection.branch && setup.visibility === selection.visibility,
+);
+
+// A digest keeps arbitrary package names, directory identities and branch names out of ref paths.
+// A changed creation or canonical record (including both provider IDs) cannot borrow another pin.
+const pinNamespace = ({ packageName, identity }: Pick<CreatedPackage, "packageName" | "identity">) =>
+  `refs/jive/first-commits/${createHash("sha256").update(packageName).update("\0").update(identity).digest("hex")}`;
+const pinRef = (created: Pick<CreatedPackage, "packageName" | "identity" | "value">) =>
+  `${pinNamespace(created)}/${createHash("sha256").update(created.value).digest("hex")}`;
 
 interface PackageTarget {
   readonly workspaceRoot: string;
@@ -45,7 +81,7 @@ interface PackageTarget {
   readonly packageName: string;
 }
 const GITLINK_MODE = "160000";
-const ORGANIZATION_NAME = /^[a-z0-9][a-z0-9-]*$/;
+const validOrganization = e.Schema.is(OrganizationName);
 
 /** One entry of a .gitmodules. */
 interface SubmoduleEntry {
@@ -103,16 +139,481 @@ export class GitImpl
     return maybeLoaded.value;
   }
 
-  *recordCreatedPackage({ workspaceRoot, repo, packageName }: PackageTarget): EffectGen<void, BadPreconditionsError> {
-    const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
-    const file = path.join(gitDirectory, CREATED_PACKAGES);
-    yield* this.checkEntry(file, "File");
-    const value = yield* this.packageIdentity({ workspaceRoot, repo, packageName });
-    // A package can be recreated for another repository. Never silently choose between two packages for the same repository.
-    yield* this.git(["config", "--file", file, "--replace-all", "--", `package.${packageName}.repository`, value], workspaceRoot, "capture");
+  /** Git writers honor the hard link. Only a process holding the SQLite transaction may reuse it after a crash. */
+  private *withCreationWriter<A>(
+    file: string,
+    work: (assertReservation: e.Effect.Effect<void, BadPreconditionsError>) => e.Effect.Effect<A, BadPreconditionsError>,
+  ): EffectGen<A, BadPreconditionsError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const guard = `${file}.writer.sqlite`;
+    const marker = `${file}.reservation`;
+    const lock = `${file}.lock`;
+    const unavailable = () =>
+      new BadPreconditionsError({
+        cause: "Jive could not reserve the workspace's package creation records",
+        fix: "Let any other package operation finish, then retry. Check the workspace's Git directory if this persists",
+      });
+    yield* this.checkEntry(guard, "File");
+    for (const suffix of ["-journal", "-wal", "-shm"]) yield* this.checkEntry(guard + suffix, "Absent");
+
+    // A regular Git lock (including a lock left by an older CLI) has no such identity. Never take it over.
+    const ownsLock = e.Effect.gen(function* () {
+      const stable = yield* e.pipe(fs.lstat(marker), e.Effect.mapError(unavailable));
+      const current = yield* e.pipe(fs.lstat(lock), e.Effect.mapError(unavailable));
+      if (
+        stable.type !== "File" ||
+        current.type !== "File" ||
+        stable.dev !== current.dev ||
+        stable.size > 0n ||
+        e.Option.isNone(stable.ino) ||
+        !e.Option.contains(current.ino, stable.ino.value) ||
+        !e.Option.contains(stable.nlink, 2n) ||
+        !e.Option.contains(current.nlink, 2n)
+      ) return yield* unavailable();
+    });
+
+    return yield* e.Effect.acquireUseRelease(
+      e.Effect.try({ try: () => new Database(guard), catch: unavailable }),
+      (db) =>
+        e.Effect.uninterruptible(
+          e.Effect.gen(function* () {
+            yield* e.Effect.try({
+              try: () => {
+                db.run("PRAGMA busy_timeout = 0");
+                db.run("BEGIN EXCLUSIVE");
+              },
+              catch: unavailable,
+            });
+            const existing = yield* e.Effect.result(fs.lstat(marker));
+            if (e.Result.isFailure(existing)) {
+              if (existing.failure.reason._tag !== "NotFound") return yield* unavailable();
+              yield* e.pipe(fs.writeFileString(marker, "", { flag: "wx", mode: 0o600 }), e.Effect.mapError(unavailable));
+            }
+            const markerInfo = yield* e.pipe(fs.lstat(marker), e.Effect.mapError(unavailable));
+            if (markerInfo.type !== "File" || markerInfo.size > 0n || e.Option.isNone(markerInfo.ino)) return yield* unavailable();
+            if (e.Option.contains(markerInfo.nlink, 1n)) {
+              yield* e.pipe(fs.link(marker, lock), e.Effect.mapError(unavailable));
+            }
+            yield* ownsLock;
+            const result = yield* e.Effect.result(work(ownsLock));
+            yield* ownsLock;
+            yield* e.pipe(fs.remove(lock), e.Effect.mapError(unavailable));
+            if (e.Result.isFailure(result)) return yield* e.Effect.fail(result.failure);
+            return result.success;
+          }),
+        ),
+      (db) => e.Effect.sync(() => db.close()),
+    );
   }
 
-  *loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
+  private *editCreations<A>(
+    file: string,
+    edit: (locked: string) => e.Effect.Effect<A, BadPreconditionsError>,
+  ): EffectGen<A, BadPreconditionsError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const failed = ({ message }: { readonly message: string }) =>
+      BadPreconditionsError.fromInternalError("Cannot update the workspace's package creation records", message);
+    return yield* this.withCreationWriter(file, (assertReservation) =>
+      e.Effect.scoped(
+        e.Effect.gen({ self: this }, function* () {
+          // An orphaned git config process can finish only in its own draft directory.
+          const scratch = yield* e.pipe(
+            fs.makeTempDirectoryScoped({ directory: path.dirname(file), prefix: "jive-records-" }),
+            e.Effect.mapError(failed),
+          );
+          const draft = path.join(scratch, "records");
+          const contents = e.Option.isSome(yield* this.checkEntry(file, "File"))
+            ? yield* e.pipe(fs.readFile(file), e.Effect.mapError(failed))
+            : new Uint8Array();
+          yield* e.pipe(fs.writeFile(draft, contents, { flag: "wx", mode: 0o600 }), e.Effect.mapError(failed));
+          const result = yield* edit(draft);
+          if (e.Option.isNone(yield* this.checkEntry(draft, "File"))) return yield* failed({ message: "Missing draft" });
+          yield* assertReservation;
+          yield* e.pipe(fs.rename(draft, file), e.Effect.mapError(failed));
+          return result;
+        }),
+      ),
+    );
+  }
+
+  *recordCreatedPackage(target: PackageTarget & { readonly generation: string }): EffectGen<void, BadPreconditionsError> {
+    const { workspaceRoot, packageName } = target;
+    const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
+    const key = `package.${packageName}.repository`;
+    yield* this.editCreations(file, (locked) =>
+      e.Effect.gen({ self: this }, function* () {
+        const previous = yield* this.gitAllowingFailure(["config", "--file", locked, "--no-includes", "--null", "--get-all", key], workspaceRoot);
+        if (previous.exitCode !== 1 || previous.stderr !== "") {
+          // Never supersede a pinned creation. Its push may already have succeeded.
+          if (previous.exitCode !== 0 || !/^[^\n\0]+\n[^\n\0]+\0$/.test(previous.stdout)) return yield* this.changedPackage(target);
+          const identity = previous.stdout.slice(0, -1);
+          yield* this.assertPin(workspaceRoot, target.repo, { packageName, identity, value: identity, maybeFirstCommit: e.Option.none() });
+        }
+        const value = yield* this.packageIdentity(target, e.Option.some({ generation: target.generation, maybeSetup: e.Option.none() }));
+        yield* this.git(["config", "--file", locked, "--replace-all", "--", key, value], workspaceRoot, "capture");
+      }),
+    );
+  }
+
+  *repositorySetup({ workspaceRoot, selection, maybeGeneration }: Parameters<IGit["repositorySetup"]>[0]): ReturnType<IGit["repositorySetup"]> {
+    const { repo, packageName, branch, visibility } = selection;
+    const target = { workspaceRoot, repo, packageName };
+    const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
+    const mismatch = () => new BadPreconditionsError({
+      cause: `Jive could not match ${packageRelativePath(packageName)} to a completed package creation with these repository settings.`,
+      fix: "Keep the original folder and use the original retry command in the same workspace.",
+    });
+    const open = (records: string) => e.Effect.gen({ self: this }, function* () {
+      const maybeCreated = yield* this.readCreationRecord({ workspaceRoot, repo, file: records });
+      if (e.Option.isNone(maybeCreated) && e.Option.isNone(maybeGeneration)) {
+        const relativePath = packageRelativePath(packageName);
+        const registered = (yield* this.submoduleEntries(workspaceRoot)).some(
+          (entry) => entry.path === relativePath && e.Option.exists(repoOfGitHubRemote(entry.url), (named) => named.equals(repo)),
+        );
+        if (registered && (yield* this.isGitlink({ workspaceRoot, relativePath }))) {
+          return yield* new BadPreconditionsError({
+            cause: `${repo.org}/${repo.repo} is already attached at ${relativePath}`,
+            fix: `Run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo} to finish installation and linking`,
+          });
+        }
+      }
+      if (e.Option.isNone(maybeCreated) || maybeCreated.value.packageName !== packageName) return yield* mismatch();
+      const { identity, key, value, maybeCreation } = maybeCreated.value;
+      if (e.Option.isNone(maybeCreation)) return yield* mismatch();
+      const { generation, maybeSetup } = maybeCreation.value;
+      if ((yield* this.packageIdentity(target, maybeCreation)) !== identity) return yield* mismatch();
+      if (e.Option.isNone(maybeGeneration)) {
+        if (!matchesSetup(maybeCreation, selection)) return yield* mismatch();
+        yield* this.resumeCreationPin(workspaceRoot, repo, maybeCreated.value);
+        return identity;
+      }
+      yield* this.assertPin(workspaceRoot, repo, maybeCreated.value);
+      if (generation !== maybeGeneration.value || e.Option.isSome(maybeSetup) || value !== identity) return yield* mismatch();
+      const completed = yield* this.packageIdentity(target, e.Option.some({
+        generation, maybeSetup: e.Option.some({ packageName, branch, visibility }),
+      }));
+      yield* this.git(["config", "--file", records, "--fixed-value", "--replace-all", key, completed, value], workspaceRoot, "capture");
+      return completed;
+    });
+    return yield* this.editCreations(file, open);
+  }
+
+  *firstCommitIntent(request: FirstCommitRequest): EffectGen<FirstCommitIntent, BadPreconditionsError> {
+    const { created } = yield* this.readFirstCommit(request);
+    return { request, creation: { packageName: created.packageName, identity: created.identity }, maybePlan: created.maybeFirstCommit };
+  }
+
+  *pinFirstCommit({ intent, ownerId, repositoryId }: FirstCommitPins): EffectGen<FirstCommitPlan, BadPreconditionsError> {
+    const { packageName, ...selection } = intent.request;
+    const target = { ...selection, ownerId, repositoryId };
+    const workspaceRoot = yield* this.workspaceRoot();
+    const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
+    yield* this.editCreations(file, (locked) =>
+      e.Effect.gen({ self: this }, function* () {
+        const { created, repo } = yield* this.firstCommitContext({ workspaceRoot, file: locked, target });
+        const maybeCurrentRoot = e.Option.flatMap(created.maybeFirstCommit, (plan) => plan.maybeSignedRoot);
+        if (
+          created.packageName !== packageName ||
+          created.packageName !== intent.creation.packageName ||
+          created.identity !== intent.creation.identity ||
+          e.Option.exists(
+            intent.maybePlan,
+            (previous) =>
+              !sameTarget(previous.target, target) ||
+              e.Option.isNone(created.maybeFirstCommit) ||
+              e.Option.exists(previous.maybeSignedRoot, (root) => !e.Option.contains(maybeCurrentRoot, root)),
+          )
+        ) return yield* this.firstCommitMismatch(repo);
+        // Another invocation may have signed this exact target while the provider was answering.
+        if (e.Option.isSome(created.maybeFirstCommit)) return;
+        yield* this.writeFirstCommit({
+          workspaceRoot,
+          file: locked,
+          repo,
+          created,
+          plan: { creation: intent.creation, target, maybeSignedRoot: e.Option.none() },
+        });
+      }),
+    );
+    const current = yield* this.firstCommitFor(target);
+    if (current.creation.identity !== intent.creation.identity || current.creation.packageName !== packageName) {
+      return yield* this.firstCommitMismatch(new RepoIdentifier(target.owner, target.repository));
+    }
+    return current;
+  }
+
+  *firstCommitFor(target: FirstCommitTarget): EffectGen<FirstCommitPlan, BadPreconditionsError> {
+    const { created, repo } = yield* this.readFirstCommit(target);
+    if (e.Option.isNone(created.maybeFirstCommit)) return yield* this.firstCommitMismatch(repo);
+    return created.maybeFirstCommit.value;
+  }
+
+  private *readFirstCommit(
+    target: typeof FirstCommitLookup.Type,
+  ): EffectGen<{ readonly created: CreatedPackage; readonly repo: RepoIdentifier }, BadPreconditionsError> {
+    const workspaceRoot = yield* this.workspaceRoot();
+    const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
+    return yield* this.withCreationWriter(file, () =>
+      e.Effect.gen(() => this.firstCommitContext({ workspaceRoot, file, target })),
+    );
+  }
+
+  private *firstCommitContext({
+    workspaceRoot,
+    file,
+    target: requested,
+  }: {
+    readonly workspaceRoot: string;
+    readonly file: string;
+    readonly target: typeof FirstCommitLookup.Type;
+  }): EffectGen<{ readonly created: CreatedPackage; readonly repo: RepoIdentifier }, BadPreconditionsError> {
+    const repo = new RepoIdentifier(requested.owner, requested.repository);
+    const target = yield* e.pipe(
+      e.Schema.decodeUnknownEffect(FirstCommitLookup, { onExcessProperty: "error" })(requested),
+      e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+    );
+    if (!e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (named) => named.equals(repo))) {
+      return yield* this.firstCommitMismatch(repo);
+    }
+    yield* this.git(["check-ref-format", `refs/heads/${target.branch}`], workspaceRoot, "capture");
+    const maybeCreated = yield* this.createdPackage({ workspaceRoot, file, repo });
+    if (e.Option.isNone(maybeCreated)) return yield* this.firstCommitMismatch(repo);
+    const created = maybeCreated.value;
+    const { packageName, identity, maybeFirstCommit } = created;
+    const local = { workspaceRoot, repo, packageName };
+    if (!matchesSetup(created.maybeCreation, { ...target, packageName })) return yield* this.firstCommitMismatch(repo);
+    if ((yield* this.packageIdentity(local, created.maybeCreation)) !== identity) return yield* this.changedPackage(local);
+    if ("packageName" in target) {
+      if (target.packageName !== packageName || e.Option.exists(maybeFirstCommit, (pending) => !sameSelection(pending.target, target))) {
+        return yield* this.firstCommitMismatch(repo);
+      }
+    } else if (e.Option.exists(maybeFirstCommit, (pending) => !sameTarget(pending.target, target))) return yield* this.firstCommitMismatch(repo);
+    const maybeHead = yield* this.pendingHistory(local, created.value);
+    const maybeSignedRoot = e.Option.flatMap(maybeFirstCommit, (pending) => pending.maybeSignedRoot);
+    if (e.Option.isSome(maybeHead) && !e.Option.contains(maybeSignedRoot, maybeHead.value)) return yield* this.firstCommitMismatch(repo);
+    if (e.Option.isSome(maybeHead) && e.Option.isSome(maybeFirstCommit)) {
+      const directory = path.join(workspaceRoot, packageRelativePath(packageName));
+      yield* this.assertFirstCommitHead({ directory, repo, pending: maybeFirstCommit.value, commit: maybeHead.value });
+    }
+    yield* this.checkAdoption(local, maybeHead);
+    return { repo, created };
+  }
+
+  *recordSignedRoot({ plan, signedRoot }: { readonly plan: FirstCommitPlan; readonly signedRoot: string }): EffectGen<void, BadPreconditionsError> {
+    const workspaceRoot = yield* this.workspaceRoot();
+    const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
+    yield* this.editCreations(file, (locked) =>
+      e.Effect.gen({ self: this }, function* () {
+        const { created, repo } = yield* this.firstCommitContext({ workspaceRoot, file: locked, target: plan.target });
+        if (e.Option.isNone(created.maybeFirstCommit)) return yield* this.firstCommitMismatch(repo);
+        const current = created.maybeFirstCommit.value;
+        if (
+          plan.creation.packageName !== current.creation.packageName ||
+          plan.creation.identity !== current.creation.identity ||
+          e.Option.exists(plan.maybeSignedRoot, (root) => root !== signedRoot || !e.Option.contains(current.maybeSignedRoot, root)) ||
+          e.Option.exists(current.maybeSignedRoot, (root) => root !== signedRoot)
+        ) return yield* this.firstCommitMismatch(repo);
+        yield* this.assertSignedRoot({ directory: workspaceRoot, repo, signedRoot });
+        if (e.Option.isSome(current.maybeSignedRoot)) return;
+        yield* this.writeFirstCommit({ workspaceRoot, file: locked, created, repo, plan: { ...current, maybeSignedRoot: e.Option.some(signedRoot) } });
+      }),
+    );
+  }
+
+  private *writeFirstCommit({
+    workspaceRoot,
+    file,
+    repo,
+    created,
+    plan,
+  }: {
+    readonly workspaceRoot: string;
+    readonly file: string;
+    readonly repo: RepoIdentifier;
+    readonly created: CreatedPackage;
+    readonly plan: FirstCommitPlan;
+  }): EffectGen<void, BadPreconditionsError> {
+    const local = { workspaceRoot, repo, packageName: created.packageName };
+    if ((yield* this.packageIdentity(local, created.maybeCreation)) !== created.identity) return yield* this.changedPackage(local);
+    const pending = yield* e.pipe(
+      e.Schema.encodeEffect(PendingFirstCommit, { onExcessProperty: "error" })(plan),
+      e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+    );
+    const value = `${created.identity}\n${pending}`;
+    yield* this.git(["config", "--file", file, "--fixed-value", "--replace-all", created.key, value, created.value], workspaceRoot, "capture");
+    if (e.Option.isSome(plan.maybeSignedRoot)) {
+      const signedRoot = plan.maybeSignedRoot.value;
+      // Publish the GC root before editCreations renames the prepared record. Never update an existing ref.
+      const ref = pinRef({ ...created, value });
+      const symbolic = yield* this.gitAllowingFailure(["symbolic-ref", "--quiet", "--no-recurse", ref], workspaceRoot);
+      if (symbolic.exitCode !== 1 || symbolic.stderr !== "") return yield* this.firstCommitMismatch(repo);
+      yield* this.git(["update-ref", "--no-deref", ref, signedRoot, ""], workspaceRoot, "capture");
+    }
+  }
+
+  private *pinListing(
+    workspaceRoot: string,
+    repo: RepoIdentifier,
+    created: Pick<CreatedPackage, "packageName" | "identity">,
+  ): EffectGen<string, BadPreconditionsError> {
+    const listing = yield* this.gitAllowingFailure(
+      ["--no-replace-objects", "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", pinNamespace(created)],
+      workspaceRoot,
+    );
+    if (listing.exitCode !== 0 || listing.stderr !== "") return yield* this.firstCommitMismatch(repo);
+    return listing.stdout;
+  }
+
+  /** Only an explicit retry can finish a record rename interrupted after update-ref. The caller holds the writer. */
+  private *resumeCreationPin(workspaceRoot: string, repo: RepoIdentifier, created: CreatedPackage): EffectGen<void, BadPreconditionsError> {
+    const { maybeFirstCommit, identity, file, key, value } = created;
+    if (e.Option.isNone(maybeFirstCommit) || e.Option.isSome(maybeFirstCommit.value.maybeSignedRoot)) {
+      return yield* this.assertPin(workspaceRoot, repo, created);
+    }
+    const listing = yield* this.pinListing(workspaceRoot, repo, created);
+    if (listing === "") return;
+    const [, root] = listing.split("\0");
+    if (!e.Schema.is(CommitId)(root)) return yield* this.firstCommitMismatch(repo);
+    const plan = { ...maybeFirstCommit.value, maybeSignedRoot: e.Option.some(root) };
+    const encoded = yield* e.pipe(
+      e.Schema.encodeEffect(PendingFirstCommit, { onExcessProperty: "error" })(plan),
+      e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+    );
+    const recovered = { ...created, value: `${identity}\n${encoded}`, maybeFirstCommit: e.Option.some(plan) };
+    // The ref name commits to the full record, including both immutable IDs, the exact creation and the signed root.
+    if (listing !== `${pinRef(recovered)}\0${root}\0\n`) return yield* this.firstCommitMismatch(repo);
+    yield* this.assertPin(workspaceRoot, repo, recovered);
+    const tree = yield* this.git(["--no-lazy-fetch", "--no-replace-objects", "ls-tree", "-z", root], workspaceRoot, "capture");
+    if (tree.stdout !== "") return yield* this.firstCommitMismatch(repo);
+    yield* this.git(["config", "--file", file, "--fixed-value", "--replace-all", key, recovered.value, value], workspaceRoot, "capture");
+  }
+
+  private *assertPin(
+    workspaceRoot: string,
+    repo: RepoIdentifier,
+    created: Pick<CreatedPackage, "packageName" | "identity" | "value" | "maybeFirstCommit">,
+  ): EffectGen<void, BadPreconditionsError> {
+    // Require a single direct ref. A symbolic ref is not ours, even if it resolves to the right object.
+    const listing = yield* this.pinListing(workspaceRoot, repo, created);
+    const maybeRoot = e.Option.flatMap(created.maybeFirstCommit, (pending) => pending.maybeSignedRoot);
+    if (e.Option.isNone(maybeRoot)) {
+      if (listing !== "") return yield* this.firstCommitMismatch(repo);
+      return;
+    }
+    const signedRoot = maybeRoot.value;
+    if (listing !== `${pinRef(created)}\0${signedRoot}\0\n`) return yield* this.firstCommitMismatch(repo);
+    yield* this.assertSignedRoot({ directory: workspaceRoot, repo, signedRoot });
+  }
+
+  private *assertSignedRoot({
+    directory,
+    repo,
+    signedRoot,
+  }: {
+    readonly directory: string;
+    readonly repo: RepoIdentifier;
+    readonly signedRoot: string;
+  }): EffectGen<void, BadPreconditionsError> {
+    if (!e.Schema.is(CommitId)(signedRoot)) return yield* this.firstCommitMismatch(repo);
+    const local = ["--no-lazy-fetch", "--no-replace-objects"];
+    const resolved = yield* this.git([...local, "rev-parse", "--verify", `${signedRoot}^{commit}`], directory, "capture");
+    if (resolved.stdout.trim() !== signedRoot) return yield* this.firstCommitMismatch(repo);
+    // Inspect the actual headers, even in a shallow repository. The connector verifies the signature separately.
+    const { stdout } = yield* this.git([...local, "cat-file", "commit", signedRoot], directory, "capture");
+    const end = stdout.indexOf("\n\n");
+    const headers = stdout.slice(0, end);
+    if (end < 0 || /^parent /m.test(headers) || !/^gpgsig -----BEGIN SSH SIGNATURE-----\n(?: [^\n]+\n)+ -----END SSH SIGNATURE-----$/m.test(headers)) {
+      return yield* this.firstCommitMismatch(repo);
+    }
+    // A commit can still resolve after a tree or blob disappeared. Walk only this root, without fetching missing objects.
+    const graph = yield* this.git([...local, "rev-list", "--objects", "--no-object-names", "--missing=print", signedRoot, "--"], directory, "capture");
+    if (!graph.stdout.startsWith(`${signedRoot}\n`) || /^\?/m.test(graph.stdout)) return yield* this.firstCommitMismatch(repo);
+  }
+
+  private *currentFirstCommit(plan: FirstCommitPlan): EffectGen<FirstCommitPlan, BadPreconditionsError> {
+    const current = yield* this.firstCommitFor(plan.target);
+    if (current.creation.identity !== plan.creation.identity || current.creation.packageName !== plan.creation.packageName ||
+      !e.Equal.equals(current.maybeSignedRoot, plan.maybeSignedRoot)) {
+      return yield* this.firstCommitMismatch(new RepoIdentifier(plan.target.owner, plan.target.repository));
+    }
+    return current;
+  }
+
+  *signInitialCommit(plan: FirstCommitPlan, settings: RepositorySettings): EffectGen<string, BadPreconditionsError> {
+    const { target, maybeSignedRoot } = yield* this.currentFirstCommit(plan);
+    const repo = new RepoIdentifier(target.owner, target.repository);
+    if (settings.organizationKey.organization !== target.organization) return yield* this.firstCommitMismatch(repo);
+    const directory = yield* this.workspaceRoot();
+    if (e.Option.isSome(maybeSignedRoot)) {
+      yield* this.assertSignedRoot({ directory, repo, signedRoot: maybeSignedRoot.value });
+      return maybeSignedRoot.value;
+    }
+    // Neither the workspace index nor files produced by a template are inputs to this commit.
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const tree = yield* e.Effect.scoped(
+      e.Effect.gen({ self: this }, function* () {
+        const empty = yield* e.pipe(
+          fs.makeTempFileScoped({ directory: yield* this.absoluteGitDirectory(directory), prefix: "jive-root-" }),
+          e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError("Cannot prepare the initial Git tree", message)),
+        );
+        const { stdout } = yield* this.git(["hash-object", "-w", "-t", "tree", "--", empty], directory, "capture");
+        return stdout.trim();
+      }),
+    );
+    if (!e.Schema.is(CommitId)(tree)) return yield* this.firstCommitMismatch(repo);
+    const config = {
+      ...(yield* this.repositoryConfig(settings)),
+      "user.name": settings.gitIdentity.name,
+      "user.email": settings.gitIdentity.email,
+    };
+    const args = Object.entries(config).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+    const { stdout } = yield* this.git(
+      [...args, "--no-replace-objects", "commit-tree", tree, "-S", "-m", `Initialize ${repo.org}/${repo.repo}`],
+      directory,
+      "capture",
+    );
+    const signedRoot = stdout.trim();
+    yield* this.recordSignedRoot({ plan, signedRoot });
+    return signedRoot;
+  }
+
+  *pushInitialCommit(plan: FirstCommitPlan): EffectGen<void, BadPreconditionsError> {
+    const { target, maybeSignedRoot } = yield* this.currentFirstCommit(plan);
+    const repo = new RepoIdentifier(target.owner, target.repository);
+    if (e.Option.isNone(maybeSignedRoot)) return yield* this.firstCommitMismatch(repo);
+    const signedRoot = maybeSignedRoot.value;
+    const directory = yield* this.workspaceRoot();
+    yield* this.assertSignedRoot({ directory, repo, signedRoot });
+    const tree = yield* this.git(["--no-replace-objects", "ls-tree", "-z", signedRoot], directory, "capture");
+    if (tree.stdout !== "") return yield* this.firstCommitMismatch(repo);
+    const config = yield* this.fetchConfig(target.organization);
+    yield* this.git(
+      [
+        ...config,
+        "--no-replace-objects",
+        "push",
+        "--no-follow-tags",
+        "--recurse-submodules=no",
+        githubHttpsUrl(repo),
+        `${signedRoot}:refs/heads/${target.branch}`,
+      ],
+      directory,
+      "capture",
+    );
+  }
+
+  private firstCommitMismatch(repo: RepoIdentifier) {
+    return new BadPreconditionsError({
+      cause: `Cannot confirm the first signed commit for ${repo.org}/${repo.repo}`,
+      fix: "Check the original package, organization, repository and branch, then retry with the same signed commit",
+    });
+  }
+
+  *loadAsSubmodule(
+    repo: RepoIdentifier,
+    organization: string,
+    maybeVerified: e.Option.Option<VerifiedFirstCommit> = e.Option.none(),
+  ): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
     if (!e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (named) => named.equals(repo))) {
       return yield* new BadArgumentError({ argument: "repo", reason: "Give a GitHub owner and repository name without a path" });
@@ -128,6 +629,20 @@ export class GitImpl
         yield* this.checkEntry(path.join(workspaceRoot, ".gitmodules"), "File");
         const file = path.join(gitDirectory, CREATED_PACKAGES);
         const maybeCreated = yield* this.createdPackage({ workspaceRoot, repo, file });
+        const maybePending = e.Option.flatMap(maybeCreated, (created) => created.maybeFirstCommit);
+        if (e.Option.isSome(maybePending)) {
+          const pending = maybePending.value;
+          if (
+            pending.target.organization !== organization ||
+            !e.Option.exists(maybeVerified, ({ identity, target, verifiedRoot }) =>
+              identity === pending.creation.identity && sameTarget(pending.target, target) && e.Option.contains(pending.maybeSignedRoot, verifiedRoot),
+            )
+          ) return yield* this.firstCommitMismatch(repo);
+        } else if (e.Option.isSome(maybeVerified) || e.Option.exists(maybeCreated, (created) =>
+          e.Option.exists(created.maybeCreation, (creation) => e.Option.isSome(creation.maybeSetup)),
+        )) {
+          return yield* this.firstCommitMismatch(repo);
+        }
         if (e.Option.isSome(maybeCreated)) {
           return yield* this.adoptCreatedPackage({ workspaceRoot, repo, organization, scratch, created: maybeCreated.value });
         }
@@ -230,7 +745,7 @@ export class GitImpl
     return yield* this.checkEntry(path.join(workspaceRoot, relativePath), "Directory");
   }
 
-  private *packageIdentity(target: PackageTarget): EffectGen<string, BadPreconditionsError> {
+  private *packageIdentity(target: PackageTarget, maybeCreation: CreatedPackage["maybeCreation"]): EffectGen<string, BadPreconditionsError> {
     const maybeDirectory = yield* this.packageDirectory(target);
     if (e.Option.isNone(maybeDirectory) || e.Option.isNone(maybeDirectory.value.ino)) {
       return yield* new BadPreconditionsError({
@@ -241,10 +756,34 @@ export class GitImpl
     // Editing the files is expected. Replacing the directory at the same path must not transfer the choice of repository.
     const { dev, birthtime } = maybeDirectory.value;
     const created = e.Option.match(birthtime, { onSome: (date) => date.getTime().toString(), onNone: () => "" });
-    return `${githubHttpsUrl(target.repo)}\n${dev}:${maybeDirectory.value.ino.value}:${created}`;
+    const directory = `${githubHttpsUrl(target.repo)}\n${dev}:${maybeDirectory.value.ino.value}:${created}`;
+    if (e.Option.isNone(maybeCreation)) return directory;
+    const creation = maybeCreation.value;
+    const encoded = yield* e.pipe(
+      e.Schema.encodeEffect(PackageCreation)(creation),
+      e.Effect.mapError(() => this.changedPackage(target)),
+    );
+    if (e.Option.isSome(creation.maybeSetup)) {
+      // A new directory can reuse both inode and birth time. Only the original package holds this empty directory.
+      const marker = path.join(target.workspaceRoot, packageRelativePath(target.packageName), creationMarker(creation.generation));
+      if (e.Option.isNone(yield* this.checkEntry(marker, "Directory")) || (yield* this.readDirectory(marker)).length !== 0) {
+        return yield* this.changedPackage(target);
+      }
+    }
+    return `${directory} ${encoded}`;
   }
 
-  private *createdPackage({
+  private *createdPackage(input: {
+    readonly workspaceRoot: string;
+    readonly repo: RepoIdentifier;
+    readonly file: string;
+  }): EffectGen<e.Option.Option<CreatedPackage>, BadPreconditionsError> {
+    const created = yield* this.readCreationRecord(input);
+    if (e.Option.isSome(created)) yield* this.assertPin(input.workspaceRoot, input.repo, created.value);
+    return created;
+  }
+
+  private *readCreationRecord({
     workspaceRoot,
     repo,
     file,
@@ -255,24 +794,77 @@ export class GitImpl
   }): EffectGen<e.Option.Option<CreatedPackage>, BadPreconditionsError> {
     if (e.Option.isNone(yield* this.checkEntry(file, "File"))) return e.Option.none();
     const { stdout } = yield* this.git(["config", "--file", file, "--no-includes", "--null", "--list"], workspaceRoot, "capture");
+    const records = stdout.split("\0");
     let maybeCreated = e.Option.none<CreatedPackage>();
-    for (const record of stdout.split("\0")) {
+    for (const record of records) {
       const key = record.slice(0, record.indexOf("\n"));
       const value = record.slice(key.length + 1);
       if (!value.startsWith(`${githubHttpsUrl(repo)}\n`)) continue;
       const packageName = key.slice("package.".length, -".repository".length);
-      if (key !== `package.${packageName}.repository` || !isPackageName(packageName) || e.Option.isSome(maybeCreated)) {
+      if (
+        key !== `package.${packageName}.repository` ||
+        !isPackageName(packageName) ||
+        e.Option.isSome(maybeCreated) ||
+        records.filter((line) => line.startsWith(`${key}\n`)).length !== 1
+      ) {
         return yield* new BadPreconditionsError({
           cause: `Cannot identify one package created for ${repo.org}/${repo.repo}`,
           fix: `Check the package and repository choices in ${file} and keep one matching entry`,
         });
       }
-      maybeCreated = e.Option.some({ packageName, key, value, file });
+      const separator = value.indexOf("\n", value.indexOf("\n") + 1);
+      const identity = separator < 0 ? value : value.slice(0, separator);
+      const metadata = identity.indexOf(" ");
+      const maybeCreation = metadata < 0 ? e.Option.none<PackageCreation>() : e.Option.some(yield* e.pipe(
+        e.Schema.decodeUnknownEffect(PackageCreation, { onExcessProperty: "error" })(identity.slice(metadata + 1)),
+        e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+      ));
+      let maybeFirstCommit = e.Option.none<PendingFirstCommit>();
+      if (separator >= 0) {
+        const pending = yield* e.pipe(
+          e.Schema.decodeUnknownEffect(PendingFirstCommit, { onExcessProperty: "error" })(value.slice(separator + 1)),
+          e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+        );
+        const encoded = yield* e.pipe(
+          e.Schema.encodeEffect(PendingFirstCommit)(pending),
+          e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+        );
+        if (
+          encoded !== value.slice(separator + 1) ||
+          pending.creation.packageName !== packageName ||
+          pending.creation.identity !== identity ||
+          pending.target.owner !== repo.org ||
+          pending.target.repository !== repo.repo ||
+          !matchesSetup(maybeCreation, { ...pending.target, packageName })
+        ) return yield* this.firstCommitMismatch(repo);
+        maybeFirstCommit = e.Option.some(pending);
+      }
+      maybeCreated = e.Option.some({ packageName, key, identity, value, file, maybeCreation, maybeFirstCommit });
     }
     return maybeCreated;
   }
 
-  private *prepareHistory(target: PackageTarget, staging: string, organization: string, value: string): EffectGen<string, BadPreconditionsError> {
+  private *assertFirstCommitHead({
+    directory,
+    repo,
+    pending,
+    commit,
+  }: {
+    readonly directory: string;
+    readonly repo: RepoIdentifier;
+    readonly pending: PendingFirstCommit;
+    readonly commit: string;
+  }): EffectGen<void, BadPreconditionsError> {
+    if (!e.Option.contains(pending.maybeSignedRoot, commit)) return yield* this.firstCommitMismatch(repo);
+    const { stdout } = yield* this.git(["symbolic-ref", "--quiet", "HEAD"], directory, "capture");
+    if (stdout !== `refs/heads/${pending.target.branch}\n`) return yield* this.firstCommitMismatch(repo);
+    yield* this.assertSignedRoot({ directory, repo, signedRoot: commit });
+    const head = yield* this.git(["rev-parse", "--verify", "HEAD"], directory, "capture");
+    if (head.stdout.trim() !== commit) return yield* this.firstCommitMismatch(repo);
+  }
+
+  private *prepareHistory(target: PackageTarget, staging: string, organization: string, created: CreatedPackage): EffectGen<string, BadPreconditionsError> {
+    const { value, maybeFirstCommit } = created;
     const { workspaceRoot, repo, packageName } = target;
     yield* this.git([...(yield* this.fetchConfig(organization)), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
     const head = yield* this.gitAllowingFailure(["rev-parse", "--verify", "HEAD^{commit}"], staging);
@@ -282,9 +874,13 @@ export class GitImpl
         fix: "Check the default branch and its first commit, then retry",
       });
     }
-    const { stdout: tree } = yield* this.git(["ls-tree", "-rz", "HEAD"], staging, "capture");
+    if (e.Option.isSome(maybeFirstCommit)) {
+      yield* this.assertFirstCommitHead({ directory: staging, repo, pending: maybeFirstCommit.value, commit: head.stdout.trim() });
+    }
+    const treeArgs = e.Option.isSome(maybeFirstCommit) ? ["--no-replace-objects", "ls-tree", "-rz", head.stdout.trim()] : ["ls-tree", "-rz", "HEAD"];
+    const { stdout: tree } = yield* this.git(treeArgs, staging, "capture");
     const readmeOnly = /^100(?:644|755) blob [0-9a-f]+\tREADME(?:\.md)?\0$/i.test(tree);
-    if (!readmeOnly) {
+    if (!readmeOnly && !(tree === "" && e.Option.isSome(maybeFirstCommit))) {
       yield* this.checkEntry(path.join(staging, "package.json"), "File");
       const remoteName = yield* this.packageNameIn({ repo, directory: staging });
       if (remoteName !== packageName || tree.split("\0").some((entry) => entry.startsWith(`${GITLINK_MODE} `) || entry.endsWith("\t.gitmodules"))) {
@@ -356,16 +952,66 @@ export class GitImpl
     readonly scratch: string;
     readonly created: CreatedPackage;
   }): EffectGen<LoadedSubmodule, BadPreconditionsError> {
-    const { packageName, file, key, value } = created;
+    const { packageName, file, key, identity, value, maybeFirstCommit } = created;
     const relativePath = packageRelativePath(packageName);
     const directory = path.join(workspaceRoot, relativePath);
     const staging = path.join(scratch, "clone");
     const target = { workspaceRoot, repo, packageName };
-    if ((yield* this.packageIdentity(target)) !== value) return yield* this.changedPackage(target);
+    if ((yield* this.packageIdentity(target, created.maybeCreation)) !== identity) return yield* this.changedPackage(target);
     yield* logLoading({ repo, workspaceRoot, destination: directory });
     const maybeHead = yield* this.pendingHistory(target, value);
-    const commit = e.Option.isSome(maybeHead) ? maybeHead.value : yield* this.prepareHistory(target, staging, organization, value);
-    if ((yield* this.packageIdentity(target)) !== value) return yield* this.changedPackage(target);
+    const commit = e.Option.isSome(maybeHead) ? maybeHead.value : yield* this.prepareHistory(target, staging, organization, created);
+    if ((yield* this.packageIdentity(target, created.maybeCreation)) !== identity) return yield* this.changedPackage(target);
+    yield* this.checkAdoption(target, maybeHead);
+    yield* this.editCreations(file, (locked) =>
+      e.Effect.gen({ self: this }, function* () {
+        const maybeCurrent = yield* this.createdPackage({ workspaceRoot, repo, file: locked });
+        if (e.Option.isNone(maybeCurrent) || maybeCurrent.value.key !== key || maybeCurrent.value.value !== value) return yield* this.changedPackage(target);
+        if ((yield* this.packageIdentity(target, created.maybeCreation)) !== identity) return yield* this.changedPackage(target);
+        if (e.Option.isNone(maybeHead)) {
+          yield* this.checkEntry(path.join(directory, ".git"), "Absent");
+          // Only Git metadata moves. The clone's index stays at HEAD, even when the local README differs.
+          yield* e.pipe(
+            this.getDependency(e.FileSystem.FileSystem).rename(path.join(staging, ".git"), path.join(directory, ".git")),
+            e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot attach the repository to ${relativePath}`, message)),
+          );
+        }
+        if (!e.Option.contains(yield* this.pendingHistory(target, value), commit)) return yield* this.changedPackage(target);
+        yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath, maybeFirstCommit });
+        yield* this.git(["config", "--file", locked, "--fixed-value", "--unset", key, value], workspaceRoot, "capture");
+      }),
+    );
+    // Registration consumed the creation record. Cleanup must never send the user back to pkg create.
+    const finish = `The repository is attached. If installation stops, run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo}.`;
+    const cleared = yield* e.Effect.result(
+      e.Effect.gen(() => this.git(["config", "--local", "--fixed-value", "--unset", ADOPTION_KEY, `${value}\n${commit}`], directory, "capture")),
+    );
+    if (e.Result.isFailure(cleared)) yield* e.Effect.logWarning(`Jive could not clear the local adoption record. ${finish}`);
+    // The registered checkout now retains the exact commit, even if the local marker could not be cleared.
+    if (e.Option.isSome(maybeFirstCommit)) {
+      const released = yield* e.Effect.result(
+        e.Effect.gen({ self: this }, function* () {
+          yield* this.assertPin(workspaceRoot, repo, created);
+          yield* this.git(["update-ref", "--no-deref", "-d", pinRef(created), commit], workspaceRoot, "capture");
+        }),
+      );
+      if (e.Result.isFailure(released)) yield* e.Effect.logWarning(`Jive could not remove the temporary Git reference. ${finish}`);
+      if (e.Option.isSome(created.maybeCreation)) {
+        const marker = path.join(directory, creationMarker(created.maybeCreation.value.generation));
+        // Never remove files a user may have placed inside the marker.
+        const removed = yield* e.Effect.result(e.Effect.try({ try: () => rmdirSync(marker), catch: () => marker }));
+        if (e.Result.isFailure(removed)) yield* e.Effect.logWarning(`The repository is attached. Check ${marker} before removing it.`);
+      }
+    }
+    return { packageName, location: { relativePath, absolutePath: directory }, outcome: LoadOutcome.Adopted() };
+  }
+
+  private *checkAdoption(
+    { workspaceRoot, repo, packageName }: PackageTarget,
+    maybeHead: e.Option.Option<string>,
+  ): EffectGen<void, BadPreconditionsError> {
+    const relativePath = packageRelativePath(packageName);
+    const directory = path.join(workspaceRoot, relativePath);
     yield* this.checkRegistration({ workspaceRoot, relativePath, repo, maybeHead });
     yield* this.checkPackageFiles(directory, e.Option.isSome(maybeHead));
     yield* this.assertInPlace({ repo, packageName: yield* this.packageNameIn({ repo, directory }), relativePath });
@@ -376,22 +1022,6 @@ export class GitImpl
         fix: "Keep one checkout for this repository in the workspace and retry",
       });
     }
-    const maybeCurrent = yield* this.createdPackage({ workspaceRoot, repo, file });
-    if (e.Option.isNone(maybeCurrent) || maybeCurrent.value.key !== key || maybeCurrent.value.value !== value) return yield* this.changedPackage(target);
-    if ((yield* this.packageIdentity(target)) !== value) return yield* this.changedPackage(target);
-    if (e.Option.isNone(maybeHead)) {
-      yield* this.checkEntry(path.join(directory, ".git"), "Absent");
-      // Only Git metadata moves. The clone's index stays at HEAD, even when the local README differs.
-      yield* e.pipe(
-        this.getDependency(e.FileSystem.FileSystem).rename(path.join(staging, ".git"), path.join(directory, ".git")),
-        e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot attach the repository to ${relativePath}`, message)),
-      );
-    }
-    if (!e.Option.contains(yield* this.pendingHistory(target, value), commit)) return yield* this.changedPackage(target);
-    yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath });
-    yield* this.git(["config", "--file", file, "--fixed-value", "--unset", key, value], workspaceRoot, "capture");
-    yield* this.git(["config", "--local", "--fixed-value", "--unset", ADOPTION_KEY, `${value}\n${commit}`], directory, "capture");
-    return { packageName, location: { relativePath, absolutePath: directory }, outcome: LoadOutcome.Adopted() };
   }
 
   private changedPackage({ packageName, repo }: PackageTarget) {
@@ -475,7 +1105,7 @@ export class GitImpl
         }
       }
     }
-    for (const name of ["config.lock", "index.lock", `${CREATED_PACKAGES}.lock`]) {
+    for (const name of ["config.lock", "index.lock"]) {
       const { stdout } = yield* this.git(["rev-parse", "--git-path", name], workspaceRoot, "capture");
       yield* this.checkEntry(path.resolve(workspaceRoot, stdout.trim()), "Absent");
     }
@@ -515,6 +1145,14 @@ export class GitImpl
     const maybeCheckout = yield* this.uncommittedCheckoutOf({ repo, workspaceRoot });
     if (e.Option.isSome(maybeCheckout)) {
       const adopted = location(maybeCheckout.value);
+      // After an interrupted move, losing the private creation must not turn our clone into an unrelated checkout.
+      const marker = yield* this.gitAllowingFailure(["config", "--local", "--no-includes", "--get-all", ADOPTION_KEY], adopted.absolutePath);
+      if (marker.exitCode !== 1 || marker.stderr !== "") {
+        return yield* new BadPreconditionsError({
+          cause: `Cannot resume registration of ${adopted.relativePath} without its original package creation record`,
+          fix: "Restore the workspace's private creation record before retrying",
+        });
+      }
       const packageName = yield* this.packageNameIn({ repo, directory: adopted.absolutePath });
       yield* this.assertInPlace({ repo, packageName, relativePath: adopted.relativePath });
       yield* logLoading({ repo, workspaceRoot, destination: adopted.absolutePath });
@@ -630,17 +1268,22 @@ export class GitImpl
     workspaceRoot,
     scratch,
     relativePath,
+    maybeFirstCommit = e.Option.none<PendingFirstCommit>(),
   }: {
     readonly repo: RepoIdentifier;
     readonly workspaceRoot: string;
     readonly scratch: string;
     readonly relativePath: string;
+    readonly maybeFirstCommit?: e.Option.Option<PendingFirstCommit>;
   }): EffectGen<void, BadPreconditionsError> {
     const url = githubHttpsUrl(repo);
     const { stdout: head } = yield* e.pipe(
       e.Effect.gen(() => this.git(["rev-parse", "--verify", "HEAD"], path.join(workspaceRoot, relativePath), "capture")),
       e.Effect.mapError(() => new BadPreconditionsError({ cause: `${relativePath} has no commit yet`, fix: `Commit in ${relativePath}, then run this again` })),
     );
+    if (e.Option.isSome(maybeFirstCommit)) {
+      yield* this.assertFirstCommitHead({ directory: path.join(workspaceRoot, relativePath), repo, pending: maybeFirstCommit.value, commit: head.trim() });
+    }
     const fields = { path: relativePath, url };
     yield* this.stageGitmodulesEntry({ workspaceRoot, staged: path.join(scratch, "gitmodules"), relativePath, fields });
     for (const [field, value] of Object.entries(fields)) {
@@ -864,7 +1507,7 @@ export class GitImpl
    * `ssh.variant=ssh` tells Git to pass OpenSSH options, including `-o SendEnv=GIT_PROTOCOL` for protocol v2.
    */
   private *sshConfig(organization: string): EffectGen<Record<string, string>, BadPreconditionsError> {
-    if (!ORGANIZATION_NAME.test(organization)) {
+    if (!validOrganization(organization)) {
       return yield* new BadPreconditionsError({
         cause: "Jive could not identify the organization for this repository",
         fix: "Check the repository owner and your Jive organization access",

@@ -422,9 +422,21 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     input: OnRequest & {
       readonly session: Session;
       readonly organization: string;
+      readonly expectedOrganizationUuid?: string;
       readonly maybeWorkflow: e.Option.Option<string>;
     },
   ): EffectGen<OnResult, JiveServerError> {
+    if (input.expectedOrganizationUuid !== undefined) {
+      // Resolve identity and deployment together. A refused or lost write must return to the caller for reconciliation.
+      const { session, organization, expectedOrganizationUuid } = input;
+      const directory = yield* this.call("query", api.organizations.list, { sessionToken: session.sessionToken }, OrganizationServers);
+      const url = e.Option.flatMap(serverOf(directory, organization), organizationDeploymentUrl);
+      if (e.Option.isNone(url) || !e.Option.exists(identityOf(directory, organization), (identity) => identity.uuid === expectedOrganizationUuid)) {
+        return yield* new JiveServerRefused({ call: getFunctionName(connectorsOn), reason: "Could not confirm the original organization for this repository." });
+      }
+      const sessionToken = yield* e.Effect.promise(() => deriveOrgSessionToken(session.sessionToken, organization));
+      return yield* this.call("action", connectorsOn, { ...onArguments(input), sessionToken }, OnResultValue, e.Option.none(), url.value);
+    }
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,

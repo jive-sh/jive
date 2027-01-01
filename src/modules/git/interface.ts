@@ -1,9 +1,11 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { BadArgumentError, BadPreconditionsError } from "@/errors";
+import type { FirstCommitSelection } from "@/modules/first-commit/interface";
 import type { OrganizationSshKey } from "@/modules/organization-key/interface";
 import type { RepoLocation } from "@/modules/tool-state/interface";
 import type { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
+import type { FirstCommitIntent, FirstCommitPins, FirstCommitPlan, FirstCommitRequest, FirstCommitTarget, VerifiedFirstCommit } from "./first-commit";
 import type { GitIdentity } from "./identity";
 
 /** A GitHub repo the workspace's root `.gitmodules` lists. */
@@ -56,7 +58,26 @@ export interface IGit {
     readonly workspaceRoot: string;
     readonly repo: RepoIdentifier;
     readonly packageName: string;
+    readonly generation: string;
   }): EffectGen<void, BadPreconditionsError>;
+  /** Only the creator can finish its hook. A retry can only reopen the same completed selection. */
+  repositorySetup(input: {
+    readonly workspaceRoot: string;
+    readonly selection: FirstCommitSelection;
+    readonly maybeGeneration: e.Option.Option<string>;
+  }): EffectGen<string, BadPreconditionsError>;
+  /** Resolve the original creation before prepare. A retry supplies the stored IDs and any signed root. */
+  firstCommitIntent(request: FirstCommitRequest): EffectGen<FirstCommitIntent, BadPreconditionsError>;
+  /** Pin both IDs before signing or returning an incomplete protection response. Never replace a previous pin. */
+  pinFirstCommit(input: FirstCommitPins): EffectGen<FirstCommitPlan, BadPreconditionsError>;
+  /** Reopen a pinned target. An ordinary, unpinned creation cannot authorize signing. */
+  firstCommitFor(target: FirstCommitTarget): EffectGen<FirstCommitPlan, BadPreconditionsError>;
+  /** Bind the signer's root in the workspace object database to this creation before allowing a push. */
+  recordSignedRoot(input: { readonly plan: FirstCommitPlan; readonly signedRoot: string }): EffectGen<void, BadPreconditionsError>;
+  /** Create an empty, organization-signed root without staging the package or touching the workspace index. */
+  signInitialCommit(plan: FirstCommitPlan, settings: RepositorySettings): EffectGen<string, BadPreconditionsError>;
+  /** Publish only a previously recorded root to its requested branch. A lost answer requires provider readback. */
+  pushInitialCommit(plan: FirstCommitPlan): EffectGen<void, BadPreconditionsError>;
   /**
    * Makes the repo a submodule of the workspace at `packages/<its package.json name>`. It clones the repository or
    * attaches it to a matching local package or checkout. Only its own `.gitmodules` entry and gitlink are staged. Nothing
@@ -64,7 +85,11 @@ export interface IGit {
    * leaves its submodules and its config to `jive init`, which `jive load` runs in it afterwards. On a repo already
    * loaded it changes nothing.
    */
-  loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
+  loadAsSubmodule(
+    repo: RepoIdentifier,
+    organization: string,
+    maybeVerified?: e.Option.Option<VerifiedFirstCommit>,
+  ): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
   /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive org <organization> ssh`. */
   clone(input: { readonly repo: RepoIdentifier; readonly directory: string }, organization: string): EffectGen<void, BadPreconditionsError>;
   removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError>;
