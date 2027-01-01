@@ -1,23 +1,61 @@
-name: CI/CD Pipeline
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+name: Global daemon upgrade integration
 on:
-  pull_request:
   push:
-  workflow_dispatch:
-
-# A reusable workflow can only reduce the caller's permissions, never raise them. The deploy job needs
-# id-token:write for trusted publishing and Jive provisioning, so the caller grants it here; without it GitHub
-# rejects the whole workflow before any job starts (startup_failure), with no logs to say why.
+    branches: [check/cli-37-pair-20270101]
 permissions:
   contents: read
-  id-token: write
-
 jobs:
-  pipeline:
-    name: Pipeline
-    uses: ./.github/workflows/reusable-pipeline.yml
-    secrets: inherit
+  pair:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: cli
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: jive-sh/jive-abstract-library
+          ref: f4cb910aa9da942c01c2b3ee1d623fdb2063083b
+          path: library
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the exact library under review
+        working-directory: library
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          JIVE_BUILD_TARGET=base bun run jive:cicd:build
+      - name: Pair the library with the frozen CLI installation on this runner only
+        working-directory: cli
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          mv node_modules/jive-abstract-library ../pinned
+          cp -R ../library/dist/base node_modules/jive-abstract-library
+          if [ -d ../pinned/node_modules ]; then
+            mv ../pinned/node_modules node_modules/jive-abstract-library/
+          fi
+      - name: Check upgrade, restart and session continuity
+        working-directory: cli
+        run: bun test src/daemon-auto-upgrade.test.ts
+      - name: Exercise CLI and SSH behavior
+        if: always() && !cancelled()
+        working-directory: cli
+        run: bun test src/cli.test.ts src/ssh.test.ts src/modules/ssh-wrappers
+      - name: Check types
+        if: always() && !cancelled()
+        working-directory: cli
+        run: bun run tsc --noEmit
+      - name: Produce formatter patch and lint
+        if: always() && !cancelled() && runner.os == 'Linux'
+        working-directory: cli
+        run: |
+          bun --config=node_modules/jive-abstract-library/bunfig.toml fmt --no-script --no-config --no-editorconfig
+          echo START_CLI_FORMAT_PATCH
+          git diff --no-color -- src
+          echo END_CLI_FORMAT_PATCH
+          bun ../library/src/entrypoints/jive-library.ts lint
+          git diff --exit-code -- src
