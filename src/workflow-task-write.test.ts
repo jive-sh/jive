@@ -92,7 +92,7 @@ async function write({ args, reply, mode, warm }: WriteCase) {
           return yield* new BadArgumentError({ argument: "arguments", reason: "Expected a write" });
         }
         if (warm) yield* (yield* modules.jiveServer).listOrganizationWorkflows({ organization, session });
-        yield* runWorkflowWrite({ organization, request });
+        return yield* runWorkflowWrite({ organization, request });
       }),
       e.Effect.provide(
         e.pipe(
