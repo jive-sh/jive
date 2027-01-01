@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -843,13 +843,13 @@ describe("jive in the nearest git repository", () => {
     }, 30_000);
   }
 
-  for (const scenario of ["vacant", "user-file"]) {
+  for (const scenario of ["vacant", "user-file", "unnamed-dependent", "unnamed-target"]) {
     test.if(e.Option.contains(e.Option.fromUndefinedOr(process.env["GITHUB_ACTIONS"]), "true"))(
       `pkg unload recovers after exit between link moves (${scenario})`,
       async () => {
         const { root, app, inner } = unpublishedWorkspace(`unload-interrupted-${scenario}`);
         const name = "decomp-project-image";
-        const { registry, url, env, requests, locked, tarball, host } = await loopbackRegistry(name);
+        const { registry, url, env, requests, locked, tarball, host, installs } = await loopbackRegistry(name);
         try {
           const modules = path.join(inner, "node_modules");
           const link = path.join(modules, name);
@@ -911,9 +911,26 @@ describe("jive in the nearest git repository", () => {
           const settingsAtExit = settings();
           if (scenario === "user-file") writeFileSync(link, "created after interruption", { flag: "wx" });
 
+          if (scenario === "unnamed-dependent" || scenario === "unnamed-target") {
+            const folder = scenario === "unnamed-target" ? app : inner;
+            const changed = path.join(folder, "package.json");
+            const contents = JSON.stringify({ dependencies: { [name]: locked } });
+            writeFileSync(changed, contents);
+            const snapshot = checkout();
+            const refused = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
+            expect(errorOf(refused.exit)).toBeInstanceOf(BadPreconditionsError);
+            expect(readFileSync(changed, "utf8")).toBe(contents);
+            expect(checkout()).toEqual(snapshot);
+            expect(readlinkSync(original)).toBe(target);
+            expect(linkPresent()).toBe(false);
+            expect(installs).toEqual([]);
+            return;
+          }
+
           const beforeRetry = [...requests];
           const retry = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
           expect(requests).toEqual(beforeRetry);
+          expect(installs).toEqual([]);
           checkInputs();
           const completed = e.Exit.isSuccess(retry.exit);
           const resumed = scenario === "vacant" && completed;
@@ -950,8 +967,18 @@ describe("jive in the nearest git repository", () => {
             expect(readlinkSync(original)).toBe(target);
             expect(checkout()).toEqual(before);
             expect(requests).toEqual(beforeRetry);
-            if (scenario === "user-file") expect(readFileSync(link, "utf8")).toBe("created after interruption");
-            else expect(realpathSync(link)).toBe(app);
+            expect(installs).toEqual([]);
+            if (scenario === "user-file") {
+              expect(error instanceof BadPreconditionsError && error.fix).toContain("restore the original link");
+              const preserved = path.join(env.HOME, "saved-user-file");
+              renameSync(link, preserved);
+              symlinkSync(target, link, "dir");
+              expect(realpathSync(link)).toBe(app);
+              renameSync(stage, path.join(env.HOME, "saved-stage"));
+              succeeded(await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host));
+              expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+              expect(readFileSync(preserved, "utf8")).toBe("created after interruption");
+            } else expect(realpathSync(link)).toBe(app);
           }
         } finally {
           registry.stop(true);
@@ -960,6 +987,32 @@ describe("jive in the nearest git repository", () => {
       30_000,
     );
   }
+
+  test("unload recovers a scoped target without using unrelated temporary entries", async () => {
+    const { root, inner, leaf } = unpublishedWorkspace("scoped-recovery");
+    const name = "@acme/aoe2-in-browser";
+    const dependencies = { [name]: "1.0.0" };
+    // The helper puts an untracked fixture in the target. Keep the committed checkout clean for preflight.
+    rmSync(path.join(leaf, "index.js"));
+    writeFileSync(path.join(inner, "package.json"), JSON.stringify({ name: "@acme/inner", dependencies }));
+    const scope = path.join(inner, "node_modules", "@acme");
+    mkdirSync(scope, { recursive: true });
+    const stage = path.join(inner, ".jive-unload-scoped");
+    mkdirSync(stage);
+    writeFileSync(path.join(stage, "package.json"), JSON.stringify({ private: true, dependencies }));
+    symlinkSync(path.relative(scope, leaf), path.join(stage, "original"), "dir");
+    const other = path.join(inner, ".jive-unload-other");
+    mkdirSync(other);
+    writeFileSync(path.join(other, "package.json"), JSON.stringify({ private: true, dependencies: { unrelated: "1.0.0" } }));
+    symlinkSync("../elsewhere", path.join(other, "original"), "dir");
+    const note = path.join(inner, ".jive-unload-notes");
+    writeFileSync(note, "keep");
+    const result = await runJiveIn(root, ["pkg", "unload", "acme", "aoe2-in-browser"]);
+    expect(errorOf(result.exit)).toBeInstanceOf(BadPreconditionsError);
+    expect(realpathSync(path.join(scope, "aoe2-in-browser"))).toBe(realpathSync(leaf));
+    expect(readFileSync(note, "utf8")).toBe("keep");
+    expect(readlinkSync(path.join(other, "original"))).toBe("../elsewhere");
+  }, 30_000);
 
   test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
     const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
