@@ -1,9 +1,9 @@
 import type { CompletionRequest } from "@/modules/completion-cache/schema";
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { OSPlatform } from "jive-abstract-library";
+import { OSPlatform, ensureGlobalDaemon } from "jive-abstract-library";
 import { createConnection } from "node:net";
-import { TOOL_NAME } from "@/constants";
+import { DAEMON_NAME, PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import type { OrganizationSshKey } from "@/modules/organization-key/interface";
@@ -245,41 +245,56 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
     }
   }
 
+  /** A session request can arrive before this user's service manager has opened the socket. */
+  private *startForSession(): EffectGen<boolean> {
+    const result = yield* e.Effect.result(ensureGlobalDaemon({ packageName: PACKAGE_NAME, daemonName: DAEMON_NAME }));
+    if (e.Result.isSuccess(result)) return result.success;
+    // A running daemon can still answer when its registration cannot be repaired.
+    yield* e.Effect.logWarning(`Could not register ${DAEMON_NAME} for this account (${result.failure}). Check your home directory permissions.`);
+    return false;
+  }
+
   /** One request on a connection of its own: one line out, the first line back, within `timeout`. */
   private *ask(request: DaemonRequest, timeout: e.Duration.Duration = ANSWER_TIMEOUT): EffectGen<DaemonResponse, DaemonNotRunning | DaemonDidNotAnswer> {
     const { daemonSocket } = jiveHomePaths(yield* this.dependencies.OSPlatform.getHomeDirectory());
+    const waitForStart =
+      request._tag === "GetSession" || request._tag === "WhoAmI" || request._tag === "StartSignIn" || request._tag === "ResolveGitHostOrganization"
+        ? yield* this.startForSession()
+        : false;
+    const exchange = e.Effect.callback<string, DaemonNotRunning | DaemonDidNotAnswer>((resume) => {
+      const socket = createConnection(daemonSocket);
+      let connected = false;
+      let received = "";
+      socket.setEncoding("utf8");
+      socket.on("connect", () => {
+        connected = true;
+        socket.write(`${encodeRequestLine({ protocolVersion: PROTOCOL_VERSION, requestId: "1", request })}\n`);
+      });
+      socket.on("data", (chunk: string) => {
+        received += chunk;
+        const newline = received.indexOf("\n");
+        if (newline < 0) return;
+        socket.destroy();
+        resume(e.Effect.succeed(received.slice(0, newline)));
+      });
+      socket.on("error", (cause: NodeJS.ErrnoException) => {
+        const maybeCode = e.Option.fromUndefinedOr(cause.code);
+        const nothingListens = e.Option.exists(maybeCode, (code) => code === "ENOENT" || code === "ECONNREFUSED");
+        resume(
+          e.Effect.fail(
+            !connected && nothingListens
+              ? new DaemonNotRunning({ socketPath: daemonSocket })
+              : new DaemonDidNotAnswer({ detail: e.Option.getOrElse(maybeCode, () => cause.message) }),
+          ),
+        );
+      });
+      // After an answer or an error this changes nothing: only the first resume counts.
+      socket.on("close", () => resume(e.Effect.fail(new DaemonDidNotAnswer({ detail: "it closed the connection without answering" }))));
+      return e.Effect.sync(() => socket.destroy());
+    });
     const line = yield* e.Effect.timeoutOrElse(
-      e.Effect.callback<string, DaemonNotRunning | DaemonDidNotAnswer>((resume) => {
-        const socket = createConnection(daemonSocket);
-        let connected = false;
-        let received = "";
-        socket.setEncoding("utf8");
-        socket.on("connect", () => {
-          connected = true;
-          socket.write(`${encodeRequestLine({ protocolVersion: PROTOCOL_VERSION, requestId: "1", request })}\n`);
-        });
-        socket.on("data", (chunk: string) => {
-          received += chunk;
-          const newline = received.indexOf("\n");
-          if (newline < 0) return;
-          socket.destroy();
-          resume(e.Effect.succeed(received.slice(0, newline)));
-        });
-        socket.on("error", (cause: NodeJS.ErrnoException) => {
-          const maybeCode = e.Option.fromUndefinedOr(cause.code);
-          const nothingListens = e.Option.exists(maybeCode, (code) => code === "ENOENT" || code === "ECONNREFUSED");
-          resume(
-            e.Effect.fail(
-              !connected && nothingListens
-                ? new DaemonNotRunning({ socketPath: daemonSocket })
-                : new DaemonDidNotAnswer({ detail: e.Option.getOrElse(maybeCode, () => cause.message) }),
-            ),
-          );
-        });
-        // After an answer or an error this changes nothing: only the first resume counts.
-        socket.on("close", () => resume(e.Effect.fail(new DaemonDidNotAnswer({ detail: "it closed the connection without answering" }))));
-        return e.Effect.sync(() => socket.destroy());
-      }),
+      // DaemonNotRunning is only emitted before connect. Never replay a request once sent.
+      e.Effect.retry(exchange, { schedule: e.Schedule.spaced("100 millis"), while: (error) => waitForStart && error._tag === "DaemonNotRunning" }),
       {
         duration: timeout,
         orElse: () => e.Effect.fail(new DaemonDidNotAnswer({ detail: `no answer within ${e.Duration.format(timeout)}` })),

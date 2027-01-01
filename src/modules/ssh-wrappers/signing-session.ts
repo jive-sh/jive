@@ -28,11 +28,9 @@ export const notSignedIn: SigningProblem = { cause: "not signed in to Jive", fix
 export function daemonProblem(error: DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused): SigningProblem {
   switch (error._tag) {
     case "DaemonNotRunning":
-      // Installing registers the daemon and starts it, and it starts again at each login; `jive upgrade` reinstalls with
-      // the package manager that installed jive and runs the new installer (jive-abstract-library's installed-package).
       return {
         cause: "jive's daemon is not running",
-        fix: `run \`${TOOL_NAME} daemons\` to see why; \`${TOOL_NAME} upgrade\` registers and starts it again, and so does logging in again`,
+        fix: `run \`${TOOL_NAME} daemons\` to check its status and log, then sign in to this computer again and retry`,
       };
     case "DaemonDidNotAnswer":
       return { cause: `jive's daemon did not answer (${error.detail})`, fix: `run \`${TOOL_NAME} daemons\` to find its log` };

@@ -328,7 +328,7 @@ describe("refusals, each before ssh or ssh-keygen runs", () => {
       name: "the daemon not running",
       arrange: () => {},
       homeDirectory: homeWithoutDaemon,
-      message: "jive's daemon is not running; run `jive daemons` to see why; `jive upgrade` registers and starts it again, and so does logging in again",
+      message: "jive's daemon is not running; run `jive daemons` to check its status and log, then sign in to this computer again and retry",
     },
   ];
 

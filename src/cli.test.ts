@@ -178,7 +178,7 @@ test("whoami with no daemon running says so, with the fix", async () => {
       exitCode: 1,
       stdout: "",
       stderr:
-        "ERROR: jive's daemon is not running\nERROR: Fix: run `jive daemons` to see why; `jive upgrade` registers and starts it again, and so does logging in again\n",
+        "ERROR: jive's daemon is not running\nERROR: Fix: run `jive daemons` to check its status and log, then sign in to this computer again and retry\n",
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
