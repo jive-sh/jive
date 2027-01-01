@@ -247,14 +247,9 @@ async function run(scenario: Scenario) {
           }),
         ]),
       ),
-      e.Effect.provide(
-        e.pipe(
-          OrgConnectorsImpl.Layer,
-          e.Layer.provideMerge(sessions),
-          e.Layer.provideMerge(JiveServerImpl.Layer),
-          e.Layer.provideMerge(layer),
-        ),
-      ),
+      e.Effect.provide(OrgConnectorsImpl.Layer),
+      e.Effect.provide(sessions),
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
       e.Effect.provide(prompt),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(host),
@@ -361,10 +356,8 @@ test("an explicit reference bypasses the injected review and keeps the legacy re
 test("a bare connector displays safe account labels before asking for confirmation", async () => {
   const labeled = { ...first, account: { ...first.account, name: "West\n\u202eTeam" } };
   const result = await run({ ...defaults, args: [connector], previewReply: { ...preview, accounts: [labeled, second] } });
-  expect(result.shown).toEqual([
-    "Accounts to disconnect\n  maple.prod — West��Team\n  maple.stage — stage\nWarning: This will uninstall maple from acme.\n",
-    "Uninstall connector? [y/N]",
-  ]);
+  const list = "Accounts to disconnect\n  maple.prod — West��Team\n  maple.stage — stage\nWarning: This will uninstall maple from acme.\n";
+  expect(result.shown).toEqual([list, "Uninstall connector? [y/N]"]);
   expect(result.exit).toEqual(e.Exit.void);
   expect(result.paths).toEqual(expectedPaths);
   expect(result.info).toEqual(["Disconnected all reviewed accounts. The uninstall is pending."]);
