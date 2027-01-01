@@ -1,0 +1,57 @@
+import type * as e from "effect";
+import type { EffectGen } from "effective-modules";
+import type { BadPreconditionsError } from "@/errors";
+import type { GitIdentity } from "@/modules/git/identity";
+import type { CheckoutRequest, Gitlink } from "@/modules/git/inventory";
+import type { GitAuthorFailure } from "@/modules/jive-server/git-author";
+import type { Session } from "@/modules/jive-server/interface";
+import type { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
+
+export interface RepositorySelection {
+  readonly repo: RepoIdentifier;
+  readonly organization: string;
+}
+
+export interface AuthorSelection extends RepositorySelection {
+  readonly connectionId: string;
+  readonly mount: string;
+}
+
+export interface VerifiedAuthor extends AuthorSelection {
+  readonly gitIdentity: GitIdentity;
+}
+
+export interface CheckoutTree extends RepositorySelection {
+  readonly commit: string;
+  readonly gitlinks: ReadonlyArray<Gitlink>;
+}
+
+/**
+ * Read-only capabilities for one invocation. The adapter must verify the current sign-in, organization and
+ * selected connection, decode the entire response and refuse a changed binding. No credential enters a plan.
+ */
+export interface IGitSetupReader {
+  /** Resolve the exact selection on the server using the member session. Only the validator's local diagnoses may cross this boundary. */
+  author(input: {
+    readonly selection: AuthorSelection;
+    readonly session: Session;
+  }): EffectGen<e.Result.Result<VerifiedAuthor, GitAuthorFailure>, BadPreconditionsError>;
+  /** All direct gitlinks at the requested commit, or at the resolved default head for a new clone. */
+  checkoutTree(input: RepositorySelection & { readonly maybeCommit: e.Option.Option<string> }): EffectGen<CheckoutTree, BadPreconditionsError>;
+}
+
+export interface PlannedRepository extends VerifiedAuthor {
+  readonly relativePath: string;
+  /** Existing working trees keep their own HEAD. A fetch must check out this exact commit. */
+  readonly maybeCommit: e.Option.Option<string>;
+}
+
+export interface GitSetupPlan {
+  readonly maybeRoot: e.Option.Option<string>;
+  readonly repositories: ReadonlyArray<PlannedRepository>;
+}
+
+export interface IGitPreflight {
+  /** Run before key caching, clone, adoption, staging, URL changes, Git configuration or package installation. */
+  plan(request: CheckoutRequest): EffectGen<GitSetupPlan, BadPreconditionsError>;
+}

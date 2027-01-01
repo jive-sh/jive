@@ -11,6 +11,7 @@ import type { ICreateCache } from "./create-cache/interface";
 import type { IDaemonClient } from "./daemon-client/interface";
 import type { IExtensionDaemon } from "./extension-daemon/interface";
 import type { IGit } from "./git/interface";
+import type { IGitPreflight, IGitSetupReader } from "./git-preflight/interface";
 import type { IGitHub } from "./github/interface";
 import type { IJiveServer } from "./jive-server/interface";
 import type { ILiveQuery } from "./live-query/interface";
@@ -41,6 +42,8 @@ export enum Module {
   daemonClient = "daemonClient",
   extensionDaemon = "extensionDaemon",
   git = "git",
+  gitPreflight = "gitPreflight",
+  gitSetupReader = "gitSetupReader",
   github = "github",
   jiveServer = "jiveServer",
   liveQuery = "liveQuery",
@@ -76,6 +79,8 @@ export const modules = interfaces<
     [Module.daemonClient]: IDaemonClient;
     [Module.extensionDaemon]: IExtensionDaemon;
     [Module.git]: IGit;
+    [Module.gitPreflight]: IGitPreflight;
+    [Module.gitSetupReader]: IGitSetupReader;
     [Module.github]: IGitHub;
     [Module.jiveServer]: IJiveServer;
     [Module.liveQuery]: ILiveQuery;
