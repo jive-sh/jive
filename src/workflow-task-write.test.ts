@@ -6,7 +6,7 @@ import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/err
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
-import { workflowClient } from "../test/workflow-client";
+import { workflowClient } from "@/workflow-client.test";
 import { OrgConnectorsImpl } from "@/modules/org-connectors/impl";
 import { SessionImpl } from "@/modules/session/impl";
 import { runWorkflowWrite } from "@/program";
@@ -210,8 +210,13 @@ test.each(operations)("$path never replays a write after a refused, lost or malf
     const result = await write({ ...signedIn, args, reply, warm: true });
     expect(result.errors).toEqual([expect.any(BadPreconditionsError)]);
     expect(result.logs).toEqual([]);
-    expect(result.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "workflowView:list", "organizationMemberships:list", path]);
-    expect(result.requests.map(({ url }) => url)).toEqual([convexUrl + "/api/query", deployment + "/api/query", convexUrl + "/api/query", deployment + "/api/mutation"]);
+    expect(result.requests.map(convexCall).map(({ path }) => path)).toEqual(["organizations:list", "workflowView:list", "organizationMemberships:list", path]);
+    expect(result.requests.map(({ url }) => url)).toEqual([
+      convexUrl + "/api/query",
+      deployment + "/api/query",
+      convexUrl + "/api/query",
+      deployment + "/api/mutation",
+    ]);
   }
 });
 

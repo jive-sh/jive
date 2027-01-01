@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
 import type { FunctionReturnType } from "convex/server";
-import { workflowClient } from "../../../test/workflow-client";
+import { workflowClient } from "@/workflow-client.test";
 import type { workflowCounts, workflowTask } from "@/modules/jive-server/organization-workflows";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
@@ -2460,10 +2460,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(errorsOf(changed.exit)).toMatchObject([{ cause: expect.stringContaining("session changed") }]);
     expect(changed.stdout).toBe("");
     for (const secret of ["user-tok-secret", changed.token]) {
-      for (const response of [
-        () => convexSuccess({ ...answer, extra: { [secret]: true } }),
-        () => Response.json({ status: "error", errorMessage: secret }),
-      ]) {
+      const echo = () => convexSuccess({ ...answer, extra: { [secret]: true } });
+      const refusal = () => Response.json({ status: "error", errorMessage: secret });
+      for (const response of [echo, refusal]) {
         const result = await runWithClient(words, response);
         expect(errorsOf(result.exit)).toMatchObject([{ cause: "The server returned a credential in its reply." }]);
         expect(result.stdout).toBe("");

@@ -6,7 +6,7 @@ import {
   type WorkflowViewMutationReference,
   type WorkflowViewQueryArgs,
   type WorkflowViewQueryReference,
-} from "./fixtures/jive-abstract-organization/385860f67980e74039f9ed33945048f2a4b65278/workflow-view";
+} from "./fixtures/jive-abstract-organization/385860f67980e74039f9ed33945048f2a4b65278/workflow-view.test";
 
 // The SDK expects a Promise runner. Keep the Effect error intact across that boundary.
 export const workflowClient = e.Layer.succeed(WorkflowClientFactory, (run) => {

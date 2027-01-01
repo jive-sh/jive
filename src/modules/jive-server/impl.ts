@@ -214,6 +214,9 @@ const isClassifierCall = (args: typeof WorkerArgsObject.Type): boolean =>
 const ClassifierReply = e.Schema.Struct({ status: e.Schema.Literal("success"), value: OnResultValue });
 const encodeClassifierReply = e.Schema.encodeEffect(e.Schema.fromJsonString(ClassifierReply));
 
+const invalidWorkflowResult = () =>
+  new JiveServerRefused({ call: "workflow", reason: "The organization answered in an unexpected shape. Check the task state before continuing." });
+
 const isWorkflowAccessRefused = e.Schema.is(
   e.Schema.Struct({
     status: e.Schema.Literal("error"),
@@ -350,10 +353,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       if (role !== "owner") return yield* refuse("Only an owner of this organization may change its workflows.");
     }
     yield* checkSession();
-    const unavailable = () => refuse("Could not read the workflow. Check your membership and ask an owner to confirm the workflow is deployed with task reads.");
+    const unavailable = () =>
+      refuse("Could not read the workflow. Check your membership and ask an owner to confirm the workflow is deployed with task reads.");
     const reply = yield* e.pipe(
       effunct(() => this.convexReply(kind, reference, args, e.Option.none(), url, e.Option.some(session.sessionToken)))(),
-      e.Effect.mapError((error) => "paginationOpts" in args && error._tag === "JiveServerRefused" ? unavailable() : error),
+      e.Effect.mapError((error) => ("paginationOpts" in args && error._tag === "JiveServerRefused" ? unavailable() : error)),
     );
     yield* checkSession();
     const result = yield* e.Effect.result(effunct(() => decodeConvexReply(reply, e.Schema.Unknown))());
@@ -377,10 +381,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   private *workflowResult<A>(invoke: () => Promise<A>): EffectGen<A, JiveServerError> {
     return yield* e.Effect.tryPromise({
       try: invoke,
-      catch: (error) =>
-        error instanceof JiveServerRefused || error instanceof JiveServerUnreachable
-          ? error
-          : new JiveServerRefused({ call: "workflow", reason: "The organization answered in an unexpected shape. Check the task state before continuing." }),
+      catch: (error) => (error instanceof JiveServerRefused || error instanceof JiveServerUnreachable ? error : invalidWorkflowResult()),
     });
   }
 
@@ -390,9 +391,10 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     const pages = new WorkflowTaskPages(request);
     for (;;) {
       const args = { workflow: request.name, sessionToken, ...pages.pagination };
-      const page = request._tag === "ListTasks"
-        ? yield* this.workflowResult(() => client.tasks(args))
-        : yield* this.workflowResult(() => client.taskNotes({ ...args, task: request.task }));
+      const page =
+        request._tag === "ListTasks"
+          ? yield* this.workflowResult(() => client.tasks(args))
+          : yield* this.workflowResult(() => client.taskNotes({ ...args, task: request.task }));
       const result = pages.acceptDecoded(page);
       if (e.Result.isFailure(result)) return yield* new JiveServerRefused({ call: "workflow tasks", reason: result.failure });
       if (e.Option.isSome(result.success)) return result.success.value;
@@ -429,11 +431,13 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       const maybeRecord = yield* this.workflowResult(() => client.task({ workflow, task, sessionToken }));
       if (e.Option.isNone(maybeRecord)) return e.Option.none();
       const { endedAs, withdrawn, ...record } = maybeRecord.value;
-      maybeTask = e.Option.some(yield* this.projectWorkflowResult(WorkflowTask, {
-        ...record,
-        ...(e.Option.isSome(endedAs) ? { endedAs: endedAs.value } : {}),
-        ...(e.Option.isSome(withdrawn) ? { withdrawn: withdrawn.value } : {}),
-      }));
+      maybeTask = e.Option.some(
+        yield* this.projectWorkflowResult(WorkflowTask, {
+          ...record,
+          ...(e.Option.isSome(endedAs) ? { endedAs: endedAs.value } : {}),
+          ...(e.Option.isSome(withdrawn) ? { withdrawn: withdrawn.value } : {}),
+        }),
+      );
     } else {
       maybeTask = yield* this.callOrganizationServer({
         session,
@@ -498,10 +502,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   private *projectWorkflowResult<A>(schema: e.Schema.Codec<A, unknown>, value: unknown): EffectGen<A, JiveServerRefused> {
-    return yield* e.pipe(
-      e.Schema.decodeUnknownEffect(schema)(value),
-      e.Effect.mapError(() => new JiveServerRefused({ call: "workflow", reason: "The organization answered in an unexpected shape. Check the task state before continuing." })),
-    );
+    return yield* e.pipe(e.Schema.decodeUnknownEffect(schema)(value), e.Effect.mapError(invalidWorkflowResult));
   }
 
   *createTask(input: Parameters<IJiveServer["createTask"]>[0]): ReturnType<IJiveServer["createTask"]> {

@@ -34,6 +34,5 @@ export interface WorkflowTransport {
 export type RunWorkflowCall = (call: WorkflowTransport) => EffectGen<unknown, JiveServerError>;
 
 /** Supplied only by integration tests until the organization client is released. */
-export class WorkflowClientFactory extends e.Context.Service<WorkflowClientFactory, (run: RunWorkflowCall) => WorkflowClient>()(
-  "@jive-sh/jive/WorkflowClientFactory",
-) {}
+type CreateClient = (run: RunWorkflowCall) => WorkflowClient;
+export class WorkflowClientFactory extends e.Context.Service<WorkflowClientFactory, CreateClient>()("@jive-sh/jive/WorkflowClientFactory") {}
