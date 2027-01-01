@@ -28,10 +28,11 @@ export const SERVER_RESERVED_FIELDS: ReadonlySet<string> = new Set(["connection"
 const PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const RESOURCE_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/;
 const ACTION_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]{0,60}$/;
-export const ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-export const DISCONNECT_CONNECTOR_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+const ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const METHOD_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const CONNECTOR_PACKAGE_PREFIX = "jive-connector-";
+export const DISCONNECT_CONNECTOR_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+export { ALIAS_PATTERN };
 
 const decodeJson = e.Schema.decodeUnknownResult(e.Schema.fromJsonString(e.Schema.Unknown));
 /** JSON's null, which a connector's schema may ask for. */
