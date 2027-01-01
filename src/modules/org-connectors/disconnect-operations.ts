@@ -6,9 +6,18 @@ import type { DiscoveredCatalog, DiscoveredConnection, DiscoveredConnector } fro
 import type { OrgCallerKind } from "./interface";
 
 // Only the fields the CLI consumes after the organization SDK decodes the reply.
-export type RemovalTarget =
-  | { readonly kind: "account"; readonly connector: string; readonly id: string }
-  | { readonly kind: "connector"; readonly connector: string };
+interface ConnectorTarget {
+  readonly kind: "connector";
+  readonly connector: string;
+}
+
+interface AccountTarget {
+  readonly kind: "account";
+  readonly connector: string;
+  readonly id: string;
+}
+
+export type RemovalTarget = AccountTarget | ConnectorTarget;
 
 export type RemovalAccount = Pick<DiscoveredConnection, "ref" | "id" | "connector" | "mount" | "connectionId" | "account"> & {
   readonly usedBy: ReadonlyArray<string>;
@@ -43,47 +52,61 @@ interface ExpectedInstallation {
   readonly expectedPackageName: string;
 }
 
-export type ConfirmedRemoval = RemovalRequest & ExpectedInstallation & {
+export interface ConfirmedRemoval extends RemovalRequest, ExpectedInstallation {
   readonly session: Session;
   readonly expectedConnectionIds: ReadonlyArray<string>;
-};
+}
+
+interface UninstallCommit {
+  readonly package: string;
+  readonly commit: string;
+  readonly repository: string;
+}
 
 type Uninstall =
   | { readonly status: "not_requested" }
   | { readonly status: "not_installed"; readonly package: string }
-  | { readonly status: "committed"; readonly package: string; readonly commit: string; readonly repository: string }
-  | { readonly status: "uninstalling"; readonly package: string; readonly commit: string; readonly repository: string; readonly alreadyPending: boolean };
+  | (UninstallCommit & { readonly status: "committed" })
+  | (UninstallCommit & { readonly status: "uninstalling"; readonly alreadyPending: boolean });
 
-export type RemovalResult =
-  | Refusal
-  | (RemovalRequest & ExpectedInstallation & {
-      readonly status: "installation_changed";
-      readonly currentMount: string;
-      readonly currentPackageName: string;
-      readonly reason: string;
-    })
-  | (ResolvedRemoval & { readonly status: "blocked_by_dependencies"; readonly dependencies: Dependencies; readonly reason: string })
-  | (ResolvedRemoval & {
-      readonly status: "account_set_changed";
-      readonly expectedConnectionIds: ReadonlyArray<string>;
-      readonly currentConnectionIds: ReadonlyArray<string>;
-      readonly currentAccounts: ReadonlyArray<RemovalAccount>;
-      readonly reason: string;
-    })
-  | (ResolvedRemoval & {
-      readonly status: "partial_failure";
-      readonly disconnected: ReadonlyArray<RemovalAccount>;
-      readonly remainingConnectionIds: ReadonlyArray<string>;
-      readonly failedStep: "disconnect_account" | "uninstall";
-      readonly failedConnectionId?: string;
-      readonly reason: string;
-    })
-  | (ResolvedRemoval & {
-      readonly status: "disconnected";
-      readonly disconnected: ReadonlyArray<RemovalAccount>;
-      readonly connectionIds: ReadonlyArray<string>;
-      readonly uninstall: Uninstall;
-    });
+interface InstallationChanged extends RemovalRequest, ExpectedInstallation {
+  readonly status: "installation_changed";
+  readonly currentMount: string;
+  readonly currentPackageName: string;
+  readonly reason: string;
+}
+
+interface Blocked extends ResolvedRemoval {
+  readonly status: "blocked_by_dependencies";
+  readonly dependencies: Dependencies;
+  readonly reason: string;
+}
+
+interface AccountsChanged extends ResolvedRemoval {
+  readonly status: "account_set_changed";
+  readonly expectedConnectionIds: ReadonlyArray<string>;
+  readonly currentConnectionIds: ReadonlyArray<string>;
+  readonly currentAccounts: ReadonlyArray<RemovalAccount>;
+  readonly reason: string;
+}
+
+interface PartialFailure extends ResolvedRemoval {
+  readonly status: "partial_failure";
+  readonly disconnected: ReadonlyArray<RemovalAccount>;
+  readonly remainingConnectionIds: ReadonlyArray<string>;
+  readonly failedStep: "disconnect_account" | "uninstall";
+  readonly failedConnectionId: e.Option.Option<string>;
+  readonly reason: string;
+}
+
+interface Disconnected extends ResolvedRemoval {
+  readonly status: "disconnected";
+  readonly disconnected: ReadonlyArray<RemovalAccount>;
+  readonly connectionIds: ReadonlyArray<string>;
+  readonly uninstall: Uninstall;
+}
+
+export type RemovalResult = Refusal | InstallationChanged | Blocked | AccountsChanged | PartialFailure | Disconnected;
 
 export interface DisconnectAccess extends Pick<Memberships, "organizations"> {
   readonly session: Session;
