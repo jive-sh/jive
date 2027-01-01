@@ -227,7 +227,7 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive init` | [Initialize a workspace](#initializing-a-workspace). Set the [Git identity](#git-identity), configure SSH and signing for each GitHub origin, update submodule URLs, check out missing submodules and [link packages](#workspace-links). A fresh workspace without an origin gets only the Git identity. |
 | `jive pkg load <owner> <repo>` | [Load a GitHub repository](#loading-a-repository) with the key of the Jive organization that declares `<owner>`. In a workspace, add it as a submodule under `packages/`. Elsewhere, clone it into `./<repo>`. |
 | `jive pkg create [<kind…>] [--repository <owner>/<repo>] [--<input> <value>…]` | Create a package from an abstraction under `packages/<package name>`. Omit the kind to choose one. Jive asks for missing inputs, pins the abstraction's version and refuses to overwrite an existing directory. See [package kinds](#a-marketplace-of-package-kinds) and [initializing an organization](#initializing-an-organization). |
-| `jive pkg unload <owner> <repo>` | Remove links to the package, run `bun install` in its dependents to restore their registry copies and delete the checkout and its Git directory. Save local changes first. |
+| `jive pkg unload <owner> <repo>` | [Unload a clean submodule](#unloading-a-repository) and restore registry copies in its dependents. Git keeps the submodule database. |
 | `jive pkg on <owner> <repo> <command> [-- <args…>]` | Run a command in a loaded checkout and return its exit code. Put `--` before the command's own flags. Tab completes loaded GitHub owners and repositories for `on` and `unload`. |
 | `jive daemons` | List Jive-based daemons registered on this machine, including each daemon's status, executable and log. Jive first removes broken registrations and orphaned daemon logs from `~/.jive/logs/`. If a package with a broken registration is still installed, Jive names the package to reinstall. |
 | `jive upgrade` | Install `@jive-sh/jive@latest` with the package manager that installed Jive. |
@@ -351,6 +351,31 @@ identity. Run `jive pkg load` again to repeat these steps in the same checkout.
 
 Outside a repository, Jive clones into `./<repo>` and initializes that checkout, asking for a Git identity if
 its local config has none.
+
+### Unloading a repository
+
+Run `jive pkg unload acme widget` from the workspace. Review staged changes to `.gitmodules` and the package path first.
+A fresh `jive pkg load` stages both entries. Commit the changes you intend to keep before unloading. Check the checkout
+with `git status --ignored`. Move files you need to keep outside the checkout, including ignored files. Jive refuses to remove a checkout with
+untracked or ignored files, including files in `node_modules`. An empty `node_modules` directory is safe to leave in place.
+
+Jive prepares registry copies for the packages that link to the checkout. If Bun cannot install one of the required
+versions, the links stay in place. Jive checks the selected checkout again before asking Git to remove
+it without force. If Git refuses, Jive restores unchanged links when their original targets are still available.
+If a replacement changed, Jive leaves it in place and reports where to find the original link.
+On success, Git stages removal of the submodule and keeps its Git database.
+
+If an unload stops while replacing a link, keep the reported `.jive-unload-…` folder in place. It can contain the
+original link and the downloaded package.
+
+1. Save any new file at the dependency's path outside the workspace. Check the package names and declared version
+   in both repositories before making changes.
+2. Verify the link in the dependent's `node_modules`. Jive can recreate a missing direct link on retry when its saved
+   target and dependency pin still match. For a build link, verify the package's `dist/base` first. Restore the original
+   link at its original path. Relative targets are interpreted from the link's original directory.
+3. Once the link resolves to the intended package, move the staging folder outside the workspace and retry the unload.
+   If you cannot identify the original target, keep both the checkout and staging folder for recovery.
+
 
 ## Git identity
 

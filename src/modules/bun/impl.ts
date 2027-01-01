@@ -7,6 +7,7 @@ import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
 import { LinkResult, LinkScope, type IBun, type RemoveCheckout, type WorkspaceInstall, type WorkspaceLink } from "./interface";
 
+const UNLOAD_PREFIX = ".jive-unload-";
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** A dependent naming one of these already chose a local copy itself. */
@@ -169,6 +170,15 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const packages = yield* this.workspacePackages(repositories);
     const removedRealPath = yield* this.realPath(packageDirectory);
     const maybeRemoved = e.Array.findFirst(packages, (workspacePackage) => workspacePackage.realDirectory === removedRealPath);
+    // A changed or missing manifest must not hide a swap that had already displaced a link.
+    for (const repository of repositories) {
+      yield* e.pipe(
+        e.Effect.gen(() => this.checkInterruptedUnload(repository, removedRealPath, maybeRemoved)),
+        e.Effect.catchTag("PlatformError", ({ message }) =>
+          e.Effect.fail(BadPreconditionsError.fromInternalError(`Cannot check for interrupted unloads in ${repository}`, message)),
+        ),
+      );
+    }
     if (e.Option.isNone(maybeRemoved)) {
       yield* removeCheckout();
       return [];
@@ -212,6 +222,70 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     );
   }
 
+  /** Scan the raw repository list, including repositories no longer recognized as workspace packages. */
+  private *checkInterruptedUnload(
+    repository: string,
+    checkout: string,
+    maybeRemoved: e.Option.Option<WorkspacePackage>,
+  ): EffectGen<void, BadPreconditionsError | e.PlatformError.PlatformError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const directory = yield* this.realPath(repository);
+    const pending: Array<{ readonly stage: string; readonly name: string; readonly pin: string; readonly link: string; readonly saved: string }> = [];
+    const entriesInRepository = yield* fs.readDirectory(directory);
+    for (const entry of entriesInRepository) {
+      if (!entry.startsWith(UNLOAD_PREFIX)) continue;
+      const stage = path.join(directory, entry);
+      const kind = (yield* fs.lstat(stage)).type;
+      if (kind === "File") continue;
+      const unknown = new BadPreconditionsError({
+        cause: `Cannot identify the interrupted unload in ${stage}`,
+        fix: "Keep the staging folder in place. Review the saved package and restore its original dependency link before retrying",
+      });
+      if (kind !== "Directory") return yield* unknown;
+      const original = path.join(stage, "original");
+      const info = yield* e.Effect.result(fs.lstat(original));
+      if (e.Result.isFailure(info)) {
+        if (info.failure.reason._tag === "NotFound") continue;
+        return yield* info.failure;
+      }
+      if (info.success.type !== "SymbolicLink" || (yield* fs.lstat(path.join(stage, "package.json"))).type !== "File") return yield* unknown;
+      const maybeStage = yield* this.readManifest(stage);
+      if (e.Option.isNone(maybeStage)) return yield* unknown;
+      const entries = [...dependenciesOf(maybeStage.value)];
+      const maybeEntry = e.Array.head(entries);
+      if (entries.length !== 1 || e.Option.isNone(maybeEntry)) return yield* unknown;
+      const [name, pin] = maybeEntry.value;
+      if (!PACKAGE_NAME.test(name)) return yield* unknown;
+      const link = nodeModulesEntry(directory, name);
+      const saved = yield* fs.readLink(original);
+      const target = path.resolve(path.dirname(link), saved);
+      if (target !== checkout && !target.startsWith(checkout + path.sep) && e.Option.exists(maybeRemoved, (pkg) => pkg.name !== name)) continue;
+      pending.push({ stage, name, pin, link, saved });
+    }
+    const maybePending = e.Array.head(pending);
+    if (e.Option.isNone(maybePending)) return;
+    const { stage, name, pin, link, saved } = maybePending.value;
+    const recovery = new BadPreconditionsError({
+      cause: `An interrupted unload of ${name} needs review in ${directory}`,
+      fix: `Keep ${stage} in place. Move any new file at ${link} to safety. Verify the manifests and restore the original link at ${link} to the checkout or its dist/base build. Only then move the staging folder outside the workspace and retry`,
+    });
+    if (pending.length !== 1 || !e.Option.exists(maybeRemoved, (pkg) => pkg.name === name)) return yield* recovery;
+    const maybeDependent = yield* this.readManifest(directory);
+    if (e.Option.isNone(maybeDependent) || e.Option.isNone(maybeDependent.value.name)) return yield* recovery;
+    if (LOCAL_SPECIFIER.test(pin) || !e.Option.contains(e.Option.fromUndefinedOr(dependenciesOf(maybeDependent.value).get(name)), pin)) return yield* recovery;
+    if ((yield* this.missingParents(directory, link)).length > 0) return yield* recovery;
+    // Recreate only a direct workspace link. Do not reuse an arbitrary saved path or replace an occupied entry.
+    const target = path.relative(path.dirname(link), checkout);
+    if (saved !== target) return yield* recovery;
+    const current = yield* e.Effect.result(fs.lstat(link));
+    if (e.Result.isSuccess(current) || current.failure.reason._tag !== "NotFound") return yield* recovery;
+    yield* fs.symlink(target, link);
+    return yield* new BadPreconditionsError({
+      cause: `The previous unload stopped. Restored the workspace link at ${link}`,
+      fix: `Verify the link and move ${stage} outside the workspace before retrying`,
+    });
+  }
+
   private *stageReplacement(
     dependent: WorkspacePackage,
     name: string,
@@ -225,7 +299,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     }
     const fs = this.getDependency(e.FileSystem.FileSystem);
     // Install just this pin. Other dependencies may themselves be unpublished workspace links.
-    const directory = yield* e.Effect.acquireRelease(fs.makeTempDirectory({ directory: dependent.realDirectory, prefix: ".jive-unload-" }), (directory, exit) =>
+    const directory = yield* e.Effect.acquireRelease(fs.makeTempDirectory({ directory: dependent.realDirectory, prefix: UNLOAD_PREFIX }), (directory, exit) =>
       e.pipe(
         e.Effect.gen(function* () {
           // A relative link can be dangling while parked. Keep it if rollback could not put it back.
