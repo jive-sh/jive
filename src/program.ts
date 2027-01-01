@@ -7,7 +7,11 @@ import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
 import { twoFactorCommands } from "@/two-factor-commands";
 import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
-import { completeWorkflowWords, parseWorkflowWords, workflowDescription, type WorkflowSpelling } from "@/workflow-words";
+import { isWorkflowText } from "@/modules/jive-server/workflow-mutations";
+import { workflowPagesAvailable } from "@/modules/jive-server/workflow-page-queries";
+import { describeWorkflowTaskRows } from "@/workflow-task-output";
+import { completeWorkflowCommand, parseWorkflowCommand, type WorkflowTaskRequest } from "@/workflow-task-words";
+import { workflowDescription, type WorkflowSpelling } from "@/workflow-words";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
@@ -1003,8 +1007,54 @@ function resolveConnectMethodAndInputs({
   });
 }
 
+type WorkflowWrite = Extract<WorkflowTaskRequest, { readonly _tag: "CreateTask" | "MoveTask" }>;
+
+// Convex errors bypass the success decoder and can include a step name in the diagnostic.
+const safeWriteFailure = e.Effect.mapError((error: BadPreconditionsError | NotLoggedInError) => {
+  if (error._tag === "NotLoggedInError" || isWorkflowText(error.cause)) return error;
+  return new BadPreconditionsError({
+    cause: "The organization returned an unreadable workflow error.",
+    fix: "Check the task state before attempting another change.",
+  });
+});
+
+/** The installed workflow owns task validation, event selection and the atomic move. */
+export function* runWorkflowWrite({ organization, request }: { readonly organization: string; readonly request: WorkflowWrite }) {
+  const workflow = request.name;
+  if (request._tag === "CreateTask") {
+    const { fields, maybeEvent } = request;
+    const created = yield* e.pipe(
+      orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent })),
+      safeWriteFailure,
+    );
+    return yield* e.Effect.log(`Created task ${created.task}`);
+  }
+
+  const { task, step } = request;
+  const move = yield* e.pipe(
+    orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step })),
+    safeWriteFailure,
+  );
+  switch (move.status) {
+    case "moved":
+      return yield* e.Effect.log(`Moved task ${task} to ${move.step}`);
+    case "running":
+      return yield* new BadPreconditionsError({
+        cause: `Cannot move task ${task} while ${move.step} is running.`,
+        fix: "Wait for the running step to finish before moving the task.",
+      });
+    case "notFound":
+      return yield* new BadPreconditionsError({
+        cause: "No such task in this workflow.",
+        fix: "Check the workflow name and task ID.",
+      });
+    case "refused":
+      return yield* new BadPreconditionsError({ cause: move.reason, fix: "Check the task's current state before moving it." });
+  }
+}
+
 /** Runs an `orgConnectors` call, translating `OrgConnectorFailed` into `BadPreconditionsError` while preserving `NotLoggedInError`. */
-function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed>) {
+function orgConnectorCall<A, R>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed, R>) {
   return e.Effect.gen(function* () {
     const orgConnectors = yield* modules.orgConnectors;
     return yield* e.pipe(
@@ -1019,21 +1069,46 @@ function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A
 function workflowCommand(organization: string, spelling: WorkflowSpelling) {
   const input = "--input <field>[=<choice>]";
   const example = spelling === "workflows" ? `workflows [<workflow> [${input}]]` : `workflow list | workflow <workflow> get [${input}]`;
+  const prefix = `${TOOL_NAME} org ${organization} workflow <workflow>`;
+  const taskUsage = `${prefix} task <task-id> get`;
+  const reads = spelling === "workflow" ? `\n${prefix} counts\n${taskUsage}` : "";
+  const isTask = (words: ReadonlyArray<string>) => spelling === "workflow" && e.Option.contains(e.Array.get(words, 1), "task");
   return Cli.passThroughCommand({
     description: `List workflows and inspect their inputs
 
-${TOOL_NAME} org ${organization} ${example}
+${TOOL_NAME} org ${organization} ${example}${reads}
 
 The organization reports installed workflows. Give a name to inspect its
 indexed inputs, including those of a public workflow before installation.
 Use --input to inspect a field or check a choice without running anything.`,
     maybeComplete: e.Option.some(function* (words) {
       const snapshot = yield* completionSnapshot({ organization });
-      if (!snapshot.organizations.includes(organization)) return [];
-      return completeAssignments(words, ({ typed, current }) => completeWorkflowWords(spelling, typed, current, snapshot));
+      const offered = completeWorkflowCommand({ ...words, organization, spelling, snapshot });
+      return isTask(words.typed) ? offered.filter((word) => word === "get") : offered;
     }),
     *run({ args }) {
-      const request = yield* fromResult(parseWorkflowWords(spelling, args), "arguments");
+      const parsed = parseWorkflowCommand({ spelling, args });
+      if (isTask(args) && e.Result.isFailure(parsed)) {
+        return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
+      }
+      const request = yield* fromResult(parsed, "arguments");
+      if (request._tag === "Counts" || request._tag === "GetTask") {
+        const workflow = request.name;
+        const result =
+          request._tag === "Counts"
+            ? yield* orgConnectorCall((org) => org.workflowCounts({ organization, workflow }))
+            : yield* orgConnectorCall((org) => org.workflowTask({ organization, workflow, task: request.task }));
+        const stdio = yield* e.Stdio.Stdio;
+        return yield* e.Stream.run(e.Stream.make(`${e.Formatter.formatJson(result, { space: 2 })}\n`), stdio.stdout());
+      }
+      if ((request._tag === "ListTasks" || request._tag === "TaskNotes") && (yield* workflowPagesAvailable)) {
+        const rows = yield* orgConnectorCall((org) => org.readWorkflowTaskPages({ organization, request }));
+        const stdio = yield* e.Stdio.Stdio;
+        return yield* e.Stream.run(e.Stream.make(`${describeWorkflowTaskRows(rows)}\n`), stdio.stdout());
+      }
+      if (request._tag !== "List" && request._tag !== "Inspect") {
+        return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
+      }
       const installed = yield* orgConnectorCall((orgConnectors) => orgConnectors.listWorkflows(organization));
       if (request._tag === "List") {
         const names = installed.map((entry) => entry.name).sort();
