@@ -87,7 +87,6 @@ const audit = e.Effect.gen(function* () {
   assert.equal(yield* run(["git", "rev-parse", "HEAD"], library, isolated), revision);
   yield* run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], library, isolated);
   yield* run(["bun", "run", "jive:cicd:build"], library, isolated);
-  yield* run(["bun", "src/entrypoints/jive-library.ts", "cicd", "build"], library, { ...isolated, JIVE_BUILD_TARGET: target });
 
   const dependency = join(cli, "node_modules", "jive-abstract-library");
   const pinned = join(root, "pinned");
@@ -95,6 +94,8 @@ const audit = e.Effect.gen(function* () {
   yield* fs.rename(join(library, "dist", "base"), dependency);
   const nested = join(pinned, "node_modules");
   if (yield* fs.exists(nested)) yield* fs.rename(nested, join(dependency, "node_modules"));
+  // A platform build clears dist, so install the base package first.
+  yield* run(["bun", "src/entrypoints/jive-library.ts", "cicd", "build"], library, { ...isolated, JIVE_BUILD_TARGET: target });
   const binary = join(cli, "node_modules", ".bin", "jive-library");
   yield* fs.remove(binary);
   yield* fs.copyFile(join(library, "dist", target, "multi-call-binary"), binary);
