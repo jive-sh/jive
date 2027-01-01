@@ -4,6 +4,7 @@ import type { NotLoggedInError } from "@/errors";
 import type { WorkflowSummaries } from "@/modules/jive-server/completion";
 import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type { ConnectRequest, ConnectResult, DiscoveredCatalog, OnRequest, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
+import type { CreatedTask, CreateTaskRequest, MoveTaskRequest, TaskMove, WorkflowMutationReferences } from "@/modules/jive-server/workflow-mutations";
 
 /** An organization connector operation failed or was refused by the organization's server. */
 export class OrgConnectorFailed extends e.Data.TaggedError("OrgConnectorFailed")<{
@@ -37,6 +38,8 @@ export interface IOrgConnectors {
   discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors, live schemas, defaults, bindings, and caller mode for `jive org <organization> on`. */
   discoverForOn(organization: string): EffectGen<DiscoveredForOn, NotLoggedInError | OrgConnectorFailed>;
+  createTask(input: CreateTaskRequest): EffectGen<CreatedTask, NotLoggedInError | OrgConnectorFailed, WorkflowMutationReferences>;
+  moveTaskTo(input: MoveTaskRequest): EffectGen<TaskMove, NotLoggedInError | OrgConnectorFailed, WorkflowMutationReferences>;
   /** Discovers installed connectors as a signed-in user before connecting (refuses CI jobs before hitting the server). */
   discoverForConnect(organization: string): EffectGen<DiscoveredForConnect, NotLoggedInError | OrgConnectorFailed>;
   /** Connects an account for `connector` (or initiates auto-install if not yet installed). Owner-only. */

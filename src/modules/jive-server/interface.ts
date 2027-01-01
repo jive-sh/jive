@@ -7,6 +7,7 @@ import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
 import type { PendingOrganizationChallenge } from "./organization-two-factor";
+import type { CreatedTask, CreateTaskRequest, MoveTaskRequest, TaskMove, WorkflowMutationReferences } from "./workflow-mutations";
 import type { Memberships } from "./memberships";
 import type { OrganizationIdentity } from "./organization-domain";
 import type { OrganizationPasskey } from "./organization-keys";
@@ -311,6 +312,10 @@ export interface IJiveServer {
     readonly organization: string;
     readonly challengeId: string;
   }): EffectGen<void, JiveServerError>;
+  /** The organization authorizes the owner and validates the event and fields in the workflow. */
+  createTask(input: CreateTaskRequest & { readonly session: Session }): EffectGen<CreatedTask, JiveServerError, WorkflowMutationReferences>;
+  /** The organization checks the current step and chooses the destination queue atomically. */
+  moveTaskTo(input: MoveTaskRequest & { readonly session: Session }): EffectGen<TaskMove, JiveServerError, WorkflowMutationReferences>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
   /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */

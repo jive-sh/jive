@@ -107,6 +107,7 @@ import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummari
 import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
 import { organizationIdentityOf, type OrganizationIdentity } from "./organization-domain";
 import { deriveOrgSessionToken } from "./org-session-token";
+import { CreatedTask, createTaskArgs, hasPrototypeKey, isWorkflowText, TaskMove, WorkflowMutationReferences } from "./workflow-mutations";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import {
@@ -350,6 +351,38 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Effect.timeout(e.Duration.millis(remaining)),
       e.Effect.option,
     );
+  }
+
+  *createTask(input: Parameters<IJiveServer["createTask"]>[0]): ReturnType<IJiveServer["createTask"]> {
+    const { session, organization, fields } = input;
+    const { createTask } = yield* WorkflowMutationReferences;
+    if (hasPrototypeKey(fields)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(createTask), reason: "Rename the __proto__ key in --fields before creating the task." });
+    }
+    return yield* this.callOrganizationServer({
+      session,
+      organization,
+      kind: "mutation",
+      fn: createTask,
+      args: createTaskArgs(input),
+      value: CreatedTask,
+    });
+  }
+
+  *moveTaskTo(input: Parameters<IJiveServer["moveTaskTo"]>[0]): ReturnType<IJiveServer["moveTaskTo"]> {
+    const { session, organization, workflow, task, step } = input;
+    const { moveTaskTo } = yield* WorkflowMutationReferences;
+    if (!isWorkflowText(task) || !isWorkflowText(step) || task.includes(session.sessionToken)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(moveTaskTo), reason: "Check the task ID and step name. Use plain text on one line." });
+    }
+    return yield* this.callOrganizationServer({
+      session,
+      organization,
+      kind: "mutation",
+      fn: moveTaskTo,
+      args: { workflow, task, step },
+      value: TaskMove,
+    });
   }
 
   *denyOrganizationChallenge(input: {
@@ -1432,7 +1465,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       ...input.args,
       sessionToken: orgToken,
     };
-    const attempt = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), first.url)));
+    const callAt = (url: string) =>
+      e.Effect.result(
+        e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), url, e.Option.some(input.session.sessionToken))),
+      );
+    const attempt = yield* callAt(first.url);
     if (e.Result.isSuccess(attempt)) return attempt.success;
     if (attempt.failure._tag === "JiveServerRefused") {
       this.organizationUrlCache.delete(input.organization);
@@ -1444,7 +1481,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           organization: input.organization,
         });
         if (fresh.url !== first.url) {
-          const retry = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), fresh.url)));
+          const retry = yield* callAt(fresh.url);
           if (e.Result.isSuccess(retry)) return retry.success;
           if (retry.failure._tag === "JiveServerRefused") {
             this.organizationUrlCache.delete(input.organization);
@@ -1465,8 +1502,9 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     value: e.Schema.Codec<A, unknown>,
     maybeBearer: e.Option.Option<string> = e.Option.none(),
     url = convexUrl,
+    maybePersonalToken: e.Option.Option<string> = e.Option.none(),
   ): EffectGen<A, JiveServerError> {
-    const reply = yield* this.convexReply(kind, fn, args, maybeBearer, url);
+    const reply = yield* this.convexReply(kind, fn, args, maybeBearer, url, maybePersonalToken);
     return yield* decodeConvexReply(reply, value);
   }
 
@@ -1476,15 +1514,21 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     args: FunctionArgs<F>,
     maybeBearer: e.Option.Option<string>,
     url: string,
+    maybePersonalToken: e.Option.Option<string> = e.Option.none(),
   ) {
     const client = this.getDependency(HttpClient.HttpClient);
     const path = getFunctionName(fn);
     const failure = (reason: string) => new JiveServerRefused({ call: path, reason });
+    // User-supplied JSON can contain keys the Convex encoder rejects. Never include its input in a diagnostic.
+    const encoded = yield* e.Effect.try({
+      try: () => encodeArguments(args),
+      catch: () => failure("Cannot encode the request. Check for unsupported field names in the input."),
+    });
     const request = e.pipe(
       HttpClientRequest.post(`${url}/api/${kind}`),
       HttpClientRequest.bodyJsonUnsafe({
         path,
-        args: encodeArguments(args),
+        args: encoded,
         format: "convex_encoded_json",
       }),
     );
@@ -1513,6 +1557,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Option.flatMap(field(args, "convexServer"), (server) => field(server, "adminKey")),
       field(args, "blob"),
       maybeBearer,
+      maybePersonalToken,
     ])
       .filter(e.Predicate.isString)
       .filter((credential) => credential !== "");

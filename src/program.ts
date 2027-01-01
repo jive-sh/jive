@@ -11,6 +11,7 @@ import { completeWorkflowWords, parseWorkflowWords, workflowDescription, type Wo
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
+import type { WorkflowTaskRequest } from "@/workflow-task-words";
 import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
 import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
 import {
@@ -1003,8 +1004,39 @@ function resolveConnectMethodAndInputs({
   });
 }
 
+type WorkflowWrite = Extract<WorkflowTaskRequest, { readonly _tag: "CreateTask" | "MoveTask" }>;
+
+/** The installed workflow owns task validation, event selection and the atomic move. */
+export function* runWorkflowWrite({ organization, request }: { readonly organization: string; readonly request: WorkflowWrite }) {
+  const workflow = request.name;
+  if (request._tag === "CreateTask") {
+    const { fields, maybeEvent } = request;
+    const created = yield* orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent }));
+    return yield* e.Effect.log(`Created task ${created.task}`);
+  }
+
+  const { task, step } = request;
+  const move = yield* orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step }));
+  switch (move.status) {
+    case "moved":
+      return yield* e.Effect.log(`Moved task ${task} to ${move.step}`);
+    case "running":
+      return yield* new BadPreconditionsError({
+        cause: `Cannot move task ${task} while ${move.step} is running.`,
+        fix: "Wait for the running step to finish before moving the task.",
+      });
+    case "notFound":
+      return yield* new BadPreconditionsError({
+        cause: "No such task in this workflow.",
+        fix: "Check the workflow name and task ID.",
+      });
+    case "refused":
+      return yield* new BadPreconditionsError({ cause: move.reason, fix: "Check the task's current state before moving it." });
+  }
+}
+
 /** Runs an `orgConnectors` call, translating `OrgConnectorFailed` into `BadPreconditionsError` while preserving `NotLoggedInError`. */
-function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed>) {
+function orgConnectorCall<A, R>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed, R>) {
   return e.Effect.gen(function* () {
     const orgConnectors = yield* modules.orgConnectors;
     return yield* e.pipe(
