@@ -431,6 +431,25 @@ test.each([
   expect(result.message).not.toContain("Disconnected");
 });
 
+const rejections = [{ step: "disconnect" }, { step: "alias cleanup" }, { step: "uninstall" }];
+test.each(rejections)("a rejected $step after a write leaves the result unknown", async ({ step }) => {
+  const writes: Array<string> = [];
+  const result = await run({
+    ...defaults,
+    primeCache: true,
+    repeat: true,
+    answer: () => {
+      writes.push(first.connectionId);
+      return Response.json({ status: "error", errorMessage: step + " " + reason, errorData: { message: reason } });
+    },
+  });
+  expect(writes).toEqual([first.connectionId]);
+  expect(result.paths).toEqual(["organizations:list", ...expectedPaths]);
+  expect(result.message).toContain("Some changes may have taken effect.");
+  expect(result.message).toContain("fresh preview");
+  expect(result.message).not.toMatch(/refused|before removing anything|Still connected|Uninstall did not start|Disconnected/);
+});
+
 test("an unrelated cache move cannot redirect or replay the reviewed submission", async () => {
   const answer = () => Response.json({ status: "error", errorMessage: reason });
   const result = await run({ ...defaults, primeCache: true, moveSharedCache: true, answer, repeat: true });
@@ -448,7 +467,7 @@ test("a derived credential in an unexpected reply key is rejected before SDK dec
 });
 
 test.each([
-  { name: "provider refusal", reply: { status: "refused", reason }, text: "Some changes may have taken effect." },
+  { name: "explicit refusal", reply: { status: "refused", reason }, text: "refused" },
   {
     name: "changed set",
     text: "accounts changed",
@@ -474,17 +493,16 @@ test.each([
   {
     name: "account failure",
     reply: partial,
-    text: "Disconnected maple.prod. Jive could not confirm the disconnect for maple.stage. Check these accounts: maple.stage. Uninstall did not start.",
+    text: "Disconnected maple.prod. Could not disconnect maple.stage. Still connected: maple.stage. Uninstall did not start.",
   },
-  { name: "uninstall failure", reply: uninstallFailed, text: "Disconnected maple.prod, maple.stage. Jive could not confirm the uninstall." },
+  { name: "uninstall failure", reply: uninstallFailed, text: "Disconnected maple.prod, maple.stage. The connector uninstall failed." },
 ])("$name preserves safe recovery details without leaking a server reason or retrying", async ({ reply, text }) => {
   const result = await run({ ...defaults, answer: () => convexSuccess(reply), repeat: true });
   expect(e.Exit.isFailure(result.exit)).toBe(true);
   expect(result.paths).toEqual(expectedPaths);
   expect(result.message).toContain(text);
   expect(result.message).toContain("fresh preview");
-  if (reply.status === "refused" || reply.status === "partial_failure") expect(result.message).not.toContain("before removing anything");
-  expect(result.message).not.toContain("Still connected");
+  expect(result.message).not.toContain("Some changes may have taken effect.");
   const outcome = e.Option.getOrThrow(e.Array.last(result.outcomes));
   expect(outcome).toEqual(e.Result.succeed(expect.objectContaining({ status: reply.status, reason: expect.any(String) })));
   if (reply.status === "partial_failure") {
