@@ -20,11 +20,14 @@ const audit = e.Effect.gen(function* () {
   const home = join(root, "home");
   for (const path of [cli, library, home]) yield* fs.makeDirectory(path);
 
+  // The library emits TypeScript through node -e, which requires Node's process.argv layout.
+  const node = Bun.which("node");
+  if (node === null) return yield* e.Effect.fail("The library build requires Node.js");
   // Neither the checkout credentials nor the job's token and OIDC environment belong to the pair.
   const env = {
     HOME: home,
     TMPDIR: root,
-    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${dirname(node)}:${dirname(process.execPath)}:/usr/bin:/bin`,
     CI: "true",
     GIT_TERMINAL_PROMPT: "0",
     BUN_INSTALL: join(home, ".bun"),
