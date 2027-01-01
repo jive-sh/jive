@@ -63,13 +63,7 @@ export const InitialCommitAnswer = e.Schema.Union([
 
 export type InitialRepositoryAnswer = Exclude<typeof InitialCommitAnswer.Type, { status: "refused" }>;
 export type InitialRepositoryError =
-  | BadPreconditionsError
-  | NotLoggedInError
-  | DaemonDidNotAnswer
-  | DaemonNotRunning
-  | DaemonRefused
-  | JiveServerError
-  | OrgConnectorFailed;
+  BadPreconditionsError | NotLoggedInError | DaemonDidNotAnswer | DaemonNotRunning | DaemonRefused | JiveServerError | OrgConnectorFailed;
 
 export interface IInitialRepository {
   /** Use New only for the first request. Retain both IDs even when protection is incomplete. */

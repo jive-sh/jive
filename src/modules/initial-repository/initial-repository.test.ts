@@ -169,10 +169,7 @@ const defaults = {
 
 type Call = { readonly action: "prepare"; readonly input: typeof Preparation.Type } | { readonly action: "complete"; readonly input: typeof Committed.Type };
 
-type FixtureChange = Partial<typeof defaults>;
-
-async function invoke(call: Call, changes: FixtureChange = defaults) {
-  const fixture = { ...defaults, ...changes };
+async function invoke(call: Call, fixture = defaults) {
   const owners: Array<string> = [];
   let reads = 0;
   let writes = 0;
@@ -236,7 +233,7 @@ const finish = { action: "complete", input: committed } as const;
 
 test("a different session at provider entry cannot prepare or complete a repository", async () => {
   for (const call of [start, resume, finish]) {
-    const { result, requests, owners } = await invoke(call, { user: "replaced" });
+    const { result, requests, owners } = await invoke(call, { ...defaults, user: "replaced" });
     expect(e.Result.isFailure(result)).toBe(true);
     expect(requests).toHaveLength(0);
     expect(owners).toHaveLength(0);
@@ -259,7 +256,7 @@ test.each([
   { call: finish, action: complete.name, args: { ...common, repositoryImmutableId: pin.immutableId, ownerImmutableId: pin.ownerImmutableId, commit } },
 ])("$action sends only the requested branch, signed policy and available pins ($call.input._tag)", async ({ call, action, args }) => {
   const confirmed = call.input._tag === "Committed";
-  const { actions, owners, result } = await invoke(call, { answer: () => answered(confirmed ? ready : awaiting) });
+  const { actions, owners, result } = await invoke(call, { ...defaults, answer: () => answered(confirmed ? ready : awaiting) });
   expect(owners).toEqual(["Acme"]);
   expect(result).toEqual(e.Result.succeed(confirmed ? ready : awaiting));
   expect(actions.map((request) => ({ url: request.url, ...convexCall(request) }))).toEqual([
@@ -281,7 +278,7 @@ test.each([
 test("generated CLI names preserve the Git host's wire actions and signed commit arguments", async () => {
   const discovery = catalog([prepare, complete], { cli: generated });
   for (const call of [resume, finish]) {
-    const { result, actions } = await invoke(call, { discovery, answer: () => answered(ready) });
+    const { result, actions } = await invoke(call, { ...defaults, discovery, answer: () => answered(ready) });
     expect(result).toEqual(e.Result.succeed(ready));
     expect(actions.map(convexCall)).toEqual([
       expect.objectContaining({
@@ -299,6 +296,7 @@ test("approval stops each pinned write once and exposes only the validated reque
   const challengeId = "tfa_86242adf-1377-4cff-b8d4-8d135313a640";
   for (const call of [start, resume, finish]) {
     const { result, actions } = await invoke(call, {
+      ...defaults,
       answer: () =>
         convexSuccess({
           status: "two_factor_required",
@@ -340,7 +338,7 @@ test("the host reports the initial branch even when it matches the requested bra
     reason: "Signing not confirmed",
   } satisfies typeof InitialCommitAnswer.Encoded;
   for (const call of [start, finish]) {
-    const { result, actions } = await invoke(call, { answer: () => answered(incomplete) });
+    const { result, actions } = await invoke(call, { ...defaults, answer: () => answered(incomplete) });
     expect(result).toEqual(e.Result.succeed(incomplete));
     expect(actions).toHaveLength(1);
   }
@@ -353,7 +351,7 @@ test("a creation race and a missing pinned repository stay distinct from readine
     { call: start, answer: race },
     { call: finish, answer: missing },
   ]) {
-    const outcome = await invoke(call, { answer: () => answered(answer) });
+    const outcome = await invoke(call, { ...defaults, answer: () => answered(answer) });
     expect(outcome.result).toEqual(e.Result.succeed(answer));
     expect(outcome.actions).toHaveLength(1);
   }
@@ -403,7 +401,7 @@ test.each([
   { name: "no creation scope", changes: { discovery: catalog([unscoped, complete]) } },
   { name: "unknown responses", changes: { discovery: catalog([prepare, { ...complete, returns: { type: "any" } }]) } },
 ])("$name stops before a write", async ({ changes }) => {
-  const { actions, result } = await invoke(start, changes);
+  const { actions, result } = await invoke(start, { ...defaults, ...changes });
   expect(e.Result.isFailure(result)).toBe(true);
   expect(actions).toHaveLength(0);
 });
@@ -433,7 +431,7 @@ test.each([
   { name: "wrong URL", call: start, result: { ...awaiting, repository: { ...initial, url: "https://github.com.evil.invalid/Acme/Studio" } } },
   { name: "existing empty repository refused", call: start, result: { status: "refused", reason: "Already exists" } },
 ])("$name never authorizes a push or another attempt", async ({ call, result }) => {
-  const outcome = await invoke(call, { answer: () => answered(result) });
+  const outcome = await invoke(call, { ...defaults, answer: () => answered(result) });
   expect(e.Result.isFailure(outcome.result)).toBe(true);
   expect(outcome.actions).toHaveLength(1);
 });
@@ -451,7 +449,7 @@ test.each([
   { name: "signing", change: { requireSignedCommits: false } },
 ])("both ready paths reject changed $name", async ({ change }) => {
   for (const call of [resume, finish]) {
-    const outcome = await invoke(call, { answer: () => answered({ ...ready, resource: { ...resource, ...change } }) });
+    const outcome = await invoke(call, { ...defaults, answer: () => answered({ ...ready, resource: { ...resource, ...change } }) });
     expect(e.Result.isFailure(outcome.result)).toBe(true);
     expect(outcome.actions).toHaveLength(1);
   }
@@ -459,24 +457,24 @@ test.each([
 
 test("both ready paths require explicit confirmation that signatures are enforced", async () => {
   for (const call of [resume, finish]) {
-    const outcome = await invoke(call, { answer: () => answered({ ...ready, resource: { ...repository, protected: true } }) });
+    const outcome = await invoke(call, { ...defaults, answer: () => answered({ ...ready, resource: { ...repository, protected: true } }) });
     expect(e.Result.isFailure(outcome.result)).toBe(true);
     expect(outcome.actions).toHaveLength(1);
   }
 });
 
 test("losing the first reply never falls back to lookup, creation or adoption by name", async () => {
-  const outcome = await invoke(start, { answer: () => Response.error() });
+  const outcome = await invoke(start, { ...defaults, answer: () => Response.error() });
   expect(e.Result.isFailure(outcome.result)).toBe(true);
   expect(outcome.actions).toHaveLength(1);
 });
 
 test("an explicit retry after losing completion confirms the same signed commit through either operation", async () => {
-  const lost = await invoke(finish, { answer: () => Response.error() });
+  const lost = await invoke(finish, { ...defaults, answer: () => Response.error() });
   expect(e.Result.isFailure(lost.result)).toBe(true);
   expect(lost.actions).toHaveLength(1);
   for (const call of [resume, finish]) {
-    const retry = await invoke(call, { answer: () => answered(ready) });
+    const retry = await invoke(call, { ...defaults, answer: () => answered(ready) });
     expect(retry.result).toEqual(e.Result.succeed(ready));
     expect(retry.actions).toHaveLength(1);
   }
@@ -495,7 +493,7 @@ test.each([
   { name: "wrong commit", answer: () => answered({ ...ready, commit: "b".repeat(40) }) },
 ])("$name cannot cause replay or confirm the commit", async ({ answer }) => {
   for (const call of [resume, finish]) {
-    const outcome = await invoke(call, { answer });
+    const outcome = await invoke(call, { ...defaults, answer });
     expect(e.Result.isFailure(outcome.result)).toBe(true);
     expect(outcome.actions).toHaveLength(1);
   }
