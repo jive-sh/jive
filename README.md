@@ -67,6 +67,16 @@ name as a flag value. Without that export, all inputs are free text.
 Jive reserves `--repository <owner>/<repo>` for the GitHub repository and asks for it if omitted. The package name
 comes from the manifest. Once the repository exists, you can [add it to the workspace](#workspace-layout).
 
+To create a protected GitHub repository with the package, add `--create-repository`, its visibility and the branch
+before the package kind. For example, run `jive pkg create --create-repository private --branch main library --repository acme/widget`.
+Jive signs an empty first commit with the organization key. Your package files stay uncommitted for review.
+
+If setup stops after Jive saves the repository and owner IDs, run the printed `--retry-repository` command in the
+original workspace. Jive reuses the saved commit when available. It keeps your edits and skips the template and hook.
+
+If the first reply is lost before Jive saves both IDs, check GitHub first. If the repository exists, ask its owner
+to verify it. Jive cannot safely attach it by name. Retry creation only if the repository does not exist.
+
 Run `jive pkg create` without a kind to choose an abstraction. With [Tab completion](#tab-completion)
 enabled, press Tab to see package kinds, input flags and fixed choices. When you select a package, Jive
 checks the release and publisher before running its template or hook. Jive refuses deprecated versions and

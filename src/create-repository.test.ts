@@ -327,6 +327,18 @@ test("a replacement folder cannot borrow permission to retry", async () => {
   expect(host.selections).toHaveLength(1);
 });
 
+test("a lost creation response requires a GitHub check before retrying", async () => {
+  const host = fixture();
+  host.state.load = function* () { return { status: "unconfirmedCreation" } as const; };
+  const result = await host.run(create);
+  const error = badPreconditions(result.error);
+  expect(error.fix).toContain("Check Acme/Website on GitHub");
+  expect(error.fix).toContain("Jive cannot attach it by name");
+  expect(error.fix).toContain(`Only if it does not exist, run ${resume}`);
+  expect(result.logs).not.toContain(resume);
+  expect(host.events).toEqual(["source", "record", "hook", "first commit"]);
+});
+
 test("a refusal gives a safe retry, with no untrusted server text or ordinary load fallback", async () => {
   const host = fixture();
   host.state.load = function* () { return yield* new OrgConnectorFailed({ reason: "secret", maybeFix: e.Option.some("secret") }); };
@@ -343,7 +355,7 @@ test.each([
   { name: "unprotected", answer: {
     status: "incompleteProtection", protected: false, requireSignedCommits: false, reason: "secret",
     repository: { id: "Acme/Website", organization: "Acme", name: "Website", immutableId: "42", ownerImmutableId: "43",
-      defaultBranch: "release/v1", visibility: "private", url: "https://github.com/Acme/Website", initialDefaultBranch: e.Option.none<string>() },
+      defaultBranch: "release/v1", visibility: "private", url: "https://github.com/Acme/Website", initialDefaultBranch: "release/v1" },
   }, message: "branch rules" },
 ] satisfies Array<{ name: string; answer: FirstCommitOutcome; message: string }>)("stops on $name and gives the same retry", async ({ answer, message }) => {
   const host = fixture();
@@ -508,11 +520,13 @@ test("pkg create reconciles a lost push reply before registering the same signed
         expect(session).toEqual(user);
         unregistered();
         const commit = pin();
-        expect(input).toEqual(commit === "" ? { ...selection, _tag: "New" } : { ...selection, ...ids, _tag: "Committed", commit });
+        if (commit === "") expect(input).toEqual({ ...selection, _tag: "New" });
+        else if (!events.includes("push")) expect(input).toEqual({ ...selection, ...ids, _tag: "Pinned" });
+        else expect(input).toEqual({ ...selection, ...ids, _tag: "Committed", commit });
         const tip = git("-C", remote, "for-each-ref", "--format=%(objectname)", ref);
         if (tip === "") {
           events.push(input._tag);
-          return { status: "awaitingInitialCommit", repository: { ...resource, initialDefaultBranch: e.Option.none<string>() } } as const;
+          return { status: "awaitingInitialCommit", repository: { ...resource, initialDefaultBranch: "main" } } as const;
         }
         expect(tip).toBe(commit);
         git("-C", remote, "-c", `gpg.ssh.allowedSignersFile=${allowed}`, "verify-commit", tip);
@@ -526,7 +540,7 @@ test("pkg create reconciles a lost push reply before registering the same signed
   const first = await run(create, services);
   expect(badPreconditions(first.error).cause).toContain("lost acknowledgement");
   expect(first.logs).toContain(resume);
-  const beforeRetry = ["source", "hook", "New", "sign", "Committed", "push"];
+  const beforeRetry = ["source", "hook", "New", "sign", "Pinned", "push"];
   expect(events).toEqual(beforeRetry);
   unregistered();
   const root = git("-C", remote, "rev-parse", "--verify", ref);

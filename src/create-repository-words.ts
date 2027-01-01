@@ -26,7 +26,9 @@ ${TOOL_NAME} pkg create ${retry} ${options} <package-name> ${repositoryFlag} <ow
 
 ${start} creates a protected repository, pushes an empty signed commit
 and loads the package. Your files stay uncommitted. Use ${retry}
-in the original workspace to resume without running the template or hook again.`;
+in the original workspace to resume without running the template or hook again.
+If the first reply was lost, check GitHub first. Jive cannot attach an existing
+repository without its saved repository and owner IDs.`;
 
 type Destination = Omit<FirstCommitSelection, "packageName">;
 type Operation =

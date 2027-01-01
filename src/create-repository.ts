@@ -52,10 +52,15 @@ export function loadCreatedPackage({ selection, workspaceRoot, maybeGeneration }
       e.Effect.mapError(commandFailure),
       e.Effect.tapError(() => e.Effect.logWarning(resume)),
       e.Effect.onInterrupt(() => e.Effect.logWarning(
-        `If the repository is already attached, run jive pkg load ${repo.org} ${repo.repo}. If setup stopped earlier, keep ${relative} and run ${retryCommand(selection)}`,
+        `If the repository is already attached, run jive pkg load ${repo.org} ${repo.repo}. If setup stopped earlier, keep ${relative}. Check GitHub before retrying. If the repository exists without saved IDs, Jive cannot attach it by name. Otherwise run ${retryCommand(selection)}`,
       )),
     );
     switch (answer.status) {
+      case "unconfirmedCreation":
+        return yield* new BadPreconditionsError({
+          cause: `Jive could not confirm creation of ${repository} or save its repository and owner IDs.`,
+          fix: `Keep ${relative}. Check ${repository} on GitHub. If it exists, ask the repository owner to verify it. Jive cannot attach it by name. Only if it does not exist, run ${retryCommand(selection)}`,
+        });
       case "inProgress":
         return yield* new BadPreconditionsError({
           cause: `Repository setup for ${repository} is still in progress.`,

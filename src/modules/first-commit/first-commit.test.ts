@@ -61,7 +61,7 @@ const repository = {
 };
 const waiting: Extract<InitialRepositoryAnswer, { status: "awaitingInitialCommit" }> = {
   status: "awaitingInitialCommit",
-  repository: { ...repository, initialDefaultBranch: e.Option.some("main") },
+  repository: { ...repository, initialDefaultBranch: "main" },
 };
 const incomplete: Extract<InitialRepositoryAnswer, { status: "incompleteProtection" }> = {
   status: "incompleteProtection",
@@ -84,7 +84,7 @@ const submodule = {
 };
 const loaded = e.Result.succeed({ status: "loaded", submodule } satisfies FirstCommitOutcome);
 
-type Pause = "pin" | "sign" | "adopt" | "push reply" | "completion reply" | "before push" | "none";
+type Pause = "preparation reply" | "pin" | "sign" | "adopt" | "push reply" | "completion reply" | "before push" | "none";
 
 function fixture(pause: Pause = "none") {
   const events: string[] = [];
@@ -157,6 +157,7 @@ function fixture(pause: Pause = "none") {
         expect(session).toEqual(user);
         events.push(input._tag);
         preparations.push(input);
+        if (stop("preparation reply")) return yield* new OrgConnectorFailed({ reason: "Response lost", maybeFix: e.Option.none() });
         return state.prepare;
       },
       *completeInitialCommit(input, session) {
@@ -236,10 +237,18 @@ function fixture(pause: Pause = "none") {
 test("adopts only after the exact saved root is confirmed on the selected branch", async () => {
   const host = fixture();
   expect(await host.run()).toEqual(loaded);
-  expect(host.events).toEqual(["intent", "New", "pin", "key", "sign", "read", "Committed", "push", "complete", "read", "adopt"]);
-  expect(host.preparations).toEqual([fresh, committed]);
+  expect(host.events).toEqual(["intent", "New", "pin", "key", "sign", "read", "Pinned", "push", "complete", "read", "adopt"]);
+  expect(host.preparations).toEqual([fresh, retry]);
   expect(host.pushes).toEqual([signed]);
   expect(host.completions).toEqual([committed]);
+});
+
+test("a lost first response cannot authorize a push or adoption by name", async () => {
+  const host = fixture("preparation reply");
+  expect(await host.run()).toEqual(e.Result.succeed({ status: "unconfirmedCreation" } satisfies FirstCommitOutcome));
+  expect(host.events).toEqual(["intent", "New"]);
+  expect(host.state.maybePlan).toEqual(e.Option.none());
+  expect(host.pushes).toHaveLength(0);
 });
 
 test("replacing the creation during account resolution stops before preparation", async () => {
@@ -257,7 +266,7 @@ test("a protection failure pins both IDs before returning and resumes without cr
   expect(host.state.maybePlan).toEqual(e.Option.some(pinned));
   host.state.prepare = waiting;
   expect(await host.run()).toEqual(loaded);
-  expect(host.preparations).toEqual([fresh, retry, committed]);
+  expect(host.preparations).toEqual([fresh, retry, retry]);
 });
 
 test.each([{ pause: "push reply" }, { pause: "completion reply" }] satisfies Array<{ pause: Pause }>)(
@@ -268,7 +277,7 @@ test.each([{ pause: "push reply" }, { pause: "completion reply" }] satisfies Arr
     expect(host.events).not.toContain("adopt");
     expect(host.completions).toEqual(pause === "push reply" ? [] : [committed]);
     expect(await host.run()).toEqual(loaded);
-    expect(host.preparations).toEqual([fresh, committed, committed]);
+    expect(host.preparations).toEqual([fresh, retry, committed]);
     expect(host.pushes).toEqual([signed]);
     expect(host.events.filter((event) => event === "sign")).toHaveLength(1);
     expect(host.events.slice(-4)).toEqual(["intent", "Committed", "read", "adopt"]);
@@ -296,13 +305,14 @@ test("a push that did not reach the host reuses the saved object only after anot
   expect(await host.run()).toEqual(loaded);
   expect(host.pushes).toEqual([signed, signed]);
   expect(host.events.filter((event) => event === "sign")).toHaveLength(1);
-  expect(host.preparations).toEqual([fresh, committed, committed]);
+  expect(host.preparations).toEqual([fresh, retry, committed]);
 });
 
-test("ready during signing skips push and completion", async () => {
+test("an unsolicited ready result before the first push cannot authorize adoption", async () => {
   const host = fixture();
   host.state.afterSign = ready;
-  expect(await host.run()).toEqual(loaded);
+  expect(e.Result.isFailure(await host.run())).toBe(true);
+  expect(host.events).not.toContain("adopt");
   expect(host.pushes).toHaveLength(0);
   expect(host.completions).toHaveLength(0);
 });

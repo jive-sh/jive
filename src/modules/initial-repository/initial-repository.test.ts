@@ -51,12 +51,25 @@ const variant = (status: string, fields: Readonly<Record<string, unknown>>) => (
   type: "object",
   value: { status: { fieldType: { type: "literal", value: status }, optional: false }, ...fields },
 });
-const objectField = { fieldType: { type: "any" }, optional: false };
+const repositoryFields = {
+  id: field,
+  immutableId: field,
+  ownerImmutableId: field,
+  organization: field,
+  name: field,
+  visibility: shared.visibility,
+  defaultBranch: field,
+  url: field,
+};
+const initialField = { fieldType: { type: "object", value: { ...repositoryFields, initialDefaultBranch: field } }, optional: false };
 const booleanField = { fieldType: { type: "boolean" }, optional: false };
+const readyField = {
+  fieldType: { type: "object", value: { ...repositoryFields, protected: booleanField, requireSignedCommits: shared.requireSignedCommits } },
+  optional: false,
+};
 const outcomes = [
-  variant("ready", { resource: objectField, commit: field }),
-  variant("incompleteProtection", { repository: objectField, protected: booleanField, requireSignedCommits: booleanField, reason: field }),
-  variant("refused", { reason: field }),
+  variant("ready", { resource: readyField, commit: field }),
+  variant("incompleteProtection", { repository: initialField, protected: booleanField, requireSignedCommits: booleanField, reason: field }),
 ];
 const prepare = {
   name: "prepareInitialRepository",
@@ -67,7 +80,7 @@ const prepare = {
     type: "union",
     value: [
       ...outcomes,
-      variant("awaitingInitialCommit", { repository: objectField }),
+      variant("awaitingInitialCommit", { repository: initialField }),
       variant("inProgress", { retryAfterSeconds: { fieldType: { type: "number" }, optional: false } }),
     ],
   },
@@ -224,7 +237,7 @@ test.each([
   const confirmed = call.input._tag === "Committed";
   const { actions, owners, result } = await invoke(call, { answer: () => answered(confirmed ? ready : awaiting) });
   expect(owners).toEqual(["Acme"]);
-  expect(result).toEqual(e.Result.succeed(confirmed ? ready : { ...awaiting, repository: { ...repository, initialDefaultBranch: e.Option.some("main") } }));
+  expect(result).toEqual(e.Result.succeed(confirmed ? ready : awaiting));
   expect(actions.map((request) => ({ url: request.url, ...convexCall(request) }))).toEqual([
     {
       url: "https://studio.convex.cloud/api/action",
@@ -241,17 +254,17 @@ test.each([
   ]);
 });
 
-test("the same initial branch may be omitted and incomplete protection retains both pins", async () => {
+test("the host reports the initial branch even when it matches the requested branch", async () => {
   const incomplete = {
     status: "incompleteProtection",
-    repository,
+    repository: { ...repository, initialDefaultBranch: repository.defaultBranch },
     protected: true,
     requireSignedCommits: false,
     reason: "Signing not confirmed",
   } satisfies typeof InitialCommitAnswer.Encoded;
   for (const call of [start, finish]) {
     const { result, actions } = await invoke(call, { answer: () => answered(incomplete) });
-    expect(result).toEqual(e.Result.succeed({ ...incomplete, repository: { ...repository, initialDefaultBranch: e.Option.none() } }));
+    expect(result).toEqual(e.Result.succeed(incomplete));
     expect(actions).toHaveLength(1);
   }
 });
@@ -316,6 +329,10 @@ test.each([
   { name: "creation race on completion", call: finish, result: { status: "inProgress", retryAfterSeconds: 2 } },
   { name: "awaiting on completion", call: finish, result: awaiting },
   { name: "wrong requested branch", call: start, result: { ...awaiting, repository: { ...initial, defaultBranch: "main" } } },
+  { name: "missing initial branch", call: start, result: { ...awaiting, repository } },
+  { name: "missing initial branch on incomplete protection", call: finish, result: {
+    status: "incompleteProtection", repository, protected: false, requireSignedCommits: false, reason: "Unconfirmed",
+  } },
   { name: "invalid initial branch", call: start, result: { ...awaiting, repository: { ...initial, initialDefaultBranch: "" } } },
   { name: "wrong empty repository", call: resume, result: { ...awaiting, repository: { ...initial, immutableId: "9" } } },
   { name: "missing owner ID", call: start, result: { ...awaiting, repository: { ...initial, ownerImmutableId: undefined } } },

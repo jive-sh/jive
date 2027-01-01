@@ -19,6 +19,7 @@ export type FirstCommitSelection = typeof FirstCommitSelection.Type;
 
 export type FirstCommitOutcome =
   | Extract<InitialRepositoryAnswer, { status: "inProgress" | "incompleteProtection" | "missing" }>
+  | { readonly status: "unconfirmedCreation" }
   | { readonly status: "loaded"; readonly submodule: LoadedSubmodule };
 
 export type FirstCommitError =

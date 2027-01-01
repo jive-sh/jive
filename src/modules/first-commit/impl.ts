@@ -95,7 +95,15 @@ export class FirstCommitImpl
 
     const prepare = preparation({ repo, intent });
     yield* this.assertSession(user);
-    const answer = yield* initialRepository.prepareInitialRepository(prepare, user);
+    const prepared = yield* e.Effect.result(e.Effect.gen(() => initialRepository.prepareInitialRepository(prepare, user)));
+    if (e.Result.isFailure(prepared)) {
+      const error = prepared.failure;
+      if (prepare._tag === "New" && (error._tag === "JiveServerUnreachable" || error._tag === "OrgConnectorFailed" || error._tag === "JiveServerRefused")) {
+        return { status: "unconfirmedCreation" };
+      }
+      return yield* error;
+    }
+    const answer = prepared.success;
     if (answer.status === "inProgress") return answer;
     if (answer.status === "ready") {
       if (prepare._tag !== "Committed" || e.Option.isNone(maybePlan)) return yield* mismatch();
@@ -149,9 +157,17 @@ export class FirstCommitImpl
     // Signing can take time. Reconcile against both immutable IDs before the first push, just as on a retry.
     if (prepare._tag !== "Committed") {
       yield* this.assertSession(user);
-      const refreshed = yield* initialRepository.prepareInitialRepository(committed, user);
+      const refreshed = yield* initialRepository.prepareInitialRepository({
+        _tag: "Pinned",
+        repo,
+        ...authority,
+        visibility,
+        defaultBranch: branch,
+        immutableId: repositoryId,
+        ownerImmutableId: ownerId,
+      }, user);
       if (refreshed.status === "inProgress") return refreshed;
-      if (refreshed.status === "ready") return yield* this.adopt({ user, intent, plan: signed, committed, answer: refreshed });
+      if (refreshed.status === "ready") return yield* mismatch();
       if (!matchesRequest(committed, refreshed.repository)) return yield* mismatch();
       if (refreshed.status === "incompleteProtection") return refreshed;
     }

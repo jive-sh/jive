@@ -39,7 +39,7 @@ const Repository = e.Schema.Struct({
 });
 const InitialRepository = e.Schema.Struct({
   ...Repository.fields,
-  initialDefaultBranch: e.Schema.OptionFromOptionalKey(Branch),
+  initialDefaultBranch: Branch,
 });
 
 export const InitialCommitAnswer = e.Schema.Union([
