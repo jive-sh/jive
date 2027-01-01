@@ -1,0 +1,8 @@
+{
+  "name": "consumer",
+  "peerDependencies": { "jive-abstract-connector-compute": "1.0.0", "jive-abstract-backend-convex": "0.16.1" },
+  "scripts": {
+    "jive:cicd:build": "bun prepare.ts && compute-tool cicd build",
+    "jive:cicd:audit": "compute-tool cicd audit && jive-backend-convex lint-scans"
+  }
+}

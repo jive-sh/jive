@@ -71,11 +71,15 @@ export interface DesignPage {
   readonly cli: CliSection;
 }
 
-/** A package depends on more than one jive-abstract-* package, none of which extends the others. */
+/** The hooks call multiple abstracts or the dependencies alone leave multiple candidates. */
 export class AmbiguousExtends extends Data.TaggedError("AmbiguousExtends")<{
   readonly packageName: string;
   readonly candidates: ReadonlyArray<string>;
-}> {}
+}> {
+  override get message() {
+    return `Cannot place ${this.packageName} under a single abstract. Its candidates are ${this.candidates.join(", ")}. Use one abstract for its CI/CD hooks.`;
+  }
+}
 
 /** These packages extend each other in a loop, so no row in their group can hold them. */
 export class ExtendsCycle extends Data.TaggedError("ExtendsCycle")<{

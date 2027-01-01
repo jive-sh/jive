@@ -8,7 +8,9 @@
   "scripts": {
     "jive:cicd:build:plan": "bun native/secure-enclave/build-plan.ts",
     "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
-    "jive:cicd:audit": "jive-library cicd audit",
+    "jive:cicd:audit": "bun run --sequential --no-exit-on-error audit:library audit:design",
+    "audit:library": "jive-library cicd audit",
+    "audit:design": "if [[ \"$JIVE_BUILD_TARGET\" == base ]]; then unset GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN && cd design && bun install --frozen-lockfile --ignore-scripts && bun run --sequential --no-exit-on-error test typecheck; fi",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",

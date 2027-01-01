@@ -1,13 +1,17 @@
 import { Array as Arrays, Effect, FileSystem, Layer, Option, Path, Schema, SchemaIssue, pipe } from "effect";
 import type { PlatformError } from "effect";
+import { cicdCommands } from "./cicd-commands";
 import { FolderContents, PackageFolders, PackageManifestInvalid, type IPackageFolders, type PackageFolder } from "./interface";
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
-const Dependencies = Schema.OptionFromOptionalKey(Schema.Record(Schema.String, Schema.String));
+const StringMap = Schema.Record(Schema.String, Schema.String);
+const Dependencies = Schema.OptionFromOptionalKey(StringMap);
 
 const Manifest = Schema.Struct({
   name: Schema.NonEmptyString,
+  scripts: Schema.OptionFromOptionalKey(StringMap),
+  bin: Schema.OptionFromOptionalKey(Schema.Union([Schema.String, StringMap])),
   dependencies: Dependencies,
   devDependencies: Dependencies,
   peerDependencies: Dependencies,
@@ -67,12 +71,32 @@ class PackageFoldersImpl implements IPackageFolders {
       const dependencyNames = new Set(
         Arrays.getSomes([manifest.dependencies, manifest.devDependencies, manifest.peerDependencies]).flatMap((dependencies) => Object.keys(dependencies)),
       );
+      const entrypoints = new Map<string, string>();
+      const abstractCommands = new Set<string>();
+      if (manifest.name.startsWith(ABSTRACT_PREFIX)) {
+        if (Option.isSome(manifest.bin)) {
+          const bin = manifest.bin.value;
+          for (const command of typeof bin === "string" ? [manifest.name] : Object.keys(bin)) abstractCommands.add(command);
+        }
+        // The library build generates bin from these files. Workspace sources need no prior build.
+        const directory = this.path.join(folder, "src", "entrypoints");
+        if (yield* this.fileSystem.exists(directory)) {
+          for (const file of yield* this.fileSystem.readDirectory(directory)) {
+            if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file.endsWith(".d.ts")) continue;
+            const command = this.path.basename(file, ".ts");
+            entrypoints.set(`src/entrypoints/${file}`, command);
+            abstractCommands.add(command);
+          }
+        }
+      }
       return {
         name: manifest.name,
         path: folderPath,
         contents: FolderContents.Manifest({
           hasJiveBlock: Option.isSome(manifest.jive),
           abstractDependencies: [...dependencyNames].filter((name) => name.startsWith(ABSTRACT_PREFIX) && name !== manifest.name).toSorted(),
+          abstractCommands: [...abstractCommands],
+          cicdCommands: cicdCommands({ scripts: Option.getOrElse(manifest.scripts, () => ({})), entrypoints }),
           maybeGeneratedClientName: pipe(
             manifest.jive,
             Option.flatMap((jive) => jive["backend-convex"]),

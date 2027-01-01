@@ -60,10 +60,20 @@ export const packagesToLookUp = ({ data, folders }: DesignInputs): ReadonlyArray
   return [...shown.map((folder) => folder.name), ...generatedClientsOf(shown).map(({ client }) => client), ...data.packagesToDelete.map((entry) => entry.name)];
 };
 
-function* mostSpecificAbstract(
-  folder: PackageFolder,
-  folderByName: ReadonlyMap<string, PackageFolder>,
-): Effect.fn.Return<Option.Option<string>, AmbiguousExtends> {
+function* extendedAbstract(folder: PackageFolder, folderByName: ReadonlyMap<string, PackageFolder>): Effect.fn.Return<Option.Option<string>, AmbiguousExtends> {
+  const { contents } = folder;
+  if (contents._tag !== "Manifest") return Option.none();
+  const direct = contents.abstractDependencies;
+  const called = [folder.name, ...direct].filter((name) => {
+    const maybeProvider = Option.fromUndefinedOr(folderByName.get(name));
+    return Option.exists(maybeProvider, ({ contents: provider }) => {
+      return provider._tag === "Manifest" && provider.abstractCommands.some((command) => contents.cicdCommands.has(command));
+    });
+  });
+  if (called.length > 1) return yield* new AmbiguousExtends({ packageName: folder.name, candidates: called });
+  // A self-hosted abstract has no parent. Its build dependencies can depend on it in turn.
+  if (called.length === 1) return Option.filter(Arrays.head(called), (name) => name !== folder.name);
+
   const abstractsOf = (name: string): ReadonlyArray<string> =>
     Option.match(Option.fromNullishOr(folderByName.get(name)), {
       onNone: () => [],
@@ -77,7 +87,7 @@ function* mostSpecificAbstract(
     }
     return seen;
   };
-  const direct = abstractsOf(folder.name);
+  // Without a matching hook, keep the most specific dependency.
   const candidates = direct.filter((abstract) => !direct.some((other) => other !== abstract && ancestorsOf(other).has(abstract)));
   if (candidates.length > 1) return yield* new AmbiguousExtends({ packageName: folder.name, candidates });
   return Arrays.head(candidates);
@@ -100,9 +110,8 @@ const folderStatus = (folder: PackageFolder, maybeNote: Option.Option<PackageNot
 };
 
 /**
- * Builds the page: one tree per group, where a row sits under the package it extends (its most specific
- * jive-abstract-* dependency) when that package is in the same group, and a backend's published client sits
- * under the backend. Rows keep the design data's order; packages it doesn't list follow, by name.
+ * A package sits under its abstract when both are in the same group. A backend's published client sits
+ * under the backend. Rows keep the design data's order, followed by unlisted packages by name.
  */
 export function* deriveDesignPage(
   inputs: DesignInputs & { readonly publishedVersionOf: (packageName: string) => Option.Option<string> },
@@ -118,7 +127,7 @@ export function* deriveDesignPage(
       name: folder.name,
       group: groupFor(data, folder.name),
       status: folderStatus(folder, noteFor(data, folder.name), publishedVersionOf(folder.name)),
-      maybeParentCandidate: yield* mostSpecificAbstract(folder, folderByName),
+      maybeParentCandidate: yield* extendedAbstract(folder, folderByName),
     });
   }
   for (const { backend, client } of generatedClientsOf(shown)) {
