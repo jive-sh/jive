@@ -6,12 +6,15 @@ import type { CompletionField, CompletionIndex } from "@/modules/jive-server/com
 import { discoveredConnectOptionsOf, type DiscoveredCatalog, type DiscoveredConnector } from "@/modules/jive-server/organization-connectors";
 import { availableActions, availableTargetsInCatalog, resolveResource } from "./cli-names";
 import {
+  ALIAS_PATTERN,
   CONNECTOR_PACKAGE_PREFIX,
+  DISCONNECT_CONNECTOR_PATTERN,
   actionInputSchemaOf,
   findDiscoveredConnector,
   findFieldFlag,
   findMatchingBinding,
   isValidatorJson,
+  parseDisconnectArgs,
   parseResourceTarget,
   resourceTypeOf,
   SERVER_RESERVED_FIELDS,
@@ -278,11 +281,17 @@ export function completeDisconnectWords(input: {
   readonly current: string;
 }): ReadonlyArray<string> {
   const { catalog, typed } = input;
-  if (typed.length === 0) {
-    return catalog.connectors.flatMap((c) => c.connections.map((conn) => conn.ref)).sort();
+  if (typed.length === 0 || (typed.length === 1 && typed.includes("--yes"))) {
+    const names = catalog.connectors.map(({ connector }) => connector).filter((name) => DISCONNECT_CONNECTOR_PATTERN.test(name));
+    return [...new Set(names)].sort();
   }
-  if (!typed.includes("--forget-unreadable")) {
-    return ["--forget-unreadable"];
-  }
-  return [];
+  if (typed.length !== 1) return [];
+  const parsed = parseDisconnectArgs(typed);
+  if (e.Result.isFailure(parsed)) return [];
+  if (parsed.success._tag === "ExplicitConnection") return ["--forget-unreadable"];
+  if (parsed.success._tag !== "Connector") return [];
+  const maybeConnector = findDiscoveredConnector(catalog, parsed.success.connector);
+  if (e.Option.isNone(maybeConnector)) return [];
+  const nicknames = maybeConnector.value.connections.map(({ id }) => id).filter((id) => ALIAS_PATTERN.test(id));
+  return [...new Set(["--yes", ...nicknames])].sort();
 }
