@@ -70,7 +70,6 @@ test("missing and incomplete answers, refusals and challenges are distinct from 
     provider: "git-host",
     resourceType: "repository",
     connectorMount: connection.mount,
-    connectionId: e.Option.some(connection.connectionId),
     instance: "acme/widget",
     permission: "read",
     functionName: "submodules",
