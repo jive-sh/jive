@@ -911,7 +911,9 @@ describe("jive in the nearest git repository", () => {
           const settingsAtExit = settings();
           if (scenario === "user-file") writeFileSync(link, "created after interruption", { flag: "wx" });
 
+          const beforeRetry = [...requests];
           const retry = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
+          expect(requests).toEqual(beforeRetry);
           checkInputs();
           const completed = e.Exit.isSuccess(retry.exit);
           const resumed = scenario === "vacant" && completed;
@@ -942,6 +944,13 @@ describe("jive in the nearest git repository", () => {
             expect(error).toBeInstanceOf(BadPreconditionsError);
             expect(error instanceof BadPreconditionsError && error.fix).toMatch(/restore|recover|move|rename|retry/i);
             if (scenario === "user-file") expect(readlinkSync(original)).toBe(target);
+            else expect(realpathSync(link)).toBe(app);
+            const repeated = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
+            expect(errorOf(repeated.exit)).toBeInstanceOf(BadPreconditionsError);
+            expect(readlinkSync(original)).toBe(target);
+            expect(checkout()).toEqual(before);
+            expect(requests).toEqual(beforeRetry);
+            if (scenario === "user-file") expect(readFileSync(link, "utf8")).toBe("created after interruption");
             else expect(realpathSync(link)).toBe(app);
           }
         } finally {
