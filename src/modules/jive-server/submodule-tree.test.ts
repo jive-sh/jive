@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import * as e from "effect";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
+import { OnResultValue } from "./organization-connectors";
 import { submoduleTree, type SubmoduleRead, type SubmoduleReply } from "./submodule-tree";
 
 const session = { sessionToken: "private-member-session", expiresAt: 100 };
@@ -58,12 +59,11 @@ test("missing and incomplete answers, refusals and challenges are distinct from 
   expectFailure({ ...read, reply: answered({ status: "missing" }) }, "not found");
   expectFailure({ ...read, reply: answered({ status: "incomplete", reason }) }, "incomplete");
   expectFailure({ ...read, reply: { status: "refused", reason, connection: e.Option.none() } }, "refused");
-  const reply: SubmoduleReply = {
+  const reply = e.Schema.decodeUnknownSync(OnResultValue)({
     status: "two_factor_required",
     connection: resolved,
     challengeId: "private-challenge",
     challengeNonce: "private-nonce",
-    webAuthnChallenge: e.Option.none(),
     actor: "human",
     argsHash: "private-hash",
     reason,
@@ -78,10 +78,8 @@ test("missing and incomplete answers, refusals and challenges are distinct from 
     targetLabel: "acme/widget",
     changeSummary: "Read tree",
     expiresAt: 300,
-    deviceId: e.Option.none(),
-    deviceName: e.Option.none(),
-    description: e.Option.none(),
-  };
+  });
+  if (reply.status !== "two_factor_required") throw new Error("Expected an approval challenge");
   expectFailure({ ...read, reply }, "requires approval");
 });
 
