@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as e from "effect";
-import { nextDifferentAnswer, type Subscribe, type Watcher } from "./convex";
+import { liveQueryFailureReason, nextDifferentAnswer, type Subscribe, type Watcher } from "./convex";
 import { LiveQueryFailed } from "./interface";
 
 /** A subscription the test drives: the watcher it was given, and whether it is still open. */
@@ -17,6 +17,16 @@ const driven = () => {
   const watcher = () => e.Option.getOrThrow(state.maybeWatcher);
   return { state, subscribe, watcher };
 };
+
+test("a live worker refusal uses only a known tag and never repeats the deployment's text", () => {
+  const error = (tag: string) => Object.assign(new Error("private request"), { data: { tag, message: "private detail", extra: "private response" } });
+  expect(liveQueryFailureReason(error("WorkerRefused"))).toBe(
+    "WorkerRefused: The organization refused the live query. Check worker access and support for live queries.",
+  );
+  const fallback = "The live worker query failed. Check the organization server and retry.";
+  expect(liveQueryFailureReason(error("private tag"))).toBe(fallback);
+  expect(liveQueryFailureReason(new Error("private request"))).toBe(fallback);
+});
 
 describe("the next answer of a live query", () => {
   test("is the first that differs from the one skipped, and the subscription ends with it", async () => {

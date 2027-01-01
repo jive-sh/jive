@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
 import * as e from "effect";
+import { effunct, type EffectGen } from "effective-modules";
 import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
 import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
+import type { IJiveServer, JiveServerError } from "./interface";
 import { deriveOrgSessionToken } from "./org-session-token";
 
 const jiveShDeployment = "https://jive-sh-org.convex.cloud";
@@ -491,6 +493,106 @@ describe("deriveOrgSessionToken and worker proxy", () => {
       ),
     );
     expect(e.Result.isFailure(badPath)).toBe(true);
+  });
+
+  const nonmember = { session: { sessionToken: "jive_session_nonmember", expiresAt: Date.now() + 3_600_000 }, organization: "ozyman42" };
+  const workerCalls: ReadonlyArray<{
+    readonly name: string;
+    readonly ask: (server: IJiveServer) => EffectGen<unknown, JiveServerError>;
+  }> = [
+    {
+      name: "function",
+      ask: (server) => server.proxyOrganizationWorkerFunction({ ...nonmember, kind: "query", path: "workers:budgets", argsJson: "{}" }),
+    },
+    {
+      name: "HTTP request",
+      ask: (server) =>
+        server.proxyOrganizationWorkerHttp({
+          ...nonmember,
+          method: "GET",
+          pathAndQuery: "/worker/files?run=r1&ref=f1",
+          maybeContentType: e.Option.none(),
+          maybeBodyBase64: e.Option.none(),
+        }),
+    },
+    {
+      name: "live query",
+      ask: (server) => server.liveWorkerQuery({ ...nonmember, path: "workers:waiting", argsJson: "{}" }),
+    },
+  ];
+
+  test.each(workerCalls)("refuses a worker $name for a nonmember before contacting any organization", async ({ ask }) => {
+    const { requests, layer } = fakeServers(() => convexSuccess([{ name: "jive-sh", convexServer: { hosting: "managed", url: jiveShDeployment } }]));
+    const failure = await e.Effect.runPromise(
+      e.pipe(
+        effunct(function* () {
+          return yield* ask(yield* modules.jiveServer);
+        })(),
+        e.Effect.flip,
+        e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+      ),
+    );
+
+    expect(failure).toMatchObject({
+      _tag: "JiveServerRefused",
+      call: "organizations:list",
+      reason: "Jive could not confirm the worker's organization server. Check your organization membership and server settings.",
+    });
+    expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`]);
+    expect(requests.map(convexCall)).toEqual([{ path: "organizations:list", args: { sessionToken: nonmember.session.sessionToken } }]);
+  });
+
+  test("a worker never receives the organization directory's refusal text, tag or request details", async () => {
+    const { layer } = fakeServers(() =>
+      Response.json({ status: "error", errorMessage: "private request", errorData: { tag: "private tag", message: "private response" } }),
+    );
+    const failure = await e.Effect.runPromise(
+      e.pipe(
+        effunct(function* () {
+          const server = yield* modules.jiveServer;
+          return yield* server.liveWorkerQuery({
+            session: { sessionToken: "fixture-session", expiresAt: Date.now() + 3_600_000 },
+            organization: "jive-sh",
+            path: "workers:waiting",
+            argsJson: "{}",
+          });
+        })(),
+        e.Effect.flip,
+        e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+      ),
+    );
+    expect(failure).toMatchObject({
+      _tag: "JiveServerRefused",
+      call: "organizations:list",
+      reason: "Jive could not confirm the worker's organization server. Check your organization membership and server settings.",
+    });
+    expect(JSON.stringify(failure)).not.toContain("private");
+  });
+
+  test("a worker HTTP transport failure identifies the site without the request query", async () => {
+    const { layer } = fakeServers((request) => {
+      if (request.url.startsWith(convexUrl)) return convexSuccess([{ name: "jive-sh", convexServer: { hosting: "managed", url: jiveShDeployment } }]);
+      throw new Error("private transport detail");
+    });
+    const failure = await e.Effect.runPromise(
+      e.pipe(
+        effunct(function* () {
+          const server = yield* modules.jiveServer;
+          return yield* server.proxyOrganizationWorkerHttp({
+            session: { sessionToken: "fixture-session", expiresAt: Date.now() + 3_600_000 },
+            organization: "jive-sh",
+            method: "GET",
+            pathAndQuery: "/worker/files?run=private-run&ref=private-file",
+            maybeContentType: e.Option.none(),
+            maybeBodyBase64: e.Option.none(),
+          });
+        })(),
+        e.Effect.flip,
+        e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+      ),
+    );
+    expect(failure).toMatchObject({ _tag: "JiveServerUnreachable", call: "/worker/files", url: jiveShSite });
+    expect(JSON.stringify(failure)).not.toContain("private");
   });
 
   test("liveWorkerQuery watches only workers:waiting, at the organization's deployment, with the derived token added", async () => {
