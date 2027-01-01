@@ -722,6 +722,67 @@ describe("jive in the nearest git repository", () => {
     expect(existsSync(path.join(other, ".git"))).toBe(false);
   }, 30_000);
 
+  function adoptionHost(interruption: { readonly refuseGitlink: string } | { readonly afterClone: () => void }) {
+    return e.Layer.effect(
+      OSPlatform,
+      e.Effect.gen(function* () {
+        const real = yield* OSPlatform;
+        return Object.assign(Object.create(real), {
+          *spawnProcess(input: SpawnProcessInput) {
+            if (input.command !== "git") return yield* real.spawnProcess(input);
+            if ("refuseGitlink" in interruption && input.args.includes("update-index") && input.args.includes(interruption.refuseGitlink)) {
+              return { exitCode: 1, stdout: "", stderr: "interrupted gitlink update" };
+            }
+            const result = yield* real.spawnProcess(input);
+            if ("afterClone" in interruption && input.args.includes("clone") && result.exitCode === 0) interruption.afterClone();
+            return result;
+          },
+        });
+      }),
+    ).pipe(e.Layer.provide(scratchHost));
+  }
+
+  const registrationState = (root: string) => ({
+    index: sh(["git", "ls-files", "--stage"], root),
+    modules: readFileSync(path.join(root, ".gitmodules")),
+    config: readFileSync(path.join(root, ".git", "config")),
+    created: readFileSync(path.join(root, ".git", "jive-created-packages")),
+  });
+
+  test("pkg load refuses a replacement folder at the same path after the clone returns", async () => {
+    const root = monorepo({ name: "replaced-during-clone", submodules: [{ url: acme("inner"), path: "packages/@acme/inner" }] });
+    const repo = "only-readme";
+    const directory = await createPackage({ root, packageName: "@tools/local", repo });
+    const displaced = path.join(scratch, "displaced-during-clone");
+    const manifest = readFileSync(path.join(directory, "package.json"));
+    writeFileSync(path.join(directory, "README.md"), "original edits\n");
+    writeFileSync(path.join(root, "README.md"), "staged change\n");
+    sh(["git", "add", "README.md"], root);
+    sh(["git", "config", "-f", ".gitmodules", "submodule.packages/@acme/inner.branch", "local-only"], root);
+    const before = registrationState(root);
+    const host = adoptionHost({
+      afterClone() {
+        // Keep the same package manifest so only the directory's identity distinguishes the two checkouts.
+        renameSync(directory, displaced);
+        mkdirSync(directory);
+        writeFileSync(path.join(directory, "package.json"), manifest);
+        writeFileSync(path.join(directory, "README.md"), "replacement edits\n");
+      },
+    });
+    const failure = errorOf((await runJiveIn(root, ["pkg", "load", "acme", repo], NOBODY, host)).exit);
+    expect(failure instanceof BadPreconditionsError && failure.cause).toContain("no longer matches the folder created for acme/only-readme");
+    expect(registrationState(root)).toEqual(before);
+    for (const folder of [directory, displaced]) {
+      expect(readFileSync(path.join(folder, "package.json"))).toEqual(manifest);
+      expect(existsSync(path.join(folder, ".git"))).toBe(false);
+    }
+    expect(readFileSync(path.join(displaced, "README.md"), "utf8")).toBe("original edits\n");
+    expect(readFileSync(path.join(displaced, "src", "index.ts"), "utf8")).toBe("export const local = true;\n");
+    expect(readFileSync(path.join(directory, "README.md"), "utf8")).toBe("replacement edits\n");
+    expect(existsSync(path.join(directory, "src"))).toBe(false);
+    expect(existsSync(path.join(root, ".git", "modules", "packages", "@tools", "local"))).toBe(false);
+  }, 30_000);
+
   for (const retry of ["unchanged", "conflicting"] as const) {
     test(`pkg load retries interrupted registration when the working tree URL is ${retry}`, async () => {
       const root = monorepo({ name: `interrupted-${retry}`, submodules: [{ url: acme("inner"), path: "packages/@acme/inner" }] });
@@ -732,7 +793,6 @@ describe("jive in the nearest git repository", () => {
       const head = sh(["git", "rev-parse", "HEAD"], path.join(remotes, "acme", `${repo}.git`));
       const args = ["pkg", "load", "acme", repo];
       const branch = "submodule.packages/@acme/inner.branch";
-      const modules = path.join(root, ".gitmodules");
       writeFileSync(path.join(directory, "README.md"), "edited before load\n");
       writeFileSync(path.join(root, "README.md"), "staged in workspace\n");
       sh(["git", "config", "-f", ".gitmodules", branch, "staged"], root);
@@ -741,20 +801,7 @@ describe("jive in the nearest git repository", () => {
       sh(["git", "config", "-f", ".gitmodules", branch, "unstaged"], root);
 
       // Only this invocation fails, after both copies of .gitmodules have gained the entry.
-      const interruptedHost = e.Layer.effect(
-        OSPlatform,
-        e.Effect.gen(function* () {
-          const real = yield* OSPlatform;
-          return Object.assign(Object.create(real), {
-            *spawnProcess(input: SpawnProcessInput) {
-              if (input.command === "git" && input.args.includes("update-index") && input.args.includes(`160000,${head},${relativePath}`)) {
-                return { exitCode: 1, stdout: "", stderr: "interrupted gitlink update" };
-              }
-              return yield* real.spawnProcess(input);
-            },
-          });
-        }),
-      ).pipe(e.Layer.provide(scratchHost));
+      const interruptedHost = adoptionHost({ refuseGitlink: `160000,${head},${relativePath}` });
       const failure = errorOf((await runJiveIn(root, args, NOBODY, interruptedHost)).exit);
       expect(failure instanceof BadPreconditionsError && failure.cause).toContain("interrupted gitlink update");
       const urlKey = `submodule.${relativePath}.url`;
@@ -771,14 +818,9 @@ describe("jive in the nearest git repository", () => {
       writeFileSync(path.join(directory, "README.md"), "edited during interruption\n");
       if (retry === "conflicting") {
         sh(["git", "config", ...working, urlKey, acme("another")], root);
-        const before = () => ({
-          index: sh(["git", "ls-files", "--stage"], root),
-          modules: readFileSync(modules),
-          config: readFileSync(path.join(root, ".git", "config")),
-        });
-        const snapshot = before();
+        const snapshot = registrationState(root);
         expect(errorOf((await runJiveIn(root, args)).exit)).toBeInstanceOf(BadPreconditionsError);
-        expect(before()).toEqual(snapshot);
+        expect(registrationState(root)).toEqual(snapshot);
         expect(gitlink()).toBe("");
       } else {
         succeeded(await runJiveIn(root, args));

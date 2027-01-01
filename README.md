@@ -342,6 +342,15 @@ the new submodule entry and its Git link. Other edits to `.gitmodules`, includin
 Jive makes no commit. It runs `bun install`, links workspace dependencies in both directions and runs `jive init`
 in the checkout with the workspace's Git identity. Repeating the command runs just those last three steps.
 
+If you chose `acme/widget` when you ran `jive pkg create` in this workspace, run `jive pkg load acme widget`
+to attach the repository's history to the folder you created. Jive keeps your files as uncommitted work.
+The repository must already have a commit with either a README alone or a matching package without submodules.
+Jive records your choice privately in the workspace's Git directory. Without that record, Jive won't
+attach a repository to a folder that has no Git history.
+
+If registration stops partway through, run the same command again. Jive checks the folder, repository URL
+and commit before it resumes.
+
 Outside a repository, Jive clones into `./<repo>` and initializes that checkout, asking for a Git identity if
 its local config has none.
 
