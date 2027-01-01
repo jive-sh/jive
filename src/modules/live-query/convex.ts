@@ -46,12 +46,12 @@ export const nextDifferentAnswer = (subscribe: Subscribe, maybeSkipJson: e.Optio
 /** An answer as JSON, or none for one JSON can't hold. */
 const encodeAnswer = e.Schema.encodeOption(e.Schema.fromJsonString(e.Schema.Unknown));
 
-/** A deployment's own refusal (`ConvexError`'s `{ tag, message }`), or the error's message. */
-const Refusal = e.Schema.Struct({ data: e.Schema.Struct({ tag: e.Schema.String, message: e.Schema.String }) });
-const reasonOf = (error: Error): string =>
-  e.Option.match(e.Schema.decodeUnknownOption(Refusal)(error), {
-    onNone: () => error.message,
-    onSome: ({ data }) => `${data.tag}: ${data.message}`,
+/** A deployment can echo request data in any error field. Only a known tag selects local wording. */
+const WorkerRefusal = e.Schema.Struct({ data: e.Schema.Struct({ tag: e.Schema.Literal("WorkerRefused") }) });
+export const liveQueryFailureReason = (error: Error): string =>
+  e.Option.match(e.Schema.decodeUnknownOption(WorkerRefusal)(error), {
+    onNone: () => "The live worker query failed. Check the organization server and retry.",
+    onSome: () => "WorkerRefused: The organization refused the live query. Check worker access and support for live queries.",
   });
 
 /** A live query over Convex's WebSocket client: one client per wait, closed with it. */
@@ -74,7 +74,7 @@ export class ConvexLiveQueryImpl extends implementing(modules.liveQuery) impleme
                 onNone: () => onFailure(`${path} answered what is no JSON`),
                 onSome: onAnswer,
               }),
-            (error) => onFailure(reasonOf(error)),
+            (error) => onFailure(liveQueryFailureReason(error)),
           );
         return yield* e.Effect.timeoutOption(nextDifferentAnswer(subscribe, maybeSkipJson), e.Duration.millis(Math.max(0, untilMs - now)));
       }),

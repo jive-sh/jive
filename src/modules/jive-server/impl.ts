@@ -1,6 +1,6 @@
 import * as e from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { implementing, type EffectGen } from "effective-modules";
+import { effunct, implementing, type EffectGen } from "effective-modules";
 import { getFunctionName, makeFunctionReference, type FunctionArgs, type FunctionReference } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
 import { api, convexSiteUrl, convexUrl } from "@jive-sh/server-client";
@@ -587,10 +587,10 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     path,
     argsJson,
   }: Parameters<IJiveServer["proxyOrganizationWorkerFunction"]>[0]): EffectGen<{ readonly status: number; readonly bodyJson: string }, JiveServerError> {
-    const refused = (reason: string) => new JiveServerRefused({ call: path, reason });
     if (path !== CONNECTORS_ON_ACTION && !ALLOWED_WORKER_FUNCTIONS.has(path)) {
-      return yield* refused(`Worker proxy does not allow calling ${path}.`);
+      return yield* new JiveServerRefused({ call: "worker function", reason: "The worker proxy does not allow this function." });
     }
+    const refused = (reason: string) => new JiveServerRefused({ call: path, reason });
     const maybeUnwrappedArgs = e.Option.orElse(decodeWorkerArgsObject(argsJson), () => e.Option.map(decodeWorkerArgsTuple(argsJson), ([only]) => only));
     if (e.Option.isNone(maybeUnwrappedArgs)) {
       return yield* refused("Worker proxy arguments must be a JSON object.");
@@ -598,10 +598,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (path === CONNECTORS_ON_ACTION && (kind !== "action" || !isClassifierCall(maybeUnwrappedArgs.value))) {
       return yield* refused("The worker proxy only allows classifier.classifier classify without overrides.");
     }
-    const { url } = yield* this.resolveOrganizationUrl({
-      session,
-      organization,
-    });
+    const url = yield* this.workerOrganizationUrl({ session, organization });
     const orgToken = yield* e.Effect.promise(() => deriveOrgSessionToken(session.sessionToken, organization));
     const argsWithToken = {
       ...maybeUnwrappedArgs.value,
@@ -665,15 +662,14 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     { readonly url: string; readonly args: Readonly<Record<string, unknown>>; readonly withheld: ReadonlyArray<string> },
     JiveServerError
   > {
-    const refused = (reason: string) => new JiveServerRefused({ call: path, reason });
     if (!ALLOWED_WORKER_LIVE_QUERIES.has(path)) {
-      return yield* refused(`Worker proxy does not allow watching ${path}.`);
+      return yield* new JiveServerRefused({ call: "worker subscription", reason: "The worker proxy does not allow this live query." });
     }
     const maybeArgs = decodeWorkerArgsObject(argsJson);
     if (e.Option.isNone(maybeArgs)) {
-      return yield* refused("Worker proxy arguments must be a JSON object.");
+      return yield* new JiveServerRefused({ call: path, reason: "Worker proxy arguments must be a JSON object." });
     }
-    const { url } = yield* this.resolveOrganizationUrl({ session, organization });
+    const url = yield* this.workerOrganizationUrl({ session, organization });
     const orgToken = yield* e.Effect.promise(() => deriveOrgSessionToken(session.sessionToken, organization));
     return { url, args: { ...maybeArgs.value, sessionToken: orgToken }, withheld: [session.sessionToken, orgToken] };
   }
@@ -693,19 +689,16 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     },
     JiveServerError
   > {
-    const refused = (reason: string) => new JiveServerRefused({ call: pathAndQuery, reason });
+    const refused = (reason: string) => new JiveServerRefused({ call: "worker HTTP", reason });
     if (!pathAndQuery.startsWith("/") || pathAndQuery.startsWith("//") || pathAndQuery.includes("..") || /[\r\n\0]/.test(pathAndQuery)) {
       return yield* refused("Invalid worker HTTP path.");
     }
     const queryIndex = pathAndQuery.indexOf("?");
     const pathname = queryIndex === -1 ? pathAndQuery : pathAndQuery.slice(0, queryIndex);
     if (!ALLOWED_WORKER_HTTP_PATHS[method].has(pathname)) {
-      return yield* refused(`Worker HTTP proxy does not allow ${method} ${pathname}.`);
+      return yield* refused("The worker HTTP proxy does not allow this method and route.");
     }
-    const { url: deploymentUrl } = yield* this.resolveOrganizationUrl({
-      session,
-      organization,
-    });
+    const deploymentUrl = yield* this.workerOrganizationUrl({ session, organization });
     const targetUrl = yield* e.Effect.try({
       try: () => {
         const siteOrigin = organizationActionsOrigin(deploymentUrl);
@@ -736,7 +729,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
         (error) =>
           new JiveServerUnreachable({
             call: pathname,
-            url: targetUrl,
+            url: new URL(targetUrl).origin,
             transportFailure: error.reason._tag,
           }),
       ),
@@ -1367,6 +1360,17 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       return yield* new JiveServerRefused({ call, reason: "This CI job's session has expired." });
     }
     return session;
+  }
+
+  /** The worker receives a diagnosis, never the directory's raw refusal or any of the arguments it might repeat. */
+  private *workerOrganizationUrl(input: { readonly session: Session; readonly organization: string }): EffectGen<string, JiveServerError> {
+    const lookup = yield* e.Effect.result(effunct(() => this.resolveOrganizationUrl(input))());
+    if (e.Result.isSuccess(lookup)) return lookup.success.url;
+    if (lookup.failure._tag === "JiveServerUnreachable") return yield* lookup.failure;
+    return yield* new JiveServerRefused({
+      call: lookup.failure.call,
+      reason: "Jive could not confirm the worker's organization server. Check your organization membership and server settings.",
+    });
   }
 
   /**
