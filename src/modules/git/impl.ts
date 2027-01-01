@@ -46,21 +46,127 @@ export class GitImpl
   extends implementing(modules.git).uses(modules.toolState, modules.bun, modules.commandEcho, OSPlatform, e.FileSystem.FileSystem)
   implements IGit
 {
-  *removeSubmodule(repoId: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
-    const {
-      submoduleName,
-      location: { relativePath },
-    } = yield* this.loadedRepository(repoId);
+  *checkSubmoduleRemoval(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
+    yield* this.removableSubmodule(repo);
+  }
+
+  *removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
+    // Links may have changed since preflight. Only remove the checkout we just checked, leaving Git's object store and refs intact.
+    const { workspaceRoot, relativePath } = yield* this.removableSubmodule(repo);
+    yield* this.git(["rm", "--", relativePath], workspaceRoot);
+  }
+
+  private *removableSubmodule(
+    repo: RepoIdentifier,
+  ): EffectGen<{ readonly workspaceRoot: string; readonly relativePath: string }, BadArgumentError | BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
-    yield* this.git(["submodule", "deinit", "-f", relativePath], workspaceRoot);
-    yield* this.git(["rm", "-f", relativePath], workspaceRoot);
+    const { submoduleName, location: { relativePath, absolutePath } } = yield* this.loadedRepository(repo);
+    const ambiguous = new BadPreconditionsError({
+      cause: `Cannot identify a single safe checkout of ${repo.toString()} to unload`,
+      fix: "Check the package path, Git directory and unique path and URL in .gitmodules",
+    });
+    const packageName = relativePath.slice(PACKAGES_DIRECTORY.length + 1);
+    if (!isPackageName(packageName) || packageRelativePath(packageName) !== relativePath || (yield* this.repositoryRoot(workspaceRoot)) !== workspaceRoot) {
+      return yield* ambiguous;
+    }
+
+    // The listing used for discovery accepts Git's last value. Removal needs an unambiguous, untrimmed mapping.
+    const fields = yield* this.removalQuery(workspaceRoot, ["config", "--null", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|url)$"]);
+    const paths: string[] = [];
+    const urls: string[] = [];
+    for (const entry of fields.split("\0")) {
+      if (entry === "") continue;
+      const [key = "", value = "", ...extra] = entry.split("\n");
+      if (extra.length !== 0 || value !== value.trim()) return yield* ambiguous;
+      if (key.endsWith(".path") && (value === relativePath || key === `submodule.${submoduleName}.path`)) paths.push(entry);
+      if (key.endsWith(".url") && (key === `submodule.${submoduleName}.url` || e.Option.exists(repoOfGitHubRemote(value), (named) => named.equals(repo)))) {
+        urls.push(entry);
+      }
+    }
+    if (paths.length !== 1 || paths[0] !== `submodule.${submoduleName}.path\n${relativePath}` || urls.length !== 1) return yield* ambiguous;
+
     const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
-    yield* e.pipe(
-      this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, "modules", submoduleName), { recursive: true, force: true }),
-      e.Effect.catchTag("PlatformError", ({ message }) =>
-        e.Effect.fail(BadPreconditionsError.fromInternalError(`Failed to remove the git directory of submodule ${relativePath}`, message)),
-      ),
-    );
+    yield* this.checkRemovalLocks(gitDirectory);
+    if ((yield* this.readDirectory(workspaceRoot)).includes(".gitmodules.lock")) return yield* removalLocked(workspaceRoot);
+    const index = yield* this.removalQuery(workspaceRoot, ["ls-files", "-v", "--stage", "-z", "--", ".gitmodules", relativePath]);
+    const [metadata = "", link = "", ...rest] = index.split("\0");
+    const [, , commit = ""] = link.split(" ");
+    if (!/^H 100644 [0-9a-f]+ 0\t\.gitmodules$/.test(metadata) || rest.length !== 1 || rest[0] !== "" || link !== `H ${GITLINK_MODE} ${commit} 0\t${relativePath}`) {
+      return yield* ambiguous;
+    }
+    const changes = yield* this.removalQuery(workspaceRoot, ["status", "--porcelain=v1", "--ignore-submodules=none", "--", ".gitmodules", relativePath]);
+    if (changes !== "") return yield* localWork(relativePath);
+    const modules = path.join(gitDirectory, "modules");
+    const directory = path.join(modules, submoduleName);
+    if (submoduleName.split(/[\\/]/).some((part) => part === ".." || part === "." || part === "") || !directory.startsWith(modules + path.sep) || (yield* this.absoluteGitDirectory(absolutePath)) !== directory) return yield* ambiguous;
+    yield* this.checkCheckout(absolutePath, directory, commit, 0);
+    return { workspaceRoot, relativePath };
+  }
+
+  private *checkCheckout(checkout: string, directory: string, commit: string, depth: number): EffectGen<void, BadPreconditionsError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    for (const target of [checkout, directory]) {
+      const canonical = yield* e.pipe(fs.realPath(target), e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot resolve ${target}`, message)));
+      if (canonical !== target) return yield* localWork(checkout);
+    }
+    if (depth > MAX_SUBMODULE_DEPTH || (yield* this.repositoryRoot(checkout)) !== checkout) return yield* localWork(checkout);
+    yield* this.checkRemovalLocks(directory);
+    const head = yield* this.removalQuery(checkout, ["rev-parse", "--verify", "HEAD"]);
+    if (head.trim() !== commit) return yield* localWork(checkout);
+    const status = yield* this.removalQuery(checkout, ["status", "--porcelain=v1", "--ignore-submodules=none", "--untracked-files=all", "--ignored"]);
+    if (status !== "") return yield* localWork(checkout);
+
+    // Status can hide assume-unchanged files, nested .git directories and ignored files inside a clean submodule.
+    const index = yield* this.removalQuery(checkout, ["ls-files", "-v", "--stage", "-z"]);
+    const files = new Map<string, string>();
+    const directories = new Set<string>();
+    const children = new Map<string, string>();
+    for (const entry of index.split("\0")) {
+      if (entry === "") continue;
+      const match = e.Option.fromNullOr(/^H (100644|100755|120000|160000) ([0-9a-f]+) 0\t(.+)$/s.exec(entry));
+      if (e.Option.isNone(match)) return yield* localWork(checkout);
+      const [, mode, oid = "", name = ""] = match.value;
+      if (mode === GITLINK_MODE) children.set(name, oid);
+      else files.set(name, mode === "120000" ? "SymbolicLink" : "File");
+      for (let parent = path.posix.dirname(name); parent !== "."; parent = path.posix.dirname(parent)) directories.add(parent);
+    }
+    files.set(".git", "File");
+    for (const parent of ["", ...directories]) {
+      const entries = yield* e.pipe(
+        fs.readDirectoryEntries(path.join(checkout, parent)),
+        e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot inspect ${checkout}`, message)),
+      );
+      for (const entry of entries) {
+        const name = path.posix.join(parent, entry.name);
+        const maybeChild = e.Option.fromUndefinedOr(children.get(name));
+        if (entry.type === "Directory" && e.Option.isSome(maybeChild)) {
+          const child = path.join(checkout, name);
+          const gitDirectory = yield* this.absoluteGitDirectory(child);
+          if (!gitDirectory.startsWith(path.join(directory, "modules") + path.sep)) return yield* localWork(child);
+          yield* this.checkCheckout(child, gitDirectory, maybeChild.value, depth + 1);
+        } else if (entry.type === "Directory" ? !directories.has(name) : files.get(name) !== entry.type) {
+          return yield* localWork(checkout);
+        }
+      }
+    }
+  }
+
+  private *checkRemovalLocks(directory: string): EffectGen<void, BadPreconditionsError> {
+    const entries = yield* this.readDirectory(directory);
+    if (entries.some((name) => name.endsWith(".lock") || ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"].includes(name))) {
+      return yield* removalLocked(directory);
+    }
+  }
+
+  private *removalQuery(directory: string, args: ReadonlyArray<string>): EffectGen<string, BadPreconditionsError> {
+    const result = yield* this.gitAllowingFailure(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...args], directory);
+    if (result.exitCode !== 0 || result.stderr !== "") {
+      return yield* new BadPreconditionsError({
+        cause: `Git could not verify that ${directory} is safe to unload`,
+        fix: "Check Git status and file permissions in that directory, then try again",
+      });
+    }
+    return result.stdout;
   }
 
   *localOrgs(): EffectGen<string[], BadPreconditionsError> {
@@ -667,6 +773,20 @@ export class GitImpl
       e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to read ${directory} as a directory`, message)),
     );
   }
+}
+
+function localWork(directory: string) {
+  return new BadPreconditionsError({
+    cause: `Cannot unload ${directory} because the checkout or its workspace entry may contain local work`,
+    fix: "Review Git status in the workspace and checkout, including ignored files and nested repositories. Save your work outside the checkout or commit it and the workspace entry before retrying",
+  });
+}
+
+function removalLocked(directory: string) {
+  return new BadPreconditionsError({
+    cause: `A Git operation or lock in ${directory} prevents unloading`,
+    fix: "Finish the Git operation and retry the unload",
+  });
 }
 
 /** Where `jive load` puts the repo, and in which workspace: the nearest git repository, whose level the person chose by where they ran it. */
