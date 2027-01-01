@@ -94,7 +94,10 @@ test("a changed, missing or non-personal session cannot supply a tree", () => {
 
 test("the explicit selection belongs to this exact organization and repository", () => {
   expectFailure({ ...read, maybeSelected: e.Option.none() }, "selected connection");
-  for (const other of [{ ...target, organization: "games" }, { ...target, repo: new RepoIdentifier("acme", "child") }]) {
+  for (const other of [
+    { ...target, organization: "games" },
+    { ...target, repo: new RepoIdentifier("acme", "child") },
+  ]) {
     expectFailure({ ...read, maybeSelected: e.Option.some({ target: other, connection }) }, "selected connection");
   }
 });
@@ -172,7 +175,10 @@ test("duplicate, overlapping and equivalent direct paths fail in either order", 
       expectFailure({ ...read, reply: answered({ ...empty, submodules }) }, "inconsistent");
     }
   }
-  const submodules = [{ ...child, path: "café" }, { ...child, path: "cafe\u0301" }];
+  const submodules = [
+    { ...child, path: "café" },
+    { ...child, path: "cafe\u0301" },
+  ];
   expectFailure({ ...read, reply: answered({ ...empty, submodules }) }, "inconsistent");
 });
 
