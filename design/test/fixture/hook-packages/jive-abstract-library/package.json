@@ -1,0 +1,5 @@
+{
+  "name": "jive-abstract-library",
+  "devDependencies": { "jive-abstract-abstraction": "0.6.0" },
+  "scripts": { "jive:cicd:deploy": "JIVE_ORGANIZATION=jive-sh bun src/entrypoints/jive-library.ts cicd deploy" }
+}

@@ -1,0 +1,1 @@
+{ "name": "jive-abstract-connector", "bin": { "jive-connector": "./commands/jive-connector" }, "jive": {} }

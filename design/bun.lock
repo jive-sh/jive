@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@jive-sh/design-page",
+      "name": "@jive-sh/jive-design",
       "dependencies": {
         "@effect/platform-bun": "^4.0.6",
         "effect": "^4.0.6",

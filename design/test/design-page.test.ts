@@ -7,10 +7,12 @@ import { DesignDataFile, type DesignData } from "../src/modules/design-data/inte
 import { deriveDesignPage } from "../src/modules/design-page/derive";
 import { DesignPageGeneratorLive } from "../src/modules/design-page/impl";
 import { DesignPageGenerator } from "../src/modules/design-page/interface";
+import { renderDesignPage } from "../src/modules/design-page/render";
 import { parseHelp } from "../src/modules/jive-cli/help";
 import { JiveCli, type CliCommand, type IJiveCli } from "../src/modules/jive-cli/interface";
 import { NpmRegistry, type INpmRegistry } from "../src/modules/npm-registry/interface";
-import { FolderContents } from "../src/modules/package-folders/interface";
+import { cicdCommands } from "../src/modules/package-folders/cicd-commands";
+import { FolderContents, PackageFolders, type PackageFolder } from "../src/modules/package-folders/interface";
 import { PackageFoldersLive } from "../src/modules/package-folders/impl";
 
 const publishedVersions = {
@@ -48,7 +50,7 @@ const layer = pipe(
   Layer.provideMerge(BunServices.layer),
 );
 
-function test(name: string, body: () => Effect.fn.Return<void, unknown, DesignPageGenerator | DesignDataFile | Path.Path>) {
+function test(name: string, body: () => Effect.fn.Return<void, unknown, DesignPageGenerator | DesignDataFile | PackageFolders | Path.Path>) {
   buntest(name, async () => {
     await Effect.runPromise(Effect.provide(Effect.gen(body), layer));
   });
@@ -108,6 +110,30 @@ test("derives the tree, statuses and npm versions from the fixture packages", fu
   ]);
 });
 
+test("the design page distinguishes organization SSH connections from Git commit signing", function* () {
+  const path = yield* Path.Path;
+  const data = yield* (yield* DesignDataFile).load(path.join(import.meta.dir, "..", "design.json"));
+  const folders = data.packages
+    .filter(({ proposed }) => Option.isNone(proposed))
+    .map(({ name }) => ({ name, path: name, contents: FolderContents.Empty() }));
+  const { page } = yield* deriveDesignPage({ data, folders, publishedVersionOf: () => Option.none() });
+  const html = renderDesignPage({ ...page, cli: { source: "", commands: [], docs: [] } });
+  const rows = rowsOf(html);
+  const server = rows.find((row) => row.includes("@jive-sh/server | "));
+  const cli = rows.find((row) => row.includes("@jive-sh/jive | "));
+
+  expect(server).toContain("SSH private key on its own Convex server");
+  expect(server).toContain("keys:sshPublicKey");
+  expect(server).toContain("keys:signWithSshKey");
+  expect(cli).toContain("core.sshCommand runs jive org &lt;org&gt; ssh");
+  expect(cli).toContain("jive-ssh-sign (gpg.ssh.program) in -Y sign mode");
+  expect(cli).toContain("exactly one -f &lt;org-key&gt;");
+  expect(cli).toContain("user.signingKey, ~/.jive/ssh/orgs/&lt;org&gt;.pub");
+  expect(cli).toContain("Neither command selects an organization from an environment variable or a machine default");
+  expect(html).not.toMatch(/\bjive-ssh\b(?!-sign\b)|\bssh:(?:sign|publicKey)\b/);
+  expect(html).not.toMatch(/account\.pub|account['’]s (?:SSH |public )?key|personal (?:account )?SSH key/i);
+});
+
 test("rejects design data that names a group that does not exist", function* () {
   const path = yield* Path.Path;
   const designDataFile = yield* DesignDataFile;
@@ -115,33 +141,137 @@ test("rejects design data that names a group that does not exist", function* () 
   expect(Result.isFailure(result) && result.failure.reason).toBe(`x names group "missing", which is neither in groups nor groupForOtherPackages`);
 });
 
-buntest("fails when a package extends two abstracts and neither extends the other", async () => {
-  const data: DesignData = {
-    openDecisions: [],
-    packagesToDelete: [],
-    groups: [],
-    groupForOtherPackages: { label: "other", description: Option.none() },
-    packages: [],
-    jiveCli: { stubs: [], docs: [] },
+const oneGroup: DesignData = {
+  openDecisions: [],
+  packagesToDelete: [],
+  groups: [],
+  groupForOtherPackages: { label: "other", description: Option.none() },
+  packages: [],
+  jiveCli: { stubs: [], docs: [] },
+};
+
+const derive = (folders: ReadonlyArray<PackageFolder>) => deriveDesignPage({ data: oneGroup, folders, publishedVersionOf: () => Option.none() });
+
+test("uses the server's CI/CD abstract and keeps its generated client under it", function* () {
+  const path = yield* Path.Path;
+  const folders = yield* (yield* PackageFolders).list(path.join(import.meta.dir, "fixture", "hook-packages"));
+  const { page } = yield* derive(folders);
+  const rows = page.groups.flatMap((group) => group.rows);
+  expect(rows.map((row) => row.name)).toEqual([
+    "jive-abstract-abstraction",
+    "jive-abstract-backend-convex",
+    "jive-abstract-connector",
+    "jive-abstract-connector-compute",
+    "jive-abstract-library",
+  ]);
+  const backend = rows.find((row) => row.name === "jive-abstract-backend-convex");
+  expect(backend?.children.map((row) => row.name)).toEqual(["@jive-sh/server"]);
+  expect(backend?.children[0]?.children.map((row) => row.name)).toEqual(["@jive-sh/server-client"]);
+  const compute = rows.find((row) => row.name === "jive-abstract-connector-compute");
+  expect(compute?.children.map((row) => row.name)).toEqual(["consumer"]);
+});
+
+test("the workspace design groups the server under its abstract and the client under the server", function* () {
+  const inputs = yield* fixtureInputs();
+  const path = yield* Path.Path;
+  const designDataPath = path.join(import.meta.dir, "..", "design.json");
+  const packagesRoot = path.join(inputs.repoRoot, "hook-packages");
+  const { html } = yield* (yield* DesignPageGenerator).generate({ ...inputs, designDataPath, packagesRoot });
+  const names = rowsOf(html).map((row) => row.slice(0, row.indexOf(" | ")));
+  const backend = names.indexOf("├─ jive-abstract-backend-convex");
+  expect(names.slice(backend, backend + 3)).toEqual([
+    "├─ jive-abstract-backend-convex",
+    "│  └─ @jive-sh/server",
+    "│     └─ @jive-sh/server-client",
+  ]);
+  expect(names.filter((name) => name.includes("@jive-sh/server"))).toHaveLength(2);
+  expect(names[names.indexOf("outside the POC") + 1]).toBe("└─ consumer");
+});
+
+buntest("reads only the six hook scripts and only commands that invoke CI/CD steps", () => {
+  const scripts = {
+    "jive:cicd:build:plan": "plan cicd build-plan",
+    "jive:cicd:build": "bun native/build.ts && 'build-tool' cicd build",
+    "jive:cicd:audit": "check cicd audit && other lint-scans",
+    "jive:cicd:deploy:plan": "bun run preview cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "env TARGET=a ./node_modules/.bin/upload cicd upload-artifacts",
+    "jive:cicd:deploy": "echo 'skip && ignored cicd deploy' && release cicd deploy # ; ignored cicd deploy",
+    "jive:cicd:other": "ignored cicd build",
+    "jive:cicd:get-config": "ignored cicd build",
+    dev: "ignored cicd build",
   };
-  const manifest = (abstractDependencies: ReadonlyArray<string>) =>
-    FolderContents.Manifest({ hasJiveBlock: true, abstractDependencies, maybeGeneratedClientName: Option.none() });
-  const result = await Effect.runPromise(
-    Effect.result(
-      Effect.gen(() =>
-        deriveDesignPage({
-          data,
-          folders: [
-            { name: "jive-abstract-a", path: "jive-abstract-a", contents: manifest([]) },
-            { name: "jive-abstract-b", path: "jive-abstract-b", contents: manifest([]) },
-            { name: "consumer", path: "consumer", contents: manifest(["jive-abstract-a", "jive-abstract-b"]) },
-          ],
-          publishedVersionOf: () => Option.none(),
-        }),
-      ),
-    ),
-  );
-  expect(Result.isFailure(result) && result.failure._tag).toBe("AmbiguousExtends");
+  expect([...cicdCommands({ scripts, entrypoints: new Map() })]).toEqual(["plan", "build-tool", "check", "preview", "upload", "release"]);
+});
+
+interface TestPackage {
+  readonly name: string;
+  readonly dependencies?: ReadonlyArray<string>;
+  readonly commands?: ReadonlyArray<string>;
+  readonly scripts?: Readonly<Record<string, string>>;
+}
+
+const fixturePackage = ({ name, dependencies = [], commands = [], scripts = {} }: TestPackage): PackageFolder => ({
+  name,
+  path: name,
+  contents: FolderContents.Manifest({
+    hasJiveBlock: true,
+    abstractDependencies: dependencies,
+    abstractCommands: commands,
+    cicdCommands: cicdCommands({ scripts, entrypoints: new Map() }),
+    maybeGeneratedClientName: Option.none(),
+  }),
+});
+
+const base = fixturePackage({ name: "jive-abstract-base", commands: ["base"] });
+const child = fixturePackage({ name: "jive-abstract-child", commands: ["child"], dependencies: [base.name] });
+
+test("rejects conflicting hooks even when one of the two abstracts extends the other", function* () {
+  const consumer = fixturePackage({
+    name: "consumer",
+    dependencies: [base.name, child.name, "jive-abstract-unused"],
+    scripts: { "jive:cicd:build": "base cicd build", "jive:cicd:deploy": "child cicd deploy" },
+  });
+  const result = yield* Effect.result(Effect.gen(() => derive([base, child, consumer])));
+  expect(Result.isFailure(result) && result.failure).toMatchObject({
+    _tag: "AmbiguousExtends",
+    packageName: "consumer",
+    candidates: [base.name, child.name],
+  });
+  expect(Result.isFailure(result) && result.failure.message).toContain("jive-abstract-base, jive-abstract-child");
+});
+
+test("a single matching hook takes precedence over a more specific dependency", function* () {
+  const consumer = fixturePackage({
+    name: "consumer",
+    dependencies: [base.name, child.name],
+    scripts: { "jive:cicd:build:plan": "base cicd build-plan" },
+  });
+  const { page } = yield* derive([base, child, consumer]);
+  expect(page.groups[0]?.rows[0]?.children.map((row) => row.name).toSorted()).toEqual(["consumer", child.name]);
+});
+
+test("keeps the most specific dependency when no hook calls an abstract", function* () {
+  const consumer = fixturePackage({
+    name: "consumer",
+    dependencies: [base.name, child.name],
+    scripts: { "jive:cicd:build": "echo base cicd build && base-extra cicd build" },
+  });
+  const { page } = yield* derive([base, child, consumer]);
+  expect(page.groups[0]?.rows[0]?.children[0]?.children.map((row) => row.name)).toEqual(["consumer"]);
+});
+
+test("rejects unrelated dependencies when no hook selects one", function* () {
+  const other = fixturePackage({ name: "jive-abstract-other" });
+  const consumer = fixturePackage({ name: "consumer", dependencies: [base.name, other.name] });
+  const result = yield* Effect.result(Effect.gen(() => derive([base, other, consumer])));
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "AmbiguousExtends", candidates: [base.name, other.name] });
+});
+
+test("rejects a cycle between distinct abstracts selected by hooks", function* () {
+  const a = fixturePackage({ name: base.name, commands: ["base"], dependencies: [child.name], scripts: { "jive:cicd:build": "child cicd build" } });
+  const b = fixturePackage({ name: child.name, commands: ["child"], dependencies: [base.name], scripts: { "jive:cicd:build": "base cicd build" } });
+  const result = yield* Effect.result(Effect.gen(() => derive([a, b])));
+  expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: "ExtendsCycle", packageNames: [base.name, child.name] });
 });
 
 buntest("a package goes to the group the design data names for it, whatever its name starts with", async () => {

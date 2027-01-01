@@ -1,0 +1,1 @@
+{ "name": "jive-abstract-connector-compute", "bin": { "compute-tool": "./commands/compute-tool" }, "jive": {} }

@@ -1,0 +1,15 @@
+{
+  "name": "@jive-sh/server",
+  "scripts": {
+    "jive:cicd:build:plan": "jive-backend-convex cicd build-plan",
+    "jive:cicd:build": "jive-backend-convex cicd build",
+    "jive:cicd:audit": "jive-backend-convex cicd audit && git diff --exit-code convex/_generated",
+    "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-backend-convex cicd deploy",
+    "dev": "jive-connector cicd build"
+  },
+  "dependencies": { "jive-abstract-connector": "0.14.0", "jive-abstract-connector-compute": "1.0.0" },
+  "devDependencies": { "jive-abstract-backend-convex": "0.16.1" },
+  "jive": { "backend-convex": { "clientPackageName": "@jive-sh/server-client" } }
+}

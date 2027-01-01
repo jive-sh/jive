@@ -8,6 +8,10 @@ export type FolderContents = Data.TaggedEnum<{
     readonly hasJiveBlock: boolean;
     /** The jive-abstract-* packages it depends on, in any dependency field. */
     readonly abstractDependencies: ReadonlyArray<string>;
+    /** Command names declared by this abstract's source entrypoints or published bin map. */
+    readonly abstractCommands: ReadonlyArray<string>;
+    /** Executables invoked for CI/CD steps, excluding unrelated commands in the same scripts. */
+    readonly cicdCommands: ReadonlySet<string>;
     /** The client package a jive-abstract-backend-convex backend publishes, from `jive["backend-convex"].clientPackageName`. */
     readonly maybeGeneratedClientName: Option.Option<string>;
   };

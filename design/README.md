@@ -19,7 +19,7 @@ jive-sh/jive on its own, it stops with `NotInsideMonorepo` and writes nothing.
 | To delete or unpublish | `design.json` → `packagesToDelete` (name, reason); what is left (npm version, folder) is read from npm and `packages/`, and an entry with nothing left is reported as stale |
 | Which packages appear | every folder `packages/<name>` and `packages/@<scope>/<name>` that `design.json` lists, a group's `namePrefix` matches, or that is built with Jive (a `jive` block, or a dependency on a `jive-abstract-*` package) |
 | Group of a package | its `group` in `design.json`, else the first group whose `namePrefix` matches, else `groupForOtherPackages` |
-| Indentation (extends) | the package's most specific `jive-abstract-*` dependency, when that package is in the same group; a backend's `jive["backend-convex"].clientPackageName` sits under the backend |
+| Indentation (extends) | A package appears under the abstract its [CI/CD hooks](../CICD_API.md#the-cicd-hooks) call when both belong to the same group. A generated client appears under its backend. |
 | Version badge | npm's `latest` tag |
 | built / empty / docs only / stub | the folder: a `package.json`; nothing; only Markdown; other files |
 | building, proposed | `building` and `proposed` in `design.json` |
@@ -28,6 +28,10 @@ jive-sh/jive on its own, it stops with `NotInsideMonorepo` and writes nothing.
 | jive CLI commands and descriptions | `bun src/entrypoints/jive.ts --help`, run from this repository, and the same with each command's words for its subcommands (`jive git --help`) |
 | stub / implemented | `jiveCli.stubs` in `design.json`, as the words after `jive`, because the help can't show it; a stub the help no longer lists is reported as stale |
 | CLI docs | `jiveCli.docs` in `design.json`, paths from this repository's root; linked when the file exists, "not written" until then |
+
+The generator matches commands in the six hook scripts to each abstract's `src/entrypoints` files and `bin` entries.
+An abstract that runs its own command stays at the top level. If the hooks call two abstracts, the generator reports
+both names and stops. If no command matches, it uses the most specific `jive-abstract-*` dependency.
 
 `design.json` holds only what the code can't show. A new package folder or an npm publish shows up on the next run
 with no edit here. The run warns about entries that no longer match: a `proposed` package whose folder now exists, or
