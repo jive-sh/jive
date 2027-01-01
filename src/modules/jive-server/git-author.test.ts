@@ -95,12 +95,12 @@ test.each([
 ])("explains $code locally without quoting a provider", ({ code, missing, message }) => {
   const lookup = prepare();
   const result = lookup.read({ ...unavailable, code, missing });
+  expect(result).toEqual(lookup.read({ ...unavailable, code, missing, reason: "a different explanation" }));
   if (e.Result.isSuccess(result)) throw new Error("Accepted an unavailable author");
   expect(result.failure.kind).toBe("unavailable");
   for (const detail of [request.repository, connection.connectionId, message, "another eligible connection", "retry"]) {
     expect(result.failure.reason).toContain(detail);
   }
-  expect(result).toEqual(lookup.read({ ...unavailable, code, missing, reason: "a different explanation" }));
   expect(result.failure.reason).not.toContain("private detail");
   expect(result.failure.reason).not.toContain(session.sessionToken);
   expect(result.failure.reason).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
