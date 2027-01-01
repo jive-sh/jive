@@ -28,12 +28,14 @@ import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interfa
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
 import { completeConnectWords, completeDisconnectWords, completeOnWords } from "@/modules/org-connectors/completion";
+import { actionLabel, resolveRequestedResources } from "@/modules/org-connectors/cli-names";
 import type { IOrgConnectors, OrgConnectorFailed } from "@/modules/org-connectors/interface";
 import { DiscoveredCatalog, discoveredConnectOptionsOf, type ConnectOption } from "@/modules/jive-server/organization-connectors";
 import {
   buildOnPayload,
   CONNECT_INPUT_MAX_LENGTH,
   findDiscoveredConnector,
+  flagLabel,
   formatConnectorList,
   formatDeviceStepInstruction,
   isExplicitConnectionSpecifier,
@@ -520,7 +522,9 @@ Use -G to print the SSH configuration without connecting.`,
     connect: Cli.passThroughCommand({
       description: `Connect an account to a connector
 
-Connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--method <id>] [--input <key=value>…] [--resource <provider>.<resource>…]\``,
+Connect an account for <connector> on ${organization} (installing the connector automatically if it is not installed yet): \`${TOOL_NAME} org ${organization} connect <connector> [<id>] [--method <id>] [--input <key=value>…] [--resource <provider>.<resource>…]\`
+
+Use the resource names offered by Tab, for example --resource git-host.pull-request. Repeat --resource for different resources.`,
       maybeComplete: e.Option.some(function* (words) {
         const snapshot = yield* completionSnapshot({ organization });
         if (!snapshot.organizations.includes(organization)) return [];
@@ -535,9 +539,7 @@ Connect an account for <connector> on ${organization} (installing the connector 
       *run({ args }) {
         const parsed = yield* fromResult(parseConnectArgs(args), "arguments");
         const resolved = yield* resolveConnectMethodAndInputs({ organization, parsed });
-        const initial = yield* orgConnectorCall((orgConnectors) =>
-          orgConnectors.connect({ organization, ...parsed, maybeMethod: resolved.maybeMethod, inputs: resolved.inputs }),
-        );
+        const initial = yield* orgConnectorCall((orgConnectors) => orgConnectors.connect({ organization, ...parsed, ...resolved }));
         if (initial.status === "installing") {
           yield* e.Effect.log(formatInstallingConnector(initial));
           return;
@@ -624,12 +626,21 @@ Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${
     on: Cli.passThroughCommand({
       description: `Run a resource provider action
 
-Invoke a resource provider action on ${organization} using live connector schemas: \`${TOOL_NAME} org ${organization} on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - | --input @<path> | --<field> <value>…]\``,
-      maybeComplete: e.Option.some(function* ({ typed, current }) {
+Invoke a resource provider action on ${organization} using live connector schemas: \`${TOOL_NAME} org ${organization} on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - | --input @<path> | --<field> <value>…]\`
+
+Use the names offered by Tab. For example,
+  ${TOOL_NAME} org ${organization} on domain-host.record-set update --id <id> --ttl-seconds 300
+  ${TOOL_NAME} org ${organization} on static-site-host.site published-files --id <id>
+
+Keep the original field names in JSON. For workpool.task create, set spec.workflow with --input JSON or put workflow in --spec JSON.
+The separate --workflow flag selects a workflow binding.`,
+      maybeComplete: e.Option.some(function* (words) {
         const snapshot = yield* completionSnapshot({ organization });
+        if (!snapshot.organizations.includes(organization)) return [];
         return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
           onNone: () => [],
-          onSome: (entry) => (entry.organization === organization ? safeWords(completeOnWords({ catalog: entry, typed, current })) : []),
+          onSome: (catalog) =>
+            catalog.organization === organization ? safeWords(completeAssignments(words, (normalized) => completeOnWords({ catalog, ...normalized }))) : [],
         });
       }),
       *run({ args }) {
@@ -645,7 +656,7 @@ Invoke a resource provider action on ${organization} using live connector schema
             maybeWorkflow: parsed.maybeWorkflow,
             callerKind,
           }),
-          `${parsed.provider}.${parsed.resource} ${parsed.action}`,
+          actionLabel({ catalog, provider: parsed.provider, resource: parsed.resource, action: parsed.action }),
         );
         let stdinConsumed = false;
         const readStdinOnce = (argument: string) =>
@@ -691,7 +702,8 @@ Invoke a resource provider action on ${organization} using live connector schema
             resolvedFlags.push({ name, maybeRawValue, fromFileOrStdin: false });
             continue;
           }
-          const text = maybeSource.value === "@-" ? yield* readStdinOnce(`--${name}`) : yield* readFileText(maybeSource.value.slice(1), `--${name}`);
+          const label = flagLabel(resolvedSchema.input, name);
+          const text = maybeSource.value === "@-" ? yield* readStdinOnce(label) : yield* readFileText(maybeSource.value.slice(1), label);
           resolvedFlags.push({ name, maybeRawValue: e.Option.some(text), fromFileOrStdin: true });
         }
 
@@ -707,8 +719,8 @@ Invoke a resource provider action on ${organization} using live connector schema
           orgConnectors.invoke({
             organization,
             provider: parsed.provider,
-            resource: parsed.resource,
-            action: parsed.action,
+            resource: resolvedSchema.resourceType.name,
+            action: resolvedSchema.action,
             maybeConnector: parsed.maybeConnector,
             maybeWorkflow: parsed.maybeWorkflow,
             args: payload,
@@ -755,8 +767,9 @@ function resolveConnectMethodAndInputs({
   return e.Effect.gen(function* () {
     const { catalog, maybeIdentity } = yield* orgConnectorCall((orgConnectors) => orgConnectors.discoverForConnect(organization));
     const maybeConnector = findDiscoveredConnector(catalog, parsed.connector);
+    const requested = yield* fromResult(resolveRequestedResources({ maybeConnector, requested: parsed.requested }), "--resource");
     if (e.Option.isNone(maybeConnector)) {
-      return { maybeMethod: parsed.maybeMethod, inputs: parsed.inputs };
+      return { maybeMethod: parsed.maybeMethod, inputs: parsed.inputs, requested };
     }
     const connector = maybeConnector.value;
     const options = discoveredConnectOptionsOf(connector);
@@ -841,7 +854,7 @@ function resolveConnectMethodAndInputs({
     }
 
     if (e.Option.isNone(maybeSelectedOption) || e.Option.isSome(parsed.maybeBlob)) {
-      return { maybeMethod, inputs: parsed.inputs };
+      return { maybeMethod, inputs: parsed.inputs, requested };
     }
 
     const selectedOption = maybeSelectedOption.value;
@@ -884,7 +897,7 @@ function resolveConnectMethodAndInputs({
     const validated = yield* fromResult(validateConnectInputs(selectedOption, resolvedGivenInputs), "--input");
     const collected: Record<string, string> = { ...validated.inputs };
     if (validated.missing.length === 0) {
-      return { maybeMethod, inputs: collected };
+      return { maybeMethod, inputs: collected, requested };
     }
 
     const prompt = yield* modules.prompt;
@@ -892,7 +905,7 @@ function resolveConnectMethodAndInputs({
     if (!interactive) {
       const missingRequired = validated.missing.filter((field) => !isFlag(e.Option.fromUndefinedOr(field.optional)));
       if (missingRequired.length === 0) {
-        return { maybeMethod, inputs: collected };
+        return { maybeMethod, inputs: collected, requested };
       }
       const needed = missingRequired
         .map((field) => (field.input._tag === "Choice" ? `--input ${field.name}=<${field.input.options.join("|")}>` : `--input ${field.name}=<value>`))
@@ -986,7 +999,7 @@ function resolveConnectMethodAndInputs({
         collected[field.name] = value;
       }
     }
-    return { maybeMethod, inputs: collected };
+    return { maybeMethod, inputs: collected, requested };
   });
 }
 

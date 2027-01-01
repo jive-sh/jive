@@ -1025,8 +1025,8 @@ exports[`"org" "acme" "on" "things.thing" "--id" 1`] = `
 exit 1"
 `;
 
-exports[`"org" "acme" "on" "things.thing" "bad-action" 1`] = `
-"Error Invalid arguments: invalid action name "bad-action"
+exports[`"org" "acme" "on" "things.thing" "bad--action" 1`] = `
+"Error Invalid arguments: invalid action name "bad--action"
 exit 1"
 `;
 

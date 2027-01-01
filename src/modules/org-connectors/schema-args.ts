@@ -15,6 +15,7 @@ import type {
   SerializedObjectField,
   SerializedResourceType,
 } from "@/modules/jive-server/organization-connectors";
+import { actionMetadata, resolveAction, resolveResource, resourceName } from "./cli-names";
 import type { OrgCallerKind } from "./interface";
 
 /**
@@ -22,12 +23,12 @@ import type { OrgCallerKind } from "./interface";
  * `jive org <organization> connector list | connect | disconnect | on`.
  */
 
-export const STANDARD_CRUD_ACTIONS = ["create", "get", "list", "remove", "update"] as const;
+export { availableTargetsInCatalog, STANDARD_CRUD_ACTIONS } from "./cli-names";
 export const SERVER_RESERVED_FIELDS: ReadonlySet<string> = new Set(["connection", "caller"]);
 
 const PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
-const RESOURCE_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/;
-const ACTION_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]{0,60}$/;
+const RESOURCE_PATTERN = /^(?:[A-Za-z_$][A-Za-z0-9_$-]{0,63}|[a-z][a-z0-9]*(?:-[a-z0-9]+)+)$/;
+const ACTION_PATTERN = /^(?:[A-Za-z_$][A-Za-z0-9_$]{0,60}|[a-z][a-z0-9]*(?:-[a-z0-9]+)+)$/;
 const ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const METHOD_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const CONNECTOR_PACKAGE_PREFIX = "jive-connector-";
@@ -392,7 +393,7 @@ export function parseOnRawArgs(args: ReadonlyArray<string>): e.Result.Result<Par
 
 type ObjectFields = Readonly<Record<string, SerializedObjectField>>;
 
-export type ActionInputSchema =
+type ActionShape =
   | {
       readonly mode: "flat";
       readonly fields: ObjectFields;
@@ -411,6 +412,79 @@ export type ActionInputSchema =
       readonly fields: ObjectFields;
       readonly hasId: false;
     };
+
+interface FieldName {
+  readonly wire: string;
+  readonly cli: string;
+  readonly negated: boolean;
+  readonly field: SerializedObjectField;
+}
+
+export type ActionInputSchema = ActionShape & {
+  readonly action: string;
+  readonly flags: ReadonlyMap<string, FieldName>;
+  readonly workflowInSpec: boolean;
+};
+
+const ROUTING_FLAGS = new Set(["connector", "workflow", "input", ...SERVER_RESERVED_FIELDS]);
+
+export function actionInputSchemaOf(input: {
+  readonly provider: string;
+  readonly resourceType: SerializedResourceType;
+  readonly action: string;
+}): e.Result.Result<ActionInputSchema, string> {
+  const { provider, resourceType } = input;
+  const resolved = resolveAction(resourceType, input.action);
+  if (e.Result.isFailure(resolved)) return e.Result.fail(resolved.failure);
+  const { wire: action, cli } = resolved.success;
+  const shape = actionShapeOf(resourceType, action);
+  if (e.Result.isFailure(shape)) return e.Result.fail(shape.failure);
+  const schema = shape.success;
+  const maybeMetadata = actionMetadata(resourceType, action);
+  const invalid = () =>
+    e.Result.fail(`Incomplete or ambiguous flags for ${resourceName(resourceType)} ${cli}. Ask the connector owner to update its schema.`);
+  if (resourceType.cli !== undefined && e.Option.isNone(maybeMetadata)) return invalid();
+
+  // Workpool owns spec.workflow. The command's --workflow selects a binding independently.
+  const workflowInSpec =
+    provider === "workpool" && resourceType.name === "task" && action === "create" && schema.mode === "wrapped" && Object.hasOwn(schema.fields, "workflow");
+  const flags = new Map<string, FieldName>();
+  const wrappedId = schema.mode === "wrapped" && schema.hasId;
+  const names = new Set(Object.keys(schema.fields));
+  if (workflowInSpec) names.delete("workflow");
+  if (wrappedId) names.add("id");
+  if (e.Option.isSome(maybeMetadata)) {
+    const { args } = maybeMetadata.value;
+    if (Object.keys(args).length !== names.size || [...names].some((name) => !Object.hasOwn(args, name))) return invalid();
+    if (names.has("id") && args["id"] !== "id") return invalid();
+    if (wrappedId && Object.hasOwn(schema.fields, "id")) return invalid();
+  }
+
+  for (const [wire, field] of Object.entries(schema.fields)) {
+    if (workflowInSpec && wire === "workflow") continue;
+    const cliName = e.Option.getOrElse(e.Option.flatMap(maybeMetadata, ({ args }) => e.Record.get(args, wire)), () => wire);
+    for (const spelling of new Set([wire, cliName])) {
+      const reserved =
+        ROUTING_FLAGS.has(spelling) ||
+        (schema.mode === "wrapped" && ((spelling === schema.wrapperKey && wire !== schema.wrapperKey) || (schema.hasId && spelling === "id")));
+      if (reserved && e.Option.isSome(maybeMetadata)) return invalid();
+      if (flags.has(spelling)) return invalid();
+      flags.set(spelling, { wire, cli: cliName, negated: false, field });
+      if (validatorAcceptsBoolean(field.fieldType)) {
+        const negative = `no-${spelling}`;
+        if (flags.has(negative)) return invalid();
+        flags.set(negative, { wire, cli: cliName, negated: true, field });
+      }
+    }
+  }
+  return e.Result.succeed({ ...schema, action, flags, workflowInSpec });
+}
+
+export function flagLabel(schema: ActionInputSchema, name: string): string {
+  const flag = schema.flags.get(name);
+  if (flag === undefined) return `--${name}`;
+  return flag.negated ? `--no-${flag.cli}` : `--${flag.cli}`;
+}
 
 export interface ResolvedActionSchema {
   readonly connector: DiscoveredConnector;
@@ -437,7 +511,7 @@ function wrapperInputSchema({
   readonly wrapperKey: "spec" | "parent" | "changes";
   readonly validator: unknown;
   readonly hasId: boolean;
-}): ActionInputSchema {
+}): ActionShape {
   if (isValidatorJson(validator) && validator.type === "object") {
     return { mode: "wrapped", wrapperKey, wrapperValidator: validator, fields: validator.value, hasId };
   }
@@ -445,7 +519,7 @@ function wrapperInputSchema({
   return { mode: "flat", fields: { ...(hasId ? ID_FIELD : {}), [wrapperKey]: { fieldType, optional: false } } };
 }
 
-export function actionInputSchemaOf(resourceType: SerializedResourceType, action: string): e.Result.Result<ActionInputSchema, string> {
+function actionShapeOf(resourceType: SerializedResourceType, action: string): e.Result.Result<ActionShape, string> {
   switch (action) {
     case "get":
     case "remove":
@@ -462,8 +536,10 @@ export function actionInputSchemaOf(resourceType: SerializedResourceType, action
   }
   const maybeOperation = e.Array.findFirst(resourceType.operations, (op) => op.name === action);
   if (e.Option.isNone(maybeOperation)) {
-    const available = [...STANDARD_CRUD_ACTIONS, ...resourceType.operations.map((op) => op.name)].sort();
-    return e.Result.fail(`unknown action "${action}" for ${resourceType.name}; available actions: ${available.join(", ")}`);
+    return e.Result.fail(`No operation schema for ${resourceName(resourceType)}. Ask the connector owner to update its schema.`);
+  }
+  if (resourceType.cli !== undefined && Object.hasOwn(maybeOperation.value.args, "id")) {
+    return e.Result.fail("Ambiguous --id flag. Ask the connector owner to remove the duplicate argument.");
   }
   return e.Result.succeed({ mode: "flat", fields: { ...ID_FIELD, ...maybeOperation.value.args } });
 }
@@ -501,20 +577,12 @@ export function resourceTypeOf(connector: DiscoveredConnector, provider: string,
   );
 }
 
-export function availableTargetsInCatalog(catalog: DiscoveredCatalog): ReadonlyArray<string> {
-  const targets = new Set<string>();
-  for (const connector of catalog.connectors) {
-    for (const provider of connector.providers) {
-      for (const rt of provider.resourceTypes) {
-        targets.add(`${provider.provider}.${rt.name}`);
-      }
-    }
-  }
-  return [...targets].sort();
-}
-
 interface ActionTarget extends ResourceTarget {
   readonly catalog: DiscoveredCatalog;
+}
+
+interface ResolvedTarget extends ActionTarget {
+  readonly display: string;
 }
 
 export type BindingScope = { readonly kind: "workflow"; readonly workflow: string } | { readonly kind: "repository" };
@@ -547,7 +615,7 @@ export function findMatchingBinding(input: ActionTarget & { readonly scope: Bind
 }
 
 /** The connector of the connection a person named, when it provides the resource. */
-function connectorOfConnection({ catalog, provider, resource }: ActionTarget, specifier: string): e.Result.Result<DiscoveredConnector, string> {
+function connectorOfConnection({ catalog, provider, resource, display }: ResolvedTarget, specifier: string): e.Result.Result<DiscoveredConnector, string> {
   const maybeMatch = findConnectionInCatalog(catalog, specifier);
   if (e.Option.isNone(maybeMatch)) {
     const matchingRefs = catalog.connectors
@@ -559,11 +627,11 @@ function connectorOfConnection({ catalog, provider, resource }: ActionTarget, sp
   const { connector, connection } = maybeMatch.value;
   return e.Option.isSome(resourceTypeOf(connector, provider, resource))
     ? e.Result.succeed(connector)
-    : e.Result.fail(`connection "${connection.ref}" does not provide ${provider}.${resource}`);
+    : e.Result.fail(`connection "${connection.ref}" does not provide ${display}`);
 }
 
 /** The connector of a matching repository or workflow binding, when its connection is active and provides the resource. */
-function connectorByBinding({ catalog, provider, resource }: ActionTarget, binding: DiscoveredBinding): e.Result.Result<DiscoveredConnector, string> {
+function connectorByBinding({ catalog, provider, resource, display }: ResolvedTarget, binding: DiscoveredBinding): e.Result.Result<DiscoveredConnector, string> {
   // A nickname can be reused after disconnection. Only the original connection ID satisfies the binding.
   const maybeConnector = e.Array.findFirst(catalog.connectors, ({ connections }) => connections.some((c) => c.connectionId === binding.connectionId));
   if (e.Option.isSome(e.Option.fromUndefinedOr(binding.unavailable)) || e.Option.isNone(maybeConnector)) {
@@ -571,11 +639,11 @@ function connectorByBinding({ catalog, provider, resource }: ActionTarget, bindi
   }
   return e.Option.isSome(resourceTypeOf(maybeConnector.value, provider, resource))
     ? e.Result.succeed(maybeConnector.value)
-    : e.Result.fail(`bound connection "${binding.ref}" does not provide ${provider}.${resource}`);
+    : e.Result.fail(`bound connection "${binding.ref}" does not provide ${display}`);
 }
 
 /** The connector an action goes to when no connection is named: the provider's default, or else the first connected one that provides the resource. */
-function connectorByDefault({ catalog, provider, resource }: ActionTarget): e.Result.Result<DiscoveredConnector, string> {
+function connectorByDefault({ catalog, provider, resource, display }: ResolvedTarget): e.Result.Result<DiscoveredConnector, string> {
   const provides = (connector: DiscoveredConnector) => e.Option.isSome(resourceTypeOf(connector, provider, resource));
   const maybeChosen = e.pipe(
     e.Record.get(catalog.defaults, provider),
@@ -587,11 +655,9 @@ function connectorByDefault({ catalog, provider, resource }: ActionTarget): e.Re
   if (e.Option.isSome(maybeChosen)) return e.Result.succeed(maybeChosen.value);
   const maybeInstalled = e.Array.findFirst(catalog.connectors, provides);
   if (e.Option.isSome(maybeInstalled)) {
-    return e.Result.fail(`no active connection provides ${provider}.${resource} on ${catalog.organization}; connect ${maybeInstalled.value.connector} first`);
+    return e.Result.fail(`no active connection provides ${display} on ${catalog.organization}; connect ${maybeInstalled.value.connector} first`);
   }
-  const available = availableTargetsInCatalog(catalog);
-  const hint = available.length > 0 ? `; available targets: ${available.join(", ")}` : "";
-  return e.Result.fail(`no connector on ${catalog.organization} provides ${provider}.${resource}${hint}`);
+  return e.Result.fail(`no connector on ${catalog.organization} provides ${display}`);
 }
 
 export function resolveActionSchema(
@@ -602,18 +668,22 @@ export function resolveActionSchema(
     readonly callerKind: OrgCallerKind;
   },
 ): e.Result.Result<ResolvedActionSchema, string> {
-  const { catalog, provider, resource, action, maybeConnector, maybeWorkflow, callerKind } = input;
+  const { catalog, provider, action, maybeConnector, maybeWorkflow, callerKind } = input;
+  const name = resolveResource({ catalog, provider, resource: input.resource });
+  if (e.Result.isFailure(name)) return e.Result.fail(name.failure);
+  const resource = name.success.wire;
+  const target = { catalog, provider, resource, display: `${provider}.${name.success.cli}` };
   const maybeScope: e.Option.Option<BindingScope> =
     callerKind === "ci"
       ? e.Option.some({ kind: "repository" as const })
       : e.Option.map(maybeWorkflow, (workflow): BindingScope => ({ kind: "workflow", workflow }));
   const maybeBinding = e.Option.flatMap(maybeScope, (scope) => findMatchingBinding({ catalog, provider, resource, scope }));
   const chosen = e.Option.match(maybeConnector, {
-    onSome: (specifier) => connectorOfConnection(input, specifier),
+    onSome: (specifier) => connectorOfConnection(target, specifier),
     onNone: () =>
       e.Option.match(maybeBinding, {
-        onSome: (binding) => connectorByBinding(input, binding),
-        onNone: () => connectorByDefault(input),
+        onSome: (binding) => connectorByBinding(target, binding),
+        onNone: () => connectorByDefault(target),
       }),
   });
   if (e.Result.isFailure(chosen)) return e.Result.fail(chosen.failure);
@@ -624,12 +694,12 @@ export function resolveActionSchema(
   }
   const maybeResourceType = resourceTypeOf(connector, provider, resource);
   if (e.Option.isNone(maybeResourceType)) {
-    return e.Result.fail(`connector "${connector.connector}" does not provide ${provider}.${resource}`);
+    return e.Result.fail(`connector "${connector.connector}" does not provide ${target.display}`);
   }
   const resourceType = maybeResourceType.value;
-  const inputSchema = actionInputSchemaOf(resourceType, action);
+  const inputSchema = actionInputSchemaOf({ provider, resourceType, action });
   if (e.Result.isFailure(inputSchema)) return e.Result.fail(inputSchema.failure);
-  return e.Result.succeed({ connector, resourceType, action, input: inputSchema.success });
+  return e.Result.succeed({ connector, resourceType, action: inputSchema.success.action, input: inputSchema.success });
 }
 
 function validatorAcceptsBoolean(validator: unknown): boolean {
@@ -852,7 +922,7 @@ export interface ResolvedFlagOccurrence extends RawFlagOccurrence {
 
 /**
  * Validates and merges `--input` JSON (when provided) with dynamic `--<field>` flags against `actionSchema`,
- * rejecting reserved `connection`/`caller` keys and producing the exact payload for `connectors:on` / `/ci/connectors/on`.
+ * rejecting reserved `connection`/`caller` keys and producing the exact payload for `connectors:on`.
  */
 export function buildOnPayload(input: {
   readonly actionSchema: ActionInputSchema;
@@ -891,7 +961,7 @@ export function buildOnPayload(input: {
   }
 
   if (actionSchema.mode === "flat") {
-    return mergeFieldsWithFlags({ fields: actionSchema.fields, base: baseObject, flags });
+    return mergeFieldsWithFlags({ actionSchema, base: baseObject, flags });
   }
 
   // Wrapped mode: `create` ({ spec }), `list` ({ parent }), or `update` ({ id, changes }).
@@ -946,7 +1016,7 @@ export function buildOnPayload(input: {
   }
 
   const mergedInner = mergeFieldsWithFlags({
-    fields,
+    actionSchema,
     base: { ...baseWrapper, ...e.Option.getOrElse(maybeExplicitWrapper, () => ({})) },
     flags: innerFlags,
   });
@@ -966,26 +1036,14 @@ export function buildOnPayload(input: {
 }
 
 /** A flag with the field it sets. */
-interface FieldFlag {
-  readonly fieldName: string;
-  readonly field: SerializedObjectField;
-  /** `--no-<field>`, for a boolean field. */
-  readonly negated: boolean;
+interface FieldFlag extends FieldName {
   readonly occurrence: ResolvedFlagOccurrence;
-}
-
-function fieldFlagOf(fields: ObjectFields, occurrence: ResolvedFlagOccurrence): e.Option.Option<FieldFlag> {
-  const { name } = occurrence;
-  const named = (fieldName: string, negated: boolean) => e.Option.map(e.Record.get(fields, fieldName), (field) => ({ fieldName, field, negated, occurrence }));
-  return e.Option.orElse(named(name, false), () =>
-    name.startsWith("no-") ? e.Option.filter(named(name.slice("no-".length), true), ({ field }) => validatorAcceptsBoolean(field.fieldType)) : e.Option.none(),
-  );
 }
 
 /** The value the flags naming one field give it: one flag's, or for an array field the values of several. */
 function valueOfFieldFlags(flags: e.Array.NonEmptyReadonlyArray<FieldFlag>): e.Result.Result<unknown, string> {
   const {
-    fieldName,
+    cli: fieldName,
     field: { fieldType },
     negated,
     occurrence: { maybeRawValue, fromFileOrStdin },
@@ -993,6 +1051,7 @@ function valueOfFieldFlags(flags: e.Array.NonEmptyReadonlyArray<FieldFlag>): e.R
   const requiresValue = () => e.Result.fail(`--${fieldName} requires a value`);
 
   if (flags.length > 1) {
+    if (flags.some(({ occurrence }) => occurrence.name !== flags[0].occurrence.name)) return e.Result.fail(`--${fieldName} was passed more than once`);
     const maybeElement = arrayElementOf(fieldType);
     if (e.Option.isNone(maybeElement)) return e.Result.fail(`--${fieldName} was passed more than once`);
     const items: Array<unknown> = [];
@@ -1017,12 +1076,16 @@ function valueOfFieldFlags(flags: e.Array.NonEmptyReadonlyArray<FieldFlag>): e.R
 }
 
 function mergeFieldsWithFlags(input: {
-  readonly fields: ObjectFields;
+  readonly actionSchema: ActionInputSchema;
   readonly base: Readonly<Record<string, unknown>>;
   readonly flags: ReadonlyArray<ResolvedFlagOccurrence>;
 }): e.Result.Result<Record<string, unknown>, string> {
-  const { fields, base, flags } = input;
-  const knownNames = Object.keys(fields);
+  const { actionSchema, base, flags } = input;
+  const { fields } = actionSchema;
+  const knownNames = Object.keys(fields).flatMap((wire) => {
+    const flag = actionSchema.flags.get(wire);
+    return flag === undefined ? [] : [flag.cli];
+  });
   const valid = (kind: "fields" | "flags") => (knownNames.length > 0 ? `; valid ${kind}: ${knownNames.map((n) => `--${n}`).join(", ")}` : "");
   const result: Record<string, unknown> = {};
 
@@ -1042,13 +1105,13 @@ function mergeFieldsWithFlags(input: {
     if (SERVER_RESERVED_FIELDS.has(occurrence.name)) {
       return e.Result.fail(`--${occurrence.name} is reserved by the organization server and cannot be passed`);
     }
-    const maybeFieldFlag = fieldFlagOf(fields, occurrence);
-    if (e.Option.isNone(maybeFieldFlag)) return e.Result.fail(`unknown flag "--${occurrence.name}"${valid("flags")}`);
-    fieldFlags.push(maybeFieldFlag.value);
+    const flag = actionSchema.flags.get(occurrence.name);
+    if (flag === undefined) return e.Result.fail(`unknown flag "--${occurrence.name}"${valid("flags")}`);
+    fieldFlags.push({ ...flag, occurrence });
   }
 
   // By field, so repeated array flags work and duplicates on scalars fail.
-  for (const [fieldName, group] of Object.entries(e.Array.groupBy(fieldFlags, (flag) => flag.fieldName))) {
+  for (const [fieldName, group] of Object.entries(e.Array.groupBy(fieldFlags, (flag) => flag.wire))) {
     const value = valueOfFieldFlags(group);
     if (e.Result.isFailure(value)) return e.Result.fail(value.failure);
     result[fieldName] = value.success;
@@ -1056,7 +1119,10 @@ function mergeFieldsWithFlags(input: {
 
   for (const [fieldName, field] of Object.entries(fields)) {
     if (!Object.hasOwn(result, fieldName) && !field.optional) {
-      return e.Result.fail(`missing required flag --${fieldName}`);
+      if (fieldName === "workflow" && actionSchema.workflowInSpec) {
+        return e.Result.fail('Missing spec.workflow. Set "workflow" in --spec JSON or inside "spec" in --input JSON. --workflow selects a binding.');
+      }
+      return e.Result.fail(`missing required flag ${flagLabel(actionSchema, fieldName)}`);
     }
   }
 
@@ -1079,7 +1145,10 @@ export function formatConnectorList(catalog: DiscoveredCatalog): string {
       continue;
     }
     for (const connection of connector.connections) {
-      const enabled = connection.enabled.map((item) => `${item.provider}.${item.resourceType}`);
+      const enabled = connection.enabled.map(({ provider, resourceType }) => {
+        const type = resourceTypeOf(connector, provider, resourceType);
+        return `${provider}.${e.Option.match(type, { onNone: () => resourceType, onSome: resourceName })}`;
+      });
       const enabledText = enabled.length > 0 ? ` (${enabled.join(", ")})` : "";
       const defaultFor = defaults.filter(([, entry]) => entry.connectionId === connection.connectionId).map(([provider]) => provider);
       const defaultText = defaultFor.length > 0 ? ` [default: ${defaultFor.join(", ")}]` : "";
