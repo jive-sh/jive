@@ -393,30 +393,64 @@ describe("jive in the nearest git repository", () => {
     const orgType = { provider: "git-host", resourceType: "organization" };
     const declaration = { ...orgType, id: "ACME", connectorMount: "work", immutableId: e.Option.none(), name: e.Option.none() };
     const personal: DiscoveredConnection = {
-      id: "personal", ref: "github.personal", connector: "github", mount: "work", connectionId: "work:c1",
-      account: { id: "user-1", name: "Sara Park" }, expiresAt: e.Option.none(), enabled: [orgType],
+      id: "personal",
+      ref: "github.personal",
+      connector: "github",
+      mount: "work",
+      connectionId: "work:c1",
+      account: { id: "user-1", name: "Sara Park" },
+      expiresAt: e.Option.none(),
+      enabled: [orgType],
     };
     const team: DiscoveredConnection = {
-      ...personal, id: "team", ref: "github.team", connectionId: "work:c2", account: { id: "user-2", name: "Ari Li" },
+      ...personal,
+      id: "team",
+      ref: "github.team",
+      connectionId: "work:c2",
+      account: { id: "user-2", name: "Ari Li" },
     };
     const host: DiscoveredConnector = {
-      connector: "github", mount: "work", name: "GitHub", schemaAvailable: true,
-      connect: e.Option.none(), connectOptions: e.Option.none(), connections: [personal],
-      providers: [{
-        provider: "git-host",
-        resourceTypes: [{
-          name: "organization", module: "organizations", label: "Organization", description: "", permissions: ["read"],
-          requires: { create: "", get: "read", list: "read", update: "", remove: "" },
-          spec: {}, resource: {}, changes: {}, parent: {}, idParts: e.Option.none(), operations: [],
-        }],
-      }],
+      connector: "github",
+      mount: "work",
+      name: "GitHub",
+      schemaAvailable: true,
+      connect: e.Option.none(),
+      connectOptions: e.Option.none(),
+      connections: [personal],
+      providers: [
+        {
+          provider: "git-host",
+          resourceTypes: [
+            {
+              name: "organization",
+              module: "organizations",
+              label: "Organization",
+              description: "",
+              permissions: ["read"],
+              requires: { create: "", get: "read", list: "read", update: "", remove: "" },
+              spec: {},
+              resource: {},
+              changes: {},
+              parent: {},
+              idParts: e.Option.none(),
+              operations: [],
+            },
+          ],
+        },
+      ],
     };
     const studio: DiscoveredCatalog = {
-      status: "discovered", organization: "studio", canManage: false, declaredResources: [declaration],
-      connectors: [host], defaults: {}, bindings: [],
+      status: "discovered",
+      organization: "studio",
+      canManage: false,
+      declaredResources: [declaration],
+      connectors: [host],
+      defaults: {},
+      bindings: [],
     };
     const withConnections = (connections: ReadonlyArray<DiscoveredConnection>): DiscoveredCatalog => ({
-      ...studio, connectors: [{ ...host, connections }],
+      ...studio,
+      connectors: [{ ...host, connections }],
     });
     const multiple = withConnections([personal, team]);
     const games = { ...withConnections([team]), organization: "games", declaredResources: [{ ...declaration, id: "games-owner" }] };
@@ -441,36 +475,46 @@ describe("jive in the nearest git repository", () => {
       },
     };
 
-    function preflight({
-      request,
-      source = reader,
-      catalog = studio,
-      wire = e.Option.none<unknown>(),
-      afterReview = catalog,
-      answer = e.Option.none<string>(),
-      switchAt = "never",
-      caller = "member",
-      refusal = e.Option.none<string>(),
-    }: {
+    interface Scenario {
       readonly request: CheckoutRequest;
-      readonly source?: IGitSetupReader;
-      readonly catalog?: DiscoveredCatalog;
-      readonly wire?: e.Option.Option<unknown>;
-      readonly afterReview?: DiscoveredCatalog;
-      readonly answer?: e.Option.Option<string>;
-      readonly caller?: "member" | "signed out" | "pipeline" | "job";
-      readonly switchAt?: "never" | "discovery" | "review" | "author";
-      readonly refusal?: e.Option.Option<string>;
-    }) {
+      readonly source: IGitSetupReader;
+      readonly catalog: DiscoveredCatalog;
+      readonly maybeWire: e.Option.Option<unknown>;
+      readonly maybeAfterReview: e.Option.Option<DiscoveredCatalog>;
+      readonly maybeAnswer: e.Option.Option<string>;
+      readonly caller: "member" | "signed out" | "pipeline" | "job";
+      readonly switchAt: "never" | "discovery" | "review" | "author";
+      readonly maybeRefusal: e.Option.Option<string>;
+    }
+
+    const scenario: Scenario = {
+      request: loadWidget,
+      source: reader,
+      catalog: studio,
+      maybeWire: e.Option.none(),
+      maybeAfterReview: e.Option.none(),
+      maybeAnswer: e.Option.none(),
+      caller: "member",
+      switchAt: "never",
+      maybeRefusal: e.Option.none(),
+    };
+
+    function preflight({ request, source, catalog, maybeWire, maybeAfterReview, maybeAnswer, switchAt, caller, maybeRefusal }: Scenario) {
       const owners: string[] = [];
       const events: string[] = [];
       const questions: string[] = [];
       const user = { sessionToken: "private-test-session", expiresAt: Number.MAX_SAFE_INTEGER };
       let current = user;
-      const changeUser = () => { current = { ...user, sessionToken: "replacement" }; };
+      const changeUser = () => {
+        current = { ...user, sessionToken: "replacement" };
+      };
       const sessions = SessionImpl.mockLayer({
-        *currentUser() { return caller === "signed out" ? e.Option.none() : e.Option.some(current); },
-        *currentPipeline() { return caller === "pipeline" ? e.Option.some(user) : e.Option.none(); },
+        *currentUser() {
+          return caller === "signed out" ? e.Option.none() : e.Option.some(current);
+        },
+        *currentPipeline() {
+          return caller === "pipeline" ? e.Option.some(user) : e.Option.none();
+        },
         *currentCiJob(organization) {
           return caller === "job" ? e.Option.some({ ...user, organization, url: "https://example.convex.cloud" }) : e.Option.none();
         },
@@ -481,20 +525,22 @@ describe("jive in the nearest git repository", () => {
           events.push("discover " + organization);
           if (switchAt === "discovery") changeUser();
           if (organization === "games") return games;
-          if (e.Option.isNone(wire)) return questions.length === 0 ? catalog : afterReview;
-          const decoded = e.Schema.decodeUnknownOption(DiscoverResultValue)(wire.value);
-          if (e.Option.isNone(decoded)) return yield* new JiveServerRefused({ call: "connectors:discover", reason: "private error" });
-          return decoded.value;
+          if (e.Option.isNone(maybeWire)) return questions.length > 0 && e.Option.isSome(maybeAfterReview) ? maybeAfterReview.value : catalog;
+          const maybeDecoded = e.Schema.decodeUnknownOption(DiscoverResultValue)(maybeWire.value);
+          if (e.Option.isNone(maybeDecoded)) return yield* new JiveServerRefused({ call: "connectors:discover", reason: "private error" });
+          return maybeDecoded.value;
         },
       });
       const terminal = TerminalPromptImpl.mockLayer({
-        *isInteractive() { return e.Option.isSome(answer); },
+        *isInteractive() {
+          return e.Option.isSome(maybeAnswer);
+        },
         *ask(question) {
           events.push("review");
           questions.push(question);
           if (switchAt === "review") changeUser();
-          if (e.Option.isNone(answer)) return yield* new NoTerminalToAsk();
-          return answer.value;
+          if (e.Option.isNone(maybeAnswer)) return yield* new NoTerminalToAsk();
+          return maybeAnswer.value;
         },
       });
       const observed: IGitSetupReader = {
@@ -512,7 +558,7 @@ describe("jive in the nearest git repository", () => {
       const discovery = DaemonClientImpl.mockLayer({
         *resolveGitHostOrganization(owner) {
           owners.push(owner);
-          if (e.Option.isSome(refusal)) return yield* new DaemonRefused({ message: refusal.value });
+          if (e.Option.isSome(maybeRefusal)) return yield* new DaemonRefused({ message: maybeRefusal.value });
           if (owner === "acme" || owner === "sister") return "studio";
           if (owner === "games-owner") return "games";
           return yield* new DaemonRefused({ message: "No matching organization" });
@@ -546,19 +592,54 @@ describe("jive in the nearest git repository", () => {
       sh(["git", "remote", "add", "origin", "git@github.com:games-owner/board.git"], nested);
       const before = readFileSync(path.join(root, ".git", "config"));
       const { result, owners, questions } = await preflight({
-        request: { _tag: "Init", directory: root }, catalog: multiple, answer: e.Option.some("2 1 2"),
+        ...scenario,
+        request: { _tag: "Init", directory: root },
+        catalog: multiple,
+        maybeAnswer: e.Option.some("2 1 2"),
       });
       if (e.Result.isFailure(result)) throw result.failure;
       expect(owners).toEqual(["acme", "games-owner", "acme", "games-owner"]);
       expect(questions).toHaveLength(1);
-      expect(questions[0]).toContain("packages/widget/gadget");
-      expect(questions[0]).not.toContain("games-owner");
+      expect(questions.join("")).toContain("packages/widget/gadget");
+      expect(questions.join("")).not.toContain("games-owner");
       const indexed = sh(["git", "rev-parse", ":gadget"], path.join(root, "packages/widget"));
       expect(result.success.repositories).toEqual([
-        { relativePath: "", repo: new RepoIdentifier("acme", "git-plan"), organization: "studio", connectionId: "work:c2", mount: "work", gitIdentity: second, maybeCommit: e.Option.none() },
-        { relativePath: "packages/widget", repo: widgetRepo, organization: "studio", connectionId: "work:c1", mount: "work", gitIdentity: first, maybeCommit: e.Option.none() },
-        { relativePath: "packages/widget/gadget", repo: gadgetRepo, organization: "studio", connectionId: "work:c2", mount: "work", gitIdentity: second, maybeCommit: e.Option.some(indexed) },
-        { relativePath: "untracked/nested", repo: new RepoIdentifier("games-owner", "board"), organization: "games", connectionId: "work:c2", mount: "work", gitIdentity: second, maybeCommit: e.Option.none() },
+        {
+          relativePath: "",
+          repo: new RepoIdentifier("acme", "git-plan"),
+          organization: "studio",
+          connectionId: "work:c2",
+          mount: "work",
+          gitIdentity: second,
+          maybeCommit: e.Option.none(),
+        },
+        {
+          relativePath: "packages/widget",
+          repo: widgetRepo,
+          organization: "studio",
+          connectionId: "work:c1",
+          mount: "work",
+          gitIdentity: first,
+          maybeCommit: e.Option.none(),
+        },
+        {
+          relativePath: "packages/widget/gadget",
+          repo: gadgetRepo,
+          organization: "studio",
+          connectionId: "work:c2",
+          mount: "work",
+          gitIdentity: second,
+          maybeCommit: e.Option.some(indexed),
+        },
+        {
+          relativePath: "untracked/nested",
+          repo: new RepoIdentifier("games-owner", "board"),
+          organization: "games",
+          connectionId: "work:c2",
+          mount: "work",
+          gitIdentity: second,
+          maybeCommit: e.Option.none(),
+        },
       ]);
       expect(readFileSync(path.join(root, ".git", "config"))).toEqual(before);
       expect(gitConfigIn(root, "user.email")).toBe(persona.email);
@@ -568,18 +649,37 @@ describe("jive in the nearest git repository", () => {
     test("pkg load follows a new clone's pinned descendants without creating the checkout or requiring a workspace author", async () => {
       const root = monorepoWith("none", { name: "git-plan-clone", submodules: [] });
       const { result, events, questions } = await preflight({
-        request: { _tag: "Load", directory: root, repo: widgetRepo }, catalog: multiple, answer: e.Option.some("1 2"),
+        ...scenario,
+        request: { _tag: "Load", directory: root, repo: widgetRepo },
+        catalog: multiple,
+        maybeAnswer: e.Option.some("1 2"),
       });
       expect(events).toEqual(["tree widget", "tree gadget", "discover studio", "review", "discover studio", "author widget work:c1", "author gadget work:c2"]);
       expect(questions).toHaveLength(1);
-      expect(questions[0]).toContain("acme/widget");
-      expect(questions[0]).toContain("acme/gadget");
+      expect(questions.join("")).toContain("acme/widget");
+      expect(questions.join("")).toContain("acme/gadget");
       if (e.Result.isFailure(result)) throw result.failure;
       expect(result.success).toEqual({
         maybeRoot: e.Option.none(),
         repositories: [
-          { relativePath: "", repo: widgetRepo, organization: "studio", connectionId: "work:c1", mount: "work", gitIdentity: first, maybeCommit: e.Option.some(tip) },
-          { relativePath: "gadget", repo: gadgetRepo, organization: "studio", connectionId: "work:c2", mount: "work", gitIdentity: second, maybeCommit: e.Option.some(pin) },
+          {
+            relativePath: "",
+            repo: widgetRepo,
+            organization: "studio",
+            connectionId: "work:c1",
+            mount: "work",
+            gitIdentity: first,
+            maybeCommit: e.Option.some(tip),
+          },
+          {
+            relativePath: "gadget",
+            repo: gadgetRepo,
+            organization: "studio",
+            connectionId: "work:c2",
+            mount: "work",
+            gitIdentity: second,
+            maybeCommit: e.Option.some(pin),
+          },
         ],
       });
       expect(existsSync(path.join(root, "packages"))).toBe(false);
@@ -593,6 +693,7 @@ describe("jive in the nearest git repository", () => {
       sh(["git", "clone", "-q", acme("widget"), adopted], root);
       const before = readFileSync(path.join(root, ".git", "index"));
       const { result } = await preflight({
+        ...scenario,
         request: { _tag: "Load", directory: root, repo: widgetRepo },
         source: {
           ...reader,
@@ -618,9 +719,15 @@ describe("jive in the nearest git repository", () => {
       { name: "ambiguous", reason: "More than one of your Jive organizations declares this Git host owner." },
     ])("preserves the daemon's $name discovery refusal before any connection lookup", async ({ reason }) => {
       const { result } = await preflight({
+        ...scenario,
         request: { _tag: "Load", directory: scratch, repo: widgetRepo },
-        refusal: e.Option.some(reason),
-        source: { ...reader, *author() { throw new Error("unexpected author read"); } },
+        maybeRefusal: e.Option.some(reason),
+        source: {
+          ...reader,
+          *author() {
+            throw new Error("unexpected author read");
+          },
+        },
       });
       expect(result).toMatchObject({ _tag: "Failure", failure: { cause: reason } });
     });
@@ -633,6 +740,7 @@ describe("jive in the nearest git repository", () => {
       { name: "would need trimming", gitIdentity: { ...first, name: " Lee" } },
     ])("init refuses a connection author with $name even with local author settings", async ({ name, gitIdentity }) => {
       const { result } = await preflight({
+        ...scenario,
         request: { _tag: "Init", directory: monorepo({ name: "git-plan-invalid-" + name.replaceAll(" ", "-"), submodules: [] }) },
         source: {
           ...reader,
@@ -648,7 +756,7 @@ describe("jive in the nearest git repository", () => {
     test.each([{ caller: "signed out" }, { caller: "pipeline" }, { caller: "job" }] as const)(
       "a $caller caller cannot read personal connections or authors",
       async ({ caller }) => {
-        const { result, events } = await preflight({ request: loadWidget, caller });
+        const { result, events } = await preflight({ ...scenario, caller });
         expect(e.Result.isFailure(result)).toBe(true);
         expect(events.some((event) => !event.startsWith("tree "))).toBe(false);
       },
@@ -657,7 +765,8 @@ describe("jive in the nearest git repository", () => {
     test("an older catalog without declarations cannot select a connection", async () => {
       const { organization, status, connectors, defaults, bindings, canManage } = studio;
       const { result, events } = await preflight({
-        request: loadWidget, catalog: { organization, status, connectors, defaults, bindings, canManage },
+        ...scenario,
+        catalog: { organization, status, connectors, defaults, bindings, canManage },
       });
       expect(e.Result.isFailure(result)).toBe(true);
       expect(events).toEqual(["tree widget", "tree gadget", "discover studio"]);
@@ -667,7 +776,9 @@ describe("jive in the nearest git repository", () => {
     const wireConnections = (restriction: object) => {
       const connectors = wireCatalog.connectors.map((connector) => ({
         ...connector,
-        connections: connector.connections.map((connection) => (connection.connectionId === team.connectionId ? { ...connection, ...restriction } : connection)),
+        connections: connector.connections.map((connection) =>
+          connection.connectionId === team.connectionId ? { ...connection, ...restriction } : connection,
+        ),
       }));
       return e.Option.some({ ...wireCatalog, connectors });
     };
@@ -682,25 +793,33 @@ describe("jive in the nearest git repository", () => {
       { name: "legacy organization", restriction: { enabled: [orgType] }, eligible: true },
       { name: "legacy repository", restriction: { enabled: repoOnly }, eligible: false },
     ])("decodes $name discovery before deciding whether to prompt", async ({ restriction, eligible }) => {
-      const wire = wireConnections(restriction);
-      const { result, events, questions } = await preflight({ request: loadWidget, wire, answer: e.Option.some("2 1") });
+      const maybeWire = wireConnections(restriction);
+      const { result, events, questions } = await preflight({ ...scenario, maybeWire, maybeAnswer: e.Option.some("2 1") });
       if (e.Result.isFailure(result)) throw result.failure;
       expect(questions).toHaveLength(eligible ? 1 : 0);
-      expect(events.filter((event) => event.startsWith("author "))).toEqual([eligible ? "author widget work:c2" : "author widget work:c1", "author gadget work:c1"]);
+      expect(events.filter((event) => event.startsWith("author "))).toEqual([
+        eligible ? "author widget work:c2" : "author widget work:c1",
+        "author gadget work:c1",
+      ]);
     });
 
     test.each([
       { name: "ambiguous legacy empty", restriction: { enabled: [] } },
       { name: "contradictory", restriction: { enabled: [orgType], enabledRestricted: false } },
       { name: "text", restriction: { enabled: [], enabledRestricted: "false" } },
-      { name: "null", restriction: { enabled: [], enabledRestricted: null } },
+      { name: "null", restriction: { enabled: [], enabledRestricted: e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown))("null") } },
       { name: "number", restriction: { enabled: [], enabledRestricted: 0 } },
       { name: "invalid resource", restriction: { enabled: [{ provider: "git-host" }], enabledRestricted: true } },
     ])("a second connection with $name discovery blocks even a valid first choice", async ({ name, restriction }) => {
       const directory = monorepo({ name: "git-grants-" + name.replaceAll(" ", "-"), submodules: [] });
       const files = ["config", "index"].map((entry) => path.join(directory, ".git", entry));
       const before = files.map((file) => readFileSync(file));
-      const { result, events } = await preflight({ request: { ...loadWidget, directory }, wire: wireConnections(restriction), answer: e.Option.some("1 1") });
+      const { result, events } = await preflight({
+        ...scenario,
+        request: { ...loadWidget, directory },
+        maybeWire: wireConnections(restriction),
+        maybeAnswer: e.Option.some("1 1"),
+      });
       expect(e.Result.isFailure(result)).toBe(true);
       expect(JSON.stringify(result)).not.toContain("private error");
       expect(events).toEqual(["tree widget", "tree gadget", "discover studio"]);
@@ -713,7 +832,7 @@ describe("jive in the nearest git repository", () => {
       { code: "provider_unavailable", message: "Git host could not supply" },
     ])("keeps $code separate from missing author details", async ({ code, message }) => {
       const { result, events } = await preflight({
-        request: loadWidget,
+        ...scenario,
         source: {
           ...reader,
           *author(input) {
@@ -731,10 +850,13 @@ describe("jive in the nearest git repository", () => {
       const disabled = { ...team, enabled: [{ ...orgType, resourceType: "repository" }] };
       const expired = { ...team, connectionId: "work:expired", expiresAt: e.Option.some(1) };
       const { result, events, questions } = await preflight({
-        request: loadWidget,
+        ...scenario,
         catalog: {
           ...studio,
-          connectors: [{ ...host, connections: [disabled, personal, expired] }, { ...host, mount: "other", connections: [other] }],
+          connectors: [
+            { ...host, connections: [disabled, personal, expired] },
+            { ...host, mount: "other", connections: [other] },
+          ],
           defaults: { "git-host": { ...other, provider: "git-host", source: "configured" } },
           bindings: [{ ...other, provider: "git-host", scopeKind: "repository", scopeId: "acme/widget", resource: e.Option.none() }],
         },
@@ -747,19 +869,19 @@ describe("jive in the nearest git repository", () => {
     });
 
     test.each([
-      { name: "noninteractive", answer: e.Option.none<string>() },
-      { name: "cancelled", answer: e.Option.some("") },
-      { name: "partial", answer: e.Option.some("1") },
-      { name: "out of range", answer: e.Option.some("1 3") },
-      { name: "extra", answer: e.Option.some("1 2 1") },
-      { name: "invalid", answer: e.Option.some("1 2x") },
-    ])("a $name review leaves the checkout untouched and reads no authors", async ({ name, answer }) => {
+      { name: "noninteractive", maybeAnswer: e.Option.none<string>() },
+      { name: "cancelled", maybeAnswer: e.Option.some("") },
+      { name: "partial", maybeAnswer: e.Option.some("1") },
+      { name: "out of range", maybeAnswer: e.Option.some("1 3") },
+      { name: "extra", maybeAnswer: e.Option.some("1 2 1") },
+      { name: "invalid", maybeAnswer: e.Option.some("1 2x") },
+    ])("a $name review leaves the checkout untouched and reads no authors", async ({ name, maybeAnswer }) => {
       const directory = monorepo({ name: "git-review-" + name.replaceAll(" ", "-"), submodules: [] });
       const files = ["config", "index"].map((entry) => path.join(directory, ".git", entry));
       const before = files.map((file) => readFileSync(file));
-      const { result, events, questions } = await preflight({ request: { ...loadWidget, directory }, catalog: multiple, answer });
+      const { result, events, questions } = await preflight({ ...scenario, request: { ...loadWidget, directory }, catalog: multiple, maybeAnswer });
       expect(e.Result.isFailure(result)).toBe(true);
-      expect(questions).toHaveLength(e.Option.isSome(answer) ? 1 : 0);
+      expect(questions).toHaveLength(e.Option.isSome(maybeAnswer) ? 1 : 0);
       expect(events.some((event) => event.startsWith("author "))).toBe(false);
       expect(files.map((file) => readFileSync(file))).toEqual(before);
       expect(existsSync(path.join(directory, "packages"))).toBe(false);
@@ -769,7 +891,7 @@ describe("jive in the nearest git repository", () => {
 
     test("a late unknown owner stops the entire inventory before connection discovery or author reads", async () => {
       const { result, events } = await preflight({
-        request: loadWidget,
+        ...scenario,
         source: {
           ...reader,
           *checkoutTree(input) {
@@ -799,7 +921,7 @@ describe("jive in the nearest git repository", () => {
       { name: "credential in label", catalog: withConnections([personal, { ...team, ref: "private-test-session" }]) },
       { name: "malformed ID", catalog: withConnections([{ ...personal, connectionId: "work:c1:extra" }]) },
     ])("discovery refuses $name without an author read", async ({ catalog }) => {
-      const { result, events } = await preflight({ request: loadWidget, catalog });
+      const { result, events } = await preflight({ ...scenario, catalog });
       expect(e.Result.isFailure(result)).toBe(true);
       expect(events).toEqual(["tree widget", "tree gadget", "discover studio"]);
     });
@@ -807,12 +929,15 @@ describe("jive in the nearest git repository", () => {
     test("the review quotes unsafe labels and preserves the chosen canonical connection across reordering", async () => {
       const unsafe = { ...team, ref: "github.\u001b[2J\nfake", account: { ...team.account, name: "Ari\u202e\u009b\u2028Li" } };
       const { result, questions } = await preflight({
-        request: loadWidget, catalog: withConnections([personal, unsafe]), afterReview: withConnections([unsafe, personal]), answer: e.Option.some("2 1"),
+        ...scenario,
+        catalog: withConnections([personal, unsafe]),
+        maybeAfterReview: e.Option.some(withConnections([unsafe, personal])),
+        maybeAnswer: e.Option.some("2 1"),
       });
       if (e.Result.isFailure(result)) throw result.failure;
       expect(questions).toHaveLength(1);
-      expect(questions[0]).not.toMatch(/[\u001b\u202e\u009b\u2028]|\nfake|work:c2/);
-      expect(questions[0]).toContain("github.\\u001b[2J\\nfake");
+      for (const unsafeText of ["\u001b", "\u202e", "\u009b", "\u2028", "\nfake", "work:c2"]) expect(questions.join("")).not.toContain(unsafeText);
+      expect(questions.join("")).toContain("github.\\u001b[2J\\nfake");
       expect(result.success.repositories.map(({ connectionId }) => connectionId)).toEqual(["work:c2", "work:c1"]);
     });
 
@@ -824,7 +949,12 @@ describe("jive in the nearest git repository", () => {
       { name: "replaced", afterReview: withConnections([personal, { ...team, account: { ...team.account, id: "replacement" } }]) },
       { name: "disabled", afterReview: withConnections([personal, { ...team, enabled: [{ provider: "other", resourceType: "organization" }] }]) },
     ])("a $name account during review cannot fall back to another connection", async ({ afterReview }) => {
-      const { result, events } = await preflight({ request: loadWidget, catalog: multiple, afterReview, answer: e.Option.some("1 2") });
+      const { result, events } = await preflight({
+        ...scenario,
+        catalog: multiple,
+        maybeAfterReview: e.Option.some(afterReview),
+        maybeAnswer: e.Option.some("1 2"),
+      });
       expect(e.Result.isFailure(result)).toBe(true);
       expect(events.some((event) => event.startsWith("author "))).toBe(false);
     });
@@ -832,7 +962,7 @@ describe("jive in the nearest git repository", () => {
     test.each([{ switchAt: "discovery" }, { switchAt: "review" }, { switchAt: "author" }] as const)(
       "a session change during $switchAt invalidates the entire plan",
       async ({ switchAt }) => {
-        const { result, events } = await preflight({ request: loadWidget, catalog: multiple, answer: e.Option.some("1 2"), switchAt });
+        const { result, events } = await preflight({ ...scenario, catalog: multiple, maybeAnswer: e.Option.some("1 2"), switchAt });
         expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining("same personal Jive sign-in") } });
         expect(events.filter((event) => event.startsWith("author "))).toHaveLength(switchAt === "author" ? 1 : 0);
       },
@@ -843,8 +973,13 @@ describe("jive in the nearest git repository", () => {
       { name: "mount", echo: { mount: "other" } },
     ])("author lookup refuses a different $name", async ({ echo }) => {
       const { result, events } = await preflight({
-        request: loadWidget,
-        source: { ...reader, *author({ selection }) { return e.Result.succeed({ ...selection, ...echo, gitIdentity: first }); } },
+        ...scenario,
+        source: {
+          ...reader,
+          *author({ selection }) {
+            return e.Result.succeed({ ...selection, ...echo, gitIdentity: first });
+          },
+        },
       });
       expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining("connection changed") } });
       expect(events.filter((event) => event.startsWith("author "))).toEqual(["author widget work:c1"]);
@@ -852,29 +987,40 @@ describe("jive in the nearest git repository", () => {
 
     test("a failed lookup names the connection and repository without exposing a raw server refusal", async () => {
       const { result } = await preflight({
-        request: loadWidget,
-        source: { ...reader, *author() { return yield* new BadPreconditionsError({ cause: "secret", fix: "secret" }); } },
+        ...scenario,
+        source: {
+          ...reader,
+          *author() {
+            return yield* new BadPreconditionsError({ cause: "secret", fix: "secret" });
+          },
+        },
       });
-      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining('lookup failed for acme/widget in "studio" at "." using "github.personal"') } });
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { cause: expect.stringContaining('lookup failed for acme/widget in "studio" at "." using "github.personal"') },
+      });
       expect(JSON.stringify(result)).not.toContain("secret");
     });
 
     test("two owners in the same organization use their own mounts in one review", async () => {
       const sister = new RepoIdentifier("sister", "gadget");
       const alternate = {
-        ...host, mount: "alternate",
+        ...host,
+        mount: "alternate",
         connections: [personal, team].map((connection) => ({
-          ...connection, mount: "alternate", connectionId: connection.connectionId.replace("work:", "alternate:"),
+          ...connection,
+          mount: "alternate",
+          connectionId: connection.connectionId.replace("work:", "alternate:"),
         })),
       };
       const { result, questions, events } = await preflight({
-        request: loadWidget,
+        ...scenario,
         catalog: {
           ...multiple,
           declaredResources: [declaration, { ...declaration, connectorMount: "alternate", id: sister.org }],
           connectors: [...multiple.connectors, alternate],
         },
-        answer: e.Option.some("1 2"),
+        maybeAnswer: e.Option.some("1 2"),
         source: {
           ...reader,
           *checkoutTree(input) {
@@ -885,7 +1031,7 @@ describe("jive in the nearest git repository", () => {
       });
       if (e.Result.isFailure(result)) throw result.failure;
       expect(questions).toHaveLength(1);
-      expect(questions[0]).toContain("sister/gadget");
+      expect(questions.join("")).toContain("sister/gadget");
       expect(events.filter((event) => event.startsWith("discover "))).toEqual(["discover studio", "discover studio"]);
       expect(result.success.repositories.map(({ connectionId }) => connectionId)).toEqual(["work:c1", "alternate:c2"]);
     });
@@ -896,13 +1042,13 @@ describe("jive in the nearest git repository", () => {
       const commit = sh(["git", "rev-parse", ":" + relativePath], root);
       sh(["git", "submodule", "deinit", "-f", "--", relativePath], root);
       const request = { _tag: "Load", directory: root, repo: widgetRepo } as const;
-      const { result } = await preflight({ request });
+      const { result } = await preflight({ ...scenario, request });
       if (e.Result.isFailure(result)) throw result.failure;
       expect(result.success.maybeRoot).toEqual(e.Option.some(path.join(root, relativePath)));
       expect(result.success.repositories.map((entry) => entry.maybeCommit)).toEqual([e.Option.some(commit), e.Option.some(pin)]);
       const config = path.join(root, ".git", "modules", relativePath, "config");
       sh(["git", "config", "-f", config, "remote.origin.url", acme("other")], root);
-      const changed = await preflight({ request });
+      const changed = await preflight({ ...scenario, request });
       expect(e.Result.isFailure(changed.result)).toBe(true);
       expect(changed.owners).toEqual([]);
       expect(existsSync(path.join(root, relativePath, ".git"))).toBe(false);
@@ -911,7 +1057,7 @@ describe("jive in the nearest git repository", () => {
     test("a local author cannot substitute for an absent GitHub origin", async () => {
       const root = monorepo({ name: "git-plan-no-origin", submodules: [] });
       sh(["git", "remote", "remove", "origin"], root);
-      const { result, owners } = await preflight({ request: { _tag: "Init", directory: root } });
+      const { result, owners } = await preflight({ ...scenario, request: { _tag: "Init", directory: root } });
       expect(e.Result.isFailure(result)).toBe(true);
       expect(owners).toEqual([]);
       expect(gitConfigIn(root, "user.email")).toBe(persona.email);
@@ -919,14 +1065,21 @@ describe("jive in the nearest git repository", () => {
 
     test("a different repository under the same owner cannot supply an author", async () => {
       const { result } = await preflight({
+        ...scenario,
         request: { _tag: "Load", directory: scratch, repo: widgetRepo },
-        source: { ...reader, *author({ selection }) { return e.Result.succeed({ ...selection, repo: gadgetRepo, gitIdentity: first }); } },
+        source: {
+          ...reader,
+          *author({ selection }) {
+            return e.Result.succeed({ ...selection, repo: gadgetRepo, gitIdentity: first });
+          },
+        },
       });
       expect(e.Result.isFailure(result)).toBe(true);
     });
 
     test("an author read cannot change the signing organization", async () => {
       const { result } = await preflight({
+        ...scenario,
         request: { _tag: "Load", directory: scratch, repo: widgetRepo },
         source: {
           ...reader,
@@ -940,6 +1093,7 @@ describe("jive in the nearest git repository", () => {
 
     test("pkg load refuses a mismatched commit before creating a checkout outside a workspace", async () => {
       const { result } = await preflight({
+        ...scenario,
         request: { _tag: "Load", directory: scratch, repo: widgetRepo },
         source: {
           ...reader,
