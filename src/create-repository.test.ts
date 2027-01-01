@@ -134,7 +134,7 @@ function fixture() {
         expect(root).toBe(workspaceRoot);
         if (e.Option.isSome(maybeGeneration)) {
           expect(maybeGeneration.value).toBe(generation);
-          expect(events.at(-1)).toBe("hook");
+          expect(e.Option.getOrThrow(e.Array.last(events))).toBe("hook");
           maybeSaved = e.Option.some(selection);
         }
         if (!existsSync(path.join(absolutePath, creationMarker(generation))) ||
@@ -269,7 +269,7 @@ test.each([
 ])("rejects $name before selecting a template or changing anything", async ({ words }) => {
   const host = fixture();
   const result = await host.run(["pkg", "create", ...words]);
-  expect(e.Option.getOrUndefined(result.error)).toBeInstanceOf(BadArgumentError);
+  expect(e.Option.getOrThrow(result.error)).toBeInstanceOf(BadArgumentError);
   expect(host.events).toEqual([]);
 });
 
@@ -319,7 +319,7 @@ test("a replacement folder cannot borrow permission to retry", async () => {
   const host = fixture();
   host.state.load = function* () { return yield* new NotLoggedInError({ maybeReason: e.Option.none() }); };
   const failed = await host.run(create);
-  expect(e.Option.getOrUndefined(failed.error)).toBeInstanceOf(NotLoggedInError);
+  expect(e.Option.getOrThrow(failed.error)).toBeInstanceOf(NotLoggedInError);
   expect(failed.logs).toContain(resume);
   renameSync(host.absolutePath, host.absolutePath + "-old");
   mkdirSync(host.absolutePath);
@@ -407,7 +407,7 @@ test("pkg create reconciles a lost push reply before registering the same signed
   const publicKeyFile = path.join(jiveHomePaths(home).organizationPublicKeyDirectory, `${organization}.pub`);
   const allowed = path.join(home, "allowed_signers");
   const env = {
-    PATH: process.env["PATH"],
+    PATH: e.Option.getOrThrow(e.Option.fromUndefinedOr(process.env["PATH"])),
     HOME: home,
     TMPDIR: home,
     GIT_CONFIG_NOSYSTEM: "1",

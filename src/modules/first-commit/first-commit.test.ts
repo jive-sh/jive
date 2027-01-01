@@ -292,7 +292,7 @@ test.each([{ pause: "pin" }, { pause: "sign" }, { pause: "adopt" }] satisfies Ar
     expect(host.state.maybePlan).toEqual(e.Option.some(pause === "pin" ? pinned : signed));
     const next = host.preparations.length;
     expect(await host.run()).toEqual(loaded);
-    expect(host.preparations[next]).toEqual(pause === "pin" ? retry : committed);
+    expect(e.Option.getOrThrow(e.Array.get(host.preparations, next))).toEqual(pause === "pin" ? retry : committed);
     expect(host.events.filter((event) => event === "sign")).toHaveLength(1);
     expect(host.pushes).toEqual([signed]);
     expect(host.completions).toEqual([committed]);

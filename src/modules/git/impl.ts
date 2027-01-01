@@ -180,6 +180,8 @@ export class GitImpl
             yield* e.Effect.try({
               try: () => {
                 db.run("PRAGMA busy_timeout = 0");
+                // The database holds only the OS lock. A killed writer must not leave a journal beside it.
+                db.run("PRAGMA journal_mode = MEMORY");
                 db.run("BEGIN EXCLUSIVE");
               },
               catch: unavailable,
@@ -472,8 +474,9 @@ export class GitImpl
     }
     const listing = yield* this.pinListing(workspaceRoot, repo, created);
     if (listing === "") return;
-    const [, root] = listing.split("\0");
-    if (!e.Schema.is(CommitId)(root)) return yield* this.firstCommitMismatch(repo);
+    const maybeRoot = e.Array.get(listing.split("\0"), 1);
+    if (e.Option.isNone(maybeRoot) || !e.Schema.is(CommitId)(maybeRoot.value)) return yield* this.firstCommitMismatch(repo);
+    const root = maybeRoot.value;
     const plan = { ...maybeFirstCommit.value, maybeSignedRoot: e.Option.some(root) };
     const encoded = yield* e.pipe(
       e.Schema.encodeEffect(PendingFirstCommit, { onExcessProperty: "error" })(plan),
@@ -778,9 +781,9 @@ export class GitImpl
     readonly repo: RepoIdentifier;
     readonly file: string;
   }): EffectGen<e.Option.Option<CreatedPackage>, BadPreconditionsError> {
-    const created = yield* this.readCreationRecord(input);
-    if (e.Option.isSome(created)) yield* this.assertPin(input.workspaceRoot, input.repo, created.value);
-    return created;
+    const maybeCreated = yield* this.readCreationRecord(input);
+    if (e.Option.isSome(maybeCreated)) yield* this.assertPin(input.workspaceRoot, input.repo, maybeCreated.value);
+    return maybeCreated;
   }
 
   private *readCreationRecord({
@@ -1156,7 +1159,7 @@ export class GitImpl
       const packageName = yield* this.packageNameIn({ repo, directory: adopted.absolutePath });
       yield* this.assertInPlace({ repo, packageName, relativePath: adopted.relativePath });
       yield* logLoading({ repo, workspaceRoot, destination: adopted.absolutePath });
-      yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath: adopted.relativePath });
+      yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath: adopted.relativePath, maybeFirstCommit: e.Option.none() });
       return { packageName, location: adopted, outcome: LoadOutcome.Adopted() };
     }
 
@@ -1187,7 +1190,7 @@ export class GitImpl
       fs.rename(staging, cloned.absolutePath),
       e.Effect.mapError(failToMove(`Failed to move the clone of ${repo.org}/${repo.repo} to ${cloned.relativePath}`)),
     );
-    yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath: cloned.relativePath });
+    yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath: cloned.relativePath, maybeFirstCommit: e.Option.none() });
     return { packageName, location: cloned, outcome: LoadOutcome.Cloned() };
   }
 
@@ -1268,13 +1271,13 @@ export class GitImpl
     workspaceRoot,
     scratch,
     relativePath,
-    maybeFirstCommit = e.Option.none<PendingFirstCommit>(),
+    maybeFirstCommit,
   }: {
     readonly repo: RepoIdentifier;
     readonly workspaceRoot: string;
     readonly scratch: string;
     readonly relativePath: string;
-    readonly maybeFirstCommit?: e.Option.Option<PendingFirstCommit>;
+    readonly maybeFirstCommit: e.Option.Option<PendingFirstCommit>;
   }): EffectGen<void, BadPreconditionsError> {
     const url = githubHttpsUrl(repo);
     const { stdout: head } = yield* e.pipe(

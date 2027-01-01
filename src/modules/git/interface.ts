@@ -88,7 +88,7 @@ export interface IGit {
   loadAsSubmodule(
     repo: RepoIdentifier,
     organization: string,
-    maybeVerified?: e.Option.Option<VerifiedFirstCommit>,
+    maybeVerified: e.Option.Option<VerifiedFirstCommit>,
   ): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
   /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive org <organization> ssh`. */
   clone(input: { readonly repo: RepoIdentifier; readonly directory: string }, organization: string): EffectGen<void, BadPreconditionsError>;

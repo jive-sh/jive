@@ -31,6 +31,7 @@ const repository = {
   url: "https://github.com/Acme/Studio",
 };
 const initial = { ...repository, initialDefaultBranch: "main" };
+const withoutOwner = e.Record.remove(initial, "ownerImmutableId");
 const awaiting = { status: "awaitingInitialCommit", repository: initial } satisfies typeof InitialCommitAnswer.Encoded;
 const ready = {
   status: "ready",
@@ -147,7 +148,9 @@ const defaults = {
 
 type Call = { readonly action: "prepare"; readonly input: typeof Preparation.Type } | { readonly action: "complete"; readonly input: typeof Committed.Type };
 
-async function invoke(call: Call, changes: Partial<typeof defaults> = {}) {
+type FixtureChange = { [K in keyof typeof defaults]: Pick<typeof defaults, K> }[keyof typeof defaults];
+
+async function invoke(call: Call, changes: FixtureChange = defaults) {
   const fixture = { ...defaults, ...changes };
   const owners: Array<string> = [];
   let reads = 0;
@@ -335,7 +338,7 @@ test.each([
   } },
   { name: "invalid initial branch", call: start, result: { ...awaiting, repository: { ...initial, initialDefaultBranch: "" } } },
   { name: "wrong empty repository", call: resume, result: { ...awaiting, repository: { ...initial, immutableId: "9" } } },
-  { name: "missing owner ID", call: start, result: { ...awaiting, repository: { ...initial, ownerImmutableId: undefined } } },
+  { name: "missing owner ID", call: start, result: { ...awaiting, repository: withoutOwner } },
   { name: "wrong URL", call: start, result: { ...awaiting, repository: { ...initial, url: "https://github.com.evil.invalid/Acme/Studio" } } },
   { name: "existing empty repository refused", call: start, result: { status: "refused", reason: "Already exists" } },
 ])("$name never authorizes a push or another attempt", async ({ call, result }) => {
@@ -355,10 +358,17 @@ test.each([
   { name: "branch", change: { defaultBranch: "main" } },
   { name: "protection", change: { protected: false } },
   { name: "signing", change: { requireSignedCommits: false } },
-  { name: "absent signing", change: { requireSignedCommits: undefined } },
 ])("both ready paths reject changed $name", async ({ change }) => {
   for (const call of [resume, finish]) {
     const outcome = await invoke(call, { answer: () => answered({ ...ready, resource: { ...resource, ...change } }) });
+    expect(e.Result.isFailure(outcome.result)).toBe(true);
+    expect(outcome.actions).toHaveLength(1);
+  }
+});
+
+test("both ready paths require explicit confirmation that signatures are enforced", async () => {
+  for (const call of [resume, finish]) {
+    const outcome = await invoke(call, { answer: () => answered({ ...ready, resource: { ...repository, protected: true } }) });
     expect(e.Result.isFailure(outcome.result)).toBe(true);
     expect(outcome.actions).toHaveLength(1);
   }

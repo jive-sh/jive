@@ -139,7 +139,7 @@ export class InitialRepositoryImpl
     if (!e.Option.exists(yield* session.currentUser(), (current) => current.sessionToken === user.sessionToken)) {
       return yield* failed("The signed-in session changed during repository lookup.");
     }
-    const reply = yield* jiveServer.invokeOrganizationConnector({
+    const reply = yield* jiveServer.invokePinnedOrganizationConnector({
       ...route,
       session: user,
       organization,

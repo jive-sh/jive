@@ -122,7 +122,7 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
           }
           // The identity and the sign-in come before anything is written, so either failing leaves the workspace as it was.
           const gitIdentity = yield* workspaceGitIdentity();
-          const submodule = yield* (yield* modules.git).loadAsSubmodule(chosenRepo, organization);
+          const submodule = yield* (yield* modules.git).loadAsSubmodule(chosenRepo, organization, e.Option.none());
           yield* finishPackageLoad({ repo: chosenRepo, submodule, gitIdentity, resolveKey });
         },
       }),

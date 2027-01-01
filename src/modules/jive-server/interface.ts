@@ -322,8 +322,15 @@ export interface IJiveServer {
     input: OnRequest & {
       readonly session: Session;
       readonly organization: string;
-      /** A pinned write resolves one matching organization and never replays against a refreshed deployment. */
-      readonly expectedOrganizationUuid?: string;
+      readonly maybeWorkflow: e.Option.Option<string>;
+    },
+  ): EffectGen<OnResult, JiveServerError>;
+  /** A pinned write resolves one matching organization and never replays against a refreshed deployment. */
+  invokePinnedOrganizationConnector(
+    input: OnRequest & {
+      readonly session: Session;
+      readonly organization: string;
+      readonly expectedOrganizationUuid: string;
       readonly maybeWorkflow: e.Option.Option<string>;
     },
   ): EffectGen<OnResult, JiveServerError>;

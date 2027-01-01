@@ -13,7 +13,7 @@ import { CommandEchoImpl } from "@/modules/command-echo/impl";
 import type { ShellCommand } from "@/modules/command-echo/shell-command";
 import { ToolStateImpl } from "@/modules/tool-state/impl";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
-import { creationMarker } from "./first-commit";
+import { creationMarker, type FirstCommitRequest } from "./first-commit";
 import { repoOfGitHubRemote } from "./github-remote";
 import { GitImpl } from "./impl";
 import type { IGit } from "./interface";
@@ -122,15 +122,15 @@ describe("a package's first signed commit", () => {
     repository: repo.repo,
     branch: "publish/first",
     visibility: "private",
-  } as const;
+  } satisfies Omit<FirstCommitRequest, "packageName">;
+  const publicVisibility = { visibility: "public" } satisfies Pick<FirstCommitRequest, "visibility">;
   const ids = { ownerId: "31", repositoryId: "27" };
   const request = { packageName, ...selection };
   const target = { ...selection, ...ids };
   const setup = { repo, packageName, branch: selection.branch, visibility: selection.visibility };
   const record = (generation: string) => use((service) => service.recordCreatedPackage({ workspaceRoot: root, repo, packageName, generation }));
-  const complete = (generation: string) => use((service) => service.repositorySetup({
-    workspaceRoot: root, selection: setup, maybeGeneration: e.Option.some(generation),
-  }));
+  const complete = (generation: string) =>
+    use((service) => service.repositorySetup({ workspaceRoot: root, selection: setup, maybeGeneration: e.Option.some(generation) }));
   const retry = (input: Parameters<IGit["repositorySetup"]>[0]["selection"] = setup) =>
     use((service) => service.repositorySetup({ workspaceRoot: root, selection: input, maybeGeneration: e.Option.none() }));
   let generation: string;
@@ -154,11 +154,11 @@ describe("a package's first signed commit", () => {
   });
 
   // A synthetic header exercises local object validation only. No key or signature verification runs here.
-  function commitObject({ message, parent = "", signed = true }: { message: string; parent?: string; signed?: boolean }) {
+  function commitObject({ message, maybeParent, signed }: { message: string; maybeParent: e.Option.Option<string>; signed: boolean }) {
     const identity = "Test <test@example.com> 1700000000 +0000";
     const headers = [
       `tree ${git(root, "write-tree")}`,
-      ...(parent === "" ? [] : [`parent ${parent}`]),
+      ...(e.Option.isSome(maybeParent) ? [`parent ${maybeParent.value}`] : []),
       `author ${identity}`,
       `committer ${identity}`,
       ...(signed ? ["gpgsig -----BEGIN SSH SIGNATURE-----", " Zml4dHVyZQ==", " -----END SSH SIGNATURE-----"] : []),
@@ -167,6 +167,7 @@ describe("a package's first signed commit", () => {
     writeFileSync(file, `${headers.join("\n")}\n\n${message}\n`);
     return git(root, "hash-object", "-w", "-t", "commit", file);
   }
+  const signedRootObject = (message: string) => commitObject({ message, maybeParent: e.Option.none(), signed: true });
 
   beforeEach(async () => {
     mkdirSync(directory, { recursive: true });
@@ -178,7 +179,7 @@ describe("a package's first signed commit", () => {
   const bind = async () => {
     const original = await pin();
     expect(original.maybeSignedRoot).toEqual(e.Option.none());
-    const signedRoot = commitObject({ message: "first" });
+    const signedRoot = signedRootObject("first");
     await use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
     return { original, signedRoot, verified: { target, verifiedRoot: signedRoot, identity: original.creation.identity } };
   };
@@ -203,7 +204,7 @@ describe("a package's first signed commit", () => {
       organizationKey: { organization: "team", publicKey: "ssh-ed25519 AAAA jive.sh", publicKeyFile },
       gitIdentity: { name: "Ada", email: "ada@example.com" },
     };
-    const signedRoot = commitObject({ message: "initial" });
+    const signedRoot = signedRootObject("initial");
     const emptyTree = git(root, "rev-parse", `${signedRoot}^{tree}`);
     writeFileSync(path.join(root, "unrelated.txt"), "private workspace edit");
     git(root, "add", "--", "unrelated.txt");
@@ -236,12 +237,14 @@ describe("a package's first signed commit", () => {
     const retry = await plan();
     expect(await use((service) => service.signInitialCommit(retry, settings), transport)).toBe(signedRoot);
     expect(signs).toHaveLength(1);
-    expect(signs[0]).toEqual(expect.arrayContaining(["commit-tree", emptyTree, "-S", "gpg.format=ssh", `user.signingKey=${publicKeyFile}`]));
-    expect(signs[0]).toContain("gpg.ssh.program=/opt/a b/bin/jive-ssh-sign");
-    expect(signs[0]).not.toContain("-p");
+    const sign = e.Option.getOrThrow(e.Array.head(signs));
+    expect(sign).toEqual(expect.arrayContaining(["commit-tree", emptyTree, "-S", "gpg.format=ssh", `user.signingKey=${publicKeyFile}`]));
+    expect(sign).toContain("gpg.ssh.program=/opt/a b/bin/jive-ssh-sign");
+    expect(sign).not.toContain("-p");
     expect(pushes).toHaveLength(1);
-    expect(pushes[0]).toContain("core.sshCommand='/opt/a b/bin/jive' org team ssh");
-    expect(pushes[0]?.slice(-5)).toEqual([
+    const push = e.Option.getOrThrow(e.Array.head(pushes));
+    expect(push).toContain("core.sshCommand='/opt/a b/bin/jive' org team ssh");
+    expect(push.slice(-5)).toEqual([
       "push",
       "--no-follow-tags",
       "--recurse-submodules=no",
@@ -254,11 +257,8 @@ describe("a package's first signed commit", () => {
     expect(after.edits).toEqual(before.edits);
   });
 
-  const localClone = ({
-    branch = target.branch,
-    interrupt = false,
-    failCleanup,
-  }: { branch?: string; interrupt?: boolean; failCleanup?: "config" | "pin" }) =>
+  const cloneDefaults = { branch: target.branch, interrupt: false, maybeFailCleanup: e.Option.none<"config" | "pin">() };
+  const localClone = ({ branch, interrupt, maybeFailCleanup } = cloneDefaults) =>
     layerOn(
       OSPlatformImpl.mockLayer({
         ...installed,
@@ -273,9 +273,11 @@ describe("a package's first signed commit", () => {
             return { exitCode: 1, stdout: "", stderr: "interrupted registration" };
           }
           if (
-            (failCleanup === "config" && input.args.includes("--unset") && input.args.includes("jive.pendingAdoption")) ||
-            (failCleanup === "pin" && input.args.includes("update-ref") && input.args.includes("-d"))
-          ) return { exitCode: 1, stdout: "", stderr: "cleanup stopped" };
+            (e.Option.contains(maybeFailCleanup, "config") && input.args.includes("--unset") && input.args.includes("jive.pendingAdoption")) ||
+            (e.Option.contains(maybeFailCleanup, "pin") && input.args.includes("update-ref") && input.args.includes("-d"))
+          ) {
+            return { exitCode: 1, stdout: "", stderr: "cleanup stopped" };
+          }
           return yield* host.spawnProcess(input);
         },
       }),
@@ -297,18 +299,21 @@ describe("a package's first signed commit", () => {
     expect(git(root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags")).toBe("");
   });
 
-  test.each([{ kind: "commit" }, { kind: "tree" }, { kind: "blob" }])("a missing $kind prevents retry and adoption before cloning", async ({ kind }) => {
-    const { signedRoot, tree, blob, verified } = await bindTree();
-    const ref = pinned();
-    const oid = kind === "commit" ? signedRoot : kind === "tree" ? tree : blob;
-    const before = snapshot();
-    rmSync(path.join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
-    await expect(plan()).rejects.toThrow();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone({}))).rejects.toThrow();
-    expect(echoed).toEqual([]);
-    expect(git(root, "rev-parse", "--verify", ref)).toBe(signedRoot);
-    expect(snapshot()).toEqual(before);
-  });
+  test.each([{ kind: "commit" }, { kind: "tree" }, { kind: "blob" }])(
+    "a missing $kind prevents retry and adoption before cloning",
+    async ({ kind }) => {
+      const { signedRoot, tree, blob, verified } = await bindTree();
+      const ref = pinned();
+      const oid = kind === "commit" ? signedRoot : kind === "tree" ? tree : blob;
+      const before = snapshot();
+      rmSync(path.join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+      await expect(plan()).rejects.toThrow();
+      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone())).rejects.toThrow();
+      expect(echoed).toEqual([]);
+      expect(git(root, "rev-parse", "--verify", ref)).toBe(signedRoot);
+      expect(snapshot()).toEqual(before);
+    },
+  );
 
   test.each([{ change: "missing" }, { change: "retargeted" }, { change: "symbolic" }])(
     "a $change pin is never repaired by overwriting another reference",
@@ -318,13 +323,13 @@ describe("a package's first signed commit", () => {
       const user = "refs/heads/keep";
       git(root, "update-ref", user, signedRoot);
       if (change === "missing") git(root, "update-ref", "-d", ref, signedRoot);
-      if (change === "retargeted") git(root, "update-ref", ref, commitObject({ message: "other" }), signedRoot);
+      if (change === "retargeted") git(root, "update-ref", ref, signedRootObject("other"), signedRoot);
       if (change === "symbolic") git(root, "symbolic-ref", ref, user);
       const refs = () => git(root, "for-each-ref", "--format=%(refname) %(objectname) %(symref)");
       const before = { ...snapshot(), refs: refs() };
       await expect(plan()).rejects.toThrow();
       await expect(use((service) => service.recordSignedRoot({ plan: original, signedRoot }))).rejects.toThrow();
-      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone({}))).rejects.toThrow();
+      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone())).rejects.toThrow();
       expect(echoed).toEqual([]);
       expect({ ...snapshot(), refs: refs() }).toEqual(before);
     },
@@ -338,11 +343,11 @@ describe("a package's first signed commit", () => {
     const journal = readFileSync(creationFile);
     writeFileSync(creationFile, unsigned);
     const before = snapshot();
-    const replacement = commitObject({ message: "replacement" });
+    const replacement = signedRootObject("replacement");
     await expect(plan()).rejects.toThrow();
     await expect(create()).rejects.toThrow();
     await expect(use((service) => service.recordSignedRoot({ plan: original, signedRoot: replacement }))).rejects.toThrow();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
     expect(snapshot()).toEqual(before);
     expect(git(root, "rev-parse", ref)).toBe(signedRoot);
     await expect(retry({ ...setup, branch: "elsewhere" })).rejects.toThrow();
@@ -368,7 +373,7 @@ describe("a package's first signed commit", () => {
       const ref = pinned();
       writeFileSync(creationFile, unsigned);
       if (problem === "extra") git(root, "update-ref", ref + "1", signedRoot);
-      if (problem === "retargeted") git(root, "update-ref", ref, commitObject({ message: "other" }), signedRoot);
+      if (problem === "retargeted") git(root, "update-ref", ref, signedRootObject("other"), signedRoot);
       if (problem === "symbolic") {
         git(root, "update-ref", "refs/heads/other", signedRoot);
         git(root, "symbolic-ref", ref, "refs/heads/other");
@@ -393,13 +398,15 @@ describe("a package's first signed commit", () => {
     expect(await retry()).toBe(original.creation.identity);
     for (const change of [
       { branch: "other" },
-      { visibility: "public" as const },
+      publicVisibility,
       { packageName: "other" },
       { repo: new RepoIdentifier("other", repo.repo) },
       { repo: new RepoIdentifier(repo.org, "other") },
-    ]) await expect(retry({ ...setup, ...change })).rejects.toThrow();
+    ]) {
+      await expect(retry({ ...setup, ...change })).rejects.toThrow();
+    }
     await expect(use((service) => service.firstCommitIntent({ ...request, branch: "other" }))).rejects.toThrow();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
     expect(echoed).toEqual([]);
     expect(snapshot()).toEqual(before);
   });
@@ -468,7 +475,7 @@ describe("a package's first signed commit", () => {
     git(root, "add", "README.md");
     git(root, "commit", "--no-gpg-sign", "-qm", "starter");
     const branch = git(root, "symbolic-ref", "--short", "HEAD");
-    const loaded = await use((service) => service.loadAsSubmodule(repo, target.organization), localClone({ branch }));
+    const loaded = await use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone({ ...cloneDefaults, branch }));
     expect(loaded.outcome._tag).toBe("Adopted");
   });
 
@@ -478,7 +485,7 @@ describe("a package's first signed commit", () => {
     expect(initial.maybePlan).toEqual(e.Option.none());
     await expect(plan()).rejects.toThrow();
     const forged = { creation: initial.creation, target, maybeSignedRoot: e.Option.none<string>() };
-    const signedRoot = commitObject({ message: "premature" });
+    const signedRoot = signedRootObject("premature");
     await expect(use((service) => service.recordSignedRoot({ plan: forged, signedRoot }))).rejects.toThrow();
     for (const bad of [{ ownerId: "0" }, { ownerId: " 31" }, { repositoryId: "99999999999999999" }, { repositoryId: "x" }]) {
       await expect(use((service) => service.pinFirstCommit({ intent: initial, ...ids, ...bad }))).rejects.toThrow();
@@ -494,9 +501,9 @@ describe("a package's first signed commit", () => {
     expect((await intent()).maybePlan).toEqual(e.Option.some(pinned));
     expect(await pin()).toEqual(pinned);
     await expect(create()).rejects.toThrow();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
-    const evidence = e.Option.some({ target, verifiedRoot: "a".repeat(40), identity: pinned.creation.identity });
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, evidence), localClone({}))).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
+    const maybeEvidence = e.Option.some({ target, verifiedRoot: "a".repeat(40), identity: pinned.creation.identity });
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, maybeEvidence), localClone())).rejects.toThrow();
     expect(echoed).toEqual([]);
     expect(snapshot()).toEqual(before);
   });
@@ -515,7 +522,7 @@ describe("a package's first signed commit", () => {
       { owner: "another" },
       { repository: "another" },
       { branch: "other" },
-      { visibility: "public" as const },
+      publicVisibility,
     ]) {
       const changed = { ...request, ...change };
       await expect(use((service) => service.firstCommitIntent(changed))).rejects.toThrow();
@@ -545,10 +552,10 @@ describe("a package's first signed commit", () => {
     expect((await intent()).maybePlan).toEqual(e.Option.some(signed));
     expect(await use((service) => service.pinFirstCommit({ intent: stale, ...ids }))).toEqual(signed);
     await use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
-    const other = commitObject({ message: "different" });
+    const other = signedRootObject("different");
     await expect(use((service) => service.recordSignedRoot({ plan: original, signedRoot: other }))).rejects.toThrow();
     await expect(create()).rejects.toThrow();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
     expect(echoed).toEqual([]);
     expect(snapshot()).toEqual(before);
   });
@@ -561,22 +568,22 @@ describe("a package's first signed commit", () => {
     { field: "owner ID", change: { ownerId: "32" } },
     { field: "repository ID", change: { repositoryId: "28" } },
     { field: "branch", change: { branch: "other" } },
-    { field: "visibility", change: { visibility: "public" as const } },
+    { field: "visibility", change: publicVisibility },
   ])("a changed $field prevents both retry and registration", async ({ change }) => {
     const { verified } = await bind();
     const before = snapshot();
     const changed = { ...target, ...change };
     await expect(use((service) => service.firstCommitFor(changed))).rejects.toThrow();
-    const evidence = e.Option.some({ ...verified, target: changed });
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, evidence), localClone({}))).rejects.toThrow();
+    const maybeEvidence = e.Option.some({ ...verified, target: changed });
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, maybeEvidence), localClone())).rejects.toThrow();
     expect(echoed).toEqual([]);
     expect(snapshot()).toEqual(before);
   });
 
   test("an unsigned commit, a non-root, an abbreviation and a missing object cannot start a retry", async () => {
     const original = await pin();
-    const unsigned = commitObject({ message: "gpgsig -----BEGIN SSH SIGNATURE-----", signed: false });
-    const child = commitObject({ message: "child", parent: unsigned });
+    const unsigned = commitObject({ message: "gpgsig -----BEGIN SSH SIGNATURE-----", maybeParent: e.Option.none(), signed: false });
+    const child = commitObject({ message: "child", maybeParent: e.Option.some(unsigned), signed: true });
     const before = snapshot();
     for (const signedRoot of [unsigned, child, child.slice(0, 12), "f".repeat(40), "a".repeat(64)]) {
       await expect(use((service) => service.recordSignedRoot({ plan: original, signedRoot }))).rejects.toThrow();
@@ -585,53 +592,59 @@ describe("a package's first signed commit", () => {
     expect((await plan()).maybeSignedRoot).toEqual(e.Option.none());
   });
 
-  test.each([{ published: false }, { published: true }])("a killed writer leaves one authoritative record (published: $published)", async ({ published }) => {
-    const original = await pin();
-    const signedRoot = commitObject({ message: "first" });
-    const persist = () => use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
-    if (published) await persist();
-    const before = snapshot();
-    const lock = `${creationFile}.lock`;
-    const abandoned = mkdtempSync(path.join(root, ".git", "jive-records-"));
-    writeFileSync(path.join(abandoned, "records"), "not a config");
-    writeFileSync(path.join(abandoned, "records.lock"), "incomplete");
+  test.each([{ published: false }, { published: true }])(
+    "a killed writer leaves one authoritative record (published: $published)",
+    async ({ published }) => {
+      const original = await pin();
+      const signedRoot = signedRootObject("first");
+      const persist = () => use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
+      if (published) await persist();
+      const before = snapshot();
+      const lock = `${creationFile}.lock`;
+      const abandoned = mkdtempSync(path.join(root, ".git", "jive-records-"));
+      writeFileSync(path.join(abandoned, "records"), "not a config");
+      writeFileSync(path.join(abandoned, "records.lock"), "incomplete");
 
-    // Simulate the two sides of the rename while a different process still holds the actual OS reservation.
-    const script = `
-      import { Database } from "bun:sqlite";
-      import { linkSync } from "node:fs";
-      const file = ${JSON.stringify(creationFile)};
-      const db = new Database(file + ".writer.sqlite");
-      db.run("BEGIN EXCLUSIVE");
-      linkSync(file + ".reservation", file + ".lock");
-      process.stdout.write("ready");
-      await Bun.sleep(20_000);
-      db.close();
-    `;
-    const writer = Bun.spawn([process.execPath, "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
-    try {
-      const ready = await writer.stdout.getReader().read();
-      expect(ready.done).toBe(false);
-      await expect(persist()).rejects.toThrow();
+      // Match the writer's lock-only transaction on either side of the record rename.
+      const script = `
+        import { Database } from "bun:sqlite";
+        import { linkSync } from "node:fs";
+        const file = ${JSON.stringify(creationFile)};
+        const db = new Database(file + ".writer.sqlite");
+        db.run("PRAGMA busy_timeout = 0");
+        db.run("PRAGMA journal_mode = MEMORY");
+        db.run("BEGIN EXCLUSIVE");
+        linkSync(file + ".reservation", file + ".lock");
+        process.stdout.write("ready");
+        await Bun.sleep(20_000);
+        db.close();
+      `;
+      const writer = Bun.spawn([process.execPath, "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+      try {
+        const ready = await writer.stdout.getReader().read();
+        expect(ready.done).toBe(false);
+        await expect(persist()).rejects.toThrow();
+        expect(existsSync(lock)).toBe(true);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        writer.kill("SIGKILL");
+        await writer.exited;
+      }
       expect(existsSync(lock)).toBe(true);
+      const recovered = await plan();
+      expect(recovered.maybeSignedRoot).toEqual(published ? e.Option.some(signedRoot) : e.Option.none());
       expect(snapshot()).toEqual(before);
-    } finally {
-      writer.kill("SIGKILL");
-      await writer.exited;
-    }
-    const recovered = await plan();
-    expect(recovered.maybeSignedRoot).toEqual(published ? e.Option.some(signedRoot) : e.Option.none());
-    expect(snapshot()).toEqual(before);
-    expect(existsSync(lock)).toBe(false);
-    await persist();
-    expect((await plan()).maybeSignedRoot).toEqual(e.Option.some(signedRoot));
-    expect(readFileSync(path.join(abandoned, "records.lock"), "utf8")).toBe("incomplete");
-  });
+      expect(existsSync(lock)).toBe(false);
+      await persist();
+      expect((await plan()).maybeSignedRoot).toEqual(e.Option.some(signedRoot));
+      expect(readFileSync(path.join(abandoned, "records.lock"), "utf8")).toBe("incomplete");
+    },
+  );
 
   test("two signers starting from the same plan cannot both publish different roots", async () => {
     const original = await pin();
-    const first = commitObject({ message: "first" });
-    const second = commitObject({ message: "second" });
+    const first = signedRootObject("first");
+    const second = signedRootObject("second");
     const publish = (signedRoot: string) => use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
     const [left, right] = await Promise.allSettled([publish(first), publish(second)]);
     expect([left.status, right.status].sort()).toEqual(["fulfilled", "rejected"]);
@@ -645,7 +658,7 @@ describe("a package's first signed commit", () => {
 
   test("a replacement package or an existing lock cannot take over the plan", async () => {
     const original = await pin();
-    const signedRoot = commitObject({ message: "first" });
+    const signedRoot = signedRootObject("first");
     const persist = () => use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
     const lock = `${creationFile}.lock`;
     writeFileSync(lock, "another writer");
@@ -661,33 +674,37 @@ describe("a package's first signed commit", () => {
     expect(readFileSync(creationFile)).toEqual(replacement);
   });
 
-  test.each([{ corruption: "invalid" }, { corruption: "copied" }, { corruption: "duplicate" }])("a $corruption record cannot authorize adoption", async ({ corruption }) => {
-    const { original } = await bind();
-    const value = git(root, "config", "--file", creationFile, "--get", key);
-    if (corruption === "invalid") git(root, "config", "--file", creationFile, key, `${original.creation.identity}\n{"signedRoot":null}`);
-    if (corruption === "copied") git(root, "config", "--file", creationFile, key, value.replace(packageName, "elsewhere"));
-    if (corruption === "duplicate") git(root, "config", "--file", creationFile, "--add", key, value);
-    const before = snapshot();
-    await expect(plan()).rejects.toThrow();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
-    expect(echoed).toEqual([]);
-    expect(snapshot()).toEqual(before);
-  });
+  test.each([{ corruption: "invalid" }, { corruption: "copied" }, { corruption: "duplicate" }])(
+    "a $corruption record cannot authorize adoption",
+    async ({ corruption }) => {
+      const { original } = await bind();
+      const value = git(root, "config", "--file", creationFile, "--get", key);
+      if (corruption === "invalid") git(root, "config", "--file", creationFile, key, `${original.creation.identity}\n{"signedRoot":null}`);
+      if (corruption === "copied") git(root, "config", "--file", creationFile, key, value.replace(packageName, "elsewhere"));
+      if (corruption === "duplicate") git(root, "config", "--file", creationFile, "--add", key, value);
+      const before = snapshot();
+      await expect(plan()).rejects.toThrow();
+      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
+      expect(echoed).toEqual([]);
+      expect(snapshot()).toEqual(before);
+    },
+  );
 
   test.each([{ mismatch: "verification" }, { mismatch: "creation" }, { mismatch: "HEAD" }, { mismatch: "branch" }])(
     "a different $mismatch leaves the package and index untouched",
     async ({ mismatch }) => {
       const { signedRoot, verified } = await bind();
-      const other = commitObject({ message: "other root" });
+      const other = signedRootObject("other root");
       const branch = mismatch === "branch" ? "other" : target.branch;
       git(root, "update-ref", `refs/heads/${branch}`, mismatch === "HEAD" ? other : signedRoot);
       const before = snapshot();
-      const evidence = e.Option.some({
+      const maybeEvidence = e.Option.some({
         ...verified,
         verifiedRoot: mismatch === "verification" ? other : signedRoot,
         identity: mismatch === "creation" ? "superseded" : verified.identity,
       });
-      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, evidence), localClone({ branch }))).rejects.toThrow();
+      const clone = localClone({ ...cloneDefaults, branch });
+      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, maybeEvidence), clone)).rejects.toThrow();
       expect(echoed).toHaveLength(mismatch === "verification" || mismatch === "creation" ? 0 : 1);
       expect(existsSync(path.join(directory, ".git"))).toBe(false);
       expect(existsSync(path.join(root, ".gitmodules"))).toBe(false);
@@ -700,7 +717,8 @@ describe("a package's first signed commit", () => {
     async ({ failCleanup }) => {
       const { signedRoot, verified } = await bind();
       git(root, "update-ref", `refs/heads/${target.branch}`, signedRoot);
-      const result = await use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone({ failCleanup }));
+      const clone = localClone({ ...cloneDefaults, maybeFailCleanup: e.Option.some(failCleanup) });
+      const result = await use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), clone);
       expect(result.outcome._tag).toBe("Adopted");
       expect(git(directory, "rev-parse", "HEAD")).toBe(signedRoot);
       expect(git(root, "config", "--file", creationFile, "--list")).not.toContain(key);
@@ -711,11 +729,15 @@ describe("a package's first signed commit", () => {
           e.Effect.gen(() => service.repositorySetup({ workspaceRoot: root, selection: setup, maybeGeneration: e.Option.none() })),
         );
       });
-      expect(stale).toEqual(e.Result.fail(new BadPreconditionsError({
-        cause: `acme/widget is already attached at ${relativePath}`,
-        fix: "Run jive pkg load acme widget to finish installation and linking",
-      })));
-      const reloaded = await use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}));
+      expect(stale).toEqual(
+        e.Result.fail(
+          new BadPreconditionsError({
+            cause: `acme/widget is already attached at ${relativePath}`,
+            fix: "Run jive pkg load acme widget to finish installation and linking",
+          }),
+        ),
+      );
+      const reloaded = await use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone());
       expect(reloaded.outcome._tag).toBe("AlreadyLoaded");
       expect(git(directory, "rev-parse", "HEAD")).toBe(signedRoot);
     },
@@ -728,7 +750,7 @@ describe("a package's first signed commit", () => {
     git(root, "add", "other");
     writeFileSync(path.join(root, "other"), "unstaged");
     const load = (interrupt: boolean) =>
-      use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone({ interrupt }));
+      use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone({ ...cloneDefaults, interrupt }));
     const ref = pinned();
     await expect(load(true)).rejects.toThrow();
     expect(git(root, "rev-parse", "--verify", ref)).toBe(signedRoot);
@@ -738,10 +760,10 @@ describe("a package's first signed commit", () => {
     const edits = Buffer.from([255, 127, 0, 1]);
     writeFileSync(path.join(directory, "local.bin"), edits);
     const before = snapshot();
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
     const saved = `${creationFile}.saved`;
     renameSync(creationFile, saved);
-    await expect(use((service) => service.loadAsSubmodule(repo, target.organization), localClone({}))).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.none()), localClone())).rejects.toThrow();
     expect(git(root, "ls-files", "--stage", "--", relativePath)).toBe("");
     renameSync(saved, creationFile);
     git(directory, "symbolic-ref", "HEAD", "refs/heads/other");
