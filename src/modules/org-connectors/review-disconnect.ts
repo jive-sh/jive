@@ -52,7 +52,8 @@ function validAccounts(scope: Pick<RemovalPreview, "connector" | "mount">, accou
 type Review = Pick<RemovalPreview, "organization" | "target" | "connector" | "mount" | "packageName" | "accounts" | "confirmedConnectionIds">;
 
 function removalOutcome(review: Review, reply: RemovalResult): string | BadPreconditionsError {
-  if (reply.status === "refused") return stop("The organization refused the disconnect. Check your access and the connector's installation.");
+  // A provider may have changed the account before the organization received a failure.
+  if (reply.status === "refused") return stop("The organization refused the disconnect. Some changes may have taken effect.");
   if (reply.organization !== review.organization || !sameTarget(review.target, reply.target)) return uncertain();
   if (reply.status === "installation_changed") {
     if (reply.expectedMount !== review.mount || reply.expectedPackageName !== review.packageName) return uncertain();
@@ -89,12 +90,13 @@ function removalOutcome(review: Review, reply: RemovalResult): string | BadPreco
     const maybeFailed = reply.failedConnectionId;
     const done = `Disconnected ${labels(removed)}.`;
     if (reply.failedStep === "uninstall" && remaining.length === 0 && e.Option.isNone(maybeFailed)) {
-      return stop(`${done} The connector uninstall failed.`);
+      return stop(`${done} Jive could not confirm the uninstall. Check the connector installation.`);
     }
     if (reply.failedStep !== "disconnect_account" || e.Option.isNone(maybeFailed) || !remaining.includes(maybeFailed.value)) {
       return uncertain();
     }
-    return stop(`${done} Could not disconnect ${labels([maybeFailed.value])}. Still connected: ${labels(remaining)}. Uninstall did not start.`);
+    const failed = labels([maybeFailed.value]);
+    return stop(`${done} Jive could not confirm the disconnect for ${failed}. Check these accounts: ${labels(remaining)}. Uninstall did not start.`);
   }
 
   if (!sameIds(expected, removed) || !sameIds(expected, reply.connectionIds)) return uncertain();

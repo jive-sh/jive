@@ -5,6 +5,18 @@ import { getFunctionName, makeFunctionReference, type FunctionArgs, type Functio
 import { convexToJson, jsonToConvex } from "convex/values";
 import { api, convexSiteUrl, convexUrl } from "@jive-sh/server-client";
 import { CONNECTORS_ON_ACTION, OnActionArgsSchema } from "jive-abstract-organization/app/connectors/on-client.js";
+import {
+  connectorsExecuteDisconnect,
+  connectorsPreviewDisconnect,
+  DisconnectExecuteArgsSchema,
+  DisconnectExecuteResultSchema,
+  DisconnectPreviewArgsSchema,
+  DisconnectPreviewResultSchema,
+  encodeDisconnectExecuteArgs,
+  encodeDisconnectPreviewArgs,
+  type DisconnectTargetSchema,
+} from "jive-abstract-organization/app/connectors/disconnect-client.js";
+import type { DisconnectSelection, OrganizationDisconnectReview } from "./disconnect-review";
 import { modules } from "@/modules";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { version } from "../../../package.json";
@@ -134,6 +146,9 @@ import {
  * call names its function by `@jive-sh/server-client`'s `api`, so its path and arguments are the server's own types;
  * what comes back is decoded by `./contract`. The deployment URL comes from `@jive-sh/server-client` too.
  */
+
+const decodePreviewArgs = e.Schema.decodeUnknownOption(DisconnectPreviewArgsSchema, { onExcessProperty: "error" });
+const decodeExecuteArgs = e.Schema.decodeUnknownOption(DisconnectExecuteArgsSchema, { onExcessProperty: "error" });
 
 const ACCOUNT_CHECK_TIMEOUT = e.Duration.seconds(5);
 const renewSession = makeFunctionReference<"mutation", { sessionToken: string }, typeof AccountValue.Encoded>("sessions:renew");
@@ -462,6 +477,151 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       },
       value: ConnectResultValue,
     });
+  }
+
+  connectorDisconnectReview(session: Session, organization: string): OrganizationDisconnectReview {
+    const server = this;
+    const personal = session.sessionToken;
+    const invalid = (call: string) =>
+      new JiveServerRefused({ call, reason: "Could not verify this disconnect request. Review the organization's connectors again." });
+    const derive = (call: string) =>
+      e.Effect.tryPromise({
+        try: () => deriveOrgSessionToken(personal, organization),
+        catch: () => invalid(call),
+      });
+
+    type Snapshot = {
+      readonly target: DisconnectSelection;
+      readonly mount: string;
+      readonly packageName: string;
+      readonly ids: ReadonlyArray<string>;
+    };
+    type State =
+      | { readonly phase: "initial" | "closed" }
+      | { readonly phase: "discovered"; readonly url: string }
+      | { readonly phase: "previewed" | "confirmed"; readonly url: string; readonly snapshot: Snapshot };
+    let state: State = { phase: "initial" };
+
+    return {
+      *access(): ReturnType<OrganizationDisconnectReview["access"]> {
+        const prior = state;
+        const call = getFunctionName(api.organizations.list);
+        if (prior.phase !== "initial" && prior.phase !== "previewed") return yield* invalid(call);
+        state = { phase: "closed" };
+        if ("organization" in session || "url" in session || personal.trim() === "" || organization.trim() === "") return yield* invalid(call);
+
+        // Use one live directory snapshot for both membership and routing. Ignore the shared URL cache.
+        const directory = yield* e.pipe(
+          e.Effect.gen(() => server.call("query", api.organizations.list, { sessionToken: personal }, OrganizationServers)),
+          e.Effect.mapError(() => invalid(call)),
+        );
+        const organizations = namesOf(directory);
+        const maybeDestination = e.Option.flatMap(serverOf(directory, organization), organizationDeploymentUrl);
+        if (!e.Schema.is(OrganizationNames)(organizations) || e.Option.isNone(maybeDestination)) return yield* invalid(call);
+        const url = maybeDestination.value;
+        if (prior.phase === "previewed" && prior.url !== url) return yield* invalid(call);
+
+        const discovery = getFunctionName(connectorsDiscover);
+        const sessionToken = yield* derive(discovery);
+        const catalog = yield* e.pipe(
+          e.Effect.gen(() => server.call("query", connectorsDiscover, { sessionToken }, DiscoverResultValue, e.Option.none(), url)),
+          e.Effect.mapError(() => invalid(discovery)),
+        );
+        if (catalog.status !== "discovered" || !catalog.canManage || catalog.organization !== organization || repeatsCredential(catalog, [personal])) {
+          return yield* invalid(discovery);
+        }
+        state = prior.phase === "previewed" ? { phase: "confirmed", url, snapshot: prior.snapshot } : { phase: "discovered", url };
+        return { organizations, catalog };
+      },
+
+      *preview(selection): ReturnType<OrganizationDisconnectReview["preview"]> {
+        const call = getFunctionName(connectorsPreviewDisconnect);
+        if (state.phase !== "discovered") return yield* invalid(call);
+        const { url } = state;
+        state = { phase: "closed" };
+        const target = { ...selection };
+        if (target.kind !== "account" && target.kind !== "connector") return yield* invalid(call);
+        const maybePreview = decodePreviewArgs({ target, sessionToken: yield* derive(call) });
+        if (e.Option.isNone(maybePreview)) return yield* invalid(call);
+        const args = encodeDisconnectPreviewArgs(maybePreview.value);
+        const reply = yield* e.pipe(
+          e.Effect.gen(() => server.call("query", connectorsPreviewDisconnect, args, DisconnectPreviewResultSchema, e.Option.none(), url)),
+          e.Effect.mapError(() => invalid(call)),
+        );
+        if (reply.status === "refused") return { status: "refused" };
+        if (
+          reply.organization !== organization ||
+          repeatsCredential(reply, [personal]) ||
+          reply.connector !== target.connector ||
+          !sameDisconnectSelection(target, reply.target)
+        ) {
+          return yield* invalid(call);
+        }
+        const ids = reply.accounts.map(({ connectionId }) => connectionId);
+        const confirmed = new Set(reply.confirmedConnectionIds);
+        if (
+          reply.blocked ||
+          reply.dependencies.workflows.length > 0 ||
+          reply.dependencies.repositories.length > 0 ||
+          reply.dependencies.declaredResources.length > 0 ||
+          reply.accounts.some((row) => row.usedBy.length > 0) ||
+          reply.willUninstall !== (target.kind === "connector") ||
+          ids.length !== reply.confirmedConnectionIds.length ||
+          !ids.every((id) => confirmed.delete(id))
+        ) {
+          return reply;
+        }
+        state = { phase: "previewed", url, snapshot: { target, mount: reply.mount, packageName: reply.packageName, ids } };
+        return reply;
+      },
+
+      *execute(input): ReturnType<OrganizationDisconnectReview["execute"]> {
+        const call = getFunctionName(connectorsExecuteDisconnect);
+        if (state.phase !== "confirmed") return yield* invalid(call);
+        const { url, snapshot } = state;
+        // Consume the review before yielding, including on interruption or an unreadable response.
+        state = { phase: "closed" };
+        const target = { ...input.target };
+        const { expectedMount, expectedPackageName } = input;
+        const expectedConnectionIds = [...input.expectedConnectionIds];
+        if (
+          !sameDisconnectSelection(snapshot.target, target) ||
+          expectedMount.trim() === "" ||
+          expectedMount !== snapshot.mount ||
+          expectedPackageName.trim() === "" ||
+          expectedPackageName !== snapshot.packageName ||
+          (target.kind === "account" && expectedConnectionIds.length !== 1) ||
+          expectedConnectionIds.length !== snapshot.ids.length ||
+          expectedConnectionIds.some((id, index) => id.trim() === "" || !e.Option.contains(e.Array.get(snapshot.ids, index), id)) ||
+          new Set(expectedConnectionIds).size !== expectedConnectionIds.length
+        ) {
+          return yield* invalid(call);
+        }
+        const sessionToken = yield* derive(call);
+        const maybeExecute = decodeExecuteArgs({ target, expectedMount, expectedPackageName, expectedConnectionIds, sessionToken });
+        if (e.Option.isNone(maybeExecute)) return yield* invalid(call);
+        const args = encodeDisconnectExecuteArgs({ ...maybeExecute.value, maybeForgetUnreadable: e.Option.none() });
+
+        // callOrganizationServer may replay an action after refreshing a stale URL.
+        const attempt = yield* e.Effect.result(
+          e.Effect.gen(() => server.call("action", connectorsExecuteDisconnect, args, DisconnectExecuteResultSchema, e.Option.none(), url)),
+        );
+        if (e.Result.isFailure(attempt)) return { status: "unknown" };
+        const reply = attempt.success;
+        if (reply.status === "refused") return { status: "refused" };
+        if (reply.organization !== organization || repeatsCredential(reply, [personal]) || !sameDisconnectSelection(target, reply.target)) {
+          return { status: "unknown" };
+        }
+        if (reply.status === "installation_changed") {
+          if (reply.expectedMount !== expectedMount || reply.expectedPackageName !== expectedPackageName) return { status: "unknown" };
+        } else if (reply.connector !== target.connector || reply.mount !== expectedMount) {
+          return { status: "unknown" };
+        }
+        if (reply.status === "disconnected") return reply;
+        const { reason: _reason, ...outcome } = reply;
+        return outcome;
+      },
+    };
   }
 
   *disconnectOrganizationConnector(input: {
@@ -1511,6 +1671,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (credentials.length > 0 && repeatsCredential(answer.body, credentials)) return yield* failure("The server returned a credential in its reply.");
     return { ...answer, path, url };
   }
+}
+
+function sameDisconnectSelection(expected: DisconnectSelection, actual: typeof DisconnectTargetSchema.Type): boolean {
+  if (actual.kind === "connection" || actual.connector !== expected.connector) return false;
+  return expected.kind === "account" ? actual.kind === "account" && actual.id === expected.id : actual.kind === "connector";
 }
 
 /** The one value there is; none when there is no value, or more than one to choose from. */

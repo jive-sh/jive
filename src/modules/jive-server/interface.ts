@@ -1,6 +1,7 @@
 import type { CompletionIndex, WorkflowSummaries } from "./completion";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import type { OrganizationDisconnectReview } from "./disconnect-review";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
@@ -330,6 +331,8 @@ export interface IJiveServer {
     readonly requestId: string;
     readonly id: string;
   }): EffectGen<ConnectResult, JiveServerError>;
+  /** Create a single-use review. Neither discovery nor execution can switch deployments during confirmation. */
+  connectorDisconnectReview(session: Session, organization: string): OrganizationDisconnectReview;
   /** Disconnects a connected account on `organization` (`connectors:disconnect`). Owner-only. */
   disconnectOrganizationConnector(input: {
     readonly session: Session;

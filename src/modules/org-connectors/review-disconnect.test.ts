@@ -362,9 +362,9 @@ describe("reviewed connector removal", () => {
     {
       name: "second account failed",
       reply: { ...partial, disconnected: [{ ...prod, account: { ...prod.account, name: reason } }] },
-      text: "Disconnected maple.prod. Could not disconnect maple.stage. Still connected: maple.stage. Uninstall did not start.",
+      text: "Disconnected maple.prod. Jive could not confirm the disconnect for maple.stage. Check these accounts: maple.stage. Uninstall did not start.",
     },
-    { name: "uninstall failed", reply: uninstallFailed, text: "Disconnected maple.prod, maple.stage. The connector uninstall failed." },
+    { name: "uninstall failed", reply: uninstallFailed, text: "Disconnected maple.prod, maple.stage. Jive could not confirm the uninstall." },
   ];
   test.each(outcomes)("reports $name without replay", async ({ reply, text }) => {
     const result = await run({ ...defaults, args: yes, reply });
