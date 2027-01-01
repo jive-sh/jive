@@ -919,9 +919,9 @@ describe("jive in the nearest git repository", () => {
               return Object.assign(Object.create(real), {
                 *spawnProcess(input: SpawnProcessInput) {
                   const { args } = input;
-                  const remove = args.length === 3 && args[0] === "rm" && args[1] === "--" && args[2] === relative;
+                  const remove = e.Equal.equals(args, ["rm", "--", relative]);
                   // The older Git implementation clears the checkout before rm. Refuse its first destructive command.
-                  const deinit = args.length === 4 && args[0] === "submodule" && args[1] === "deinit" && args[2] === "-f" && args[3] === relative;
+                  const deinit = e.Equal.equals(args, ["submodule", "deinit", "-f", relative]);
                   if (input.command !== "git" || !(remove || deinit) || !e.Option.contains(input.maybeCwd, root)) {
                     return yield* real.spawnProcess(input);
                   }
