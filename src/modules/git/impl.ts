@@ -28,10 +28,22 @@ const SUBMODULE_FIELD_LINE = /^submodule\.(.+)\.(path|url) (.+)$/;
 const SUBMODULE_URL_LINE = /^(submodule\..+\.url) (.+)$/;
 /** Submodules nest at most this deep; a loop past it means a submodule names itself. */
 const MAX_SUBMODULE_DEPTH = 16;
-/** Under the workspace's git directory: where `load` clones a repo to read its package name, before moving it in place. */
-const LOAD_STAGING_DIRECTORY = "jive-load";
-/** Under the workspace's git directory: the copy of the index's .gitmodules that `load` adds its entry to. */
-const STAGED_GITMODULES_FILE = "jive-load-gitmodules";
+const CREATED_PACKAGES = "jive-created-packages";
+const ADOPTION_KEY = "jive.pendingAdoption";
+type FileInfo = e.FileSystem.File.Info;
+
+interface CreatedPackage {
+  readonly packageName: string;
+  readonly key: string;
+  readonly value: string;
+  readonly file: string;
+}
+
+interface PackageTarget {
+  readonly workspaceRoot: string;
+  readonly repo: RepoIdentifier;
+  readonly packageName: string;
+}
 const GITLINK_MODE = "160000";
 const ORGANIZATION_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -91,19 +103,36 @@ export class GitImpl
     return maybeLoaded.value;
   }
 
+  *recordCreatedPackage({ workspaceRoot, repo, packageName }: PackageTarget): EffectGen<void, BadPreconditionsError> {
+    const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
+    const file = path.join(gitDirectory, CREATED_PACKAGES);
+    yield* this.checkEntry(file, "File");
+    const value = yield* this.packageIdentity({ workspaceRoot, repo, packageName });
+    // A package can be recreated for another repository. Never silently choose between two packages for the same repository.
+    yield* this.git(["config", "--file", file, "--replace-all", "--", `package.${packageName}.repository`, value], workspaceRoot, "capture");
+  }
+
   *loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
+    if (!e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (named) => named.equals(repo))) {
+      return yield* new BadArgumentError({ argument: "repo", reason: "Give a GitHub owner and repository name without a path" });
+    }
     const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
-    const staging = path.join(gitDirectory, LOAD_STAGING_DIRECTORY, repo.org, repo.repo);
-    return yield* e.pipe(
-      e.Effect.gen(() => this.placeAsSubmodule({ repo, organization, workspaceRoot, gitDirectory, staging })),
-      // The staging clone is gone on every path: moved into place, or removed here.
-      e.Effect.ensuring(
-        e.pipe(
-          this.getDependency(e.FileSystem.FileSystem).remove(path.join(gitDirectory, LOAD_STAGING_DIRECTORY), { recursive: true, force: true }),
-          e.Effect.ignore,
-        ),
-      ),
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    return yield* e.Effect.scoped(
+      e.Effect.gen({ self: this }, function* () {
+        const scratch = yield* e.pipe(
+          fs.makeTempDirectoryScoped({ directory: gitDirectory, prefix: "jive-load-" }),
+          e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError("Cannot prepare a temporary clone", message)),
+        );
+        yield* this.checkEntry(path.join(workspaceRoot, ".gitmodules"), "File");
+        const file = path.join(gitDirectory, CREATED_PACKAGES);
+        const maybeCreated = yield* this.createdPackage({ workspaceRoot, repo, file });
+        if (e.Option.isSome(maybeCreated)) {
+          return yield* this.adoptCreatedPackage({ workspaceRoot, repo, organization, scratch, created: maybeCreated.value });
+        }
+        return yield* this.placeAsSubmodule({ repo, organization, workspaceRoot, scratch });
+      }),
     );
   }
 
@@ -171,6 +200,285 @@ export class GitImpl
     );
   }
 
+  private *checkEntry(target: string, expected: "Directory" | "File" | "Absent" | "Git"): EffectGen<e.Option.Option<FileInfo>, BadPreconditionsError> {
+    const result = yield* e.Effect.result(this.getDependency(e.FileSystem.FileSystem).lstat(target));
+    if (e.Result.isFailure(result)) {
+      if (result.failure.reason._tag === "NotFound") return e.Option.none();
+      return yield* BadPreconditionsError.fromInternalError(`Cannot inspect ${target}`, result.failure.message);
+    }
+    const { type, nlink } = result.success;
+    const matches = expected === "Git" ? type === "Directory" || type === "File" : type === expected;
+    if (!matches || (type === "File" && e.Option.exists(nlink, (links) => links > 1n))) {
+      return yield* new BadPreconditionsError({
+        cause: `Cannot use ${target} because it already exists or points elsewhere`,
+        fix: "Check the path and keep any existing work separate before retrying",
+      });
+    }
+    return e.Option.some(result.success);
+  }
+
+  private *packageDirectory({ workspaceRoot, packageName }: Pick<PackageTarget, "workspaceRoot" | "packageName">): EffectGen<e.Option.Option<FileInfo>, BadPreconditionsError> {
+    const relativePath = packageRelativePath(packageName);
+    let directory = workspaceRoot;
+    for (const part of relativePath.split("/").slice(0, -1)) {
+      directory = path.join(directory, part);
+      yield* this.checkEntry(directory, "Directory");
+    }
+    return yield* this.checkEntry(path.join(workspaceRoot, relativePath), "Directory");
+  }
+
+  private *packageIdentity(target: PackageTarget): EffectGen<string, BadPreconditionsError> {
+    const maybeDirectory = yield* this.packageDirectory(target);
+    if (e.Option.isNone(maybeDirectory) || e.Option.isNone(maybeDirectory.value.ino)) {
+      return yield* new BadPreconditionsError({
+        cause: `Cannot identify the folder created for ${target.packageName}`,
+        fix: "Restore the original package folder in this workspace and retry",
+      });
+    }
+    // Editing the files is expected. Replacing the directory at the same path must not transfer the choice of repository.
+    const { dev, birthtime } = maybeDirectory.value;
+    const created = e.Option.match(birthtime, { onSome: (date) => date.getTime().toString(), onNone: () => "" });
+    return `${githubHttpsUrl(target.repo)}\n${dev}:${maybeDirectory.value.ino.value}:${created}`;
+  }
+
+  private *createdPackage({
+    workspaceRoot,
+    repo,
+    file,
+  }: {
+    readonly workspaceRoot: string;
+    readonly repo: RepoIdentifier;
+    readonly file: string;
+  }): EffectGen<e.Option.Option<CreatedPackage>, BadPreconditionsError> {
+    if (e.Option.isNone(yield* this.checkEntry(file, "File"))) return e.Option.none();
+    const { stdout } = yield* this.git(["config", "--file", file, "--no-includes", "--null", "--list"], workspaceRoot, "capture");
+    let maybeCreated = e.Option.none<CreatedPackage>();
+    for (const record of stdout.split("\0")) {
+      const key = record.slice(0, record.indexOf("\n"));
+      const value = record.slice(key.length + 1);
+      if (!value.startsWith(`${githubHttpsUrl(repo)}\n`)) continue;
+      const packageName = key.slice("package.".length, -".repository".length);
+      if (key !== `package.${packageName}.repository` || !isPackageName(packageName) || e.Option.isSome(maybeCreated)) {
+        return yield* new BadPreconditionsError({
+          cause: `Cannot identify one package created for ${repo.org}/${repo.repo}`,
+          fix: `Check the package and repository choices in ${file} and keep one matching entry`,
+        });
+      }
+      maybeCreated = e.Option.some({ packageName, key, value, file });
+    }
+    return maybeCreated;
+  }
+
+  private *prepareHistory(target: PackageTarget, staging: string, organization: string, value: string): EffectGen<string, BadPreconditionsError> {
+    const { workspaceRoot, repo, packageName } = target;
+    yield* this.git([...(yield* this.fetchConfig(organization)), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
+    const head = yield* this.gitAllowingFailure(["rev-parse", "--verify", "HEAD^{commit}"], staging);
+    if (head.exitCode !== 0) {
+      return yield* new BadPreconditionsError({
+        cause: `Cannot attach ${repo.org}/${repo.repo} because its default branch has no readable commit`,
+        fix: "Check the default branch and its first commit, then retry",
+      });
+    }
+    const { stdout: tree } = yield* this.git(["ls-tree", "-rz", "HEAD"], staging, "capture");
+    const readmeOnly = /^100(?:644|755) blob [0-9a-f]+\tREADME(?:\.md)?\0$/i.test(tree);
+    if (!readmeOnly) {
+      yield* this.checkEntry(path.join(staging, "package.json"), "File");
+      const remoteName = yield* this.packageNameIn({ repo, directory: staging });
+      if (remoteName !== packageName || tree.split("\0").some((entry) => entry.startsWith(`${GITLINK_MODE} `) || entry.endsWith("\t.gitmodules"))) {
+        return yield* new BadPreconditionsError({
+          cause: `${repo.org}/${repo.repo} contains a different package or submodules`,
+          fix: `Check the repository chosen for ${packageName} before loading it`,
+        });
+      }
+    }
+    // This stays with the clone if registration stops between moving .git and staging the gitlink.
+    const commit = head.stdout.trim();
+    yield* this.git(["config", "--local", ADOPTION_KEY, `${value}\n${commit}`], staging, "capture");
+    return commit;
+  }
+
+  private *moduleDirectory(workspaceRoot: string, relativePath: string): EffectGen<string, BadPreconditionsError> {
+    const { stdout } = yield* this.git(["rev-parse", "--git-path", "modules"], workspaceRoot, "capture");
+    let parent = path.resolve(workspaceRoot, stdout.trim());
+    for (const part of relativePath.split("/")) {
+      yield* this.checkEntry(parent, "Directory");
+      parent = path.join(parent, part);
+    }
+    return parent;
+  }
+
+  /** Only resume our own clone, including after Git has moved its metadata under the workspace. */
+  private *pendingHistory(target: PackageTarget, value: string): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
+    const relativePath = packageRelativePath(target.packageName);
+    const directory = path.join(target.workspaceRoot, relativePath);
+    const dotGit = path.join(directory, ".git");
+    const maybeGit = yield* this.checkEntry(dotGit, "Git");
+    const absorbed = yield* this.moduleDirectory(target.workspaceRoot, relativePath);
+    if (e.Option.isNone(maybeGit)) {
+      yield* this.checkEntry(absorbed, "Absent");
+      return e.Option.none();
+    }
+    const moved = maybeGit.value.type === "File";
+    if (moved) {
+      const pointer = yield* e.pipe(
+        this.getDependency(e.FileSystem.FileSystem).readFileString(dotGit),
+        e.Effect.mapError(() => this.changedPackage(target)),
+      );
+      if (!pointer.startsWith("gitdir: ") || path.resolve(directory, pointer.slice(8).trim()) !== absorbed) return yield* this.changedPackage(target);
+      yield* this.checkEntry(absorbed, "Directory");
+    } else {
+      yield* this.checkEntry(absorbed, "Absent");
+    }
+    const config = path.join(moved ? absorbed : dotGit, "config");
+    yield* this.checkEntry(config, "File");
+    const read = ["config", "--file", config, "--no-includes", "--get-all"];
+    const marker = yield* this.gitAllowingFailure([...read, ADOPTION_KEY], target.workspaceRoot);
+    const origin = yield* this.gitAllowingFailure([...read, "remote.origin.url"], target.workspaceRoot);
+    if (!marker.stdout.startsWith(`${value}\n`) || origin.stdout.trim() !== githubHttpsUrl(target.repo)) return yield* this.changedPackage(target);
+    const { stdout } = yield* this.git(["rev-parse", "--verify", "HEAD^{commit}"], directory, "capture");
+    if (marker.stdout.trimEnd() !== `${value}\n${stdout.trim()}`) return yield* this.changedPackage(target);
+    return e.Option.some(stdout.trim());
+  }
+
+  private *adoptCreatedPackage({
+    workspaceRoot,
+    repo,
+    organization,
+    scratch,
+    created,
+  }: {
+    readonly workspaceRoot: string;
+    readonly repo: RepoIdentifier;
+    readonly organization: string;
+    readonly scratch: string;
+    readonly created: CreatedPackage;
+  }): EffectGen<LoadedSubmodule, BadPreconditionsError> {
+    const { packageName, file, key, value } = created;
+    const relativePath = packageRelativePath(packageName);
+    const directory = path.join(workspaceRoot, relativePath);
+    const staging = path.join(scratch, "clone");
+    const target = { workspaceRoot, repo, packageName };
+    if ((yield* this.packageIdentity(target)) !== value) return yield* this.changedPackage(target);
+    yield* logLoading({ repo, workspaceRoot, destination: directory });
+    const maybeHead = yield* this.pendingHistory(target, value);
+    const commit = e.Option.isSome(maybeHead) ? maybeHead.value : yield* this.prepareHistory(target, staging, organization, value);
+    if ((yield* this.packageIdentity(target)) !== value) return yield* this.changedPackage(target);
+    yield* this.checkRegistration({ workspaceRoot, relativePath, repo, maybeHead });
+    yield* this.checkPackageFiles(directory, e.Option.isSome(maybeHead));
+    yield* this.assertInPlace({ repo, packageName: yield* this.packageNameIn({ repo, directory }), relativePath });
+    const maybeOther = yield* this.uncommittedCheckoutOf({ repo, workspaceRoot }, relativePath);
+    if (e.Option.isSome(maybeOther)) {
+      return yield* new BadPreconditionsError({
+        cause: `${repo.org}/${repo.repo} already has a checkout at ${maybeOther.value}`,
+        fix: "Keep one checkout for this repository in the workspace and retry",
+      });
+    }
+    const maybeCurrent = yield* this.createdPackage({ workspaceRoot, repo, file });
+    if (e.Option.isNone(maybeCurrent) || maybeCurrent.value.key !== key || maybeCurrent.value.value !== value) return yield* this.changedPackage(target);
+    if ((yield* this.packageIdentity(target)) !== value) return yield* this.changedPackage(target);
+    if (e.Option.isNone(maybeHead)) {
+      yield* this.checkEntry(path.join(directory, ".git"), "Absent");
+      // Only Git metadata moves. The clone's index stays at HEAD, even when the local README differs.
+      yield* e.pipe(
+        this.getDependency(e.FileSystem.FileSystem).rename(path.join(staging, ".git"), path.join(directory, ".git")),
+        e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot attach the repository to ${relativePath}`, message)),
+      );
+    }
+    if (!e.Option.contains(yield* this.pendingHistory(target, value), commit)) return yield* this.changedPackage(target);
+    yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath });
+    yield* this.git(["config", "--file", file, "--fixed-value", "--unset", key, value], workspaceRoot, "capture");
+    yield* this.git(["config", "--local", "--fixed-value", "--unset", ADOPTION_KEY, `${value}\n${commit}`], directory, "capture");
+    return { packageName, location: { relativePath, absolutePath: directory }, outcome: LoadOutcome.Adopted() };
+  }
+
+  private changedPackage({ packageName, repo }: PackageTarget) {
+    return new BadPreconditionsError({
+      cause: `${packageRelativePath(packageName)} no longer matches the folder created for ${repo.org}/${repo.repo}`,
+      fix: "Restore the original package folder and its repository choice before retrying",
+    });
+  }
+
+  private *checkPackageFiles(directory: string, resuming: boolean): EffectGen<void, BadPreconditionsError> {
+    const directories = [directory];
+    for (const parent of directories) {
+      for (const name of yield* this.readDirectory(parent)) {
+        if (resuming && parent === directory && name === ".git") continue;
+        const target = path.join(parent, name);
+        const info = yield* e.pipe(
+          this.getDependency(e.FileSystem.FileSystem).lstat(target),
+          e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot inspect ${target}`, message)),
+        );
+        if (/^\.git(modules)?$/i.test(name) || (info.type !== "Directory" && (info.type !== "File" || e.Option.exists(info.nlink, (links) => links > 1n)))) {
+          return yield* new BadPreconditionsError({
+            cause: `Cannot attach a repository because ${target} contains Git metadata or is a link or special file`,
+            fix: "Keep nested repositories and links outside the package and retry",
+          });
+        }
+        if (info.type === "Directory") directories.push(target);
+      }
+    }
+  }
+
+  private *checkRegistration({
+    workspaceRoot,
+    relativePath,
+    repo,
+    maybeHead,
+  }: {
+    readonly workspaceRoot: string;
+    readonly relativePath: string;
+    readonly repo: RepoIdentifier;
+    readonly maybeHead: e.Option.Option<string>;
+  }): EffectGen<void, BadPreconditionsError> {
+    const conflict = (where: string) =>
+      new BadPreconditionsError({
+        cause: `Cannot add ${relativePath} because it conflicts with ${where}`,
+        fix: "Resolve the existing Git entries for this package and retry",
+      });
+    const { stdout: entries } = yield* this.git(["ls-files", "--stage", "-z", "--", relativePath, ".gitmodules"], workspaceRoot, "capture");
+    const indexed = entries.split("\0").filter((line) => line !== "");
+    const isModules = (line: string) => /^100644 [0-9a-f]+ 0\t\.gitmodules$/.test(line);
+    for (const line of indexed) {
+      if (isModules(line) || e.Option.exists(maybeHead, (head) => line === `${GITLINK_MODE} ${head} 0\t${relativePath}`)) continue;
+      return yield* conflict("the workspace index");
+    }
+
+    const committed = yield* this.gitAllowingFailure(["rev-parse", "--quiet", "--verify", "HEAD"], workspaceRoot);
+    if (committed.exitCode === 0) {
+      const { stdout } = yield* this.git(["ls-tree", "HEAD", "--", relativePath], workspaceRoot, "capture");
+      if (stdout !== "") return yield* conflict("files already committed in the workspace");
+    } else if (committed.exitCode !== 1) return yield* conflict("the workspace history");
+
+    const sources = [["--local"]];
+    if (indexed.some(isModules)) sources.push(["--blob", ":.gitmodules"]);
+    if (e.Option.isSome(yield* this.checkEntry(path.join(workspaceRoot, ".gitmodules"), "File"))) sources.push(["--file", ".gitmodules"]);
+    for (const source of sources) {
+      const { stdout } = yield* this.git(["config", ...source, "--no-includes", "--null", "--list"], workspaceRoot, "capture");
+      for (const line of stdout.split("\0")) {
+        const maybeField = e.Option.fromNullOr(/^submodule\.(.+)\.([^.\n]+)\n([\s\S]*)$/.exec(line));
+        if (e.Option.isNone(maybeField)) continue;
+        const [, name = "", key = "", value = ""] = maybeField.value;
+        if (e.Option.isSome(maybeHead) && name === relativePath) {
+          if (key === "path" && value === relativePath) continue;
+          if (key === "url" && value === githubHttpsUrl(repo)) continue;
+          if (key === "active" && value === "true" && source.includes("--local")) continue;
+        }
+        if (
+          name === relativePath ||
+          (key === "path" && path.resolve(workspaceRoot, value) === path.join(workspaceRoot, relativePath)) ||
+          (key === "url" && e.Option.exists(repoOfGitHubRemote(value), (named) => named.equals(repo)))
+        ) {
+          return yield* conflict("an existing submodule registration");
+        }
+      }
+    }
+    for (const name of ["config.lock", "index.lock", `${CREATED_PACKAGES}.lock`]) {
+      const { stdout } = yield* this.git(["rev-parse", "--git-path", name], workspaceRoot, "capture");
+      yield* this.checkEntry(path.resolve(workspaceRoot, stdout.trim()), "Absent");
+    }
+    yield* this.checkEntry(path.join(workspaceRoot, ".gitmodules.lock"), "Absent");
+  }
+
   /**
    * Gets the repo to `packages/<its package name>` as a submodule: already there, adopted from a checkout already in
    * place, or cloned to `staging` first, since its package name decides where it goes.
@@ -179,14 +487,12 @@ export class GitImpl
     repo,
     organization,
     workspaceRoot,
-    gitDirectory,
-    staging,
+    scratch,
   }: {
     readonly repo: RepoIdentifier;
     readonly organization: string;
     readonly workspaceRoot: string;
-    readonly gitDirectory: string;
-    readonly staging: string;
+    readonly scratch: string;
   }): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError> {
     const location = (relativePath: string) => ({ relativePath, absolutePath: path.join(workspaceRoot, relativePath) });
     const maybeRegistered = e.Array.findFirst(yield* this.submoduleEntries(workspaceRoot), (entry) =>
@@ -209,7 +515,7 @@ export class GitImpl
       const packageName = yield* this.packageNameIn({ repo, directory: adopted.absolutePath });
       yield* this.assertInPlace({ repo, packageName, relativePath: adopted.relativePath });
       yield* logLoading({ repo, workspaceRoot, destination: adopted.absolutePath });
-      yield* this.stageSubmodule({ repo, workspaceRoot, gitDirectory, relativePath: adopted.relativePath });
+      yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath: adopted.relativePath });
       return { packageName, location: adopted, outcome: LoadOutcome.Adopted() };
     }
 
@@ -218,13 +524,12 @@ export class GitImpl
       (what: string) =>
       ({ message }: { readonly message: string }) =>
         BadPreconditionsError.fromInternalError(what, message);
-    yield* e.pipe(fs.remove(staging, { recursive: true, force: true }), e.Effect.mapError(failToMove(`Failed to clear ${staging}`)));
-    yield* e.pipe(fs.makeDirectory(path.dirname(staging), { recursive: true }), e.Effect.mapError(failToMove(`Failed to create ${path.dirname(staging)}`)));
+    const staging = path.join(scratch, "clone");
     yield* this.git([...(yield* this.fetchConfig(organization)), "clone", githubHttpsUrl(repo), staging], workspaceRoot);
     const packageName = yield* this.packageNameIn({ repo, directory: staging });
     const cloned = location(packageRelativePath(packageName));
     yield* logLoading({ repo, workspaceRoot, destination: cloned.absolutePath });
-    if (yield* this.pathExists(cloned.absolutePath)) {
+    if (e.Option.isSome(yield* this.packageDirectory({ workspaceRoot, packageName }))) {
       const contents = yield* this.readDirectory(cloned.absolutePath);
       if (contents.length > 0) {
         return yield* new BadPreconditionsError({
@@ -232,7 +537,6 @@ export class GitImpl
           fix: `Move ${cloned.relativePath} away, then run this again`,
         });
       }
-      yield* e.pipe(fs.remove(cloned.absolutePath, { recursive: true }), e.Effect.mapError(failToMove(`Failed to remove the empty ${cloned.relativePath}`)));
     }
     yield* e.pipe(
       fs.makeDirectory(path.dirname(cloned.absolutePath), { recursive: true }),
@@ -242,7 +546,7 @@ export class GitImpl
       fs.rename(staging, cloned.absolutePath),
       e.Effect.mapError(failToMove(`Failed to move the clone of ${repo.org}/${repo.repo} to ${cloned.relativePath}`)),
     );
-    yield* this.stageSubmodule({ repo, workspaceRoot, gitDirectory, relativePath: cloned.relativePath });
+    yield* this.stageSubmodule({ repo, workspaceRoot, scratch, relativePath: cloned.relativePath });
     return { packageName, location: cloned, outcome: LoadOutcome.Cloned() };
   }
 
@@ -280,13 +584,10 @@ export class GitImpl
    * A git checkout of `repo` at `packages/<name>` or `packages/@<scope>/<name>` that the workspace doesn't have as a
    * submodule yet, found by its remotes' URLs.
    */
-  private *uncommittedCheckoutOf({
-    repo,
-    workspaceRoot,
-  }: {
-    readonly repo: RepoIdentifier;
-    readonly workspaceRoot: string;
-  }): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
+  private *uncommittedCheckoutOf(
+    { repo, workspaceRoot }: { readonly repo: RepoIdentifier; readonly workspaceRoot: string },
+    exclude = "",
+  ): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
     const candidates: Array<string> = [];
     const packagesDirectory = path.join(workspaceRoot, PACKAGES_DIRECTORY);
     if (!(yield* this.isDirectory(packagesDirectory))) return e.Option.none();
@@ -299,6 +600,7 @@ export class GitImpl
       }
     }
     for (const relativePath of candidates) {
+      if (relativePath === exclude) continue;
       const directory = path.join(workspaceRoot, relativePath);
       if (!(yield* this.pathExists(path.join(directory, ".git")))) continue;
       if (yield* this.isGitlink({ workspaceRoot, relativePath })) continue;
@@ -323,12 +625,12 @@ export class GitImpl
   private *stageSubmodule({
     repo,
     workspaceRoot,
-    gitDirectory,
+    scratch,
     relativePath,
   }: {
     readonly repo: RepoIdentifier;
     readonly workspaceRoot: string;
-    readonly gitDirectory: string;
+    readonly scratch: string;
     readonly relativePath: string;
   }): EffectGen<void, BadPreconditionsError> {
     const url = githubHttpsUrl(repo);
@@ -337,11 +639,7 @@ export class GitImpl
       e.Effect.mapError(() => new BadPreconditionsError({ cause: `${relativePath} has no commit yet`, fix: `Commit in ${relativePath}, then run this again` })),
     );
     const fields = { path: relativePath, url };
-    const staged = path.join(gitDirectory, STAGED_GITMODULES_FILE);
-    yield* e.pipe(
-      e.Effect.gen(() => this.stageGitmodulesEntry({ workspaceRoot, staged, relativePath, fields })),
-      e.Effect.ensuring(e.Effect.ignore(this.getDependency(e.FileSystem.FileSystem).remove(staged, { force: true }))),
-    );
+    yield* this.stageGitmodulesEntry({ workspaceRoot, staged: path.join(scratch, "gitmodules"), relativePath, fields });
     for (const [field, value] of Object.entries(fields)) {
       yield* this.git(["config", "-f", ".gitmodules", `submodule.${relativePath}.${field}`, value], workspaceRoot, "capture");
     }

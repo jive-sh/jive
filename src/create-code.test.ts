@@ -3,7 +3,7 @@ import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, OSPlatformImpl } from "jive-abstract-library";
 import { CreateInput, JiveAccount, encodeTemplate, type AbstractCreate, type AfterTemplateInput } from "jive-abstract-abstraction";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError } from "@/errors";
 import { AbstractCreateCodeImpl } from "@/modules/abstract-create-code/impl";
@@ -19,6 +19,7 @@ import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
 import { ModulesLayer } from "@/modules/runtime";
 import { ToolStateImpl } from "@/modules/tool-state/impl";
+import { NotInWorkspaceError } from "@/modules/tool-state/interface";
 import { jive } from "@/program";
 import { badPreconditions } from "@/test-refusal";
 
@@ -31,6 +32,8 @@ import { badPreconditions } from "@/test-refusal";
 const scratch = path.join(import.meta.dir, "..", "node_modules", ".cache", "create-code-test");
 mkdirSync(scratch, { recursive: true });
 const workspaceRoot = mkdtempSync(path.join(scratch, "workspace-"));
+// Keep pkg create's local repository choice inside this fixture, independent of the enclosing checkout.
+Bun.spawnSync(["git", "init", "-q"], { cwd: workspaceRoot });
 afterAll(() => rmSync(workspaceRoot, { recursive: true, force: true }));
 
 const replacements = { "example-widget": "packageName", MIT: "license" };
@@ -112,7 +115,7 @@ const WIDGET: Omit<CreateRun, "args" | "createCode"> = {
 };
 
 /** Runs `jive create <kind> <args>` the way the entrypoint does, with the abstract, its create code and the prompt replaced. */
-async function create(input: CreateRun) {
+async function create(input: CreateRun, maybeRoot = e.Option.some(workspaceRoot)) {
   const repositoryFlag = e.Option.match(input.maybeRepository, { onNone: () => [], onSome: (repository) => ["--repository", repository] });
   const logs: Array<string> = [];
   const exit = await e.Effect.runPromise(
@@ -142,7 +145,8 @@ async function create(input: CreateRun) {
       e.Effect.provide(
         ToolStateImpl.mockLayer({
           *assertInWorkspace() {
-            return { workspaceRoot };
+            if (e.Option.isNone(maybeRoot)) return yield* new NotInWorkspaceError({ path: workspaceRoot });
+            return { workspaceRoot: maybeRoot.value };
           },
         }),
       ),
@@ -163,6 +167,46 @@ const withCreateCode = (createCode: AbstractCreate) => e.Effect.succeed(e.Option
 const packageDirectory = (name: string) => path.join(workspaceRoot, "packages", name);
 const decodeManifest = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Record(e.Schema.String, e.Schema.Unknown)));
 const manifestOf = (name: string) => decodeManifest(readFileSync(path.join(packageDirectory(name), "package.json"), "utf8"));
+
+describe("a new package's destination", () => {
+  const widget = (name: string) => ({ ...WIDGET, args: ["--packageName", name, "--holder", "Acme"], createCode: withCreateCode(licensedCreate()) });
+
+  test("outside a workspace it stops before creating files or running a hook", async () => {
+    const { maybeError } = await create(widget("no-workspace"), e.Option.none());
+    expect(badPreconditions(maybeError).fix).toContain("jive init");
+    expect(existsSync(packageDirectory("no-workspace"))).toBe(false);
+    expect(hookCalls).toEqual([]);
+  });
+
+  test("creates a missing scope and keeps its existing packages on the next creation", async () => {
+    expect((await create(widget("@fresh/first"))).exit).toEqual(e.Exit.void);
+    expect((await create(widget("@fresh/second"))).exit).toEqual(e.Exit.void);
+    expect(manifestOf("@fresh/first")).toMatchObject({ name: "@fresh/first" });
+    expect(manifestOf("@fresh/second")).toMatchObject({ name: "@fresh/second" });
+  });
+
+  test("refuses a package already on disk, keeping its files and skipping the hook", async () => {
+    const existing = packageDirectory("existing-widget");
+    mkdirSync(existing, { recursive: true });
+    writeFileSync(path.join(existing, "package.json"), "original");
+    const { maybeError } = await create(widget("existing-widget"));
+    expect(badPreconditions(maybeError).cause).toBe("packages/existing-widget already exists");
+    expect(readFileSync(path.join(existing, "package.json"), "utf8")).toBe("original");
+    expect(hookCalls).toEqual([]);
+  });
+
+  test.each(["packages", "packages/@redirected", "packages/@redirected/widget"])("refuses a link at %s without writing through it", async (relative) => {
+    const root = mkdtempSync(path.join(workspaceRoot, "workspace-"));
+    const other = mkdtempSync(path.join(workspaceRoot, "other-"));
+    const link = path.join(root, relative);
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(other, link, "junction");
+    const { maybeError } = await create(widget("@redirected/widget"), e.Option.some(root));
+    expect(badPreconditions(maybeError).cause).toContain(relative);
+    expect(readdirSync(other)).toEqual([]);
+    expect(hookCalls).toEqual([]);
+  });
+});
 
 describe("a choice input", () => {
   test("is asked for by listing the options the abstract computes, then the template renders with the one picked", async () => {
@@ -284,14 +328,19 @@ describe("the post-template hook", () => {
     expect(logs).toContain(`Running jive-abstract-widget's post-template hook in ${path.join("packages", "spindle")}`);
   });
 
-  test("failing, is reported, leaving the written package for the person to remove", async () => {
+  test("a failure leaves the written package and its requested repository together", async () => {
     const failing = licensedCreate({
       ...LICENSED,
       afterTemplate: function* () {
         return yield* e.Effect.fail("LICENSE is read-only");
       },
     });
-    const { maybeError } = await create({ ...WIDGET, args: ["--packageName", "axle", "--holder", "Acme"], createCode: withCreateCode(failing) });
+    const { maybeError } = await create({
+      ...WIDGET,
+      args: ["--packageName", "axle", "--holder", "Acme"],
+      createCode: withCreateCode(failing),
+      maybeRepository: e.Option.some("acme/drive-system"),
+    });
     expect(maybeError).toEqual(
       e.Option.some(
         new BadPreconditionsError({
@@ -301,6 +350,9 @@ describe("the post-template hook", () => {
       ),
     );
     expect(manifestOf("axle")).toEqual({ name: "axle", license: "Apache-2.0" });
+    const choice = Bun.spawnSync(["git", "config", "--file", ".git/jive-created-packages", "--get", "package.axle.repository"], { cwd: workspaceRoot });
+    expect(choice.exitCode).toBe(0);
+    expect(choice.stdout.toString().split("\n")[0]).toBe("https://github.com/acme/drive-system");
   });
 });
 

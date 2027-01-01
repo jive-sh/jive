@@ -2,7 +2,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
 import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
-import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
+import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate, type TemplateFile } from "jive-abstract-abstraction";
 import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
 import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
@@ -126,7 +126,7 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
               outcome,
               LoadOutcome.$match({
                 Cloned: () => `Cloned ${org}/${repo} and staged it as a submodule`,
-                Adopted: () => `Added the checkout of ${org}/${repo} already there as a submodule and staged it`,
+                Adopted: () => `Added ${org}/${repo} as a submodule and kept the local files at ${location.relativePath}`,
                 AlreadyLoaded: () => `${org}/${repo} is already the submodule there`,
               }),
             ),
@@ -230,20 +230,9 @@ Jive puts the new package in packages/<package-name>.`,
           const packageName = yield* fromResult(newPackageName(files), "inputs");
           const relativeDestination = packageRelativePath(packageName);
           const destination = path.join(workspaceRoot, relativeDestination);
-          const fs = yield* e.FileSystem.FileSystem;
-          const fsFailure = ({ message }: { readonly message: string }) =>
-            BadPreconditionsError.fromInternalError(`Cannot write ${relativeDestination}`, message);
-          if (yield* e.pipe(fs.exists(destination), e.Effect.mapError(fsFailure))) {
-            return yield* new BadPreconditionsError({
-              cause: `${relativeDestination} already exists`,
-              fix: `Remove it, or create the package under another name`,
-            });
-          }
-          for (const file of files) {
-            const target = path.join(destination, ...file.path.split("/"));
-            yield* e.pipe(fs.makeDirectory(path.dirname(target), { recursive: true }), e.Effect.mapError(fsFailure));
-            yield* e.pipe(fs.writeFileString(target, file.contents), e.Effect.mapError(fsFailure));
-          }
+          yield* writeNewPackage(workspaceRoot, relativeDestination, files);
+          // Hooks can fail after creating external resources. Keep the repository choice with the rendered folder even then.
+          yield* (yield* modules.git).recordCreatedPackage({ workspaceRoot, packageName, repo: new RepoIdentifier(repository.owner, repository.name) });
           const isOrganization = abstractName === "jive-abstract-organization";
           let maybeManagedOrganization = e.Option.none<string>();
           if (e.Option.isSome(maybeCreateCode)) {
@@ -1052,6 +1041,52 @@ function* finishOrganizationRepository(input: OrganizationRepositoryRequest & { 
       return yield* e.Effect.log(`Jive reports no outstanding required resources for ${name}.`);
     case "needsChoice":
       return yield* e.Effect.log(`${selection.reason} ${organizationRepositoryGuidance(input)}`);
+  }
+}
+
+/** Claim the package folder exclusively. Inspect each parent before descending, including the scope of a scoped package. */
+function* writeNewPackage(workspaceRoot: string, relativeDestination: string, files: ReadonlyArray<TemplateFile>) {
+  const fs = yield* e.FileSystem.FileSystem;
+  const cannotWrite = () =>
+    new BadPreconditionsError({
+      cause: `Jive could not write ${relativeDestination} without replacing existing files`,
+      fix: "Check the folder permissions and move any existing work aside before retrying",
+    });
+  const folder = (relative: string, mode: "shared" | "new") =>
+    e.Effect.gen(function* () {
+      const directory = path.join(workspaceRoot, relative);
+      const found = yield* e.Effect.result(fs.lstat(directory));
+      if (e.Result.isFailure(found)) {
+        if (found.failure.reason._tag !== "NotFound") return yield* cannotWrite();
+        return yield* e.Effect.mapError(fs.makeDirectory(directory), cannotWrite);
+      }
+      if (mode === "new") {
+        return yield* new BadPreconditionsError({
+          cause: `${relative} already exists`,
+          fix: "Choose another package name or move the existing entry aside before retrying",
+        });
+      }
+      if (found.success.type !== "Directory") {
+        return yield* new BadPreconditionsError({
+          cause: `Jive cannot create ${relativeDestination} because ${relative} is a link or a file`,
+          fix: `Use a regular folder at ${relative} and try again`,
+        });
+      }
+    });
+  let parent = "";
+  for (const part of relativeDestination.split("/").slice(0, -1)) {
+    parent = path.posix.join(parent, part);
+    yield* folder(parent, "shared");
+  }
+  yield* folder(relativeDestination, "new");
+  for (const file of files) {
+    let directory = relativeDestination;
+    for (const part of file.path.split("/").slice(0, -1)) {
+      directory = path.posix.join(directory, part);
+      yield* folder(directory, "shared");
+    }
+    const target = path.join(workspaceRoot, relativeDestination, file.path);
+    yield* e.Effect.mapError(fs.writeFileString(target, file.contents, { flag: "wx" }), cannotWrite);
   }
 }
 

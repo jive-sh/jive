@@ -18,7 +18,7 @@ export interface LoadedRepository {
 export type LoadOutcome = e.Data.TaggedEnum<{
   /** Cloned from GitHub and added as a submodule. */
   Cloned: {};
-  /** A checkout of the repo was already at its place; it was added as a submodule as it is, uncommitted work included. */
+  /** The worktree was already there, as a checkout or as files written by pkg create. */
   Adopted: {};
   /** It was already a submodule at its place; nothing was added. */
   AlreadyLoaded: {};
@@ -51,9 +51,11 @@ export interface IGit {
   localRepos(org: string): EffectGen<RepoIdentifier[], BadArgumentError | BadPreconditionsError>;
   /** Where a loaded repo is, failing when the workspace's `.gitmodules` doesn't list it or it isn't checked out. */
   loadedRepository(repo: RepoIdentifier): EffectGen<LoadedRepository, BadArgumentError | BadPreconditionsError>;
+  /** Remember the repository chosen at creation in this worktree's private Git directory until load attaches its history. */
+  recordCreatedPackage(input: { readonly workspaceRoot: string; readonly repo: RepoIdentifier; readonly packageName: string }): EffectGen<void, BadPreconditionsError>;
   /**
    * Makes the repo a submodule of the workspace at `packages/<its package.json name>`: cloned by its https URL, or a
-   * checkout of it already there adopted as it is. Only its own `.gitmodules` entry and its gitlink are staged; nothing
+   * attached to the matching package or checkout already there. Only its own `.gitmodules` entry and gitlink are staged. Nothing
    * else in the index changes, so uncommitted edits to `.gitmodules` stay unstaged. It logs where the repo goes, and
    * leaves its submodules and its config to `jive init`, which `jive load` runs in it afterwards. On a repo already
    * loaded it changes nothing.
