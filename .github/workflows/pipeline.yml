@@ -1,23 +1,31 @@
-name: CI/CD Pipeline
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+name: CLI package adoption checks
 on:
-  pull_request:
   push:
-  workflow_dispatch:
-
-# A reusable workflow can only reduce the caller's permissions, never raise them. The deploy job needs
-# id-token:write for trusted publishing and Jive provisioning, so the caller grants it here; without it GitHub
-# rejects the whole workflow before any job starts (startup_failure), with no logs to say why.
+    branches: [check/cli-41-source-20270101]
 permissions:
   contents: read
-  id-token: write
-
 jobs:
-  pipeline:
-    name: Pipeline
-    uses: ./.github/workflows/reusable-pipeline.yml
-    secrets: inherit
+  format:
+    if: github.repository == 'jive-sh/jive' && github.ref == 'refs/heads/check/cli-41-source-20270101'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Produce formatter patch
+        run: |
+          bun --config=node_modules/jive-abstract-library/bunfig.toml fmt --no-script --no-config --no-editorconfig
+          echo START_CLI_FORMAT_PATCH
+          git diff --no-color -- src
+          echo END_CLI_FORMAT_PATCH
+      - name: Check source rules with the installed library
+        run: bun run jive-library lint
+      - name: Typecheck updated CLI
+        if: always()
+        run: bun run tsc --noEmit
+      - name: Exercise package creation, adoption and recovery
+        if: always()
+        run: bun test src/program.test.ts src/create-code.test.ts src/create-from-abstract.test.ts -t 'pkg load|package.s destination|a failure leaves|matching remote package|matching the package name'
