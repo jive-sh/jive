@@ -42,6 +42,8 @@ interface Replacement {
   readonly link: string;
   readonly original: string;
   readonly staged: string;
+  readonly targetInfo: e.FileSystem.File.Info;
+  readonly entries: ReadonlyMap<string, e.FileSystem.File.Info>;
 }
 
 export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho, OSPlatform, e.FileSystem.FileSystem) implements IBun {
@@ -195,8 +197,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
           const target = yield* this.realPath(link);
           if (target !== removedRealPath && !target.startsWith(`${removedRealPath}${path.sep}`)) continue;
           const original = yield* fs.readLink(link);
+          const targetInfo = yield* fs.stat(link);
           const staged = yield* this.stageReplacement(dependent, removed.name);
-          replacements.push({ dependent, link, original, staged });
+          const entries = yield* this.packageEntries(staged);
+          replacements.push({ dependent, link, original, staged, targetInfo, entries });
         }
         yield* e.Effect.uninterruptible(e.Effect.gen(() => this.replaceLinks(replacements, removeCheckout)));
         return replacements.map(({ dependent }) => dependent.name);
@@ -221,20 +225,18 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     }
     const fs = this.getDependency(e.FileSystem.FileSystem);
     // Install just this pin. Other dependencies may themselves be unpublished workspace links.
-    const directory = yield* e.Effect.acquireRelease(
-      fs.makeTempDirectory({ directory: dependent.realDirectory, prefix: ".jive-unload-" }),
-      (directory, exit) =>
-        e.pipe(
-          e.Effect.gen(function* () {
-            // A relative link can be dangling while parked. Keep it if rollback could not put it back.
-            if (e.Exit.isFailure(exit)) {
-              const original = yield* e.Effect.result(fs.lstat(path.join(directory, "original")));
-              if (e.Result.isSuccess(original) || original.failure.reason._tag !== "NotFound") return;
-            }
-            yield* fs.remove(directory, { recursive: true, force: true });
-          }),
-          e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.logWarning(`Could not clean up ${directory}. ${message}`)),
-        ),
+    const directory = yield* e.Effect.acquireRelease(fs.makeTempDirectory({ directory: dependent.realDirectory, prefix: ".jive-unload-" }), (directory, exit) =>
+      e.pipe(
+        e.Effect.gen(function* () {
+          // A relative link can be dangling while parked. Keep it if rollback could not put it back.
+          if (e.Exit.isFailure(exit)) {
+            const original = yield* e.Effect.result(fs.lstat(path.join(directory, "original")));
+            if (e.Result.isSuccess(original) || original.failure.reason._tag !== "NotFound") return;
+          }
+          yield* fs.remove(directory, { recursive: true, force: true });
+        }),
+        e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.logWarning(`Could not clean up ${directory}. ${message}`)),
+      ),
     );
     for (const file of ["bun.lock", "bun.lockb"]) {
       const source = path.join(dependent.realDirectory, file);
@@ -295,9 +297,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const applied: Array<{
       replacement: Replacement;
-      target: e.FileSystem.File.Info;
       packageInfo: e.FileSystem.File.Info;
-      entries: Map<string, e.FileSystem.File.Info>;
       installed: boolean;
     }> = [];
     const result = yield* e.Effect.result(
@@ -305,19 +305,13 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
         for (const replacement of replacements) {
           const { dependent, link, original, staged } = replacement;
           yield* this.missingParents(dependent.realDirectory, link);
-          if ((yield* fs.readLink(link)) !== original) {
+          if ((yield* fs.readLink(link)) !== original || !sameEntry(replacement.targetInfo, yield* fs.stat(link))) {
             return yield* new BadPreconditionsError({
               cause: `The link at ${link} changed during unload`,
               fix: "Check the workspace link and try again",
             });
           }
-          const change = {
-            replacement,
-            target: yield* fs.stat(link),
-            packageInfo: yield* fs.lstat(staged),
-            entries: yield* this.packageEntries(staged),
-            installed: false,
-          };
+          const change = { replacement, packageInfo: yield* fs.lstat(staged), installed: false };
           yield* fs.rename(link, path.join(path.dirname(staged), "original"));
           applied.push(change);
           yield* fs.rename(staged, link);
@@ -329,14 +323,14 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     if (e.Result.isSuccess(result)) return;
 
     const failures: Array<string> = [];
-    for (const { replacement, target, packageInfo, entries, installed } of applied.reverse()) {
-      const { dependent, link, staged, original } = replacement;
+    for (const { replacement, packageInfo, installed } of applied.reverse()) {
+      const { dependent, link, staged, original, targetInfo, entries } = replacement;
       const backup = path.join(path.dirname(staged), "original");
       const restored = yield* e.Effect.result(
         e.Effect.gen({ self: this }, function* () {
           yield* this.missingParents(dependent.realDirectory, link);
           const destination = path.resolve(path.dirname(link), original);
-          if (!sameEntry(target, yield* fs.stat(destination)) || !(yield* fs.exists(path.join(destination, "package.json")))) return false;
+          if (!sameEntry(targetInfo, yield* fs.stat(destination)) || e.Option.isNone(yield* this.readManifest(destination))) return false;
           if ((yield* fs.readLink(backup)) !== original) return false;
           if (installed) {
             // Never move an entry somebody else put here into the temporary directory that the scope deletes.

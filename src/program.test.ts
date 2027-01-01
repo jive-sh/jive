@@ -2,7 +2,19 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -907,14 +919,24 @@ describe("jive in the nearest git repository", () => {
               return Object.assign(Object.create(real), {
                 *spawnProcess(input: SpawnProcessInput) {
                   const { args } = input;
-                  const removing = args.includes("rm") || (args.includes("submodule") && args.includes("deinit"));
-                  if (input.command !== "git" || !removing || !args.includes(relative) || !e.Option.contains(input.maybeCwd, root)) {
+                  const remove = args.length === 3 && args[0] === "rm" && args[1] === "--" && args[2] === relative;
+                  // The older Git implementation clears the checkout before rm. Refuse its first destructive command.
+                  const deinit = args.length === 4 && args[0] === "submodule" && args[1] === "deinit" && args[2] === "-f" && args[3] === relative;
+                  if (input.command !== "git" || !(remove || deinit) || !e.Option.contains(input.maybeCwd, root)) {
                     return yield* real.spawnProcess(input);
                   }
-                  for (const { link } of consumers) expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+                  for (const { link } of consumers) {
+                    expect(lstatSync(link).isDirectory()).toBe(true);
+                    expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+                  }
                   const result = yield* real.spawnProcess({
                     ...input,
-                    maybeEnv: e.Option.some({ ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(scratch, "gitconfig"), GIT_INDEX_FILE: invalidIndex }),
+                    maybeEnv: e.Option.some({
+                      ...env,
+                      GIT_CONFIG_NOSYSTEM: "1",
+                      GIT_CONFIG_GLOBAL: path.join(scratch, "gitconfig"),
+                      GIT_INDEX_FILE: invalidIndex,
+                    }),
                   });
                   expect(result.exitCode).not.toBe(0);
                   refusals.push(`git ${args.join(" ")} exited with code ${result.exitCode}`);
