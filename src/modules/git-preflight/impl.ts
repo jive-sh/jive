@@ -73,13 +73,13 @@ export class GitPreflightImpl
 
       let maybeCommit = e.Option.none<string>();
       if (source._tag !== "Existing") {
-        const pin = source._tag === "Gitlink" ? e.Option.some(source.commit) : e.Option.none<string>();
-        const tree = yield* gitSetupReader.checkoutTree({ ...selection, maybeCommit: pin });
+        const maybePin = source._tag === "Gitlink" ? e.Option.some(source.commit) : e.Option.none<string>();
+        const tree = yield* gitSetupReader.checkoutTree({ ...selection, maybeCommit: maybePin });
         if (
           !tree.complete ||
           !matches(selection, tree) ||
           !validCommit(tree.commit) ||
-          e.Option.exists(pin, (commit) => commit !== tree.commit) ||
+          e.Option.exists(maybePin, (commit) => commit !== tree.commit) ||
           !distinctGitlinkPaths(tree.gitlinks)
         ) {
           return yield* checkoutConflict(repo.toString());
