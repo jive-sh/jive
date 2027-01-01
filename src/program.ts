@@ -1021,12 +1021,18 @@ export function* runWorkflowWrite({ organization, request }: { readonly organiza
   const workflow = request.name;
   if (request._tag === "CreateTask") {
     const { fields, maybeEvent } = request;
-    const created = yield* e.pipe(orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent })), safeWriteFailure);
+    const created = yield* e.pipe(
+      orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent })),
+      safeWriteFailure,
+    );
     return yield* e.Effect.log(`Created task ${created.task}`);
   }
 
   const { task, step } = request;
-  const move = yield* e.pipe(orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step })), safeWriteFailure);
+  const move = yield* e.pipe(
+    orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step })),
+    safeWriteFailure,
+  );
   switch (move.status) {
     case "moved":
       return yield* e.Effect.log(`Moved task ${task} to ${move.step}`);

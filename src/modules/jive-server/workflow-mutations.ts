@@ -48,11 +48,13 @@ export class WorkflowMutationReferences extends e.Context.Service<
 
 // Convex assigns keys to ordinary objects when encoding. An own __proto__ would disappear or change the prototype.
 export function hasPrototypeKey(fields: e.Schema.JsonObject): boolean {
-  const pending: Array<e.Schema.Json> = [fields];
+  const pending: Array<e.Schema.JsonObject | e.Schema.JsonArray> = [fields];
   for (const value of pending) {
-    if (typeof value !== "object" || e.Predicate.isNull(value)) continue;
     if (Object.hasOwn(value, "__proto__")) return true;
-    for (const entry of Object.values<e.Schema.Json>(value)) pending.push(entry);
+    for (const entry of Object.values<e.Schema.Json>(value)) {
+      const maybeEntry = e.Option.fromNullOr(entry);
+      if (e.Option.isSome(maybeEntry) && typeof maybeEntry.value === "object") pending.push(maybeEntry.value);
+    }
   }
   return false;
 }
