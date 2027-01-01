@@ -281,7 +281,11 @@ const recordSet: ResourceFixture = {
   requires: { create: "write", get: "read", list: "read", update: "write", remove: "write" },
   idParts: ["zone", "name", "type"],
   spec: object({ ...recordFields, ttlSeconds: optionalNumber }),
-  resource: object({ id: stringField, ...recordFields, ttlSeconds: { fieldType: { type: "union", value: [{ type: "number" }, { type: "null" }] }, optional: false } }),
+  resource: object({
+    id: stringField,
+    ...recordFields,
+    ttlSeconds: { fieldType: { type: "union", value: [{ type: "number" }, { type: "null" }] }, optional: false },
+  }),
   changes: object({ values: { ...strings, optional: true }, ttlSeconds: optionalNumber }),
   parent: object({ zone: stringField }),
   operations: [],
@@ -305,7 +309,13 @@ const pullRequest: ResourceFixture = {
   requires: { create: "write-source", get: "read", list: "read", update: "write-source", remove: "write-source" },
   idParts: ["organization", "repository", "number"],
   spec: object({
-    organization: stringField, repository: stringField, head: stringField, base: stringField, title: stringField, body: stringField, draft: booleanField,
+    organization: stringField,
+    repository: stringField,
+    head: stringField,
+    base: stringField,
+    title: stringField,
+    body: stringField,
+    draft: booleanField,
   }),
   resource: object({ id: stringField }),
   changes: object({ title: optionalString, body: optionalString, state: { ...choices("open", "closed"), optional: true } }),
@@ -334,7 +344,13 @@ const repository: ResourceFixture = {
   permissions: ["read", "provision", "administer", "write-source"],
   requires: { create: "provision", get: "read", list: "read", update: "administer", remove: "administer" },
   idParts: ["organization", "name"],
-  spec: object({ organization: stringField, name: stringField, visibility, defaultBranch: stringField, requireSignedCommits: { ...booleanField, optional: true } }),
+  spec: object({
+    organization: stringField,
+    name: stringField,
+    visibility,
+    defaultBranch: stringField,
+    requireSignedCommits: { ...booleanField, optional: true },
+  }),
   resource: object({ id: stringField, immutableId: stringField, ownerImmutableId: stringField }),
   changes: object({ name: optionalString, visibility: { ...visibility, optional: true }, protected: onlyTrue, requireSignedCommits: onlyTrue }),
   parent: object({ organization: stringField }),
@@ -353,10 +369,19 @@ const repository: ResourceFixture = {
       ...byId,
       create: {
         name: "create",
-        args: { organization: "organization", name: "name", visibility: "visibility", defaultBranch: "default-branch", requireSignedCommits: "require-signed-commits" },
+        args: {
+          organization: "organization",
+          name: "name",
+          visibility: "visibility",
+          defaultBranch: "default-branch",
+          requireSignedCommits: "require-signed-commits",
+        },
       },
       list: { name: "list", args: { organization: "organization" } },
-      update: { name: "update", args: { ...idArgs, name: "name", visibility: "visibility", protected: "protected", requireSignedCommits: "require-signed-commits" } },
+      update: {
+        name: "update",
+        args: { ...idArgs, name: "name", visibility: "visibility", protected: "protected", requireSignedCommits: "require-signed-commits" },
+      },
       sourceWriteAccess: {
         name: "source-write-access",
         args: { ...idArgs, repositoryImmutableId: "repository-immutable-id", ownerImmutableId: "owner-immutable-id" },
@@ -396,13 +421,26 @@ const task: ResourceFixture = {
   requires: { create: "enqueue", get: "read", list: "read", update: "administer", remove: "administer" },
   idParts: ["pool", "taskId"],
   spec: object({
-    pool: stringField, taskId: stringField, workflow: stringField, step: stringField, flowId: stringField,
-    payload: optionalString, requirements: taskRequirements, affinityKey: optionalString, priority: optionalNumber,
-    maxAttempts: optionalNumber, claimTimeoutMs: optionalNumber, leaseMs: optionalNumber,
+    pool: stringField,
+    taskId: stringField,
+    workflow: stringField,
+    step: stringField,
+    flowId: stringField,
+    payload: optionalString,
+    requirements: taskRequirements,
+    affinityKey: optionalString,
+    priority: optionalNumber,
+    maxAttempts: optionalNumber,
+    claimTimeoutMs: optionalNumber,
+    leaseMs: optionalNumber,
   }),
   resource: object({ id: stringField, workflow: stringField }),
   changes: object({ priority: optionalNumber, requirements: taskRequirements }),
-  parent: object({ pool: stringField, status: { ...choices("queued", "assigned", "running", "completed", "failed", "cancelled"), optional: true }, limit: optionalNumber }),
+  parent: object({
+    pool: stringField,
+    status: { ...choices("queued", "assigned", "running", "completed", "failed", "cancelled"), optional: true },
+    limit: optionalNumber,
+  }),
   operations: [],
   cli: {
     name: "task",
@@ -412,8 +450,17 @@ const task: ResourceFixture = {
         name: "create",
         // spec.workflow is required in JSON. Only the routing selector can own --workflow.
         args: {
-          pool: "pool", taskId: "task-id", step: "step", flowId: "flow-id", payload: "payload", requirements: "requirements",
-          affinityKey: "affinity-key", priority: "priority", maxAttempts: "max-attempts", claimTimeoutMs: "claim-timeout-ms", leaseMs: "lease-ms",
+          pool: "pool",
+          taskId: "task-id",
+          step: "step",
+          flowId: "flow-id",
+          payload: "payload",
+          requirements: "requirements",
+          affinityKey: "affinity-key",
+          priority: "priority",
+          maxAttempts: "max-attempts",
+          claimTimeoutMs: "claim-timeout-ms",
+          leaseMs: "lease-ms",
         },
       },
       list: { name: "list", args: { pool: "pool", status: "status", limit: "limit" } },
@@ -447,7 +494,8 @@ function discoveryForNames(kind: CatalogKind) {
       ...(kind === "action" ? [{ ...publishedFiles, name: "published-files" }] : []),
       { ...publish, name: "stageFiles", args: { files } },
       {
-        ...publish, name: "publish",
+        ...publish,
+        name: "publish",
         args: { files: manifest, message: stringField, expectedHeadSha: nullableString, ...(kind === "flag" ? { "expected-head-sha": nullableString } : {}) },
       },
       { ...publish, name: "publication", args: { revision: stringField } },
@@ -468,7 +516,13 @@ function discoveryForNames(kind: CatalogKind) {
         stageFiles: { name: "stage-files", args: { ...idArgs, files: "files" } },
         publish: {
           name: "publish",
-          args: { ...idArgs, files: "files", message: "message", expectedHeadSha: "expected-head-sha", ...(kind === "flag" ? { "expected-head-sha": "expected-head-sha" } : {}) },
+          args: {
+            ...idArgs,
+            files: "files",
+            message: "message",
+            expectedHeadSha: "expected-head-sha",
+            ...(kind === "flag" ? { "expected-head-sha": "expected-head-sha" } : {}),
+          },
         },
         publication: { name: "publication", args: { ...idArgs, revision: "revision" } },
         stagePreviewFiles: { name: "stage-preview-files", args: { ...idArgs, files: "files" } },
@@ -497,15 +551,16 @@ function discoveryForNames(kind: CatalogKind) {
       },
     },
     // Even a stray operation declaration cannot expose a deployment hook to callers.
-    operations: kind === "setup"
-      ? [
-          {
-            ...publish,
-            name: "setup",
-            args: { repository: stringField, access: { ...access, optional: true }, workflowFile: optionalString, environment: optionalString },
-          },
-        ]
-      : [],
+    operations:
+      kind === "setup"
+        ? [
+            {
+              ...publish,
+              name: "setup",
+              args: { repository: stringField, access: { ...access, optional: true }, workflowFile: optionalString, environment: optionalString },
+            },
+          ]
+        : [],
     cli: {
       name: "package",
       actions: {
@@ -516,7 +571,11 @@ function discoveryForNames(kind: CatalogKind) {
         setup: {
           name: "setup",
           args: {
-            ...idArgs, repository: "repository", access: "access", workflowFile: "workflow-file", environment: "environment",
+            ...idArgs,
+            repository: "repository",
+            access: "access",
+            workflowFile: "workflow-file",
+            environment: "environment",
           },
         },
       },
@@ -722,7 +781,9 @@ test("JSON uses canonical keys inside wrappers and flat operations", async () =>
   ]) {
     const run = await namedRun(args);
     expect(run.output).toEndWith("exit 0");
-    expect(run.actions).toEqual([{ path: "connectors:on", args: { sessionToken, provider: "domain-host", resource: "recordSet", action: "update", args: update } }]);
+    expect(run.actions).toEqual([
+      { path: "connectors:on", args: { sessionToken, provider: "domain-host", resource: "recordSet", action: "update", args: update } },
+    ]);
   }
   const access = await namedCommand(...on("git-host.repository", "source-write-access", "--input", JSON.stringify(pin)));
   expect(access.output).toEndWith("exit 0");
@@ -806,7 +867,10 @@ test.each([
 });
 
 test.each(callers)("workpool.task JSON alone sets no routing selector for a $as session", async ({ as, token }) => {
-  for (const { taskId, flowId } of [{ taskId: "--task-id", flowId: "--flow-id" }, { taskId: "--taskId", flowId: "--flowId" }]) {
+  for (const { taskId, flowId } of [
+    { taskId: "--task-id", flowId: "--flow-id" },
+    { taskId: "--taskId", flowId: "--flowId" },
+  ]) {
     const args = [...createTask, "--spec", JSON.stringify({ workflow: "refine" }), "--pool", "agents", taskId, "task-42", "--step", "draft", flowId, "flow-42"];
     const run = await namedRun(args, as);
     expect(run.output).toEndWith("exit 0");
@@ -872,7 +936,11 @@ test.each([
   { name: "unknown action", words: on("git-host.repository", "bad-action"), hints: ["unknown action", "source-write-access"] },
   { name: "unknown flag", words: on("git-host.repository", "source-write-access", "--bad", "x"), hints: ["--owner-immutable-id", "--repository-immutable-id"] },
   { name: "invalid TTL", words: on("domain-host.record-set", "update", "--id", record, "--ttl-seconds", "never"), hints: ["ttl-seconds", "number"] },
-  { name: "duplicate TTL", words: on("domain-host.record-set", "update", "--id", record, "--ttlSeconds", "300", "--ttl-seconds=300"), hints: ["--ttl-seconds"] },
+  {
+    name: "duplicate TTL",
+    words: on("domain-host.record-set", "update", "--id", record, "--ttlSeconds", "300", "--ttl-seconds=300"),
+    hints: ["--ttl-seconds"],
+  },
   { name: "folded action", words: on("static-site-host.site", "publishedfiles", "--id", site.id), hints: ["published-files"] },
   { name: "folded flag", words: on("git-host.repository", "source-write-access", "--ownerimmutableid", "42"), hints: ["--owner-immutable-id"] },
   { name: "folded request", words: [...connectDemo, "git-host.pullrequest"], hints: ["git-host.pull-request"] },
@@ -917,16 +985,20 @@ test.each([
   { name: "requested resource", collision: "resource", args: [...connectDemo, "git-host.pull-request"] },
   { name: "operation", collision: "action", args: on("static-site-host.site", "published-files", "--id", site.id) },
   { name: "flag", collision: "flag", args: on("static-site-host.site", "publish", "--expected-head-sha", "abc") },
-] satisfies Array<{ name: string; collision: CatalogKind; args: Run["args"] }>)("rejects an ambiguous $name even when one declaration matches literally", async ({ args, collision }) => {
-  const { output, actions } = await namedRun(args, "user", discoveryForNames(collision));
-  expect(actions).toEqual([]);
-  expect(output).toEndWith("exit 1");
-  expect(output).toMatch(/ambiguous|more than one|multiple|colli[ds]/i);
-  expect(output).not.toMatch(/pullRequest|publishedFiles|expectedHeadSha/);
-});
+] satisfies Array<{ name: string; collision: CatalogKind; args: Run["args"] }>)(
+  "rejects an ambiguous $name even when one declaration matches literally",
+  async ({ args, collision }) => {
+    const { output, actions } = await namedRun(args, "user", discoveryForNames(collision));
+    expect(actions).toEqual([]);
+    expect(output).toEndWith("exit 1");
+    expect(output).toMatch(/ambiguous|more than one|multiple|colli[ds]/i);
+    expect(output).not.toMatch(/pullRequest|publishedFiles|expectedHeadSha/);
+  },
+);
 
 test("Tab shows generated spellings and recognizes flags already supplied by either spelling", async () => {
-  const targets = "stdout domain-host.record-set\ngit-host.pull-request\ngit-host.repository\npackage-registry.package\nstatic-site-host.site\nworkpool.task\n\nexit 0";
+  const targets =
+    "stdout domain-host.record-set\ngit-host.pull-request\ngit-host.repository\npackage-registry.package\nstatic-site-host.site\nworkpool.task\n\nexit 0";
   expect(await complete("on", "")).toBe(targets);
   expect(await complete("connect", "demo", "--resource", "")).toBe(targets);
   for (const target of ["git-host.pullRequest", "git-host.pull-request"]) {

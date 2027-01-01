@@ -441,8 +441,7 @@ export function actionInputSchemaOf(input: {
   if (e.Result.isFailure(shape)) return e.Result.fail(shape.failure);
   const schema = shape.success;
   const maybeMetadata = actionMetadata(resourceType, action);
-  const invalid = () =>
-    e.Result.fail(`Incomplete or ambiguous flags for ${resourceName(resourceType)} ${cli}. Ask the connector owner to update its schema.`);
+  const invalid = () => e.Result.fail(`Incomplete or ambiguous flags for ${resourceName(resourceType)} ${cli}. Ask the connector owner to update its schema.`);
   if (e.Option.isSome(e.Option.fromUndefinedOr(resourceType.cli)) && e.Option.isNone(maybeMetadata)) return invalid();
 
   // Workpool owns spec.workflow. The command's --workflow selects a binding independently.
@@ -462,7 +461,10 @@ export function actionInputSchemaOf(input: {
 
   for (const [wire, field] of Object.entries(schema.fields)) {
     if (workflowInSpec && wire === "workflow") continue;
-    const cliName = e.Option.getOrElse(e.Option.flatMap(maybeMetadata, ({ args }) => e.Record.get(args, wire)), () => wire);
+    const cliName = e.Option.getOrElse(
+      e.Option.flatMap(maybeMetadata, ({ args }) => e.Record.get(args, wire)),
+      () => wire,
+    );
     for (const spelling of new Set([wire, cliName])) {
       const reserved =
         ROUTING_FLAGS.has(spelling) ||
@@ -636,7 +638,10 @@ function connectorOfConnection({ catalog, provider, resource, display }: Resolve
 }
 
 /** The connector of a matching repository or workflow binding, when its connection is active and provides the resource. */
-function connectorByBinding({ catalog, provider, resource, display }: ResolvedTarget, binding: DiscoveredBinding): e.Result.Result<DiscoveredConnector, string> {
+function connectorByBinding(
+  { catalog, provider, resource, display }: ResolvedTarget,
+  binding: DiscoveredBinding,
+): e.Result.Result<DiscoveredConnector, string> {
   // A nickname can be reused after disconnection. Only the original connection ID satisfies the binding.
   const maybeConnector = e.Array.findFirst(catalog.connectors, ({ connections }) => connections.some((c) => c.connectionId === binding.connectionId));
   if (e.Option.isSome(e.Option.fromUndefinedOr(binding.unavailable)) || e.Option.isNone(maybeConnector)) {

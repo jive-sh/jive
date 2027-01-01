@@ -112,7 +112,10 @@ export function resolveAction(type: SerializedResourceType, typed: string): e.Re
   const names = actions(type);
   const found = names.filter((name) => matches(name, typed));
   if (found.length > 1) return e.Result.fail(`ambiguous action on ${resourceName(type)}. Ask the connector owner to resolve the conflicting names.`);
-  return e.Result.fromOption(e.Array.head(found), () => `unknown action "${typed}" for ${resourceName(type)}; available actions: ${candidates(names).join(", ")}`);
+  return e.Result.fromOption(
+    e.Array.head(found),
+    () => `unknown action "${typed}" for ${resourceName(type)}; available actions: ${candidates(names).join(", ")}`,
+  );
 }
 
 export function actionLabel(input: {

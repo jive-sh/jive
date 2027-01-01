@@ -104,11 +104,13 @@ export function completeOnWords(input: {
 
   if (e.Option.isSome(maybePendingFlag)) {
     const name = maybePendingFlag.value;
-    return e.pipe(
-      maybeActionSchema,
-      e.Option.flatMap((schema) => fieldValidatorForCompletion(schema, name)),
-      e.Option.match({ onNone: () => [], onSome: valueCandidatesForValidator }),
-    ).map(withPrefix);
+    return e
+      .pipe(
+        maybeActionSchema,
+        e.Option.flatMap((schema) => fieldValidatorForCompletion(schema, name)),
+        e.Option.match({ onNone: () => [], onSome: valueCandidatesForValidator }),
+      )
+      .map(withPrefix);
   }
 
   // Completing flag names (`--<field>`, `--connector`, `--workflow`, `--input`).
