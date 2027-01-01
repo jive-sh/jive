@@ -39,6 +39,8 @@ import { badPreconditions } from "@/test-refusal";
 const scratch = path.join(import.meta.dir, "..", "node_modules", ".cache", "create-from-abstract-test");
 mkdirSync(scratch, { recursive: true });
 const workspaceRoot = mkdtempSync(path.join(scratch, "workspace-"));
+// Keep pkg create's local repository choice inside this fixture, independent of the enclosing checkout.
+Bun.spawnSync(["git", "init", "-q"], { cwd: workspaceRoot });
 const home = mkdtempSync(path.join(scratch, "home-"));
 afterAll(() => {
   rmSync(workspaceRoot, { recursive: true, force: true });

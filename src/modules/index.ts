@@ -10,8 +10,10 @@ import type { ICompletionCache } from "./completion-cache/interface";
 import type { ICreateCache } from "./create-cache/interface";
 import type { IDaemonClient } from "./daemon-client/interface";
 import type { IExtensionDaemon } from "./extension-daemon/interface";
+import type { IFirstCommit } from "./first-commit/interface";
 import type { IGit } from "./git/interface";
 import type { IGitHub } from "./github/interface";
+import type { IInitialRepository } from "./initial-repository/interface";
 import type { IJiveServer } from "./jive-server/interface";
 import type { ILiveQuery } from "./live-query/interface";
 import type { IMachineCheckIn } from "./machine-check-in/interface";
@@ -40,8 +42,10 @@ export enum Module {
   createCache = "createCache",
   daemonClient = "daemonClient",
   extensionDaemon = "extensionDaemon",
+  firstCommit = "firstCommit",
   git = "git",
   github = "github",
+  initialRepository = "initialRepository",
   jiveServer = "jiveServer",
   liveQuery = "liveQuery",
   machineCheckIn = "machineCheckIn",
@@ -75,8 +79,10 @@ export const modules = interfaces<
     [Module.createCache]: ICreateCache;
     [Module.daemonClient]: IDaemonClient;
     [Module.extensionDaemon]: IExtensionDaemon;
+    [Module.firstCommit]: IFirstCommit;
     [Module.git]: IGit;
     [Module.github]: IGitHub;
+    [Module.initialRepository]: IInitialRepository;
     [Module.jiveServer]: IJiveServer;
     [Module.liveQuery]: ILiveQuery;
     [Module.machineCheckIn]: IMachineCheckIn;

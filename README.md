@@ -67,6 +67,17 @@ name as a flag value. Without that export, all inputs are free text.
 Jive reserves `--repository <owner>/<repo>` for the GitHub repository and asks for it if omitted. The package name
 comes from the manifest. Once the repository exists, you can [add it to the workspace](#workspace-layout).
 
+To create a protected GitHub repository with the package, add `--create-repository`, its visibility and the branch
+before the package kind. For example, run `jive pkg create --create-repository private --branch main library --repository acme/widget`.
+Run both creation and retry outside CI. Jive signs an empty first commit with the organization key.
+Your package files stay uncommitted for review.
+
+If setup stops after Jive saves the repository and owner IDs, run the printed `--retry-repository` command in the
+original workspace. Jive reuses the saved commit when available. It keeps your edits and skips the template and hook.
+
+If the first reply is lost before Jive saves both IDs, check GitHub first. If the repository exists, ask its owner
+to verify it. Jive cannot safely attach it by name. Retry creation only if the repository does not exist.
+
 Run `jive pkg create` without a kind to choose an abstraction. With [Tab completion](#tab-completion)
 enabled, press Tab to see package kinds, input flags and fixed choices. When you select a package, Jive
 checks the release and publisher before running its template or hook. Jive refuses deprecated versions and
@@ -348,6 +359,15 @@ Before Bun runs, Jive links [matching workspace dependencies](#workspace-links) 
 that depends on an unpublished version. Bun installs dependencies only in the loaded checkout. Jive then
 links installed packages in both directions and runs `jive init` in the checkout with the workspace's Git
 identity. Run `jive pkg load` again to repeat these steps in the same checkout.
+
+If you chose `acme/widget` when you ran `jive pkg create` in this workspace, run `jive pkg load acme widget`
+to attach the repository's history to the folder you created. Jive keeps your files as uncommitted work.
+The repository must already have a commit with either a README alone or a matching package without submodules.
+Jive records your choice privately in the workspace's Git directory. Without that record, Jive won't
+attach a repository to a folder that has no Git history.
+
+If registration stops partway through, run the same command again. Jive checks the folder, repository URL
+and commit before it resumes.
 
 Outside a repository, Jive clones into `./<repo>` and initializes that checkout, asking for a Git identity if
 its local config has none.

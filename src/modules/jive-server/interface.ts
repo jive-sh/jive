@@ -345,6 +345,15 @@ export interface IJiveServer {
       readonly maybeWorkflow: e.Option.Option<string>;
     },
   ): EffectGen<OnResult, JiveServerError>;
+  /** A pinned write resolves one matching organization and never replays against a refreshed deployment. */
+  invokePinnedOrganizationConnector(
+    input: OnRequest & {
+      readonly session: Session;
+      readonly organization: string;
+      readonly expectedOrganizationUuid: string;
+      readonly maybeWorkflow: e.Option.Option<string>;
+    },
+  ): EffectGen<OnResult, JiveServerError>;
   /** Discovers connectors with the session issued for this job and organization. */
   discoverOrganizationConnectorsAsCi(input: CiConnectorRequest): EffectGen<DiscoverResult, JiveServerError>;
   /** The job session identifies the workflow. A caller cannot select another one. */

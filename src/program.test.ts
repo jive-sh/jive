@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { encodeTemplate } from "jive-abstract-abstraction";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -416,6 +417,8 @@ describe("jive in the nearest git repository", () => {
     // A repo whose package name is not its repo name: its place follows the package name.
     publish({ repo: "server-repo", packageName: "@jive-sh/server" });
     publish({ repo: "inner", packageName: "@acme/inner" });
+    const seed = monorepo({ name: "only-readme", submodules: [] });
+    sh(["git", "clone", "-q", "--bare", seed, path.join(remotes, "acme", "only-readme.git")], scratch);
   });
 
   test("load from inside a submodule lands in that submodule's packages/, and from the outer repository in the outer one's, naming the folder and the workspace", async () => {
@@ -869,6 +872,280 @@ describe("jive in the nearest git repository", () => {
       "+\turl = https://github.com/acme/decomp-project-image",
     ]);
   }, 30_000);
+
+  async function createPackage({ root, packageName, repo }: { readonly root: string; readonly packageName: string; readonly repo: string }) {
+    const name = "jive-abstract-sample";
+    const version = "1.0.0";
+    const checkout = path.join(root, "packages", name);
+    const built = path.join(checkout, "dist", "base");
+    const replacements = { "example-package": "packageName" };
+    mkdirSync(built, { recursive: true });
+    writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name, version }));
+    writeFileSync(path.join(built, "package.json"), JSON.stringify({ name, version, jive: { abstract: { replacements } } }));
+    const files = [
+      { path: "package.json", contents: JSON.stringify({ name: "example-package", version: "1.0.0" }) },
+      { path: "README.md", contents: "local example-package\n" },
+      { path: "src/index.ts", contents: "export const local = true;\n" },
+    ];
+    for (const file of encodeTemplate({ files, replacements }).files) {
+      const target = path.join(built, "template", file.path);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, file.contents);
+    }
+    succeeded(await runJiveIn(root, ["pkg", "create", "sample", "--packageName", packageName, "--repository", `acme/${repo}`]));
+    return path.join(root, "packages", packageName);
+  }
+
+  test("pkg load attaches README-only history to the exact package created for that repository", async () => {
+    const root = monorepo({ name: "created-package", submodules: [{ url: acme("inner"), path: "packages/@acme/inner" }] });
+    const repo = "only-readme";
+    const packageName = "@tools/local";
+    const directory = await createPackage({ root, packageName, repo });
+    const other = await createPackage({ root, packageName: repo, repo: "elsewhere" });
+    const binary = Buffer.from([0, 255, 128, 10]);
+    writeFileSync(path.join(directory, "data.bin"), binary);
+    writeFileSync(path.join(directory, "README.md"), "edited after creation\n");
+    writeFileSync(path.join(root, "other.txt"), "staged\n");
+    sh(["git", "add", "other.txt"], root);
+    sh(["git", "config", "-f", ".gitmodules", "submodule.packages/@acme/inner.branch", "local-only"], root);
+    const head = sh(["git", "rev-parse", "HEAD"], path.join(remotes, "acme", "only-readme.git"));
+    const load = () => runJiveIn(root, ["pkg", "load", "acme", repo]);
+    succeeded(await load());
+    expect(gitConfigIn(directory, "remote.origin.url")).toBe(acme(repo));
+    expect(gitConfigIn(directory, "commit.gpgSign")).toBe("true");
+    expect(sh(["git", "rev-parse", "HEAD"], directory)).toBe(head);
+    expect(sh(["git", "show", ":README.md"], directory)).toBe(repo);
+    expect(sh(["git", "diff", "--cached", "--name-only"], directory)).toBe("");
+    expect(sh(["git", "diff", "--name-only"], directory)).toBe("README.md");
+    expect(status(directory)).toContain("?? package.json");
+    expect(sh(["git", "ls-files", "--stage", "--", "packages/@tools/local"], root)).toBe(`160000 ${head} 0\tpackages/@tools/local`);
+    expect(sh(["git", "diff", "--cached", "--name-only"], root).split("\n")).toEqual([".gitmodules", "other.txt", "packages/@tools/local"]);
+    expect(sh(["git", "show", ":.gitmodules"], root)).not.toContain("local-only");
+    expect(sh(["git", "diff", "--", ".gitmodules"], root)).toContain("local-only");
+    expect(succeeded(await load()).logs).toContain("acme/only-readme is already the submodule there");
+    expect(readFileSync(path.join(directory, "README.md"), "utf8")).toBe("edited after creation\n");
+    expect(readFileSync(path.join(directory, "data.bin"))).toEqual(binary);
+    expect(readFileSync(path.join(directory, "src", "index.ts"), "utf8")).toBe("export const local = true;\n");
+    expect(existsSync(path.join(other, ".git"))).toBe(false);
+  }, 30_000);
+
+  function adoptionHost(interruption: { readonly refuseGitlink: string } | { readonly afterClone: () => void }) {
+    return e.Layer.effect(
+      OSPlatform,
+      e.Effect.gen(function* () {
+        const real = yield* OSPlatform;
+        return Object.assign(Object.create(real), {
+          *spawnProcess(input: SpawnProcessInput) {
+            if (input.command !== "git") return yield* real.spawnProcess(input);
+            if ("refuseGitlink" in interruption && input.args.includes("update-index") && input.args.includes(interruption.refuseGitlink)) {
+              return { exitCode: 1, stdout: "", stderr: "interrupted gitlink update" };
+            }
+            const result = yield* real.spawnProcess(input);
+            if ("afterClone" in interruption && input.args.includes("clone") && result.exitCode === 0) interruption.afterClone();
+            return result;
+          },
+        });
+      }),
+    ).pipe(e.Layer.provide(scratchHost));
+  }
+
+  const registrationState = (root: string) => ({
+    index: sh(["git", "ls-files", "--stage"], root),
+    modules: readFileSync(path.join(root, ".gitmodules")),
+    config: readFileSync(path.join(root, ".git", "config")),
+    created: readFileSync(path.join(root, ".git", "jive-created-packages")),
+  });
+
+  test("pkg load refuses a replacement folder at the same path after the clone returns", async () => {
+    const root = monorepo({ name: "replaced-during-clone", submodules: [{ url: acme("inner"), path: "packages/@acme/inner" }] });
+    const repo = "only-readme";
+    const directory = await createPackage({ root, packageName: "@tools/local", repo });
+    const displaced = path.join(scratch, "displaced-during-clone");
+    const manifest = readFileSync(path.join(directory, "package.json"));
+    writeFileSync(path.join(directory, "README.md"), "original edits\n");
+    writeFileSync(path.join(root, "README.md"), "staged change\n");
+    sh(["git", "add", "README.md"], root);
+    sh(["git", "config", "-f", ".gitmodules", "submodule.packages/@acme/inner.branch", "local-only"], root);
+    const before = registrationState(root);
+    const host = adoptionHost({
+      afterClone() {
+        // Keep the same package manifest so only the directory's identity distinguishes the two checkouts.
+        renameSync(directory, displaced);
+        mkdirSync(directory);
+        writeFileSync(path.join(directory, "package.json"), manifest);
+        writeFileSync(path.join(directory, "README.md"), "replacement edits\n");
+      },
+    });
+    const failure = errorOf((await runJiveIn(root, ["pkg", "load", "acme", repo], NOBODY, host)).exit);
+    expect(failure instanceof BadPreconditionsError && failure.cause).toContain("no longer matches the folder created for acme/only-readme");
+    expect(registrationState(root)).toEqual(before);
+    for (const folder of [directory, displaced]) {
+      expect(readFileSync(path.join(folder, "package.json"))).toEqual(manifest);
+      expect(existsSync(path.join(folder, ".git"))).toBe(false);
+    }
+    expect(readFileSync(path.join(displaced, "README.md"), "utf8")).toBe("original edits\n");
+    expect(readFileSync(path.join(displaced, "src", "index.ts"), "utf8")).toBe("export const local = true;\n");
+    expect(readFileSync(path.join(directory, "README.md"), "utf8")).toBe("replacement edits\n");
+    expect(existsSync(path.join(directory, "src"))).toBe(false);
+    expect(existsSync(path.join(root, ".git", "modules", "packages", "@tools", "local"))).toBe(false);
+  }, 30_000);
+
+  for (const retry of ["unchanged", "conflicting"] as const) {
+    test(`pkg load retries interrupted registration when the working tree URL is ${retry}`, async () => {
+      const root = monorepo({ name: `interrupted-${retry}`, submodules: [{ url: acme("inner"), path: "packages/@acme/inner" }] });
+      const repo = "only-readme";
+      const packageName = "@tools/local";
+      const directory = await createPackage({ root, packageName, repo });
+      const relativePath = `packages/${packageName}`;
+      const head = sh(["git", "rev-parse", "HEAD"], path.join(remotes, "acme", `${repo}.git`));
+      const args = ["pkg", "load", "acme", repo];
+      const branch = "submodule.packages/@acme/inner.branch";
+      writeFileSync(path.join(directory, "README.md"), "edited before load\n");
+      writeFileSync(path.join(root, "README.md"), "staged in workspace\n");
+      sh(["git", "config", "-f", ".gitmodules", branch, "staged"], root);
+      sh(["git", "add", "README.md", ".gitmodules"], root);
+      writeFileSync(path.join(root, "README.md"), "unstaged in workspace\n");
+      sh(["git", "config", "-f", ".gitmodules", branch, "unstaged"], root);
+
+      // Only this invocation fails, after both copies of .gitmodules have gained the entry.
+      const interruptedHost = adoptionHost({ refuseGitlink: `160000,${head},${relativePath}` });
+      const failure = errorOf((await runJiveIn(root, args, NOBODY, interruptedHost)).exit);
+      expect(failure instanceof BadPreconditionsError && failure.cause).toContain("interrupted gitlink update");
+      const urlKey = `submodule.${relativePath}.url`;
+      const indexed = ["--blob", ":.gitmodules"];
+      const working = ["-f", ".gitmodules"];
+      const values = (source: ReadonlyArray<string>, key: string) => sh(["git", "config", ...source, "--get-all", key], root);
+      const gitlink = () => sh(["git", "ls-files", "--stage", "--", relativePath], root);
+      expect(gitlink()).toBe("");
+      expect(existsSync(path.join(directory, ".git"))).toBe(true);
+      expect(sh(["git", "rev-parse", "HEAD"], directory)).toBe(head);
+      expect(readFileSync(path.join(directory, "README.md"), "utf8")).toBe("edited before load\n");
+      for (const source of [indexed, working]) expect(values(source, urlKey)).toBe(acme(repo));
+
+      writeFileSync(path.join(directory, "README.md"), "edited during interruption\n");
+      if (retry === "conflicting") {
+        sh(["git", "config", ...working, urlKey, acme("another")], root);
+        const snapshot = registrationState(root);
+        expect(errorOf((await runJiveIn(root, args)).exit)).toBeInstanceOf(BadPreconditionsError);
+        expect(registrationState(root)).toEqual(snapshot);
+        expect(gitlink()).toBe("");
+      } else {
+        succeeded(await runJiveIn(root, args));
+        expect(succeeded(await runJiveIn(root, args)).logs).toContain("acme/only-readme is already the submodule there");
+        expect(gitlink()).toBe(`160000 ${head} 0\t${relativePath}`);
+        for (const source of [indexed, working]) {
+          expect(values(source, `submodule.${relativePath}.path`)).toBe(relativePath);
+          expect(values(source, urlKey)).toBe(acme(repo));
+        }
+        expect(values(["--local"], urlKey)).toBe(acme(repo));
+        expect(gitConfigIn(directory, "commit.gpgSign")).toBe("true");
+      }
+      expect(sh(["git", "rev-parse", "HEAD"], directory)).toBe(head);
+      expect(sh(["git", "show", ":README.md"], directory)).toBe(repo);
+      expect(readFileSync(path.join(directory, "README.md"), "utf8")).toBe("edited during interruption\n");
+      expect(sh(["git", "show", ":README.md"], root)).toBe("staged in workspace");
+      expect(readFileSync(path.join(root, "README.md"), "utf8")).toBe("unstaged in workspace\n");
+      expect(values(indexed, branch)).toBe("staged");
+      expect(values(working, branch)).toBe("unstaged");
+    }, 30_000);
+  }
+
+  test("a matching remote package supplies the index without replacing local edits", async () => {
+    const root = monorepo({ name: "created-matching", submodules: [] });
+    const directory = await createPackage({ root, packageName: "@jive-sh/server", repo: "server-repo" });
+    await loaded(root, "server-repo");
+    expect(packageJsonIn(directory)).toMatchObject({ version: "1.0.0" });
+    expect(sh(["git", "diff", "--name-only"], directory)).toBe("package.json");
+    expect(sh(["git", "diff", "--cached", "--name-only"], directory)).toBe("");
+  }, 30_000);
+
+  test("matching the package name alone never authorizes adoption", async () => {
+    const root = monorepo({ name: "unrelated-package", submodules: [] });
+    const directory = path.join(root, "packages", "decomp-project-image");
+    mkdirSync(directory, { recursive: true });
+    const manifest = JSON.stringify({ name: "decomp-project-image" });
+    writeFileSync(path.join(directory, "package.json"), manifest);
+    const { exit } = await runJiveIn(root, ["pkg", "load", "acme", "decomp-project-image"]);
+    expect(errorOf(exit)).toBeInstanceOf(BadPreconditionsError);
+    expect(readFileSync(path.join(directory, "package.json"), "utf8")).toBe(manifest);
+    expect(existsSync(path.join(directory, ".git"))).toBe(false);
+    expect(existsSync(path.join(root, ".gitmodules"))).toBe(false);
+    expect(sh(["git", "diff", "--cached", "--name-only"], root)).toBe("");
+  }, 30_000);
+
+  test.each([
+    { name: "ambiguous" },
+    { name: "replaced" },
+    { name: "linked-scope" },
+    { name: "linked-package" },
+    { name: "linked-manifest" },
+    { name: "linked-modules" },
+    { name: "nested-git" },
+    { name: "existing-git" },
+    { name: "other-checkout" },
+    { name: "metadata" },
+    { name: "local-config" },
+    { name: "index-lock" },
+    { name: "index" },
+    { name: "registered" },
+    { name: "indexed-registration" },
+    { name: "different-package" },
+    { name: "invalid-manifest" },
+    { name: "unborn" },
+  ])(
+    "pkg load refuses $name without attaching history or changing staged work",
+    async ({ name }) => {
+      const root = monorepo({ name: `refuse-${name}`, submodules: [] });
+      const repo = name === "different-package" ? "server-repo" : name === "unborn" ? "empty" : "only-readme";
+      const packageName = "@tools/local";
+      const directory = await createPackage({ root, packageName, repo });
+      const manifest = path.join(directory, "package.json");
+      const modules = path.join(root, ".gitmodules");
+      const git = path.join(directory, ".git");
+      const outside = path.join(scratch, `outside-${name}`);
+      if (name === "ambiguous") await createPackage({ root, packageName: "second", repo });
+      if (name === "unborn") sh(["git", "init", "-q", "--bare", path.join(remotes, "acme", "empty.git")], root);
+      if (name === "replaced") {
+        renameSync(directory, outside);
+        mkdirSync(directory);
+        writeFileSync(manifest, readFileSync(path.join(outside, "package.json")));
+      }
+      if (name === "linked-scope" || name === "linked-package" || name === "linked-manifest") {
+        const target = name === "linked-scope" ? path.dirname(directory) : name === "linked-package" ? directory : manifest;
+        renameSync(target, outside);
+        symlinkSync(outside, target);
+      }
+      if (name === "linked-modules") symlinkSync(scratch, path.join(root, ".git", "modules"));
+      if (name === "nested-git") mkdirSync(path.join(directory, "src", ".git"));
+      if (name === "existing-git") writeFileSync(git, "gitdir: missing\n");
+      if (name === "other-checkout") sh(["git", "clone", "-q", acme(repo), "packages/elsewhere"], root);
+      if (name === "metadata") mkdirSync(path.join(root, ".git", "modules", "packages", packageName), { recursive: true });
+      if (name === "local-config") sh(["git", "config", "--local", "submodule.packages/@tools/local.url", acme("another")], root);
+      if (name === "index-lock") writeFileSync(path.join(root, ".git", "index.lock"), "busy");
+      if (name === "index") sh(["git", "add", "packages/@tools/local/package.json"], root);
+      if (name === "registered" || name === "indexed-registration") {
+        sh(["git", "config", "-f", ".gitmodules", "submodule.other.path", "packages/@tools/local"], root);
+        sh(["git", "config", "-f", ".gitmodules", "submodule.other.url", acme("another")], root);
+        if (name === "indexed-registration") {
+          sh(["git", "add", ".gitmodules"], root);
+          writeFileSync(modules, "");
+        }
+      }
+      if (name === "invalid-manifest") writeFileSync(manifest, "{");
+      const before = () => ({
+        index: sh(["git", "ls-files", "--stage"], root),
+        config: readFileSync(path.join(root, ".git", "config")),
+        gitmodules: existsSync(modules) ? readFileSync(modules) : "absent",
+        manifest: readFileSync(manifest),
+        git: existsSync(git) ? readFileSync(git) : "absent",
+      });
+      const original = before();
+      const { exit } = await runJiveIn(root, ["pkg", "load", "acme", repo]);
+      expect(errorOf(exit)).toBeInstanceOf(BadPreconditionsError);
+      expect(before()).toEqual(original);
+    },
+    30_000,
+  );
 
   test("load adopts a checkout already at packages/<package name>, keeping its uncommitted work", async () => {
     const root = monorepo({ name: "adopting", submodules: [{ url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" }] });
