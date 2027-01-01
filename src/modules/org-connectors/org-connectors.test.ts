@@ -2328,12 +2328,15 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(result.stdout).toBe(output.join("\n") + "\n");
     expect(result.stderr + result.logs.join("")).not.toContain(e.Option.getOrThrow(e.Array.head(output)));
     expect(result.calls).toMatchObject({ userReads: 1, userChecks: 0 });
-    const cursors = [e.Option.getOrNull(e.Option.none()), "opaque+/=", "next"];
+    const page = (cursor: unknown) => ({ path, args: { ...args, sessionToken: result.token, paginationOpts: { numItems: 50, cursor } } });
     expect(result.requests.map(convexCall)).toEqual([
       { path: "organizations:list", args: { sessionToken: "user-tok-secret" } },
-      ...cursors.map((cursor) => ({ path, args: { ...args, sessionToken: result.token, paginationOpts: { numItems: 50, cursor } } })),
+      page(e.Option.getOrNull(e.Option.none())),
+      page("opaque+/="),
+      page("next"),
     ]);
-    expect(result.requests.map(({ url }) => url)).toEqual([convexUrl + "/api/query", ...cursors.map(() => deployment + "/api/query")]);
+    const pageUrl = deployment + "/api/query";
+    expect(result.requests.map(({ url }) => url)).toEqual([convexUrl + "/api/query", pageUrl, pageUrl, pageUrl]);
     expect(result.requests.every(({ maybeAuthorization }) => e.Option.isNone(maybeAuthorization))).toBe(true);
   });
 

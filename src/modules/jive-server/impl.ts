@@ -326,18 +326,19 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       catch: () => refuse("Could not open an organization session. Sign in with `jive user login` and retry."),
     });
     const pages = new WorkflowTaskPages(request);
-    const personalToken = e.Option.some(session.sessionToken);
+    const maybePersonalToken = e.Option.some(session.sessionToken);
     const scope = request._tag === "ListTasks" ? { workflow: request.name } : { workflow: request.name, task: request.task };
     for (;;) {
       const args = { ...scope, sessionToken, paginationOpts: pages.paginationOpts };
       const reply = yield* e.pipe(
-        effunct(() => this.convexReply("query", query, args, e.Option.none(), target.url, personalToken))(),
+        effunct(() => this.convexReply("query", query, args, e.Option.none(), target.url, maybePersonalToken))(),
         e.Effect.mapError(safeFailure),
       );
       const answer = yield* e.Effect.result(effunct(() => decodeConvexReply(reply, e.Schema.Unknown))());
       if (e.Result.isFailure(answer)) {
         const sameSession = e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken);
-        if (sameSession && this.organizationUrlCache.get(organization) === target.url) {
+        const maybeCachedUrl = e.Option.fromUndefinedOr(this.organizationUrlCache.get(organization));
+        if (sameSession && e.Option.contains(maybeCachedUrl, target.url)) {
           this.organizationUrlCache.delete(organization);
           this.organizationIdentityCache.delete(organization);
         }
