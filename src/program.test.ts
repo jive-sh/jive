@@ -678,22 +678,44 @@ describe("jive in the nearest git repository", () => {
       BUN_CONFIG_REGISTRY: url,
       NPM_CONFIG_REGISTRY: url,
     };
-    return { registry, url, env, requests, locked, newer, available, tarball };
+    const installs: Array<{ args: ReadonlyArray<string>; cwd: string; exitCode: number }> = [];
+    const host = e.Layer.effect(
+      OSPlatform,
+      e.Effect.gen(function* () {
+        const real = yield* OSPlatform;
+        return Object.assign(Object.create(real), {
+          *spawnProcess(input: SpawnProcessInput) {
+            if (input.command !== "bun") return yield* real.spawnProcess(input);
+            const result = yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
+            installs.push({ args: input.args, cwd: e.Option.getOrThrow(input.maybeCwd), exitCode: result.exitCode });
+            return result;
+          },
+        });
+      }),
+    ).pipe(e.Layer.provide(scratchHost));
+    return { registry, url, env, requests, locked, newer, available, tarball, installs, host };
   }
 
-  for (const scenario of ["unpublished", "later failure", "available"]) {
+  for (const scenario of ["unpublished", "later failure", "swap failure", "available"]) {
     test(`pkg unload restores registry copies only when every dependent can install them (${scenario})`, async () => {
       const { root, app, inner, leaf } = unpublishedWorkspace(`unload-${scenario.replace(" ", "-")}`);
       const name = "decomp-project-image";
-      const { registry, url, env, requests, locked, tarball } = await loopbackRegistry(name);
+      const { registry, url, env, requests, locked, tarball, installs, host } = await loopbackRegistry(name);
       try {
         const marker = path.join(root, "sibling-hook");
         const scripts = { postinstall: `echo ran >> ${shellQuote(marker)}` };
         const missing = "2.0.0-unpublished.73";
         const sibling = "@acme/aoe2-in-browser";
+        const secondPin = scenario === "unpublished" || scenario === "later failure" ? missing : locked;
         const manifests = [
-          { folder: leaf, manifest: { name: sibling, version: missing, main: "index.js", scripts, dependencies: { [name]: scenario === "unpublished" ? missing : locked } } },
-          { folder: inner, manifest: { name: "@acme/inner", scripts, dependencies: { [name]: scenario === "available" ? locked : missing, [sibling]: missing } } },
+          {
+            folder: leaf,
+            manifest: { name: sibling, version: missing, main: "index.js", scripts, dependencies: { [name]: scenario === "unpublished" ? missing : locked } },
+          },
+          {
+            folder: inner,
+            manifest: { name: "@acme/inner", scripts, dependencies: { [name]: secondPin, [sibling]: missing } },
+          },
         ];
         const link = (folder: string) => path.join(folder, "node_modules", name);
         const lock = JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: {} });
@@ -711,22 +733,27 @@ describe("jive in the nearest git repository", () => {
         const modules = readFileSync(path.join(root, ".gitmodules"));
         const index = sh(["git", "ls-files", "--stage"], root);
         const checkout = sh(["git", "rev-parse", "HEAD"], app);
-        const exits: Array<number> = [];
-        const host = e.Layer.effect(
-          OSPlatform,
+        let refusedSwap = false;
+        const files = e.Layer.effect(
+          e.FileSystem.FileSystem,
           e.Effect.gen(function* () {
-            const real = yield* OSPlatform;
-            return Object.assign(Object.create(real), {
-              *spawnProcess(input: SpawnProcessInput) {
-                if (input.command !== "bun") return yield* real.spawnProcess(input);
-                const result = yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
-                exits.push(result.exitCode);
-                return result;
+            const fs = yield* e.FileSystem.FileSystem;
+            return {
+              ...fs,
+              rename(from: string, to: string) {
+                if (scenario === "swap failure" && to === link(inner) && !refusedSwap) {
+                  refusedSwap = true;
+                  return fs.rename(path.join(root, "absent"), to);
+                }
+                return fs.rename(from, to);
               },
-            });
+            };
           }),
-        ).pipe(e.Layer.provide(scratchHost));
-        const outcome = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
+        ).pipe(e.Layer.provide(BunServices.layer));
+        const outcome = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, e.Layer.merge(host, files));
+        expect(refusedSwap).toBe(scenario === "swap failure");
+        const exits = installs.map(({ exitCode }) => exitCode);
+        for (const { cwd } of installs) expect(existsSync(cwd)).toBe(false);
         if (scenario === "available") {
           succeeded(outcome);
           expect(exits).toEqual([0, 0]);
@@ -735,7 +762,9 @@ describe("jive in the nearest git repository", () => {
           expect(sh(["git", "ls-files", "--stage"], root)).not.toContain(name);
           for (const { folder } of manifests) {
             expect(packageJsonIn(link(folder))).toMatchObject({ name, version: locked });
-            expect(sh([process.execPath, "-e", `console.log(require("${name}"))`], folder)).toBe(locked);
+            const consumer = Bun.spawn([process.execPath, "-e", `console.log(require("${name}"))`], { cwd: folder, env, stdout: "pipe" });
+            expect(await consumer.exited).toBe(0);
+            expect((await new Response(consumer.stdout).text()).trim()).toBe(locked);
           }
         } else {
           expect(errorOf(outcome.exit)).toBeInstanceOf(BadPreconditionsError);
@@ -748,9 +777,11 @@ describe("jive in the nearest git repository", () => {
             expect(readlinkSync(link(folder))).toBe(path.relative(path.dirname(link(folder)), app));
             expect(realpathSync(link(folder))).toBe(app);
           }
+          if (scenario === "swap failure") expect(exits).toEqual([0, 0]);
           if (scenario === "later failure") {
-            expect(exits[0]).toBe(0);
+            expect(e.Option.getOrThrow(e.Array.head(exits))).toBe(0);
             expect(exits).toHaveLength(2);
+            expect(e.Option.getOrThrow(e.Array.last(exits))).not.toBe(0);
             expect(requests).toContain(tarball(locked));
           }
         }
@@ -771,7 +802,7 @@ describe("jive in the nearest git repository", () => {
   test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
     const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
     const name = "jive-test-ordinary";
-    const { registry, url, env, requests, locked, newer, available, tarball } = await loopbackRegistry(name);
+    const { registry, url, env, requests, locked, newer, available, tarball, installs, host } = await loopbackRegistry(name);
     try {
       for (const folder of [app, inner, leaf]) writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
       // Lock the ordinary dependency before the unpublished pin is added. A fresh resolution would now pick 1.1.0.
@@ -813,26 +844,11 @@ describe("jive in the nearest git repository", () => {
         path.join(app, "check-links.js"),
         `require("node:fs").appendFileSync("resolved.txt", JSON.stringify([process.cwd(), require("@acme/inner"), require("${name}")]));`,
       );
-      const commands: Array<ReadonlyArray<string>> = [];
-      const isolatedHost = e.Layer.effect(
-        OSPlatform,
-        e.Effect.gen(function* () {
-          const real = yield* OSPlatform;
-          return Object.assign(Object.create(real), {
-            *spawnProcess(input: SpawnProcessInput) {
-              if (input.command !== "bun") return yield* real.spawnProcess(input);
-              commands.push(input.args);
-              return yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
-            },
-          });
-        }),
-      ).pipe(e.Layer.provide(scratchHost));
-
       for (const attempt of [1, 2]) {
-        const outcome = await runJiveIn(root, ["pkg", "load", "acme", consumer.name], NOBODY, isolatedHost);
+        const outcome = await runJiveIn(root, ["pkg", "load", "acme", consumer.name], NOBODY, host);
         expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
         succeeded(outcome);
-        expect(commands.splice(0)).toEqual([["add", "--no-save", "@acme/inner@link:./../@acme/inner"]]);
+        expect(installs.splice(0).map(({ args }) => args)).toEqual([["add", "--no-save", "@acme/inner@link:./../@acme/inner"]]);
         expect(requests).toContain(tarball(locked));
         expect(packageJsonIn(path.join(app, "node_modules", name))).toMatchObject({ name, version: locked });
         expect(readFileSync(path.join(app, "resolved.txt"), "utf8")).toBe(JSON.stringify([app, "from checkout", locked]).repeat(attempt));
