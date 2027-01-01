@@ -4,7 +4,7 @@
   "compilerOptions": {
     "paths": {
       "@/*": ["./src/*"],
-      "jive-abstract-organization/app/connectors/disconnect-client.js": ["./fixtures/organization-814e8d7b/app/connectors/disconnect-client.ts"]
+      "jive-abstract-organization/app/connectors/disconnect-client.js": ["./src/fixtures/organization-4cee48fb/app/connectors/disconnect-client.ts"]
     }
   },
   // The type check covers these too; design and each action have a tsconfig.json of their own.
