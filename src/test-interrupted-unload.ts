@@ -1,6 +1,7 @@
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, OSPlatformImpl } from "jive-abstract-library";
+import { writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { ModulesLayer } from "@/modules/runtime";
 import { jive } from "@/program";
@@ -11,7 +12,7 @@ const home = e.Option.getOrThrow(e.Option.fromUndefinedOr(process.env["HOME"]));
 const scratch = path.dirname(home);
 if (
   !import.meta.main ||
-  process.env["JIVE_UNLOAD_TEST_PARENT"] !== String(process.ppid) ||
+  !e.Option.contains(e.Option.fromUndefinedOr(process.env["JIVE_UNLOAD_TEST_PARENT"]), String(process.ppid)) ||
   !path.basename(scratch).startsWith("jive-program-test-") ||
   path.dirname(root) !== path.join(scratch, "monorepos") ||
   !path.basename(root).startsWith("unload-interrupted-")
@@ -30,9 +31,15 @@ const files = e.pipe(
         ...fs,
         rename(from: string, to: string) {
           const moved = fs.rename(from, to);
-          if (from !== link || path.basename(to) !== "original") return moved;
+          if (from !== link) return moved;
           // A failed Effect would run the rollback and scoped cleanup that a stopped process cannot run.
-          return e.Effect.andThen(moved, e.Effect.sync(() => process.exit(76)));
+          return e.Effect.andThen(
+            moved,
+            e.Effect.sync(() => {
+              writeFileSync(path.join(home, "displaced-link"), to, { flag: "wx" });
+              process.exit(76);
+            }),
+          );
         },
       };
     }),
