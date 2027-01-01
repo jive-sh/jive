@@ -2,10 +2,10 @@ import * as e from "effect";
 import * as path from "node:path";
 import { implementing, type EffectGen } from "effective-modules";
 import { currentEnvironment, OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abstract-library";
-import { BadPreconditionsError } from "@/errors";
+import { type BadArgumentError, BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
-import { LinkResult, LinkScope, type IBun, type WorkspaceInstall, type WorkspaceLink } from "./interface";
+import { LinkResult, LinkScope, type IBun, type RemoveCheckout, type WorkspaceInstall, type WorkspaceLink } from "./interface";
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
@@ -154,15 +154,23 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
   *unlinkPackage({
     repositories,
     packageDirectory,
+    removeCheckout,
   }: {
     readonly repositories: ReadonlyArray<string>;
     readonly packageDirectory: string;
-  }): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
-    if (!(yield* this.pathExistsWithoutFollowing(packageDirectory))) return [];
+    readonly removeCheckout: RemoveCheckout;
+  }): EffectGen<ReadonlyArray<string>, BadArgumentError | BadPreconditionsError> {
+    if (!(yield* this.pathExistsWithoutFollowing(packageDirectory))) {
+      yield* removeCheckout();
+      return [];
+    }
     const packages = yield* this.workspacePackages(repositories);
     const removedRealPath = yield* this.realPath(packageDirectory);
     const maybeRemoved = e.Array.findFirst(packages, (workspacePackage) => workspacePackage.realDirectory === removedRealPath);
-    if (e.Option.isNone(maybeRemoved)) return [];
+    if (e.Option.isNone(maybeRemoved)) {
+      yield* removeCheckout();
+      return [];
+    }
     const removed = maybeRemoved.value;
     if (!PACKAGE_NAME.test(removed.name)) {
       return yield* new BadPreconditionsError({
@@ -190,7 +198,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
           const staged = yield* this.stageReplacement(dependent, removed.name);
           replacements.push({ dependent, link, original, staged });
         }
-        yield* e.Effect.uninterruptible(e.Effect.gen(() => this.replaceLinks(replacements)));
+        yield* e.Effect.uninterruptible(e.Effect.gen(() => this.replaceLinks(replacements, removeCheckout)));
         return replacements.map(({ dependent }) => dependent.name);
       }),
       e.Effect.scoped,
@@ -213,7 +221,21 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     }
     const fs = this.getDependency(e.FileSystem.FileSystem);
     // Install just this pin. Other dependencies may themselves be unpublished workspace links.
-    const directory = yield* fs.makeTempDirectoryScoped({ directory: dependent.realDirectory, prefix: ".jive-unload-" });
+    const directory = yield* e.Effect.acquireRelease(
+      fs.makeTempDirectory({ directory: dependent.realDirectory, prefix: ".jive-unload-" }),
+      (directory, exit) =>
+        e.pipe(
+          e.Effect.gen(function* () {
+            // A relative link can be dangling while parked. Keep it if rollback could not put it back.
+            if (e.Exit.isFailure(exit)) {
+              const original = yield* e.Effect.result(fs.lstat(path.join(directory, "original")));
+              if (e.Result.isSuccess(original) || original.failure.reason._tag !== "NotFound") return;
+            }
+            yield* fs.remove(directory, { recursive: true, force: true });
+          }),
+          e.Effect.catchTag("PlatformError", ({ message }) => e.Effect.logWarning(`Could not clean up ${directory}. ${message}`)),
+        ),
+    );
     for (const file of ["bun.lock", "bun.lockb"]) {
       const source = path.join(dependent.realDirectory, file);
       if (yield* fs.exists(source)) yield* fs.copyFile(source, path.join(directory, file));
@@ -250,9 +272,34 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     return staged;
   }
 
-  private *replaceLinks(replacements: ReadonlyArray<Replacement>): EffectGen<void, BadPreconditionsError | e.PlatformError.PlatformError> {
+  /** Directory identity alone misses edits inside the registry package while removal runs. Never follow its symlinks. */
+  private *packageEntries(directory: string): EffectGen<Map<string, e.FileSystem.File.Info>, e.PlatformError.PlatformError> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const applied: Array<{ replacement: Replacement; packageInfo: e.FileSystem.File.Info; installed: boolean }> = [];
+    const entries = new Map<string, e.FileSystem.File.Info>();
+    const pending = [""];
+    for (const folder of pending) {
+      for (const name of yield* fs.readDirectory(path.join(directory, folder))) {
+        const relative = path.join(folder, name);
+        const info = yield* fs.lstat(path.join(directory, relative));
+        entries.set(relative, info);
+        if (info.type === "Directory") pending.push(relative);
+      }
+    }
+    return entries;
+  }
+
+  private *replaceLinks(
+    replacements: ReadonlyArray<Replacement>,
+    removeCheckout: RemoveCheckout,
+  ): EffectGen<void, BadArgumentError | BadPreconditionsError | e.PlatformError.PlatformError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const applied: Array<{
+      replacement: Replacement;
+      target: e.FileSystem.File.Info;
+      packageInfo: e.FileSystem.File.Info;
+      entries: Map<string, e.FileSystem.File.Info>;
+      installed: boolean;
+    }> = [];
     const result = yield* e.Effect.result(
       e.Effect.gen({ self: this }, function* () {
         for (const replacement of replacements) {
@@ -264,40 +311,60 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
               fix: "Check the workspace link and try again",
             });
           }
-          const change = { replacement, packageInfo: yield* fs.lstat(staged), installed: false };
+          const change = {
+            replacement,
+            target: yield* fs.stat(link),
+            packageInfo: yield* fs.lstat(staged),
+            entries: yield* this.packageEntries(staged),
+            installed: false,
+          };
           yield* fs.rename(link, path.join(path.dirname(staged), "original"));
           applied.push(change);
           yield* fs.rename(staged, link);
           change.installed = true;
         }
+        yield* removeCheckout();
       }),
     );
     if (e.Result.isSuccess(result)) return;
 
     const failures: Array<string> = [];
-    for (const { replacement, packageInfo, installed } of applied.reverse()) {
-      const { dependent, link, staged } = replacement;
+    for (const { replacement, target, packageInfo, entries, installed } of applied.reverse()) {
+      const { dependent, link, staged, original } = replacement;
+      const backup = path.join(path.dirname(staged), "original");
       const restored = yield* e.Effect.result(
         e.Effect.gen({ self: this }, function* () {
           yield* this.missingParents(dependent.realDirectory, link);
+          const destination = path.resolve(path.dirname(link), original);
+          if (!sameEntry(target, yield* fs.stat(destination)) || !(yield* fs.exists(path.join(destination, "package.json")))) return false;
+          if ((yield* fs.readLink(backup)) !== original) return false;
           if (installed) {
             // Never move an entry somebody else put here into the temporary directory that the scope deletes.
             const current = yield* fs.lstat(link);
-            if (current.dev !== packageInfo.dev || !e.Option.exists(current.ino, (ino) => e.Option.contains(packageInfo.ino, ino))) return false;
+            if (!sameEntry(packageInfo, current) || current.mode !== packageInfo.mode) return false;
+            const now = yield* this.packageEntries(link);
+            if (entries.size !== now.size) return false;
+            for (const [name, before] of entries) {
+              const maybeAfter = e.Option.fromUndefinedOr(now.get(name));
+              if (e.Option.isNone(maybeAfter)) return false;
+              const after = maybeAfter.value;
+              if (!sameEntry(before, after) || before.mode !== after.mode || !e.Equal.equals(before.size, after.size)) return false;
+              if (!e.Equal.equals(before.mtime, after.mtime)) return false;
+            }
             yield* fs.rename(link, staged);
           }
           const entry = yield* e.Effect.result(fs.lstat(link));
           if (e.Result.isSuccess(entry) || entry.failure.reason._tag !== "NotFound") return false;
-          yield* fs.rename(path.join(path.dirname(staged), "original"), link);
+          yield* fs.rename(backup, link);
           return true;
         }),
       );
-      if (e.Result.isFailure(restored) || !restored.success) failures.push(link);
+      if (e.Result.isFailure(restored) || !restored.success) failures.push(`${link} (original at ${backup})`);
     }
     if (failures.length > 0) {
       return yield* new BadPreconditionsError({
         cause: `Could not restore workspace links at ${failures.join(", ")} after unload failed`,
-        fix: "Check directory permissions and run jive init to restore the links",
+        fix: "Check the checkout and save any changes at the listed paths. Move each original link back only when its target exists and its old path is free.",
       });
     }
     return yield* result.failure;
@@ -488,6 +555,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
       e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to remove ${target}`, message)),
     );
   }
+}
+
+function sameEntry(before: e.FileSystem.File.Info, after: e.FileSystem.File.Info): boolean {
+  return before.type === after.type && before.dev === after.dev && e.Option.exists(before.ino, (ino) => e.Option.contains(after.ino, ino));
 }
 
 /** Before an install, only a matching required package may supply a missing entry. Leave optional and peer-only choices to Bun. */

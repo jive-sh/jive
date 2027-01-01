@@ -251,11 +251,15 @@ describe("linking the workspace's packages", () => {
     expect(touching.map((link) => `${link.dependency} into ${link.dependent}`).sort()).toEqual(["built into app", "built into pinned-locally"]);
   });
 
+  function* unexpectedRemoval(): EffectGen<void> {
+    return yield* e.Effect.die("A failed link replacement must stop checkout removal");
+  }
+
   test("a successful Bun exit without a replacement keeps every link to the checkout's build", async () => {
     await linkAll();
-    await expect(run((bun) => bun.unlinkPackage({ repositories: repositories(), packageDirectory: directory("built") }))).rejects.toBeInstanceOf(
-      BadPreconditionsError,
-    );
+    await expect(
+      run((bun) => bun.unlinkPackage({ repositories: repositories(), packageDirectory: directory("built"), removeCheckout: unexpectedRemoval })),
+    ).rejects.toBeInstanceOf(BadPreconditionsError);
     for (const name of ["app", "pinned-locally"]) expect(pointsAt(name, "built")).toBe(path.join(directory("built"), "dist", "base"));
     expect(pointsAt("app", "@acme/source")).toBe(directory("@acme/source"));
     expect(spawned).toHaveLength(1);
@@ -270,9 +274,9 @@ describe("linking the workspace's packages", () => {
     mkdirSync(directory("redirected/node_modules"));
     symlinkSync(installedIn("app", "@acme"), installedIn("redirected", "@acme"), "dir");
     const packages = ["@acme/source", "redirected"].map(directory);
-    await expect(run((bun) => bun.unlinkPackage({ repositories: packages, packageDirectory: directory("@acme/source") }))).rejects.toBeInstanceOf(
-      BadPreconditionsError,
-    );
+    await expect(
+      run((bun) => bun.unlinkPackage({ repositories: packages, packageDirectory: directory("@acme/source"), removeCheckout: unexpectedRemoval })),
+    ).rejects.toBeInstanceOf(BadPreconditionsError);
     expect(spawned).toEqual([]);
     expect(pointsAt("app", "@acme/source")).toBe(directory("@acme/source"));
   });

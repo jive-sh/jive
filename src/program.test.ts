@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -837,6 +837,148 @@ describe("jive in the nearest git repository", () => {
           expect(readFileSync(path.join(folder, ".npmrc"), "utf8")).toBe(npmrc);
           expect(readFileSync(path.join(folder, "bunfig.toml"), "utf8")).toBe(bunfig);
         }
+      } finally {
+        registry.stop(true);
+      }
+    }, 30_000);
+  }
+
+  for (const { change } of [{ change: "none" }, { change: "edited file" }, { change: "new entry" }, { change: "missing checkout" }]) {
+    test(`pkg unload rolls back a late Git refusal (concurrent change: ${change})`, async () => {
+      const { root, app, inner, leaf } = unpublishedWorkspace(`unload-git-${change.replaceAll(" ", "-")}`);
+      const name = "decomp-project-image";
+      const relative = path.relative(root, app);
+      const { registry, host, installs, requests, locked, url, tarball, env } = await loopbackRegistry(name);
+      try {
+        const sibling = "@acme/aoe2-in-browser";
+        const consumers = [
+          { folder: leaf, packageName: sibling },
+          { folder: inner, packageName: "@acme/inner" },
+        ].map(({ folder, packageName }) => {
+          const modules = path.join(folder, "node_modules");
+          const link = path.join(modules, name);
+          mkdirSync(modules);
+          symlinkSync(path.relative(modules, app), link, "dir");
+          writeFileSync(path.join(modules, "keep"), "user data");
+          writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: packageName, dependencies: { [name]: locked } }));
+          writeFileSync(path.join(folder, "bun.lock"), JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: {} }));
+          writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
+          return { folder, modules, link };
+        });
+        const other = path.join(inner, "node_modules", sibling);
+        mkdirSync(path.dirname(other), { recursive: true });
+        symlinkSync(path.relative(path.dirname(other), leaf), other, "dir");
+        const gitDirectory = sh(["git", "rev-parse", "--absolute-git-dir"], app);
+        const file = (location: string) => (existsSync(location) ? e.Option.some(readFileSync(location, "utf8")) : e.Option.none<string>());
+        const snapshot = () => ({
+          checkout: sh(["git", "rev-parse", "HEAD"], app),
+          manifest: file(path.join(app, "package.json")),
+          gitFile: file(path.join(app, ".git")),
+          gitHead: file(path.join(gitDirectory, "HEAD")),
+          gitConfig: file(path.join(gitDirectory, "config")),
+          registered: file(path.join(root, ".git/config")),
+          gitmodules: file(path.join(root, ".gitmodules")),
+          index: sh(["git", "ls-files", "--stage"], root),
+          sibling: realpathSync(other),
+          notes: file(path.join(root, "README.md")),
+          dependents: consumers.map(({ folder, modules, link }) => ({
+            target: existsSync(link) && realpathSync(link) === app ? e.Option.some(readlinkSync(link)) : e.Option.none<string>(),
+            resolved: existsSync(link) ? e.Option.some(realpathSync(link)) : e.Option.none<string>(),
+            content: file(path.join(link, "package.json")),
+            manifest: file(path.join(folder, "package.json")),
+            lock: file(path.join(folder, "bun.lock")),
+            registry: file(path.join(folder, ".npmrc")),
+            unrelated: file(path.join(modules, "keep")),
+          })),
+        });
+        expect(status(app)).toBe("");
+        const before = snapshot();
+        const invalidIndex = path.join(scratch, `bad-index-${change}`);
+        writeFileSync(invalidIndex, "invalid index");
+        const changed = path.join(inner, "node_modules", name);
+        const saved = path.join(root, "saved");
+        const refusals: Array<string> = [];
+        // Give only the actual removal process an invalid index. Discovery and preflight use the real scratch index.
+        const platform = e.pipe(
+          e.Layer.effect(
+            OSPlatform,
+            e.Effect.gen(function* () {
+              const real = yield* OSPlatform;
+              return Object.assign(Object.create(real), {
+                *spawnProcess(input: SpawnProcessInput) {
+                  const { args } = input;
+                  const removing = args.includes("rm") || (args.includes("submodule") && args.includes("deinit"));
+                  if (input.command !== "git" || !removing || !args.includes(relative) || !e.Option.contains(input.maybeCwd, root)) {
+                    return yield* real.spawnProcess(input);
+                  }
+                  for (const { link } of consumers) expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+                  const result = yield* real.spawnProcess({
+                    ...input,
+                    maybeEnv: e.Option.some({ ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(scratch, "gitconfig"), GIT_INDEX_FILE: invalidIndex }),
+                  });
+                  expect(result.exitCode).not.toBe(0);
+                  refusals.push(`git ${args.join(" ")} exited with code ${result.exitCode}`);
+                  if (change === "missing checkout") renameSync(app, saved);
+                  if (change === "new entry") {
+                    renameSync(changed, saved);
+                    mkdirSync(changed);
+                  }
+                  if (change === "edited file" || change === "new entry") writeFileSync(path.join(changed, "index.js"), "user edit");
+                  return result;
+                },
+              });
+            }),
+          ),
+          e.Layer.provide(host),
+        );
+        const args = ["pkg", "unload", "acme", name];
+        const first = await runJiveIn(root, args, NOBODY, platform);
+        const failure = errorOf(first.exit);
+        expect(failure).toBeInstanceOf(BadPreconditionsError);
+        expect(first.logs.join("\n")).not.toContain("unlinked from");
+        expect(refusals).toHaveLength(1);
+        expect(installs.map(({ exitCode }) => exitCode)).toEqual([0, 0]);
+        expect(requests).toContain(tarball(locked));
+        expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
+        if (change !== "none") {
+          expect(failure instanceof BadPreconditionsError && failure.cause.includes(changed)).toBe(true);
+          const preserved = installs.filter(({ cwd }) => existsSync(cwd));
+          expect(preserved).toHaveLength(change === "missing checkout" ? 2 : 1);
+          for (const { cwd } of preserved) {
+            expect(readlinkSync(path.join(cwd, "original"))).toBe(path.relative(path.dirname(changed), app));
+            expect(existsSync(path.join(cwd, ".npmrc"))).toBe(false);
+          }
+          for (const { link } of consumers) {
+            if (change === "missing checkout" || link === changed) {
+              expect(lstatSync(link).isDirectory()).toBe(true);
+            } else {
+              expect(realpathSync(link)).toBe(app);
+            }
+          }
+          if (change === "missing checkout") {
+            for (const { link } of consumers) expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+          } else {
+            expect(readFileSync(path.join(changed, "index.js"), "utf8")).toBe("user edit");
+          }
+          return;
+        }
+        expect(failure instanceof BadPreconditionsError && failure.cause).toBe(e.Option.getOrThrow(e.Array.head(refusals)));
+        const afterFailure = snapshot();
+        writeFileSync(path.join(root, "README.md"), "edited after failure");
+        const retry = await runJiveIn(root, args, NOBODY, platform);
+        const afterRetry = snapshot();
+        expect(errorOf(retry.exit)).toBeInstanceOf(BadPreconditionsError);
+        expect(retry.logs.join("\n")).not.toContain("unlinked from");
+        expect(refusals).toHaveLength(2);
+        expect(installs.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0, 0]);
+        for (const { cwd } of installs) expect(existsSync(cwd)).toBe(false);
+        const expectedRetry = { ...before, notes: e.Option.some("edited after failure") };
+        expect({ afterFailure, afterRetry }).toEqual({ afterFailure: before, afterRetry: expectedRetry });
+        const recovered = succeeded(await runJiveIn(root, args, NOBODY, host));
+        expect(recovered.logs.join("\n")).toContain("unlinked from");
+        expect(existsSync(app)).toBe(false);
+        for (const { link } of consumers) expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+        expect(readFileSync(path.join(root, "README.md"), "utf8")).toBe("edited after failure");
       } finally {
         registry.stop(true);
       }
