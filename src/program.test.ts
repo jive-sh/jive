@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -627,9 +627,7 @@ describe("jive in the nearest git repository", () => {
     return { root, app, inner, leaf };
   }
 
-  test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
-    const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
-    const name = "jive-test-ordinary";
+  async function loopbackRegistry(name: string) {
     const locked = "1.0.0";
     const newer = "1.1.0";
     const tarball = (version: string) => `/${name}/-/${name}-${version}.tgz`;
@@ -670,16 +668,111 @@ describe("jive in the nearest git repository", () => {
         return e.Option.isSome(maybeArchive) ? new Response(maybeArchive.value) : new Response("unpublished", { status: 404 });
       },
     });
+    const url = `http://127.0.0.1:${e.Option.getOrThrow(e.Option.fromUndefinedOr(registry.port))}/`;
+    const homeDirectory = mkdtempSync(path.join(scratch, "registry-home-"));
+    const env = {
+      PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+      HOME: homeDirectory,
+      BUN_INSTALL: path.join(homeDirectory, "bun"),
+      BUN_INSTALL_CACHE_DIR: path.join(homeDirectory, "cache"),
+      BUN_CONFIG_REGISTRY: url,
+      NPM_CONFIG_REGISTRY: url,
+    };
+    return { registry, url, env, requests, locked, newer, available, tarball };
+  }
+
+  for (const scenario of ["unpublished", "later failure", "available"]) {
+    test(`pkg unload restores registry copies only when every dependent can install them (${scenario})`, async () => {
+      const { root, app, inner, leaf } = unpublishedWorkspace(`unload-${scenario.replace(" ", "-")}`);
+      const name = "decomp-project-image";
+      const { registry, url, env, requests, locked, tarball } = await loopbackRegistry(name);
+      try {
+        const marker = path.join(root, "sibling-hook");
+        const scripts = { postinstall: `echo ran >> ${shellQuote(marker)}` };
+        const missing = "2.0.0-unpublished.73";
+        const sibling = "@acme/aoe2-in-browser";
+        const manifests = [
+          { folder: leaf, manifest: { name: sibling, version: missing, main: "index.js", scripts, dependencies: { [name]: scenario === "unpublished" ? missing : locked } } },
+          { folder: inner, manifest: { name: "@acme/inner", scripts, dependencies: { [name]: scenario === "available" ? locked : missing, [sibling]: missing } } },
+        ];
+        const link = (folder: string) => path.join(folder, "node_modules", name);
+        const lock = JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: {} });
+        for (const { folder, manifest } of manifests) {
+          writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
+          writeFileSync(path.join(folder, "bun.lock"), lock);
+          writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
+          mkdirSync(path.dirname(link(folder)));
+          symlinkSync(path.relative(path.dirname(link(folder)), app), link(folder), "dir");
+          writeFileSync(path.join(folder, "node_modules", "keep"), "user data");
+        }
+        const other = path.join(inner, "node_modules", sibling);
+        mkdirSync(path.dirname(other), { recursive: true });
+        symlinkSync(path.relative(path.dirname(other), leaf), other, "dir");
+        const modules = readFileSync(path.join(root, ".gitmodules"));
+        const index = sh(["git", "ls-files", "--stage"], root);
+        const checkout = sh(["git", "rev-parse", "HEAD"], app);
+        const exits: Array<number> = [];
+        const host = e.Layer.effect(
+          OSPlatform,
+          e.Effect.gen(function* () {
+            const real = yield* OSPlatform;
+            return Object.assign(Object.create(real), {
+              *spawnProcess(input: SpawnProcessInput) {
+                if (input.command !== "bun") return yield* real.spawnProcess(input);
+                const result = yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
+                exits.push(result.exitCode);
+                return result;
+              },
+            });
+          }),
+        ).pipe(e.Layer.provide(scratchHost));
+        const outcome = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
+        if (scenario === "available") {
+          succeeded(outcome);
+          expect(exits).toEqual([0, 0]);
+          expect(existsSync(app)).toBe(false);
+          expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).not.toContain(name);
+          expect(sh(["git", "ls-files", "--stage"], root)).not.toContain(name);
+          for (const { folder } of manifests) {
+            expect(packageJsonIn(link(folder))).toMatchObject({ name, version: locked });
+            expect(sh([process.execPath, "-e", `console.log(require("${name}"))`], folder)).toBe(locked);
+          }
+        } else {
+          expect(errorOf(outcome.exit)).toBeInstanceOf(BadPreconditionsError);
+          expect(requests).toContain(`/${name}`);
+          expect(sh(["git", "rev-parse", "HEAD"], app)).toBe(checkout);
+          expect(readFileSync(path.join(root, ".gitmodules"))).toEqual(modules);
+          expect(sh(["git", "ls-files", "--stage"], root)).toBe(index);
+          for (const { folder } of manifests) {
+            expect(existsSync(link(folder))).toBe(true);
+            expect(readlinkSync(link(folder))).toBe(path.relative(path.dirname(link(folder)), app));
+            expect(realpathSync(link(folder))).toBe(app);
+          }
+          if (scenario === "later failure") {
+            expect(exits[0]).toBe(0);
+            expect(exits).toHaveLength(2);
+            expect(requests).toContain(tarball(locked));
+          }
+        }
+        expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
+        expect(realpathSync(other)).toBe(leaf);
+        expect(existsSync(marker)).toBe(false);
+        for (const { folder, manifest } of manifests) {
+          expect(readFileSync(path.join(folder, "node_modules", "keep"), "utf8")).toBe("user data");
+          expect(readFileSync(path.join(folder, "package.json"), "utf8")).toBe(JSON.stringify(manifest));
+          expect(readFileSync(path.join(folder, "bun.lock"), "utf8")).toBe(lock);
+        }
+      } finally {
+        registry.stop(true);
+      }
+    }, 30_000);
+  }
+
+  test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
+    const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
+    const name = "jive-test-ordinary";
+    const { registry, url, env, requests, locked, newer, available, tarball } = await loopbackRegistry(name);
     try {
-      const url = `http://127.0.0.1:${e.Option.getOrThrow(e.Option.fromUndefinedOr(registry.port))}/`;
-      const env = {
-        PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
-        HOME: mkdtempSync(path.join(scratch, "mixed-home-")),
-        BUN_INSTALL: path.join(scratch, "mixed-bun"),
-        BUN_INSTALL_CACHE_DIR: path.join(scratch, "mixed-cache"),
-        BUN_CONFIG_REGISTRY: url,
-        NPM_CONFIG_REGISTRY: url,
-      };
       for (const folder of [app, inner, leaf]) writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
       // Lock the ordinary dependency before the unpublished pin is added. A fresh resolution would now pick 1.1.0.
       const consumer = { name: "decomp-project-image", version: "0.0.0", dependencies: { [name]: "^1.0.0" } };
