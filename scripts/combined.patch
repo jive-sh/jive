@@ -14,7 +14,7 @@ diff --git a/scripts/audit-daemons.ts b/scripts/audit-daemons.ts
 new file mode 100644
 --- /dev/null
 +++ b/scripts/audit-daemons.ts
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +import { BunFileSystem } from "@effect/platform-bun";
 +import * as e from "effect";
 +import { dirname, join } from "node:path";
@@ -23,7 +23,9 @@ new file mode 100644
 +const audit = e.Effect.gen(function* () {
 +  const maybeTarget = e.Option.fromUndefinedOr(process.env["JIVE_BUILD_TARGET"]);
 +  if (e.Option.isNone(maybeTarget) || maybeTarget.value === "") {
-+    if (process.env["GITHUB_ACTIONS"] === "true" && process.env["GITHUB_REPOSITORY"] === "jive-sh/jive") {
++    const maybeActions = e.Option.fromUndefinedOr(process.env["GITHUB_ACTIONS"]);
++    const maybeRepository = e.Option.fromUndefinedOr(process.env["GITHUB_REPOSITORY"]);
++    if (e.Option.contains(maybeActions, "true") && e.Option.contains(maybeRepository, "jive-sh/jive")) {
 +      return yield* e.Effect.fail("Missing JIVE_BUILD_TARGET in the daemon audit");
 +    }
 +    return;
@@ -123,7 +125,7 @@ diff --git a/scripts/daemon-audit/native-manager.ts b/scripts/daemon-audit/nativ
 new file mode 100644
 --- /dev/null
 +++ b/scripts/daemon-audit/native-manager.ts
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,149 @@
 +import * as e from "effect";
 +import assert from "node:assert/strict";
 +import { createHash } from "node:crypto";
@@ -183,7 +185,10 @@ new file mode 100644
 +    assert(stat.isFile() && stat.uid === uid && realpathSync(file) === file);
 +    const contents = readFileSync(file, "utf8");
 +    const program = mac ? `<key>ProgramArguments</key><array><string>${executable}</string></array>` : `ExecStart=${executable}`;
-+    assert(contents.split("\n").some((line) => line.trim() === program), "Refusing to manage a different executable");
++    assert(
++      contents.split("\n").some((line) => line.trim() === program),
++      "Refusing to manage a different executable",
++    );
 +    return contents;
 +  };
 +  const launchAgent = () => {
@@ -197,8 +202,13 @@ new file mode 100644
 +    if (mac) {
 +      assert(contents.includes("<key>RunAtLoad</key><true/>"));
 +      assert(contents.includes("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"));
-+      const overrides = command(["print-disabled", domain]).split("\n").filter((line) => line.includes(id));
-+      assert(overrides.every((line) => /=>\s*(enabled|false)\s*$/.test(line)), "LaunchAgent disabled");
++      const overrides = command(["print-disabled", domain])
++        .split("\n")
++        .filter((line) => line.includes(id));
++      assert(
++        overrides.every((line) => /=>\s*(enabled|false)\s*$/.test(line)),
++        "LaunchAgent disabled",
++      );
 +      const fields = launchAgent();
 +      assert(fields.includes("state = running") && fields.includes(`pid = ${pid}`));
 +    } else {
@@ -269,7 +279,7 @@ diff --git a/scripts/daemon-audit/native-restart.fixture.ts b/scripts/daemon-aud
 new file mode 100644
 --- /dev/null
 +++ b/scripts/daemon-audit/native-restart.fixture.ts
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,76 @@
 +import { BunRuntime, BunServices } from "@effect/platform-bun";
 +import * as e from "effect";
 +import { OSPlatformImpl } from "jive-abstract-library";
@@ -307,7 +317,11 @@ new file mode 100644
 +      OrganizationKeyImpl.mockLayer({}),
 +      WatchedCreateCacheImpl.mockLayer({}),
 +      NpmCredentialPosterNotDecidedImpl.mockLayer({}),
-+      MachineSignInImpl.mockLayer({ *waiting() { return e.Option.none(); } }),
++      MachineSignInImpl.mockLayer({
++        *waiting() {
++          return e.Option.none();
++        },
++      }),
 +      MachineIdentityImpl.mockLayer({}),
 +    ),
 +  ),
@@ -346,7 +360,7 @@ diff --git a/scripts/daemon-audit/native-restart.ts b/scripts/daemon-audit/nativ
 new file mode 100644
 --- /dev/null
 +++ b/scripts/daemon-audit/native-restart.ts
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,229 @@
 +import { BunFileSystem } from "@effect/platform-bun";
 +import * as e from "effect";
 +import type { EffectGen } from "effective-modules";
@@ -421,12 +435,13 @@ new file mode 100644
 +  };
 +  writeFileSync(join(source, "package.json"), JSON.stringify(manifest));
 +  const build = yield* e.Effect.tryPromise({
-+    try: () => Bun.build({
-+      entrypoints: [join(import.meta.dir, "native-restart.fixture.ts")],
-+      target: "bun",
-+      define: { FIXTURE_BIN: JSON.stringify(bin), FIXTURE_HOME: JSON.stringify(home) },
-+      compile: { outfile: join(source, "bin", SIGNING_COMMAND_NAME), autoloadPackageJson: false, autoloadDotenv: false, autoloadBunfig: false },
-+    }),
++    try: () =>
++      Bun.build({
++        entrypoints: [join(import.meta.dir, "native-restart.fixture.ts")],
++        target: "bun",
++        define: { FIXTURE_BIN: JSON.stringify(bin), FIXTURE_HOME: JSON.stringify(home) },
++        compile: { outfile: join(source, "bin", SIGNING_COMMAND_NAME), autoloadPackageJson: false, autoloadDotenv: false, autoloadBunfig: false },
++      }),
 +    catch: String,
 +  });
 +  assert(build.success, build.logs.map(String).join("\n"));
@@ -493,11 +508,21 @@ new file mode 100644
 +    chmodSync(join(pkg, "package.json"), 0o444);
 +    for (const dir of directories) chmodSync(dir, 0o555);
 +    sign();
-+    const registration = e.Schema.fromJsonString(e.Schema.Struct({
-+      id: e.Schema.String, executable: e.Schema.String, packageDir: e.Schema.String, name: e.Schema.String, packageName: e.Schema.String,
-+    }));
++    const registration = e.Schema.fromJsonString(
++      e.Schema.Struct({
++        id: e.Schema.String,
++        executable: e.Schema.String,
++        packageDir: e.Schema.String,
++        name: e.Schema.String,
++        packageName: e.Schema.String,
++      }),
++    );
 +    assert.deepEqual(e.Schema.decodeUnknownSync(registration)(text(record)), {
-+      id: manager.id, executable, packageDir: pkg, name: DAEMON_NAME, packageName: PACKAGE_NAME,
++      id: manager.id,
++      executable,
++      packageDir: pkg,
++      name: DAEMON_NAME,
++      packageName: PACKAGE_NAME,
 +    });
 +    const first = yield* ready();
 +    yield* e.Effect.log(`First signing refused while signed out. Waiting before crashing PID ${first}`);
@@ -517,23 +542,24 @@ new file mode 100644
 +    yield* manager.unregister();
 +    manager.noConflict();
 +  });
-+  const removeHome = (identity: ReturnType<typeof fileIdentity>) => e.Effect.gen(function* () {
-+    assert.deepEqual(fileIdentity(paths.jiveHome), identity);
-+    assert(lstatSync(paths.jiveHome).isDirectory());
-+    const maybeLast = readPidFile(paths.daemonPidFile);
-+    if (e.Option.isSome(maybeLast)) pids.add(maybeLast.value);
-+    for (const pid of pids) {
-+      for (let attempt = 0; attempt < 100 && mayBeRunning(pid); attempt++) yield* e.Effect.sleep("100 millis");
-+      assert(!mayBeRunning(pid), `Daemon PID ${pid} still exists`);
-+    }
-+    assert.deepEqual(fileIdentity(paths.jiveHome), identity);
-+    for (const dir of [dirname(record), dirname(log)]) {
-+      if (present(dir)) assert(lstatSync(dir).isDirectory() && realpathSync(dir) === dir);
-+    }
-+    for (const path of [paths.agentSocket, paths.daemonSocket, paths.daemonPidFile, record, log]) rmSync(path, { force: true });
-+    for (const dir of [dirname(record), dirname(log), paths.jiveHome]) if (present(dir)) rmdirSync(dir);
-+    assert(!present(paths.jiveHome));
-+  });
++  const removeHome = (identity: ReturnType<typeof fileIdentity>) =>
++    e.Effect.gen(function* () {
++      assert.deepEqual(fileIdentity(paths.jiveHome), identity);
++      assert(lstatSync(paths.jiveHome).isDirectory());
++      const maybeLast = readPidFile(paths.daemonPidFile);
++      if (e.Option.isSome(maybeLast)) pids.add(maybeLast.value);
++      for (const pid of pids) {
++        for (let attempt = 0; attempt < 100 && mayBeRunning(pid); attempt++) yield* e.Effect.sleep("100 millis");
++        assert(!mayBeRunning(pid), `Daemon PID ${pid} still exists`);
++      }
++      assert.deepEqual(fileIdentity(paths.jiveHome), identity);
++      for (const dir of [dirname(record), dirname(log)]) {
++        if (present(dir)) assert(lstatSync(dir).isDirectory() && realpathSync(dir) === dir);
++      }
++      for (const path of [paths.agentSocket, paths.daemonSocket, paths.daemonPidFile, record, log]) rmSync(path, { force: true });
++      for (const dir of [dirname(record), dirname(log), paths.jiveHome]) if (present(dir)) rmdirSync(dir);
++      assert(!present(paths.jiveHome));
++    });
 +  const unlock = e.Effect.sync(() => {
 +    for (const dir of directories) chmodSync(dir, 0o755);
 +  });
@@ -544,12 +570,13 @@ new file mode 100644
 +      mkdirSync(paths.jiveHome, { mode: 0o700 });
 +      return { identity: fileIdentity(paths.jiveHome), missing };
 +    }),
-+    ({ identity, missing }) => e.pipe(
-+      unregister,
-+      e.Effect.ensuring(removeHome(identity)),
-+      e.Effect.ensuring(e.Effect.sync(() => manager.removeEmptyDirectories(missing))),
-+      e.Effect.ensuring(unlock),
-+    ),
++    ({ identity, missing }) =>
++      e.pipe(
++        unregister,
++        e.Effect.ensuring(removeHome(identity)),
++        e.Effect.ensuring(e.Effect.sync(() => manager.removeEmptyDirectories(missing))),
++        e.Effect.ensuring(unlock),
++      ),
 +  );
 +  yield* exercise;
 +  return { temp, pids };
@@ -600,7 +627,7 @@ diff --git a/scripts/daemon-audit/runner.ts b/scripts/daemon-audit/runner.ts
 new file mode 100644
 --- /dev/null
 +++ b/scripts/daemon-audit/runner.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,55 @@
 +import * as e from "effect";
 +import assert from "node:assert/strict";
 +import { lstatSync, realpathSync } from "node:fs";
@@ -643,7 +670,9 @@ new file mode 100644
 +  assert.equal(context.RUNNER_OS, process.platform === "darwin" ? "macOS" : "Linux");
 +  assert.equal(context.RUNNER_ARCH, process.arch.toUpperCase());
 +  const { uid, homedir: home, username } = userInfo();
-+  assert(uid > 0 && uid === process.getuid?.() && uid === process.geteuid?.(), "Expected an unprivileged runner account");
++  const getuid = e.Option.getOrThrow(e.Option.fromUndefinedOr(process.getuid));
++  const geteuid = e.Option.getOrThrow(e.Option.fromUndefinedOr(process.geteuid));
++  assert(uid > 0 && uid === getuid() && uid === geteuid(), "Expected an unprivileged runner account");
 +  assert.equal(context.HOME, home);
 +  assert(isAbsolute(home) && realpathSync(home) === home && lstatSync(home).uid === uid);
 +  assert(isAbsolute(context.RUNNER_TEMP));
@@ -658,7 +687,7 @@ diff --git a/src/daemon-auto-upgrade.test.ts b/src/daemon-auto-upgrade.test.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/daemon-auto-upgrade.test.ts
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,486 @@
 +import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 +import * as e from "effect";
 +import {
@@ -859,9 +888,7 @@ new file mode 100644
 +  expect(record.packageName).toBe(PACKAGE_NAME);
 +  expect(record.executable).toBe(user.command);
 +  expect(record.workingDirectory).toBe(root);
-+  const servicePath = launchd
-+    ? join(user.home, "Library", "LaunchAgents", `${record.unit}.plist`)
-+    : join(user.home, ".config", "systemd", "user", record.unit);
++  const servicePath = launchd ? join(user.home, "Library", "LaunchAgents", `${record.unit}.plist`) : join(user.home, ".config", "systemd", "user", record.unit);
 +  const expected = launchd
 +    ? `launchctl bootstrap gui/${e.Option.getOrThrow(e.Option.fromUndefinedOr(process.getuid))()} ${servicePath}`
 +    : `systemctl --user restart ${record.unit}`;
@@ -1031,83 +1058,79 @@ new file mode 100644
 +    }
 +  }, 60_000);
 +
-+  test(
-+    "Bun replaces the installed package and one successor serves the original session",
-+    async () => {
-+      const home = mkdtempSync(join(scratch, "bun-"));
-+      const prefix = join(home, ".bun");
-+      const root = join(prefix, "install", "global");
-+      const packageDir = join(root, "node_modules", PACKAGE_NAME);
-+      const packageJson = join(packageDir, "package.json");
-+      const command = join(packageDir, "bin", DAEMON_NAME);
-+      const { server, downloads } = await packageRegistry();
++  test("Bun replaces the installed package and one successor serves the original session", async () => {
++    const home = mkdtempSync(join(scratch, "bun-"));
++    const prefix = join(home, ".bun");
++    const root = join(prefix, "install", "global");
++    const packageDir = join(root, "node_modules", PACKAGE_NAME);
++    const packageJson = join(packageDir, "package.json");
++    const command = join(packageDir, "bin", DAEMON_NAME);
++    const { server, downloads } = await packageRegistry();
++    try {
++      const registry = server.url.href;
++      const cache = join(home, "cache");
++      const args = ["add", "--no-cache", "-g", `${PACKAGE_NAME}@${previous}`, "--ignore-scripts", "--registry", registry];
++      const seed = Bun.spawn([process.execPath, ...args], {
++        cwd: home,
++        env: { HOME: home, PATH: manager, BUN_INSTALL: prefix, BUN_INSTALL_CACHE_DIR: cache },
++        stdin: "ignore",
++        stdout: "pipe",
++        stderr: "pipe",
++        timeout: 30_000,
++      });
++      const [status, stdout, stderr] = await Promise.all([seed.exited, new Response(seed.stdout).text(), new Response(seed.stderr).text()]);
++      expect(status, stdout + stderr).toBe(0);
++      const program = join(dirname(Bun.resolveSync(`${platformPackage}/package.json`, packageDir)), "multi-call-binary");
++      const owner = register({ install: { root, packageDir, packageJson, program, command }, username: "owner" });
++      const user = { ...owner, env: { ...owner.env, BUN_INSTALL_CACHE_DIR: cache, JIVE_TEST_PREFIX: prefix, JIVE_TEST_REGISTRY: registry } };
++      const { paths } = user;
++      const records = join(paths.jiveHome, "daemons");
++      const original = readdirSync(records);
++      expect(original).toHaveLength(1);
++      const Package = e.Schema.Struct({ name: e.Schema.NonEmptyString, version: e.Schema.NonEmptyString });
++      const decodePackage = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(Package));
++      const expectInstalled = (version: string) => {
++        expect(downloads.splice(0).sort()).toEqual([`/${version}.tgz`, `/${version}-latest-${platform}.tgz`].sort());
++        expect(decodePackage(text(packageJson))).toEqual({ name: PACKAGE_NAME, version });
++        expect(decodePackage(text(join(dirname(program), "package.json")))).toEqual({ name: PACKAGE_NAME, version: `${version}-latest-${platform}` });
++        expect(statSync(command).ino).toBe(statSync(program).ino);
++      };
++      expectInstalled(previous);
++      const oldProgram = statSync(command).ino;
++      const incumbent = start(user);
 +      try {
-+        const registry = server.url.href;
-+        const cache = join(home, "cache");
-+        const args = ["add", "--no-cache", "-g", `${PACKAGE_NAME}@${previous}`, "--ignore-scripts", "--registry", registry];
-+        const seed = Bun.spawn([process.execPath, ...args], {
-+          cwd: home,
-+          env: { HOME: home, PATH: manager, BUN_INSTALL: prefix, BUN_INSTALL_CACHE_DIR: cache },
-+          stdin: "ignore",
-+          stdout: "pipe",
-+          stderr: "pipe",
-+          timeout: 30_000,
-+        });
-+        const [status, stdout, stderr] = await Promise.all([seed.exited, new Response(seed.stdout).text(), new Response(seed.stderr).text()]);
-+        expect(status, stdout + stderr).toBe(0);
-+        const program = join(dirname(Bun.resolveSync(`${platformPackage}/package.json`, packageDir)), "multi-call-binary");
-+        const owner = register({ install: { root, packageDir, packageJson, program, command }, username: "owner" });
-+        const user = { ...owner, env: { ...owner.env, BUN_INSTALL_CACHE_DIR: cache, JIVE_TEST_PREFIX: prefix, JIVE_TEST_REGISTRY: registry } };
-+        const { paths } = user;
-+        const records = join(paths.jiveHome, "daemons");
-+        const original = readdirSync(records);
-+        expect(original).toHaveLength(1);
-+        const Package = e.Schema.Struct({ name: e.Schema.NonEmptyString, version: e.Schema.NonEmptyString });
-+        const decodePackage = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(Package));
-+        const expectInstalled = (version: string) => {
-+          expect(downloads.splice(0).sort()).toEqual([`/${version}.tgz`, `/${version}-latest-${platform}.tgz`].sort());
-+          expect(decodePackage(text(packageJson))).toEqual({ name: PACKAGE_NAME, version });
-+          expect(decodePackage(text(join(dirname(program), "package.json")))).toEqual({ name: PACKAGE_NAME, version: `${version}-latest-${platform}` });
-+          expect(statSync(command).ino).toBe(statSync(program).ino);
-+        };
-+        expectInstalled(previous);
-+        const oldProgram = statSync(command).ino;
-+        const incumbent = start(user);
-+        try {
-+          await confirm({ user, daemon: incumbent, version: previous });
-+          const saved = text(paths.sessionFile);
-+          writeFileSync(user.published, "");
-+          expect(await incumbent.child.exited, text(incumbent.log)).toBe(75);
-+          expect(text(user.calls).trim().split("\n")).toEqual([info, add, join(packageDir, "postinstall.cjs")]);
-+          expectInstalled(latest);
-+          expect(statSync(command).ino).not.toBe(oldProgram);
-+          expect(text(paths.sessionFile)).toBe(saved);
-+          expect(existsSync(paths.daemonPidFile)).toBe(false);
-+          expect(readdirSync(records)).toEqual(original);
-+        } finally {
-+          await stop(incumbent);
-+        }
-+
-+        // Follow the recorded restart with a competing start while the successor is serving requests.
-+        const successor = restartRegistered(user, root);
-+        try {
-+          expect(successor.child.pid).not.toBe(incumbent.child.pid);
-+          await waitFor(successor, `Listening on ${paths.daemonSocket}`);
-+          const extra = Bun.spawn([command], { cwd: user.home, env: user.env, stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 5_000 });
-+          const [code, message] = await Promise.all([extra.exited, new Response(extra.stderr).text()]);
-+          expect(code, message).toBe(0);
-+          expect(message).toContain(`${DAEMON_NAME} ${successor.child.pid} already serves ${paths.agentSocket}; standing down`);
-+          await confirm({ user, daemon: successor, version: latest });
-+          await waitFor(successor, `Keeping ${PACKAGE_NAME} ${latest} up to date`);
-+        } finally {
-+          await stop(successor);
-+        }
++        await confirm({ user, daemon: incumbent, version: previous });
++        const saved = text(paths.sessionFile);
++        writeFileSync(user.published, "");
++        expect(await incumbent.child.exited, text(incumbent.log)).toBe(75);
++        expect(text(user.calls).trim().split("\n")).toEqual([info, add, join(packageDir, "postinstall.cjs")]);
++        expectInstalled(latest);
++        expect(statSync(command).ino).not.toBe(oldProgram);
++        expect(text(paths.sessionFile)).toBe(saved);
++        expect(existsSync(paths.daemonPidFile)).toBe(false);
++        expect(readdirSync(records)).toEqual(original);
 +      } finally {
-+        server.stop(true);
++        await stop(incumbent);
 +      }
-+    },
-+    120_000,
-+  );
++
++      // Follow the recorded restart with a competing start while the successor is serving requests.
++      const successor = restartRegistered(user, root);
++      try {
++        expect(successor.child.pid).not.toBe(incumbent.child.pid);
++        await waitFor(successor, `Listening on ${paths.daemonSocket}`);
++        const extra = Bun.spawn([command], { cwd: user.home, env: user.env, stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 5_000 });
++        const [code, message] = await Promise.all([extra.exited, new Response(extra.stderr).text()]);
++        expect(code, message).toBe(0);
++        expect(message).toContain(`${DAEMON_NAME} ${successor.child.pid} already serves ${paths.agentSocket}; standing down`);
++        await confirm({ user, daemon: successor, version: latest });
++        await waitFor(successor, `Keeping ${PACKAGE_NAME} ${latest} up to date`);
++      } finally {
++        await stop(successor);
++      }
++    } finally {
++      server.stop(true);
++    }
++  }, 120_000);
 +
 +  test("a project dependency never asks the package manager for an upgrade", async () => {
 +    const installed = install("project");
