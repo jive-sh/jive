@@ -190,7 +190,7 @@ diff --git a/src/modules/daemon-client/native-restart.ts b/src/modules/daemon-cl
 new file mode 100644
 --- /dev/null
 +++ b/src/modules/daemon-client/native-restart.ts
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,198 @@
 +import * as e from "effect";
 +import type { EffectGen } from "effective-modules";
 +import assert from "node:assert/strict";
@@ -210,10 +210,20 @@ new file mode 100644
 +const connect = (path: string) =>
 +  e.Effect.callback<void, string>((resume) => {
 +    const socket = createConnection(path);
-+    socket.once("connect", () => resume(e.Effect.void));
-+    socket.once("error", (error) => resume(e.Effect.fail(`${path}: ${error.message}`)));
-+    socket.setTimeout(2_000, () => resume(e.Effect.fail(`Timed out connecting to ${path}`)));
-+    return e.Effect.sync(() => socket.destroy());
++    const close = () => socket.destroy();
++    socket.once("connect", () => {
++      close();
++      resume(e.Effect.void);
++    });
++    socket.once("error", (error) => {
++      close();
++      resume(e.Effect.fail(`${path}: ${error.message}`));
++    });
++    socket.setTimeout(2_000, () => {
++      close();
++      resume(e.Effect.fail(`Timed out connecting to ${path}`));
++    });
++    return e.Effect.sync(close);
 +  });
 +
 +const proof = e.Effect.gen(function* () {

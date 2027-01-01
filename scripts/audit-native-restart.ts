@@ -63,8 +63,19 @@ const audit = e.Effect.gen(function* () {
   // Keep the runner account's actual manager context. Never pass job credentials to the test.
   const context: Record<string, string> = {};
   for (const name of [
-    "HOME", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "TMPDIR",
-    "GITHUB_REF", "GITHUB_ACTIONS", "GITHUB_REPOSITORY", "RUNNER_ENVIRONMENT", "RUNNER_TEMP", "JIVE_BUILD_TARGET",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "TMPDIR",
+    "GITHUB_REF",
+    "GITHUB_ACTIONS",
+    "GITHUB_REPOSITORY",
+    "RUNNER_ENVIRONMENT",
+    "RUNNER_TEMP",
+    "JIVE_BUILD_TARGET",
   ]) {
     const maybeValue = e.Option.fromUndefinedOr(process.env[name]);
     if (e.Option.isSome(maybeValue)) context[name] = maybeValue.value;
