@@ -7,6 +7,7 @@ import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
 import { LinkResult, LinkScope, type IBun, type WorkspaceInstall, type WorkspaceLink } from "./interface";
 
+const UNLOAD_PREFIX = ".jive-unload-";
 const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** A dependent naming one of these already chose a local copy itself. */
@@ -172,6 +173,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     }
     return yield* e.pipe(
       e.Effect.gen({ self: this }, function* () {
+        // Check all dependents before installing anything. A stopped process cannot run scoped cleanup.
+        for (const dependent of packages) {
+          if (dependent.realDirectory !== removed.realDirectory) yield* this.checkInterruptedUnload(dependent, removed);
+        }
         const replacements: Array<Replacement> = [];
         for (const dependent of packages) {
           if (dependent.realDirectory === removedRealPath) continue;
@@ -200,6 +205,45 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     );
   }
 
+  /** An interrupted swap leaves the old link in the dependent's staging directory. Never discard that evidence. */
+  private *checkInterruptedUnload(
+    dependent: WorkspacePackage,
+    removed: WorkspacePackage,
+  ): EffectGen<void, BadPreconditionsError | e.PlatformError.PlatformError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const directory = dependent.realDirectory;
+    const pending = (yield* fs.readDirectory(directory)).filter((entry) => entry.startsWith(UNLOAD_PREFIX));
+    if (pending.length === 0) return;
+    const link = nodeModulesEntry(directory, removed.name);
+    const recovery = new BadPreconditionsError({
+      cause: `An unfinished package unload needs review in ${directory}`,
+      fix: `Check ${link} and the ${UNLOAD_PREFIX} folders in ${directory}. Recover any changes and move those folders outside the workspace before retrying`,
+    });
+    const maybeStage = e.Array.head(pending);
+    if (pending.length !== 1 || e.Option.isNone(maybeStage)) return yield* recovery;
+    const stage = path.join(directory, maybeStage.value);
+    if ((yield* fs.lstat(stage)).type !== "Directory") return yield* recovery;
+    const original = path.join(stage, "original");
+    if (!(yield* this.isSymlink(original))) return yield* recovery;
+    const maybePin = e.Option.fromUndefinedOr(dependenciesOf(dependent.manifest).get(removed.name));
+    if (e.Option.isNone(maybePin) || LOCAL_SPECIFIER.test(maybePin.value)) return yield* recovery;
+    if ((yield* fs.lstat(path.join(stage, "package.json"))).type !== "File") return yield* recovery;
+    const maybeManifest = yield* this.readManifest(stage);
+    if (e.Option.isNone(maybeManifest) || dependenciesOf(maybeManifest.value).get(removed.name) !== maybePin.value) return yield* recovery;
+    if ((yield* this.missingParents(directory, link)).length > 0) return yield* recovery;
+    // Derive the destination from the current workspace. Never follow or move a saved link from the staging folder.
+    const target = path.relative(path.dirname(link), removed.realDirectory);
+    if ((yield* fs.readLink(original)) !== target) return yield* recovery;
+    const current = yield* e.Effect.result(fs.lstat(link));
+    if (e.Result.isSuccess(current) || current.failure.reason._tag !== "NotFound") return yield* recovery;
+    // Creating a symlink refuses an occupied name, even if another process just filled the gap.
+    yield* fs.symlink(target, link);
+    return yield* new BadPreconditionsError({
+      cause: `The previous unload stopped. Restored the workspace link at ${link}`,
+      fix: `Review ${stage} and move it outside the workspace before retrying`,
+    });
+  }
+
   private *stageReplacement(
     dependent: WorkspacePackage,
     name: string,
@@ -213,7 +257,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     }
     const fs = this.getDependency(e.FileSystem.FileSystem);
     // Install just this pin. Other dependencies may themselves be unpublished workspace links.
-    const directory = yield* fs.makeTempDirectoryScoped({ directory: dependent.realDirectory, prefix: ".jive-unload-" });
+    const directory = yield* fs.makeTempDirectoryScoped({ directory: dependent.realDirectory, prefix: UNLOAD_PREFIX });
     for (const file of ["bun.lock", "bun.lockb"]) {
       const source = path.join(dependent.realDirectory, file);
       if (yield* fs.exists(source)) yield* fs.copyFile(source, path.join(directory, file));
