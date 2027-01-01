@@ -13,7 +13,13 @@ import {
 export function workflowClient(layer: ReturnType<typeof fakeServers>["layer"]) {
   return e.Layer.succeed(WorkflowClientFactory, (run) => {
     const execute = async (call: WorkflowTransport) => {
-      const result = await e.Effect.runPromise(e.pipe(e.Effect.gen(() => run(call)), e.Effect.provide(layer), e.Effect.result));
+      const result = await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(() => run(call)),
+          e.Effect.provide(layer),
+          e.Effect.result,
+        ),
+      );
       return e.Result.isSuccess(result) ? result.success : Promise.reject(result.failure);
     };
     return createWorkflowViewClient({
