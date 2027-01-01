@@ -41,15 +41,20 @@ function candidateManifest(source: string): string {
   delete scripts["audit:lock-rehearsal"];
   scripts["jive:cicd:audit"] = "bun run --sequential --no-exit-on-error audit:library audit:design audit:windows-pid";
   const base = { ...manifest, scripts };
-  requireBlob(JSON.stringify(base, null, 2) + "\n", "508f8dc25bec010a1ae7e925335c3fe07ac6dae6");
+  requireBlob(e.Formatter.formatJson(base, { space: 2 }) + "\n", "508f8dc25bec010a1ae7e925335c3fe07ac6dae6");
   const dependencies = { ...base.dependencies, [organization]: "0.107.1", [platform]: "6.13.1" };
-  return JSON.stringify({ ...base, dependencies }, null, 2) + "\n";
+  return e.Formatter.formatJson({ ...base, dependencies }, { space: 2 }) + "\n";
 }
 
 function checkLock(text: string, sdk: string): void {
   const lock = e.Schema.decodeUnknownSync(Lock)(Bun.JSONC.parse(text));
-  if (lock.packages[organization]?.[0] !== organization + "@" + sdk || lock.packages[platform]?.[0] !== platform + "@6.13.1") {
-    throw new Error("Unexpected organization or workflow platform resolution");
+  const maybeSdk = e.Record.get(lock.packages, organization);
+  const maybePlatform = e.Record.get(lock.packages, platform);
+  if (e.Option.isNone(maybeSdk) || maybeSdk.value[0] !== organization + "@" + sdk) {
+    throw new Error("Unexpected organization resolution");
+  }
+  if (e.Option.isNone(maybePlatform) || maybePlatform.value[0] !== platform + "@6.13.1") {
+    throw new Error("Unexpected workflow platform resolution");
   }
 }
 
