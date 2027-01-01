@@ -19,7 +19,7 @@ test.each([
 test("create keeps JSON values nested under fields and leaves event selection to the workflow", () => {
   const fields = { name: "a=b", extra: [true, 3, { event: "nested" }], sessionToken: "data" };
   const json = JSON.stringify(fields);
-  const request = { _tag: "CreateTask", name: "release", fields };
+  const request = { _tag: "CreateTask" as const, name: "release", fields };
   expect(parse("task", "create", "--fields", json)).toEqual(e.Result.succeed({ ...request, maybeEvent: e.Option.none() }));
   const withEvent = e.Result.succeed({ ...request, maybeEvent: e.Option.some("arrived") });
   expect(parse("task", "create", "--fields", json, "--event", "arrived")).toEqual(withEvent);
