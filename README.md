@@ -184,6 +184,11 @@ Installing registers `jive-daemon` to start at login (a LaunchAgent on macOS, a
 you, a scheduled task on Windows). `jive-daemon` writes its log to `~/.jive/logs/<daemon-id>.log` with copy-truncate
 rotation at 10 MiB keeping up to 3 rotated generations (`.log.1` through `.log.3`).
 
+If someone else installed Jive globally, run `jive user whoami` from your own account. Jive registers
+and starts your daemon even when you can only read the installation. Signing a commit or using
+`jive org <organization> ssh` also starts it. Each user has a separate session and log.
+On Linux, this first use leaves the system's logout policy unchanged.
+
 ## Commands
 
 Use `jive pkg` to work with packages, `jive user` to manage this machine's session and `jive org` to manage
@@ -469,7 +474,7 @@ recognize that key for SSH access and for commit verification. Jive needs no Git
 
 For a connection or signature, the wrappers require a confirmed session before starting OpenSSH. Run `jive user whoami` to check
 the session and `jive user login` if it has ended. If the daemon is unavailable, `jive daemons` shows its status
-and log. `jive upgrade` registers and starts it again. A client talking to the agent directly sees only
+and log. Sign in to the computer again if the service manager is unavailable. A client talking to the agent directly sees only
 `agent refused operation` on refusal.
 
 Jive keeps Git settings local to each repository and leaves `~/.ssh` untouched.
@@ -623,4 +628,6 @@ daemon against a fake server and talk directly over `~/.jive/jive-daemon.sock`: 
 cleanup, owner-only socket permissions, sign-in end to end into `~/.jive/session.json` (the request signed with the
 machine's key and naming the program, two sign-ins sharing one request, and two separate `jive user login`-style processes
 getting one request), a session `jive user login` stored, a restart, posting, sign-out, protocol refusal, and a second daemon
-standing down. Not covered by tests: registration with the OS service manager, Linux, and Windows.
+standing down. The [registration test](src/modules/daemon-client/registration.test.ts) uses simulated
+Linux and macOS service managers with real sockets. It checks that a stopped daemon restarts after
+`SIGKILL` and still requires sign-in. It does not change the runner's actual login services.

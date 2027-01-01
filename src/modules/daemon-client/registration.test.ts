@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import * as e from "effect";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DAEMON_NAME, PACKAGE_NAME, SIGNING_COMMAND_NAME } from "@/constants";
@@ -54,12 +54,12 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       for (const tool of ["systemctl", "loginctl", "launchctl"]) {
         writeFileSync(join(fakeBin, tool), `#!/bin/sh\necho "${tool} $*" >> "$HOME/calls"\n`, { mode: 0o755 });
       }
-      const sign = (executable: string) => {
+      const sign = (executable: string, environment = env) => {
         const entrypoint = join(import.meta.dir, "..", "..", "entrypoints", "jive-ssh-sign.ts");
         const key = join(paths.organizationPublicKeyDirectory, "demo.pub");
         const child = Bun.spawn([executable, entrypoint, "-Y", "sign", "-f", key, "-n", "git"], {
           cwd: home,
-          env,
+          env: environment,
           stdin: "ignore",
           stdout: "ignore",
           stderr: "pipe",
@@ -68,23 +68,34 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
         return child;
       };
 
+      const expectNoRegistration = async (child: ReturnType<typeof sign>) => {
+        expect(await child.exited).toBe(255);
+        expect(await new Response(child.stderr).text()).toContain("daemon is not running");
+        expect(existsSync(calls)).toBe(false);
+      };
+      const ci = { ...env, CI: "true" };
+      await expectNoRegistration(sign(command, ci));
       const checkout = join(scratch, "project", "dist", "base", "bin", SIGNING_COMMAND_NAME);
       mkdirSync(dirname(checkout), { recursive: true });
       linkSync(command, checkout);
-      const local = sign(checkout);
-      expect(await local.exited).toBe(255);
-      expect(await new Response(local.stderr).text()).toContain("daemon is not running");
-      expect(existsSync(calls)).toBe(false);
+      await expectNoRegistration(sign(checkout));
 
       const nested = join(root, "node_modules", "another-tool", "node_modules", PACKAGE_NAME, "bin", SIGNING_COMMAND_NAME);
       mkdirSync(dirname(nested), { recursive: true });
       linkSync(command, nested);
       copyFileSync(join(pkg, "package.json"), join(dirname(dirname(nested)), "package.json"));
       linkSync(daemon, join(dirname(nested), DAEMON_NAME));
-      const dependency = sign(nested);
-      expect(await dependency.exited).toBe(255);
-      expect(await new Response(dependency.stderr).text()).toContain("daemon is not running");
-      expect(existsSync(calls)).toBe(false);
+      await expectNoRegistration(sign(nested));
+
+      // The command is in the global package, but neither a symlink nor a different executable is its daemon.
+      rmSync(daemon);
+      symlinkSync(checkout, daemon);
+      await expectNoRegistration(sign(command));
+      rmSync(daemon);
+      writeFileSync(daemon, "#!/bin/sh\nexit 1\n", { mode: 0o555 });
+      await expectNoRegistration(sign(command));
+      rmSync(daemon);
+      linkSync(command, daemon);
 
       for (const directory of locked) chmodSync(directory, 0o555);
       const first = sign(command);
