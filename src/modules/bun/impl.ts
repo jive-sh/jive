@@ -5,7 +5,7 @@ import { currentEnvironment, OSPlatform, SPAWN_PROCESS_DEFAULTS } from "jive-abs
 import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
-import { LinkResult, LinkScope, type IBun, type WorkspaceLink } from "./interface";
+import { LinkResult, LinkScope, type IBun, type WorkspaceInstall, type WorkspaceLink } from "./interface";
 
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** A dependent naming one of these already chose a local copy itself. */
@@ -37,8 +37,42 @@ interface WorkspacePackage {
 }
 
 export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho, OSPlatform, e.FileSystem.FileSystem) implements IBun {
-  *install({ directory, packageName }: { readonly directory: string; readonly packageName: string }): EffectGen<void, BadPreconditionsError> {
-    yield* this.bunIn(directory, packageName, ["install"]);
+  *install({ directory, packageName, workspaceRoot, repositories }: WorkspaceInstall): EffectGen<void, BadPreconditionsError> {
+    const root = yield* this.realPath(workspaceRoot);
+    const checkout = yield* this.realPath(directory);
+    const packages = (yield* this.workspacePackages(repositories)).filter(({ realDirectory }) => {
+      const relative = path.relative(root, realDirectory);
+      return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
+    });
+    const maybeLoaded = e.Array.findFirst(packages, (pkg) => pkg.realDirectory === checkout && pkg.name === packageName);
+    const links: Array<string> = [];
+    if (e.Option.isSome(maybeLoaded)) {
+      // Bun resolves the target of link: without traversing its manifest. Prepare the reachable links ourselves.
+      // Only the loaded checkout gets an install, so no sibling's install scripts are implicitly trusted.
+      const byName = Map.groupBy(packages, ({ name }) => name);
+      const reachable = new Set<WorkspacePackage>([maybeLoaded.value]);
+      for (const dependent of reachable) {
+        for (const [name, specifier] of dependenciesOf(dependent.manifest)) {
+          // A transitive package's development tools are unrelated to running the loaded package.
+          if (dependent !== maybeLoaded.value && !e.Option.exists(dependent.manifest.dependencies, (entries) => Object.hasOwn(entries, name))) continue;
+          const maybeCandidates = e.Option.fromUndefinedOr(byName.get(name));
+          if (e.Option.isNone(maybeCandidates) || maybeCandidates.value.length !== 1 || dependent.name === name) continue;
+          const maybeCandidate = e.Array.head(maybeCandidates.value);
+          if (e.Option.isNone(maybeCandidate) || !canLinkBeforeInstall(dependent.manifest, maybeCandidate.value, specifier)) continue;
+          const dependency = maybeCandidate.value;
+          const result = yield* this.link({ dependent, dependency, specifier, scope: LinkScope.Workspace() });
+          if (result._tag !== "Linked") continue;
+          reachable.add(dependency);
+          if (dependent === maybeLoaded.value) {
+            const relative = path.relative(directory, result.target).split(path.sep).join("/");
+            links.push(`${name}@link:./${relative}`);
+          }
+        }
+      }
+    }
+    // An ordinary install still resolves the original registry pins even if the links already exist.
+    // Supply the replacements in memory, keeping the original working directory, package.json and lockfile.
+    yield* this.bunIn(directory, packageName, links.length === 0 ? ["install"] : ["add", "--no-save", ...links]);
   }
 
   *installPublishedDependencies({
@@ -102,7 +136,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
           result:
             candidates.length > 1
               ? LinkResult.SameName({ directories: candidates.map((candidate) => candidate.directory) })
-              : yield* this.link({ dependent, dependency, specifier }),
+              : yield* this.link({ dependent, dependency, specifier, scope }),
         });
       }
     }
@@ -141,19 +175,52 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     dependent,
     dependency,
     specifier,
+    scope,
   }: {
     readonly dependent: WorkspacePackage;
     readonly dependency: WorkspacePackage;
     readonly specifier: string;
+    readonly scope: LinkScope;
   }): EffectGen<LinkResult, BadPreconditionsError> {
     if (LOCAL_SPECIFIER.test(specifier)) return LinkResult.LocalSpecifier();
+    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(dependency.name)) return LinkResult.NotInstalled();
     const linkPath = nodeModulesEntry(dependent.directory, dependency.name);
-    if (!(yield* this.pathExistsWithoutFollowing(linkPath))) return LinkResult.NotInstalled();
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const missing: Array<string> = [];
+    // Check both ancestors before inspecting or removing an entry. A redirected scope can hide an unrelated installation.
+    for (const parent of new Set([path.join(dependent.directory, "node_modules"), path.dirname(linkPath)])) {
+      const info = yield* e.Effect.result(fs.lstat(parent));
+      if (e.Result.isFailure(info)) {
+        if (info.failure.reason._tag !== "NotFound") return yield* BadPreconditionsError.fromInternalError(`Failed to inspect ${parent}`, info.failure.message);
+        missing.push(parent);
+      } else if (info.success.type !== "Directory") {
+        return yield* new BadPreconditionsError({
+          cause: `Cannot link ${dependency.name} through ${parent}`,
+          fix: "Use a regular node_modules directory and scope folder, then try again",
+        });
+      }
+    }
+    const installed = missing.length === 0 && (yield* this.pathExistsWithoutFollowing(linkPath));
+    if (!installed && (scope._tag !== "Workspace" || !canLinkBeforeInstall(dependent.manifest, dependency, specifier))) return LinkResult.NotInstalled();
     const maybeTarget = yield* this.linkTarget(dependency);
     if (maybeTarget._tag !== "Linked") return maybeTarget;
     const { target } = maybeTarget;
-    if ((yield* this.isSymlink(linkPath)) && (yield* this.realPath(linkPath)) === (yield* this.realPath(target))) return maybeTarget;
-    yield* this.removePath(linkPath);
+    if (installed) {
+      if ((yield* this.isSymlink(linkPath)) && (yield* this.realPath(linkPath)) === (yield* this.realPath(target))) return maybeTarget;
+      if (!e.Option.contains(yield* this.packageName(linkPath), dependency.name)) {
+        return yield* new BadPreconditionsError({
+          cause: `The existing entry at ${linkPath} is not an installation of ${dependency.name}`,
+          fix: "Move the unrelated entry out of the way and try again",
+        });
+      }
+      yield* this.removePath(linkPath);
+    }
+    for (const parent of missing) {
+      yield* e.pipe(
+        fs.makeDirectory(parent),
+        e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to create ${parent}`, message)),
+      );
+    }
     // Relative, as `bun link` writes it, so the link survives the workspace moving.
     yield* e.pipe(
       this.getDependency(e.FileSystem.FileSystem).symlink(path.relative(path.dirname(linkPath), target), linkPath),
@@ -282,6 +349,14 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
       e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Failed to remove ${target}`, message)),
     );
   }
+}
+
+/** Before an install, only a matching required package may supply a missing entry. Leave optional and peer-only choices to Bun. */
+function canLinkBeforeInstall(manifest: PackageManifest, dependency: WorkspacePackage, specifier: string): boolean {
+  const { name, maybeVersion } = dependency;
+  if (!e.Option.exists(maybeVersion, (version) => Bun.semver.satisfies(version, specifier))) return false;
+  if (e.Option.exists(manifest.optionalDependencies, (entries) => Object.hasOwn(entries, name))) return false;
+  return [manifest.dependencies, manifest.devDependencies].some((maybeField) => e.Option.exists(maybeField, (entries) => Object.hasOwn(entries, name)));
 }
 
 /** Each workspace dependency once, from the first field naming it (a runtime dependency before a dev or peer one). */

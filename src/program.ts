@@ -151,7 +151,7 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
           if (rewritten > 0)
             yield* e.Effect.log(`Moved ${rewritten} other submodule URL${rewritten === 1 ? "" : "s"} in ${path.join(workspaceRoot, ".gitmodules")} to https`);
           const bun = yield* modules.bun;
-          yield* bun.install({ directory: location.absolutePath, packageName });
+          yield* bun.install({ directory: location.absolutePath, packageName, workspaceRoot, repositories });
           yield* logLinks({
             workspaceRoot,
             links: yield* bun.linkWorkspace({ repositories, scope: LinkScope.Touching({ directory: location.absolutePath }) }),
