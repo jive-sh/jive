@@ -494,6 +494,18 @@ describe("unloading a submodule", () => {
     expect(git(nested, "rev-parse", "HEAD")).toBe(git(source, "rev-parse", "HEAD"));
   });
 
+  test("keeps a nested linked worktree, its Git pointer and its edits", async () => {
+    const nested = path.join(checkout, ".private", "worktree");
+    git(checkout, "worktree", "add", "-q", "--detach", nested, "HEAD");
+    const pointer = readFileSync(path.join(nested, ".git"), "utf8");
+    const file = path.join(nested, "package.json");
+    writeFileSync(file, "worktree edit");
+    await refused();
+    expect(readFileSync(file, "utf8")).toBe("worktree edit");
+    expect(readFileSync(path.join(nested, ".git"), "utf8")).toBe(pointer);
+    expect(git(nested, "rev-parse", "HEAD")).toBe(git(checkout, "rev-parse", "HEAD"));
+  });
+
   test("protects an unrecorded local commit, including a detached HEAD", async () => {
     git(checkout, "checkout", "-q", "--detach");
     git(checkout, "commit", "-qm", "only here", "--allow-empty");

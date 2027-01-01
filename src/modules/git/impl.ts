@@ -107,6 +107,15 @@ export class GitImpl
     const maybeLink = e.Option.fromNullOr(/^H 100644 [0-9a-f]+ 0\t\.gitmodules\0H 160000 ([0-9a-f]+) 0\t([^\0]+)\0$/.exec(index));
     if (e.Option.isNone(maybeLink) || maybeLink.value[2] !== relativePath) return yield* ambiguous;
     const [, commit = ""] = maybeLink.value;
+    const staged = yield* this.removalQuery(workspaceRoot, [
+      "diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", "--", ".gitmodules", relativePath,
+    ]);
+    if (staged !== "") {
+      return yield* new BadPreconditionsError({
+        cause: `Cannot unload ${relativePath} while these workspace entries are staged: ${staged.split("\0").filter(Boolean).join(", ")}`,
+        fix: `Review the staged changes with \`git diff --cached -- .gitmodules ${relativePath}\` and commit the intended workspace changes before retrying`,
+      });
+    }
     const changes = yield* this.removalQuery(workspaceRoot, ["status", "--porcelain=v1", "--ignore-submodules=none", "--", ".gitmodules", relativePath]);
     if (changes !== "") return yield* localWork(relativePath);
     const moduleRoot = path.join(gitDirectory, "modules");
@@ -130,6 +139,12 @@ export class GitImpl
     const head = yield* this.removalQuery(checkout, ["rev-parse", "--verify", "HEAD"]);
     if (head.trim() !== commit) return yield* localWork(checkout);
     const status = yield* this.removalQuery(checkout, ["status", "--porcelain=v1", "--ignore-submodules=none", "--untracked-files=all", "--ignored"]);
+    if (status.startsWith("!! ")) {
+      return yield* new BadPreconditionsError({
+        cause: `Cannot unload ${checkout} because it contains ignored files`,
+        fix: "Review them with \`git status --ignored\` in the checkout and move any files you want to keep outside it before retrying",
+      });
+    }
     if (status !== "") return yield* localWork(checkout);
 
     // Status can hide assume-unchanged files, nested .git directories and ignored files inside a clean submodule.
