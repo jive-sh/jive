@@ -8,7 +8,7 @@ const workflow = "release";
 const task = "id-with=opaque-value";
 const list = { _tag: "ListTasks", name: workflow } as const;
 const notes = { _tag: "TaskNotes", name: workflow, task } as const;
-const latest = { id: "z", createdAt: 2000, fields: { x: [true, { version: "5" }] }, at: { manual: "review" } };
+const latest = { id: "m", createdAt: 2000, fields: { x: [true, { version: "5" }] }, at: { manual: "review" } };
 const oldest = { id: "a", fields: {}, at: { end: "published" }, endedAs: "published" };
 const first = { workflow, at: 1000, note: "a\nb" };
 const last = { workflow, at: 2000, step: "review", by: { workflow: "writer", step: "submit", task: "other" }, note: "ok" };
@@ -29,7 +29,7 @@ test("the active workflow parser and Tab keep unsupported task reads hidden", ()
   expect(e.Result.isFailure(parseWorkflowWords("workflow", [workflow, "task", task, "notes"]))).toBe(true);
 });
 
-test("task rows keep server order across an empty page and carry opaque cursors unchanged", () => {
+test("tasks stay newest first across an empty page, including a manual queue for a step with multiple incoming lines", () => {
   const pages = new WorkflowTaskPages(list);
   const firstPage = e.Schema.Struct({ numItems: e.Schema.Literal(50), cursor: e.Schema.Null });
   expect(e.Schema.is(firstPage)(pages.paginationOpts)).toBe(true);
@@ -37,20 +37,27 @@ test("task rows keep server order across an empty page and carry opaque cursors 
   expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "opaque+/=" });
   expect(pages.accept(more([], "next"))).toEqual(e.Result.succeed(e.Option.none()));
   expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "next" });
-  const output = finish(pages, done([oldest]));
-  const start = 'Task "z"  Manual queue for "review"  Created at 1970-01-01T00:00:02.000Z  Fields {"x":[true,{"version":"5"}]}';
+  const previous = { id: "z", createdAt: 1000, fields: {}, at: { line: "incoming" } };
+  const output = finish(pages, done([previous, oldest]));
+  const start = 'Task "m"  Manual queue for "review"  Created at 1970-01-01T00:00:02.000Z  Fields {"x":[true,{"version":"5"}]}';
+  const middle = 'Task "z"  Line "incoming"  Created at 1970-01-01T00:00:01.000Z  Fields {}';
   const end = 'Task "a"  End "published"  Ended as "published"  Fields {}';
-  expect(output).toBe([start, end].join("\n"));
+  expect(output).toBe([start, middle, end].join("\n"));
   expect(e.Result.isFailure(pages.accept(done([])))).toBe(true);
 });
 
-test("notes keep their order, source step and attribution across pages", () => {
+test("a run note stays where the run started even when it finished after later records", () => {
   const pages = new WorkflowTaskPages(notes);
-  expect(pages.accept(more([first]))).toEqual(e.Result.succeed(e.Option.none()));
-  const output = finish(pages, done([last]));
+  const run = { workflow, step: "build", at: 3000, note: "finished" };
+  expect(pages.accept(more([run]))).toEqual(e.Result.succeed(e.Option.none()));
+  // An unfinished run can advance the cursor without contributing a note.
+  expect(pages.accept(more([], "next"))).toEqual(e.Result.succeed(e.Option.none()));
+  expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "next" });
+  const output = finish(pages, done([first, last]));
+  const line = 'At 1970-01-01T00:00:03.000Z  Step "build"  "finished"';
   const start = 'At 1970-01-01T00:00:01.000Z  "a\\nb"';
   const end = 'At 1970-01-01T00:00:02.000Z  Step "review"  By workflow "writer", step "submit", task "other"  "ok"';
-  expect(output).toBe([start, end].join("\n"));
+  expect(output).toBe([line, start, end].join("\n"));
 });
 
 test("an empty collection is different from a missing task, even when the task disappears between pages", () => {

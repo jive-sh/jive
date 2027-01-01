@@ -16,10 +16,13 @@ export interface WorkflowTaskRequest extends WorkflowRequest {
   readonly task: string;
 }
 
-// The last line and the end state can count the same tasks. Preserve the three breakdowns separately.
+const StepCounts = e.Schema.Array(e.Schema.Struct({ step: e.Schema.NonEmptyString, tasks: e.Schema.Natural }));
+
+// Lines and ends can overlap. A manual queue counts tasks waiting for a step separately from those in it.
 export const WorkflowCounts = e.Schema.Struct({
   lines: e.Schema.Array(e.Schema.Struct({ line: e.Schema.NonEmptyString, tasks: e.Schema.Natural })),
-  steps: e.Schema.Array(e.Schema.Struct({ step: e.Schema.NonEmptyString, tasks: e.Schema.Natural })),
+  steps: StepCounts,
+  manual: e.Schema.optionalKey(StepCounts),
   ends: e.Schema.Array(e.Schema.Struct({ end: e.Schema.NonEmptyString, tasks: e.Schema.Natural })),
 });
 export type WorkflowCounts = typeof WorkflowCounts.Type;
