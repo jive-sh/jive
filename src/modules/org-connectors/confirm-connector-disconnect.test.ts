@@ -34,7 +34,8 @@ function run(
     readInput: e.Effect.die("expected a line prompt"),
     readLine: input.readLine,
     display: (text) =>
-      e.Effect.andThen(write, () => {
+      e.Effect.gen(function* () {
+        yield* write;
         shown.push(text);
       }),
   });
