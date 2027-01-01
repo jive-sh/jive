@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
-import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
+import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -176,7 +176,7 @@ interface Person {
 }
 const NOBODY: Person = { prompt: e.Layer.empty, maybeProfileIdentity: e.Option.none() };
 
-async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: ReadonlyArray<string>): Promise<Outcome> {
+async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: ReadonlyArray<string>, host = scratchHost): Promise<Outcome> {
   const stdout: Array<string> = [];
   const stderr: Array<string> = [];
   const logs: Array<string> = [];
@@ -217,7 +217,7 @@ async function runJiveAs({ prompt, maybeProfileIdentity }: Person, args: Readonl
         }),
       ),
       e.Effect.provide(ModulesLayer),
-      e.Effect.provide(scratchHost),
+      e.Effect.provide(host),
       e.Effect.provide(
         e.Stdio.layerTest({
           args: e.Effect.succeed(args),
@@ -372,10 +372,10 @@ describe("jive in the nearest git repository", () => {
   }
   const acme = (repo: string) => `https://github.com/acme/${repo}`;
 
-  async function runJiveIn(directory: string, args: ReadonlyArray<string>, person = NOBODY): Promise<Outcome> {
+  async function runJiveIn(directory: string, args: ReadonlyArray<string>, person = NOBODY, host = scratchHost): Promise<Outcome> {
     process.chdir(directory);
     try {
-      return await runJiveAs(person, args);
+      return await runJiveAs(person, args, host);
     } finally {
       process.chdir(workspace);
     }
@@ -610,19 +610,154 @@ describe("jive in the nearest git repository", () => {
     expect(existsSync(path.join(root, "packages"))).toBe(false);
   }, 30_000);
 
+  function unpublishedWorkspace(name: string) {
+    const root = monorepo({
+      name,
+      submodules: [
+        { url: acme("decomp-project-image"), path: "packages/decomp-project-image" },
+        { url: acme("inner"), path: "packages/@acme/inner" },
+        { url: acme("aoe2-in-browser"), path: "packages/@acme/aoe2-in-browser" },
+      ],
+    });
+    const app = path.join(root, "packages/decomp-project-image");
+    const inner = path.join(root, "packages/@acme/inner");
+    const leaf = path.join(root, "packages/@acme/aoe2-in-browser");
+    writeFileSync(path.join(leaf, "index.js"), 'module.exports = "from checkout";');
+    writeFileSync(path.join(inner, "index.js"), 'module.exports = require("@acme/aoe2-in-browser");');
+    return { root, app, inner, leaf };
+  }
+
+  test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
+    const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
+    const name = "jive-test-ordinary";
+    const locked = "1.0.0";
+    const newer = "1.1.0";
+    const tarball = (version: string) => `/${name}/-/${name}-${version}.tgz`;
+    const archives = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (const version of [locked, newer]) {
+      const archive = new Bun.Archive(
+        {
+          "package/package.json": JSON.stringify({ name, version, main: "index.js" }),
+          "package/index.js": `module.exports = ${JSON.stringify(version)};`,
+        },
+        { compress: "gzip" },
+      );
+      archives.set(tarball(version), new Uint8Array(await archive.bytes()));
+    }
+    const requests: Array<string> = [];
+    const available = [locked];
+    const registry = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request): Response {
+        const { origin, pathname } = new URL(request.url);
+        requests.push(pathname);
+        if (request.headers.has("authorization")) {
+          requests.push("unexpected credentials");
+          return new Response("unexpected credentials", { status: 403 });
+        }
+        if (pathname === `/${name}`) {
+          const versions = Object.fromEntries(
+            available.map((version) => {
+              const bytes = e.Option.getOrThrow(e.Option.fromUndefinedOr(archives.get(tarball(version))));
+              const integrity = `sha512-${new Bun.CryptoHasher("sha512").update(bytes).digest("base64")}`;
+              return [version, { name, version, dist: { tarball: origin + tarball(version), integrity } }];
+            }),
+          );
+          return Response.json({ name, versions, "dist-tags": { latest: available.at(-1) } });
+        }
+        const archive = archives.get(pathname);
+        return archive === undefined ? new Response("unpublished", { status: 404 }) : new Response(archive);
+      },
+    });
+    try {
+      const url = `http://127.0.0.1:${e.Option.getOrThrow(e.Option.fromUndefinedOr(registry.port))}/`;
+      const env = {
+        PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+        HOME: mkdtempSync(path.join(scratch, "mixed-home-")),
+        BUN_INSTALL: path.join(scratch, "mixed-bun"),
+        BUN_INSTALL_CACHE_DIR: path.join(scratch, "mixed-cache"),
+        BUN_CONFIG_REGISTRY: url,
+        NPM_CONFIG_REGISTRY: url,
+      };
+      for (const folder of [app, inner, leaf]) writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
+      // Lock the ordinary dependency before the unpublished pin is added. A fresh resolution would now pick 1.1.0.
+      const consumer = { name: "decomp-project-image", version: "0.0.0", dependencies: { [name]: "^1.0.0" } };
+      writeFileSync(path.join(app, "package.json"), JSON.stringify(consumer));
+      const seed = Bun.spawn([process.execPath, "install", "--lockfile-only", "--ignore-scripts"], {
+        cwd: app,
+        env: { ...env, BUN_INSTALL_CACHE_DIR: path.join(scratch, "lock-cache") },
+        stderr: "inherit",
+      });
+      expect(await seed.exited).toBe(0);
+      expect(requests).toContain(`/${name}`);
+      const lock = readFileSync(path.join(app, "bun.lock"));
+      expect(lock.toString()).toContain(`${name}@${locked}`);
+      available.push(newer);
+      requests.length = 0;
+
+      const version = "0.0.0-unpublished.40";
+      const marker = path.join(root, "sibling-hook");
+      const hook = `echo ran >> ${shellQuote(marker)}`;
+      const scripts = { preinstall: hook, install: hook, postinstall: hook };
+      const manifests = [
+        {
+          folder: app,
+          manifest: {
+            ...consumer,
+            dependencies: { ...consumer.dependencies, "@acme/inner": version },
+            scripts: { postinstall: "bun run check-links.js" },
+          },
+        },
+        { folder: inner, manifest: { name: "@acme/inner", version, main: "index.js", dependencies: { "@acme/aoe2-in-browser": version }, scripts } },
+        { folder: leaf, manifest: { name: "@acme/aoe2-in-browser", version, main: "index.js", scripts } },
+      ];
+      for (const { folder, manifest } of manifests) {
+        writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
+        expect(existsSync(path.join(folder, "node_modules"))).toBe(false);
+      }
+      writeFileSync(
+        path.join(app, "check-links.js"),
+        `require("node:fs").appendFileSync("resolved.txt", JSON.stringify([process.cwd(), require("@acme/inner"), require("${name}")]));`,
+      );
+      const commands: Array<ReadonlyArray<string>> = [];
+      const isolatedHost = e.Layer.effect(
+        OSPlatform,
+        e.Effect.gen(function* () {
+          const real = yield* OSPlatform;
+          return Object.assign(Object.create(real), {
+            *spawnProcess(input: SpawnProcessInput) {
+              if (input.command !== "bun") return yield* real.spawnProcess(input);
+              commands.push(input.args);
+              return yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
+            },
+          });
+        }),
+      ).pipe(e.Layer.provide(scratchHost));
+
+      for (const attempt of [1, 2]) {
+        const outcome = await runJiveIn(root, ["pkg", "load", "acme", consumer.name], NOBODY, isolatedHost);
+        expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
+        succeeded(outcome);
+        expect(commands.splice(0)).toEqual([["add", "--no-save", "@acme/inner@link:./../@acme/inner"]]);
+        expect(requests).toContain(tarball(locked));
+        expect(packageJsonIn(path.join(app, "node_modules", name))).toMatchObject({ name, version: locked });
+        expect(readFileSync(path.join(app, "resolved.txt"), "utf8")).toBe(JSON.stringify([app, "from checkout", locked]).repeat(attempt));
+        expect(realpathSync(path.join(app, "node_modules/@acme/inner"))).toBe(inner);
+        expect(realpathSync(path.join(inner, "node_modules/@acme/aoe2-in-browser"))).toBe(leaf);
+        expect(existsSync(marker)).toBe(false);
+        expect(readFileSync(path.join(app, "bun.lock"))).toEqual(lock);
+        for (const folder of [inner, leaf]) expect(existsSync(path.join(folder, "bun.lock"))).toBe(false);
+        for (const { folder, manifest } of manifests) expect(readFileSync(path.join(folder, "package.json"), "utf8")).toBe(JSON.stringify(manifest));
+      }
+    } finally {
+      registry.stop(true);
+    }
+  }, 30_000);
+
   for (const mode of ["init", "pkg load"] as const) {
     test(`${mode} resolves unpublished workspace pins transitively without asking npm`, async () => {
-      const root = monorepo({
-        name: mode === "init" ? "unpublished-init" : "unpublished-load",
-        submodules: [
-          { url: acme("decomp-project-image"), path: "packages/decomp-project-image" },
-          { url: acme("inner"), path: "packages/@acme/inner" },
-          { url: acme("aoe2-in-browser"), path: "packages/@acme/aoe2-in-browser" },
-        ],
-      });
-      const app = path.join(root, "packages/decomp-project-image");
-      const inner = path.join(root, "packages/@acme/inner");
-      const leaf = path.join(root, "packages/@acme/aoe2-in-browser");
+      const { root, app, inner, leaf } = unpublishedWorkspace(mode === "init" ? "unpublished-init" : "unpublished-load");
       const requests: Array<string> = [];
       const registry = Bun.serve({
         hostname: "127.0.0.1",
@@ -647,8 +782,6 @@ describe("jive in the nearest git repository", () => {
           writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
           expect(existsSync(path.join(folder, "node_modules"))).toBe(false);
         }
-        writeFileSync(path.join(leaf, "index.js"), 'module.exports = "from checkout";');
-        writeFileSync(path.join(inner, "index.js"), 'module.exports = require("@acme/aoe2-in-browser");');
         writeFileSync(
           path.join(app, "check-links.js"),
           'require("node:fs").appendFileSync("resolved.txt", JSON.stringify([process.cwd(), require("@acme/inner")]));',
