@@ -61,7 +61,10 @@ export interface IGit {
   loadAsSubmodule(repo: RepoIdentifier, organization: string): EffectGen<LoadedSubmodule, BadArgumentError | BadPreconditionsError>;
   /** Clones the repo by its https URL into `directory`, fetching over SSH through `jive org <organization> ssh`. */
   clone(input: { readonly repo: RepoIdentifier; readonly directory: string }, organization: string): EffectGen<void, BadPreconditionsError>;
-  removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError>;
+  /** Check before changing dependency links. Removal repeats the check because the checkout may change in between. */
+  checkSubmoduleRemoval(loaded: LoadedRepository): EffectGen<void, BadArgumentError | BadPreconditionsError>;
+  /** Recheck the original checkout so a changed workspace registration cannot redirect removal. */
+  removeSubmodule(loaded: LoadedRepository): EffectGen<void, BadArgumentError | BadPreconditionsError>;
   /** The top of the git repository `directory` is in. */
   repositoryRoot(directory: string): EffectGen<string, BadPreconditionsError>;
   /** The name and email `repository`'s own git config sets (`git config --local`); none unless it sets both. */
