@@ -7,7 +7,8 @@ import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
 import { twoFactorCommands } from "@/two-factor-commands";
 import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
-import { completeWorkflowWords, parseWorkflowWords, workflowDescription, type WorkflowSpelling } from "@/workflow-words";
+import { completeWorkflowCommand, parseWorkflowCommand } from "@/workflow-task-words";
+import { workflowDescription, type WorkflowSpelling } from "@/workflow-words";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
@@ -1019,21 +1020,41 @@ function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A
 function workflowCommand(organization: string, spelling: WorkflowSpelling) {
   const input = "--input <field>[=<choice>]";
   const example = spelling === "workflows" ? `workflows [<workflow> [${input}]]` : `workflow list | workflow <workflow> get [${input}]`;
+  const prefix = `${TOOL_NAME} org ${organization} workflow <workflow>`;
+  const taskUsage = `${prefix} task <task-id> get`;
+  const reads = spelling === "workflow" ? `\n${prefix} counts\n${taskUsage}` : "";
+  const isTask = (words: ReadonlyArray<string>) => spelling === "workflow" && e.Option.contains(e.Array.get(words, 1), "task");
   return Cli.passThroughCommand({
     description: `List workflows and inspect their inputs
 
-${TOOL_NAME} org ${organization} ${example}
+${TOOL_NAME} org ${organization} ${example}${reads}
 
 The organization reports installed workflows. Give a name to inspect its
 indexed inputs, including those of a public workflow before installation.
 Use --input to inspect a field or check a choice without running anything.`,
     maybeComplete: e.Option.some(function* (words) {
       const snapshot = yield* completionSnapshot({ organization });
-      if (!snapshot.organizations.includes(organization)) return [];
-      return completeAssignments(words, ({ typed, current }) => completeWorkflowWords(spelling, typed, current, snapshot));
+      const offered = completeWorkflowCommand({ ...words, organization, spelling, snapshot });
+      return isTask(words.typed) ? offered.filter((word) => word === "get") : offered;
     }),
     *run({ args }) {
-      const request = yield* fromResult(parseWorkflowWords(spelling, args), "arguments");
+      const parsed = parseWorkflowCommand({ spelling, args });
+      if (isTask(args) && e.Result.isFailure(parsed)) {
+        return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
+      }
+      const request = yield* fromResult(parsed, "arguments");
+      if (request._tag === "Counts" || request._tag === "GetTask") {
+        const workflow = request.name;
+        const result =
+          request._tag === "Counts"
+            ? yield* orgConnectorCall((org) => org.workflowCounts({ organization, workflow }))
+            : yield* orgConnectorCall((org) => org.workflowTask({ organization, workflow, task: request.task }));
+        const stdio = yield* e.Stdio.Stdio;
+        return yield* e.Stream.run(e.Stream.make(`${e.Formatter.formatJson(result, { space: 2 })}\n`), stdio.stdout());
+      }
+      if (request._tag !== "List" && request._tag !== "Inspect") {
+        return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
+      }
       const installed = yield* orgConnectorCall((orgConnectors) => orgConnectors.listWorkflows(organization));
       if (request._tag === "List") {
         const names = installed.map((entry) => entry.name).sort();

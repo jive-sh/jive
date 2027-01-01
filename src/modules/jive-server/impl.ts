@@ -104,6 +104,7 @@ import {
   repositoryChoices,
 } from "./organization-repository";
 import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummaries } from "./completion";
+import { MaybeWorkflowTask, WorkflowCounts, workflowCounts, workflowTask } from "./organization-workflows";
 import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
 import { organizationIdentityOf, type OrganizationIdentity } from "./organization-domain";
 import { deriveOrgSessionToken } from "./org-session-token";
@@ -306,6 +307,30 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
         onSome: (identity) => ({ name, packageName: identity.name, version: identity.version }),
       });
     });
+  }
+
+  *organizationWorkflowCounts(input: Parameters<IJiveServer["organizationWorkflowCounts"]>[0]): ReturnType<IJiveServer["organizationWorkflowCounts"]> {
+    const { session, organization, workflow } = input;
+    return yield* this.callOrganizationServer({ session, organization, kind: "query", fn: workflowCounts, args: { workflow }, value: WorkflowCounts });
+  }
+
+  *organizationWorkflowTask(input: Parameters<IJiveServer["organizationWorkflowTask"]>[0]): ReturnType<IJiveServer["organizationWorkflowTask"]> {
+    const { session, organization, workflow, task } = input;
+    const maybeTask = yield* this.callOrganizationServer({
+      session,
+      organization,
+      kind: "query",
+      fn: workflowTask,
+      args: { workflow, task },
+      value: MaybeWorkflowTask,
+    });
+    if (e.Option.exists(maybeTask, (row) => row.workflow !== workflow || row.id !== task)) {
+      return yield* new JiveServerRefused({
+        call: getFunctionName(workflowTask),
+        reason: "The organization returned a different task. Check the workflow and task ID.",
+      });
+    }
+    return maybeTask;
   }
 
   *listMemberships(session: Session): EffectGen<Memberships, JiveServerError> {
@@ -1432,7 +1457,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       ...input.args,
       sessionToken: orgToken,
     };
-    const attempt = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), first.url)));
+    const callAt = (url: string) =>
+      e.Effect.result(
+        e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), url, e.Option.some(input.session.sessionToken))),
+      );
+    const attempt = yield* callAt(first.url);
     if (e.Result.isSuccess(attempt)) return attempt.success;
     if (attempt.failure._tag === "JiveServerRefused") {
       this.organizationUrlCache.delete(input.organization);
@@ -1444,7 +1473,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           organization: input.organization,
         });
         if (fresh.url !== first.url) {
-          const retry = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), fresh.url)));
+          const retry = yield* callAt(fresh.url);
           if (e.Result.isSuccess(retry)) return retry.success;
           if (retry.failure._tag === "JiveServerRefused") {
             this.organizationUrlCache.delete(input.organization);
@@ -1465,8 +1494,9 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     value: e.Schema.Codec<A, unknown>,
     maybeBearer: e.Option.Option<string> = e.Option.none(),
     url = convexUrl,
+    maybePersonalToken: e.Option.Option<string> = e.Option.none(),
   ): EffectGen<A, JiveServerError> {
-    const reply = yield* this.convexReply(kind, fn, args, maybeBearer, url);
+    const reply = yield* this.convexReply(kind, fn, args, maybeBearer, url, maybePersonalToken);
     return yield* decodeConvexReply(reply, value);
   }
 
@@ -1476,6 +1506,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     args: FunctionArgs<F>,
     maybeBearer: e.Option.Option<string>,
     url: string,
+    maybePersonalToken: e.Option.Option<string> = e.Option.none(),
   ) {
     const client = this.getDependency(HttpClient.HttpClient);
     const path = getFunctionName(fn);
@@ -1513,6 +1544,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Option.flatMap(field(args, "convexServer"), (server) => field(server, "adminKey")),
       field(args, "blob"),
       maybeBearer,
+      maybePersonalToken,
     ])
       .filter(e.Predicate.isString)
       .filter((credential) => credential !== "");

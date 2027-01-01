@@ -3,6 +3,7 @@ import * as e from "effect";
 import type { FunctionReference, FunctionReturnType } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
 import type { api } from "@jive-sh/server-client";
+import type { MaybeWorkflowTask, WorkflowCounts, workflowCounts, workflowTask } from "./organization-workflows";
 import {
   ConnectorGroups,
   OrganizationRole,
@@ -27,7 +28,7 @@ import {
 import { ListPasskeysValue, LookupPasskeyValue, OrganizationPasskey, OrganizationSshPublicKeyValue } from "./organization-keys";
 
 /**
- * jive's decoders against `@jive-sh/server-client`, the server's own published types. The type checks fail `tsc` (and
+ * jive's decoders against the published server and workflow platform types. The type checks fail `tsc` (and
  * so the audit) when the server can answer something a decoder rejects; the round trips run a value of the server's
  * type through `convex_encoded_json` the way a call does, which is where bytes once came back in a shape jive misread.
  */
@@ -47,6 +48,8 @@ const contract: {
   readonly organizationServers: Decodes<typeof OrganizationServers, typeof api.organizations.list>;
   readonly organizationConnectorGroups: Decodes<typeof ConnectorGroups, typeof connectorGroups>;
   readonly organizationRepositoryChoices: Decodes<typeof RepositoryChoices, typeof repositoryChoices>;
+  readonly workflowCounts: Decodes<typeof WorkflowCounts, typeof workflowCounts>;
+  readonly workflowTask: Decodes<typeof MaybeWorkflowTask, typeof workflowTask>;
   readonly account: Decodes<typeof AccountValue, typeof api.accounts.me>;
 } = {
   open: true,
@@ -60,6 +63,8 @@ const contract: {
   organizationServers: true,
   organizationConnectorGroups: true,
   organizationRepositoryChoices: true,
+  workflowCounts: true,
+  workflowTask: true,
   account: true,
 };
 

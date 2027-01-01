@@ -1,4 +1,5 @@
 import type { CompletionIndex, WorkflowSummaries } from "./completion";
+import type { WorkflowCounts, WorkflowRequest, WorkflowTask, WorkflowTaskRequest } from "./organization-workflows";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
@@ -158,6 +159,8 @@ export interface IJiveServer {
   /** Public data only, fetched without any machine or user credential. */
   completionIndex(): EffectGen<CompletionIndex, JiveServerError>;
   listOrganizationWorkflows(input: { readonly session: Session; readonly organization: string }): EffectGen<WorkflowSummaries, JiveServerError>;
+  organizationWorkflowCounts(input: WorkflowRequest & { readonly session: Session }): EffectGen<WorkflowCounts, JiveServerError>;
+  organizationWorkflowTask(input: WorkflowTaskRequest & { readonly session: Session }): EffectGen<e.Option.Option<WorkflowTask>, JiveServerError>;
   /** Directs a signed publishing job to its organization's npm provisioning route. */
   provisionOrganizationNpm(input: {
     readonly packageName: string;

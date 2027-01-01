@@ -2,6 +2,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { NotLoggedInError } from "@/errors";
 import type { WorkflowSummaries } from "@/modules/jive-server/completion";
+import type { WorkflowCounts, WorkflowRequest, WorkflowTask, WorkflowTaskRequest } from "@/modules/jive-server/organization-workflows";
 import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type { ConnectRequest, ConnectResult, DiscoveredCatalog, OnRequest, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
 
@@ -33,6 +34,8 @@ export interface DiscoveredForConnect {
 export interface IOrgConnectors {
   /** Read the organization's current installed workflows for inspection, independently of the snapshot used by Tab. */
   listWorkflows(organization: string): EffectGen<WorkflowSummaries, NotLoggedInError | OrgConnectorFailed>;
+  workflowCounts(input: WorkflowRequest): EffectGen<WorkflowCounts, NotLoggedInError | OrgConnectorFailed>;
+  workflowTask(input: WorkflowTaskRequest): EffectGen<WorkflowTask, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors, live `connection.schema`, active connections, defaults, and bindings. */
   discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed>;
   /** Discovers installed connectors, live schemas, defaults, bindings, and caller mode for `jive org <organization> on`. */
