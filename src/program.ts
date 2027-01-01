@@ -28,6 +28,8 @@ import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interfa
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { parseRepositoryName, type GitHubRepositoryName } from "@/modules/github/repository-name";
 import { completeConnectWords, completeDisconnectWords, completeOnWords } from "@/modules/org-connectors/completion";
+import type { DisconnectOperations } from "@/modules/org-connectors/disconnect-operations";
+import { reviewDisconnect } from "@/modules/org-connectors/review-disconnect";
 import type { IOrgConnectors, OrgConnectorFailed } from "@/modules/org-connectors/interface";
 import { DiscoveredCatalog, discoveredConnectOptionsOf, type ConnectOption } from "@/modules/jive-server/organization-connectors";
 import {
@@ -400,7 +402,7 @@ ${command} <connector>.<id> [--forget-unreadable]
 ${command} <mount>:<id> [--forget-unreadable]`;
 }
 
-const rootCommands = {
+const rootCommands = (maybeDisconnectOperations: e.Option.Option<DisconnectOperations>) => ({
   init: Cli.command({
     description: `Initialize a Jive repo here (Git and submodules)
 
@@ -479,11 +481,11 @@ ${TOOL_NAME} org <organization> workflows [<workflow> [--input <field>[=<choice>
       const { organizations } = yield* completionSnapshot({});
       return ["init", ...organizations.filter((organization) => organization !== "init")];
     },
-    next: (organization) => (organization === "init" ? orgInitCommand : organizationCommands(organization)),
+    next: (organization) => (organization === "init" ? orgInitCommand : organizationCommands(organization, maybeDisconnectOperations)),
   }),
-};
+});
 
-function organizationCommands(organization: string) {
+function organizationCommands(organization: string, maybeDisconnectOperations: e.Option.Option<DisconnectOperations>) {
   const connectors = Cli.command({
     description: "List installed connectors and connected accounts",
     flags: {
@@ -618,6 +620,21 @@ Use --forget-unreadable only to forget an unreadable connection.`,
       *run({ args }) {
         const parsed = yield* fromResult(parseDisconnectArgs(args), "arguments");
         if (parsed._tag !== "ExplicitConnection") {
+          if (e.Option.isSome(maybeDisconnectOperations)) {
+            const operations = maybeDisconnectOperations.value;
+            const outcome = yield* e.pipe(
+              e.Effect.gen(() => reviewDisconnect({ organization, args: parsed, operations })),
+              e.Effect.catchTag("NoTerminalToAsk", () =>
+                e.Effect.fail(
+                  new BadPreconditionsError({
+                    cause: "Cannot confirm the connector uninstall without a terminal.",
+                    fix: "Run the command in an interactive terminal to review the accounts and confirm.",
+                  }),
+                ),
+              ),
+            );
+            return yield* e.Effect.log(outcome);
+          }
           const action = parsed._tag === "Connector" ? `uninstall ${parsed.connector}` : `disconnect ${parsed.connector} ${parsed.id}`;
           return yield* new BadPreconditionsError({
             cause: `Cannot ${action}. This command cannot yet check workflow and repository dependencies with ${organization}.`,
@@ -747,10 +764,15 @@ const user = Cli.group("Sign in, sign out and show your account", {
   whoami: userWhoami,
 });
 
-export const jive = Cli.make(
-  TOOL_NAME,
-  Cli.withAliases({ ...rootCommands, pkg, user }, { load: loadCommand(["load"]), ...packageCommands, ...accountCommands }),
-);
+/** A disconnect review holds one command's session and confirmation. Only isolated tests supply it until the SDK ships. */
+export function makeJive(maybeDisconnectOperations: e.Option.Option<DisconnectOperations>) {
+  return Cli.make(
+    TOOL_NAME,
+    Cli.withAliases({ ...rootCommands(maybeDisconnectOperations), pkg, user }, { load: loadCommand(["load"]), ...packageCommands, ...accountCommands }),
+  );
+}
+
+export const jive = makeJive(e.Option.none());
 
 const decodeJson = e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(e.Schema.Unknown));
 

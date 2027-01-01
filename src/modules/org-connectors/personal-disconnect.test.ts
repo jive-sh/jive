@@ -1,18 +1,20 @@
 import { expect, test } from "bun:test";
+import { BunServices } from "@effect/platform-bun";
 import { convexUrl } from "@jive-sh/server-client";
 import * as e from "effect";
-import { OSPlatform, OSPlatformImpl } from "jive-abstract-library";
-import { BadPreconditionsError } from "@/errors";
+import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
+import { NoTerminalToAsk } from "@/modules/prompt/interface";
+import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
+import { makeJive } from "@/program";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import type { DisconnectOperations } from "./disconnect-operations";
 import { PersonalDisconnectOperations } from "./personal-disconnect";
-import { reviewDisconnect } from "./review-disconnect";
-import { ParsedDisconnectArgs } from "./schema-args";
+import { OrgConnectorsImpl } from "./impl";
 
 const deployment = "https://acme-org.convex.cloud";
 const moved = "https://moved-org.convex.cloud";
@@ -81,7 +83,6 @@ const uninstallFailed = {
   reason,
 };
 const directory = (url: string) => convexSuccess([{ name: organization, convexServer: { hosting: "managed", url } }]);
-const yes = ParsedDisconnectArgs.Connector({ connector, yes: true });
 const expectedPaths = [
   "organizations:list",
   "connectors:discover",
@@ -92,7 +93,7 @@ const expectedPaths = [
 ];
 
 interface Scenario {
-  readonly args: Parameters<typeof reviewDisconnect>[0]["args"];
+  readonly args: ReadonlyArray<string>;
   readonly previewReply: unknown;
   readonly answer: () => Response;
   readonly refresh: () => Response;
@@ -102,11 +103,11 @@ interface Scenario {
   readonly identityChange: "unchanged" | "job" | "pipeline" | "marker" | "expired" | "replaced" | "signed-out" | "blank" | "job-as-user" | "ended";
   readonly atStart: boolean;
   readonly repeat: boolean;
-  readonly answerPrompt: string;
+  readonly maybeAnswer: e.Option.Option<string>;
 }
 
 const defaults: Scenario = {
-  args: yes,
+  args: [connector, "--yes"],
   previewReply: preview,
   answer: () => convexSuccess(success),
   refresh: () => directory(deployment),
@@ -116,7 +117,7 @@ const defaults: Scenario = {
   identityChange: "unchanged",
   atStart: false,
   repeat: false,
-  answerPrompt: "yes",
+  maybeAnswer: e.Option.some("yes"),
 };
 
 async function run(scenario: Scenario) {
@@ -126,6 +127,15 @@ async function run(scenario: Scenario) {
   let submitted = false;
   const shown: Array<string> = [];
   const outcomes: Array<unknown> = [];
+  const info: Array<string> = [];
+  const errors: Array<string> = [];
+  const printed: Array<string> = [];
+  const capture = () =>
+    e.Sink.forEach((chunk: string | Uint8Array) =>
+      e.Effect.sync(() => {
+        printed.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+      }),
+    );
   const { requests, layer } = fakeServers((request) => {
     const { path } = convexCall(request);
     if (path === "organizations:list") {
@@ -138,6 +148,7 @@ async function run(scenario: Scenario) {
       if (++discoveries > 1) return scenario.rediscover();
       return convexSuccess(catalog);
     }
+    if (path === "connectors:disconnect") return convexSuccess({ status: "disconnected", connectionId: first.connectionId, ref: first.ref });
     if (path === "connectors:previewDisconnect") return convexSuccess(scenario.previewReply);
     if (path === "connectors:executeDisconnect") {
       if (submitted) return convexSuccess(success);
@@ -188,8 +199,9 @@ async function run(scenario: Scenario) {
   });
   const prompt = TerminalPromptImpl.mockLayer({
     *ask(question) {
+      if (e.Option.isNone(scenario.maybeAnswer)) return yield* new NoTerminalToAsk();
       shown.push(question);
-      return scenario.answerPrompt;
+      return scenario.maybeAnswer.value;
     },
   });
   const exit = await e.Effect.runPromiseExit(
@@ -224,31 +236,62 @@ async function run(scenario: Scenario) {
             return result.success;
           },
         };
-        return yield* reviewDisconnect({ organization, args: scenario.args, operations });
+        return yield* Cli.run(makeJive(e.Option.some(operations)), { version: "0.0.0-test" });
       }),
-      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
-      e.Effect.provide(sessions),
-      e.Effect.provide(host),
+      e.Effect.catchTag("BadPreconditionsError", (error) => error.report()),
+      e.Effect.provide(
+        e.Logger.layer([
+          e.Logger.make(({ message, logLevel }) => {
+            const lines = logLevel === "Error" ? errors : info;
+            lines.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+          }),
+        ]),
+      ),
+      e.Effect.provide(
+        e.pipe(
+          OrgConnectorsImpl.Layer,
+          e.Layer.provideMerge(sessions),
+          e.Layer.provideMerge(JiveServerImpl.Layer),
+          e.Layer.provideMerge(layer),
+        ),
+      ),
       e.Effect.provide(prompt),
+      e.Effect.provide(ModulesLayer),
+      e.Effect.provide(host),
       e.Effect.provideService(e.Terminal.Terminal, terminal),
+      e.Effect.provide(
+        e.Stdio.layerTest({
+          args: e.Effect.succeed(["org", organization, "disconnect", ...scenario.args]),
+          stdout: capture,
+          stderr: capture,
+        }),
+      ),
+      e.Effect.provide(BunServices.layer),
     ),
   );
-  const maybeError = e.Exit.findErrorOption(exit);
-  const message = e.Option.match(maybeError, {
-    onNone: () => "",
-    onSome: (error) => (error instanceof BadPreconditionsError ? error.cause + " " + error.fix : ""),
-  });
-  expect(JSON.stringify({ shown, outcomes, exit, message })).not.toMatch(/private-|jive_org_|\\u001b/);
+  const message = errors.join("\n");
+  if (e.Exit.isFailure(exit)) {
+    const error = e.Option.getOrThrow(e.Exit.findErrorOption(exit));
+    expect(error).toBeInstanceOf(Cli.CliError);
+    expect(error).toMatchObject({ exitCode: 1, message });
+    expect(info).toEqual([]);
+  } else {
+    expect(errors).toEqual([]);
+  }
+  expect(printed).toEqual([]);
+  expect(JSON.stringify({ shown, outcomes, exit, info, errors })).not.toMatch(/private-|jive_org_|\\u001b/);
+  expect(requests.filter(({ url }) => url.endsWith("/api/action")).length).toBeLessThanOrEqual(1);
   const calls = requests.map(convexCall);
-  return { exit, message, shown, requests, calls, paths: calls.map(({ path }) => path), checks, outcomes };
+  return { exit, message, info, shown, requests, calls, paths: calls.map(({ path }) => path), checks, outcomes };
 }
 
 test.each([{ spelling: connector }, { spelling: mount }, { spelling: packageName }, { spelling: "MAPLE" }])(
   "binds $spelling to the canonical SDK target, fresh authority and displayed order",
   async ({ spelling }) => {
     const token = await deriveOrgSessionToken(session.sessionToken, organization);
-    const result = await run({ ...defaults, args: ParsedDisconnectArgs.Connector({ connector: spelling, yes: true }) });
-    expect(result.exit).toEqual(e.Exit.succeed("Disconnected all reviewed accounts. The uninstall is pending."));
+    const result = await run({ ...defaults, args: [spelling, "--yes"] });
+    expect(result.exit).toEqual(e.Exit.void);
+    expect(result.info).toEqual(["Disconnected all reviewed accounts. The uninstall is pending."]);
     expect(result.checks).toBe(2);
     expect(result.shown).toEqual(["Accounts to disconnect\n  maple.prod — prod\n  maple.stage — stage\nWarning: This will uninstall maple from acme.\n"]);
     const member = { path: "organizations:list", args: { sessionToken: session.sessionToken } };
@@ -284,11 +327,12 @@ test("one nickname sends neither an uninstall request nor forgetUnreadable", asy
   const selected = [first.connectionId];
   const result = await run({
     ...defaults,
-    args: ParsedDisconnectArgs.Account({ connector: mount, id: first.id }),
+    args: [mount, first.id],
     previewReply: { ...preview, target: nickname, willUninstall: false, accounts: [first], confirmedConnectionIds: selected },
     answer: () => convexSuccess({ ...success, target: nickname, disconnected: [first], connectionIds: selected, uninstall: { status: "not_requested" } }),
   });
-  expect(result.exit).toEqual(e.Exit.succeed("Disconnected the selected account. The connector remains installed."));
+  expect(result.exit).toEqual(e.Exit.void);
+  expect(result.info).toEqual(["Disconnected the selected account. The connector remains installed."]);
   expect(result.shown).toEqual([]);
   expect(result.paths).toEqual(expectedPaths);
   expect(e.Option.getOrThrow(e.Array.last(result.calls)).args).toEqual({
@@ -298,6 +342,46 @@ test("one nickname sends neither an uninstall request nor forgetUnreadable", asy
     expectedPackageName: packageName,
     expectedConnectionIds: selected,
   });
+});
+
+test("an explicit reference bypasses the injected review and keeps the legacy recovery flag", async () => {
+  const result = await run({ ...defaults, args: [first.connectionId, "--forget-unreadable"] });
+  expect(result.exit).toEqual(e.Exit.void);
+  expect(result.shown).toEqual([]);
+  expect(result.info).toEqual(["Disconnected maple.prod."]);
+  expect(result.calls).toEqual([
+    { path: "organizations:list", args: { sessionToken: session.sessionToken } },
+    {
+      path: "connectors:disconnect",
+      args: { sessionToken: await deriveOrgSessionToken(session.sessionToken, organization), connection: first.connectionId, forgetUnreadable: true },
+    },
+  ]);
+});
+
+test("a bare connector displays safe account labels before asking for confirmation", async () => {
+  const labeled = { ...first, account: { ...first.account, name: "West\n\u202eTeam" } };
+  const result = await run({ ...defaults, args: [connector], previewReply: { ...preview, accounts: [labeled, second] } });
+  expect(result.shown).toEqual([
+    "Accounts to disconnect\n  maple.prod — West��Team\n  maple.stage — stage\nWarning: This will uninstall maple from acme.\n",
+    "Uninstall connector? [y/N]",
+  ]);
+  expect(result.exit).toEqual(e.Exit.void);
+  expect(result.paths).toEqual(expectedPaths);
+  expect(result.info).toEqual(["Disconnected all reviewed accounts. The uninstall is pending."]);
+});
+
+test("--yes still displays the empty account set and submits the uninstall once", async () => {
+  const result = await run({
+    ...defaults,
+    maybeAnswer: e.Option.none(),
+    previewReply: { ...preview, accounts: [], confirmedConnectionIds: [] },
+    answer: () => convexSuccess({ ...success, disconnected: [], connectionIds: [] }),
+  });
+  expect(result.exit).toEqual(e.Exit.void);
+  expect(result.shown).toEqual(["No accounts to disconnect\nWarning: This will uninstall maple from acme.\n"]);
+  expect(result.paths).toEqual(expectedPaths);
+  expect(e.Option.getOrThrow(e.Array.last(result.calls)).args).toMatchObject({ target, expectedConnectionIds: [] });
+  expect(result.info).toEqual(["No accounts needed disconnecting. The uninstall is pending."]);
 });
 
 test("a zero-account review still binds mount and package and reports replacement without retry", async () => {
@@ -327,9 +411,16 @@ test("a zero-account review still binds mount and package and reports replacemen
   });
 });
 
+test("without a terminal a bare connector reports how to confirm and never submits", async () => {
+  const result = await run({ ...defaults, args: [connector], maybeAnswer: e.Option.none() });
+  expect(result.paths).toEqual(expectedPaths.slice(0, 3));
+  expect(result.message).toContain("interactive terminal");
+});
+
 test("an explicit decline never refreshes access or writes", async () => {
-  const result = await run({ ...defaults, args: ParsedDisconnectArgs.Connector({ connector, yes: false }), answerPrompt: "no" });
-  expect(result.exit).toEqual(e.Exit.succeed("Cancelled. No accounts or connectors were removed."));
+  const result = await run({ ...defaults, args: [connector], maybeAnswer: e.Option.some("no") });
+  expect(result.exit).toEqual(e.Exit.void);
+  expect(result.info).toEqual(["Cancelled. No accounts or connectors were removed."]);
   expect(result.paths).toEqual(expectedPaths.slice(0, 3));
 });
 
@@ -397,6 +488,19 @@ test.each([
   const result = await run({ ...defaults, previewReply: reply });
   expect(result.shown).toEqual([]);
   expect(result.message).not.toBe("");
+  expect(result.paths).toEqual(expectedPaths.slice(0, 3));
+});
+
+test.each([
+  { name: "workflow", dependency: { workflows: [{ workflow: "build", reasons: ["required_by_workflow"], connectionIds: ids }] } },
+  {
+    name: "repository",
+    dependency: { repositories: [{ repository: "acme/code", label: "code", reasons: ["repository_account_pin"], connectionIds: ids }] },
+  },
+])("a $name dependency blocks --yes before display or submission", async ({ dependency }) => {
+  const result = await run({ ...defaults, previewReply: { ...preview, dependencies: { ...dependencies, ...dependency } } });
+  expect(result.message).toContain("depends on");
+  expect(result.shown).toEqual([]);
   expect(result.paths).toEqual(expectedPaths.slice(0, 3));
 });
 
