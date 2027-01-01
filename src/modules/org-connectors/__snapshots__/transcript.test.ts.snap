@@ -893,7 +893,39 @@ exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" 1`] = `
-"Error Invalid arguments: give a connection to disconnect: \`jive org <organization> disconnect <connector>[.<id>]\`
+"Error Invalid arguments: give a connector name and, for one account, its nickname. See \`jive org <organization> disconnect --help\` for usage
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo" "prod" 1`] = `
+"Error Cannot disconnect demo prod. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo" "prod" "--yes" 1`] = `
+"Error Invalid arguments: --yes is only for uninstalling a connector. Omit it to disconnect one account
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo" "--yes" 1`] = `
+"Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo" "--yes" "--yes" 1`] = `
+"Error Invalid arguments: --yes was passed more than once
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo" "--forget-unreadable" 1`] = `
+"Error Invalid arguments: --forget-unreadable requires an explicit <connector>.<id> or <mount>:<id>
+exit 1"
+`;
+
+exports[`"org" "acme" "disconnect" "demo.prod" "--yes" 1`] = `
+"Error Invalid arguments: --yes is only for uninstalling a connector. Omit it to disconnect one account
 exit 1"
 `;
 
@@ -915,7 +947,7 @@ exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "demo.prod" "--other" 1`] = `
-"Error Invalid arguments: unknown flag "--other" (supported: --forget-unreadable)
+"Error Invalid arguments: unknown flag "--other". See \`jive org <organization> disconnect --help\` for options
 exit 1"
 `;
 
@@ -931,53 +963,49 @@ exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "demo" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+"Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "other" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:disconnect","args":{"connection":"other.default","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Disconnected demoMount:c2.
-exit 0"
+"Error Cannot uninstall other. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "OTHER" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:disconnect","args":{"connection":"other.default","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Disconnected demoMount:c2.
-exit 0"
+"Error Cannot uninstall OTHER. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "jive-connector-other" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:disconnect","args":{"connection":"other.default","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Disconnected demoMount:c2.
-exit 0"
+"Error Cannot uninstall jive-connector-other. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "idle" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Error Invalid connection: no active connection found for connector "idle"
+"Error Cannot uninstall idle. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "missing" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Error Invalid connection: no active connection found for connector "missing"
+"Error Cannot uninstall missing. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "demoMount" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+"Error Cannot uninstall demoMount. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" "a.b.c" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Error Invalid connection: invalid connection specifier "a.b.c"; expected <connector> or <connector>.<id>
+"Error Invalid arguments: invalid connection "a.b.c". Use <connector>.<id> or <mount>:<id>
 exit 1"
 `;
 
@@ -988,16 +1016,13 @@ exit 0"
 `;
 
 exports[`"org" "acme" "disconnect" "a:" 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Error Invalid connection: invalid connection specifier "a:"; expected <connector> or <connector>.<id>
+"Error Invalid arguments: invalid connection "a:". Use <connector>.<id> or <mount>:<id>
 exit 1"
 `;
 
 exports[`"org" "acme" "disconnect" " other " 1`] = `
-"sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-sent POST https://acme-org.convex.cloud/api/action as nobody: {"path":"connectors:disconnect","args":{"connection":"other.default","sessionToken":"jive_org_oJgqRla6H04__7wQt2X1e5R1cF0U1zLJeSG2O35kXXU"},"format":"convex_encoded_json"}
-Info Disconnected demoMount:c2.
-exit 0"
+"Error Invalid arguments: invalid connector " other ". Give the connector name shown by the connectors command
+exit 1"
 `;
 
 exports[`"org" "acme" "on" 1`] = `
@@ -3585,11 +3610,35 @@ exit 0"
 `;
 
 exports[`"--compgen" "org" "acme" "disconnect" "" 1`] = `
-"stdout demo.prod
-demo.staging
-old.default
-other.default
+"stdout demo
+idle
+old
+other
 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "demo" "" 1`] = `
+"stdout --yes
+prod
+staging
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "demo" "--y" 1`] = `
+"stdout --yes
+
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "demo" "prod" "" 1`] = `
+"stdout 
+exit 0"
+`;
+
+exports[`"--compgen" "org" "acme" "disconnect" "demo" "--yes" "" 1`] = `
+"stdout 
 exit 0"
 `;
 
@@ -3634,9 +3683,9 @@ exit 3"
 
 exports[`as user whose session ended 5`] = `
 ""org" "acme" "disconnect" "demo"
-Error You are not logged in (your Jive session has expired or was ended)
-Fix: Run \`jive user login\`
-exit 3"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
 `;
 
 exports[`as user whose session ended 6`] = `
@@ -3687,6 +3736,20 @@ stdout
 exit 0"
 `;
 
+exports[`as user whose session ended 13`] = `
+""org" "acme" "disconnect" "demo" "prod"
+Error Cannot disconnect demo prod. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`as user whose session ended 14`] = `
+""org" "acme" "disconnect" "demo" "--yes"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
 exports[`as user of another organization 1`] = `
 ""org" "acme" "connector" "list"
 sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_8vAlDjqV7Emnp3m0iHQOc9FQhvCESRhx8ZvDBZvS2ZM"},"format":"convex_encoded_json"}
@@ -3716,8 +3779,8 @@ exit 0"
 
 exports[`as user of another organization 5`] = `
 ""org" "acme" "disconnect" "demo"
-sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"jive_org_8vAlDjqV7Emnp3m0iHQOc9FQhvCESRhx8ZvDBZvS2ZM"},"format":"convex_encoded_json"}
-Error Only members see its connectors
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
@@ -3769,6 +3832,20 @@ stdout
 exit 0"
 `;
 
+exports[`as user of another organization 13`] = `
+""org" "acme" "disconnect" "demo" "prod"
+Error Cannot disconnect demo prod. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`as user of another organization 14`] = `
+""org" "acme" "disconnect" "demo" "--yes"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
 exports[`as job 1`] = `
 ""org" "acme" "connector" "list"
 sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"the-job-session"},"format":"convex_encoded_json"}
@@ -3807,8 +3884,8 @@ exit 1"
 
 exports[`as job 5`] = `
 ""org" "acme" "disconnect" "demo"
-sent POST https://acme-org.convex.cloud/api/query as nobody: {"path":"connectors:discover","args":{"sessionToken":"the-job-session"},"format":"convex_encoded_json"}
-Error Invalid connection: connector "demo" has multiple active connections (demo.prod, demo.staging); specify one as <connector>.<id>
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
@@ -3867,6 +3944,20 @@ stdout
 exit 0"
 `;
 
+exports[`as job 13`] = `
+""org" "acme" "disconnect" "demo" "prod"
+Error Cannot disconnect demo prod. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`as job 14`] = `
+""org" "acme" "disconnect" "demo" "--yes"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
 exports[`as job not signed in 1`] = `
 ""org" "acme" "connector" "list"
 Error This job has no active CI session for the requested organization.
@@ -3897,8 +3988,8 @@ exit 1"
 
 exports[`as job not signed in 5`] = `
 ""org" "acme" "disconnect" "demo"
-Error This job has no active CI session for the requested organization.
-Fix: Run \`jive login --ci\` in this job before using connectors.
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
 exit 1"
 `;
 
@@ -3950,6 +4041,20 @@ stdout
 exit 0"
 `;
 
+exports[`as job not signed in 13`] = `
+""org" "acme" "disconnect" "demo" "prod"
+Error Cannot disconnect demo prod. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`as job not signed in 14`] = `
+""org" "acme" "disconnect" "demo" "--yes"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
 exports[`as nobody 1`] = `
 ""org" "acme" "connector" "list"
 Error You are not logged in
@@ -3980,9 +4085,9 @@ exit 3"
 
 exports[`as nobody 5`] = `
 ""org" "acme" "disconnect" "demo"
-Error You are not logged in
-Fix: Run \`jive user login\`
-exit 3"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
 `;
 
 exports[`as nobody 6`] = `
@@ -4031,4 +4136,18 @@ exports[`as nobody 12`] = `
 ""--compgen" "org" "acme" "on" ""
 stdout 
 exit 0"
+`;
+
+exports[`as nobody 13`] = `
+""org" "acme" "disconnect" "demo" "prod"
+Error Cannot disconnect demo prod. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
+`;
+
+exports[`as nobody 14`] = `
+""org" "acme" "disconnect" "demo" "--yes"
+Error Cannot uninstall demo. This command cannot yet check workflow and repository dependencies with acme.
+Fix: Retry when the CLI and the organization support dependency checks.
+exit 1"
 `;

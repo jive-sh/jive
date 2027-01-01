@@ -333,6 +333,12 @@ const COMMAND_LINES: ReadonlyArray<ReadonlyArray<string>> = [
   // ---- disconnect
   ...[
     [],
+    ["demo", "prod"],
+    ["demo", "prod", "--yes"],
+    ["demo", "--yes"],
+    ["demo", "--yes", "--yes"],
+    ["demo", "--forget-unreadable"],
+    ["demo.prod", "--yes"],
     ["demo.prod"],
     ["demo.staging", "--forget-unreadable"],
     ["demo.prod", "--forget-unreadable", "--forget-unreadable"],
@@ -551,6 +557,10 @@ const COMMAND_LINES: ReadonlyArray<ReadonlyArray<string>> = [
     ["connect", "missing", "--input", ""],
     ["connect", "idle", "--input", ""],
     ["disconnect", ""],
+    ["disconnect", "demo", ""],
+    ["disconnect", "demo", "--y"],
+    ["disconnect", "demo", "prod", ""],
+    ["disconnect", "demo", "--yes", ""],
     ["disconnect", "demo.prod", ""],
     ["disconnect", "demo.prod", "--forget-unreadable", ""],
   ].map((args) => tab(...args)),
@@ -625,6 +635,8 @@ const AS_OTHERS: ReadonlyArray<ReadonlyArray<string>> = [
   on("things.metric", "list"),
   ["--compgen", "org", ""],
   tab("on", ""),
+  ["org", "acme", "disconnect", "demo", "prod"],
+  ["org", "acme", "disconnect", "demo", "--yes"],
 ];
 test.each(["user whose session ended", "user of another organization", "job", "job not signed in", "nobody"] satisfies ReadonlyArray<Caller>)(
   "as %s",

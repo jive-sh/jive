@@ -36,13 +36,11 @@ import {
   findDiscoveredConnector,
   formatConnectorList,
   formatDeviceStepInstruction,
-  isExplicitConnectionSpecifier,
   parseConnectArgs,
   parseDisconnectArgs,
   parseOnRawArgs,
   renderConnectInstructionsForDisplay,
   resolveActionSchema,
-  resolveDisconnectTarget,
   validateConnectInputs,
   type ResolvedFlagOccurrence,
 } from "@/modules/org-connectors/schema-args";
@@ -394,6 +392,14 @@ const accountCommands = {
   whoami: userWhoami,
 };
 
+function disconnectUsage(organization: string) {
+  const command = `${TOOL_NAME} org ${organization} disconnect`;
+  return `${command} <connector> <id>  (unavailable)
+${command} <connector> [--yes]  (unavailable)
+${command} <connector>.<id> [--forget-unreadable]
+${command} <mount>:<id> [--forget-unreadable]`;
+}
+
 const rootCommands = {
   init: Cli.command({
     description: `Initialize a Jive repo here (Git and submodules)
@@ -460,7 +466,7 @@ Jive uses the package manager that installed it.`,
 ${TOOL_NAME} org init [--connector <system>] [--repo <owner>/<name>] [--name <org-name>] [--hosting <managed|self-hosted>] [--self-hosted-url <url>] [--admin-key <key>]
 ${TOOL_NAME} org <organization> connectors
 ${TOOL_NAME} org <organization> connect <connector> [<id>]
-${TOOL_NAME} org <organization> disconnect <connector>[.<id>]
+${disconnectUsage("<organization>")}
 ${TOOL_NAME} org <organization> on <provider>.<resource> <action>
 ${TOOL_NAME} org <organization> ssh [options] <destination> [command...]
 ${TOOL_NAME} org <organization> two-factor list
@@ -589,11 +595,21 @@ Connect an account for <connector> on ${organization} (installing the connector 
     }),
 
     disconnect: Cli.passThroughCommand({
-      description: `Disconnect a connected account
+      description: `Disconnect an account or uninstall a connector
 
-Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${organization} disconnect <connector>[.<id>]\``,
+${disconnectUsage(organization)}
+
+With <id>, disconnect only that account and keep the connector installed.
+Without <id>, review all affected accounts before disconnecting them
+and uninstalling the connector. The default is no. --yes skips only the prompt.
+Both forms are unavailable until Jive can check workflow and repository
+dependencies with the organization.
+
+Use <connector>.<id> or <mount>:<id> to disconnect one account.
+Use --forget-unreadable only to forget an unreadable connection.`,
       maybeComplete: e.Option.some(function* ({ typed, current }) {
         const snapshot = yield* completionSnapshot({ organization });
+        if (!snapshot.organizations.includes(organization)) return [];
         return e.Option.match(e.Option.fromUndefinedOr(snapshot.catalog), {
           onNone: () => [],
           onSome: (entry) => (entry.organization === organization ? safeWords(completeDisconnectWords({ catalog: entry, typed, current })) : []),
@@ -601,19 +617,17 @@ Disconnect an active connector account on ${organization}: \`${TOOL_NAME} org ${
       }),
       *run({ args }) {
         const parsed = yield* fromResult(parseDisconnectArgs(args), "arguments");
-        const connection = isExplicitConnectionSpecifier(parsed.target)
-          ? parsed.target
-          : yield* fromResult(
-              resolveDisconnectTarget({
-                target: parsed.target,
-                catalog: yield* orgConnectorCall((orgConnectors) => orgConnectors.discover(organization)),
-              }),
-              "connection",
-            );
+        if (parsed._tag !== "ExplicitConnection") {
+          const action = parsed._tag === "Connector" ? `uninstall ${parsed.connector}` : `disconnect ${parsed.connector} ${parsed.id}`;
+          return yield* new BadPreconditionsError({
+            cause: `Cannot ${action}. This command cannot yet check workflow and repository dependencies with ${organization}.`,
+            fix: "Retry when the CLI and the organization support dependency checks.",
+          });
+        }
         const disconnected = yield* orgConnectorCall((orgConnectors) =>
           orgConnectors.disconnect({
             organization,
-            connection,
+            connection: parsed.connection,
             forgetUnreadable: parsed.forgetUnreadable,
           }),
         );

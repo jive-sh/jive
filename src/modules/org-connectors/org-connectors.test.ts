@@ -38,7 +38,6 @@ import {
   parseOnRawArgs,
   renderConnectInstructionsForDisplay,
   resolveActionSchema,
-  resolveDisconnectTarget,
   validateConnectInputs,
 } from "./schema-args";
 
@@ -442,18 +441,39 @@ describe("pure org connector parsing and schema coercion", () => {
     expect(e.Result.isFailure(validateConnectInputs(option, { label: "" }))).toBe(true);
   });
 
-  test("parseDisconnectArgs and resolveDisconnectTarget handle explicit refs, unambiguous bare connectors, and ambiguous bare connectors", () => {
-    expect(parseDisconnectArgs(["maple.prod", "--forget-unreadable"])).toEqual(e.Result.succeed({ target: "maple.prod", forgetUnreadable: true }));
-    expect(resolveDisconnectTarget({ target: "maple.prod", catalog })).toEqual(e.Result.succeed("maple.prod"));
-    expect(resolveDisconnectTarget({ target: "github", catalog })).toEqual(e.Result.succeed("github.default"));
-    expect(resolveDisconnectTarget({ target: "jive-connector-github", catalog })).toEqual(e.Result.succeed("github.default"));
-    const ambiguous = resolveDisconnectTarget({ target: "maple", catalog });
-    expect(e.Result.isFailure(ambiguous)).toBe(true);
-    if (e.Result.isFailure(ambiguous)) {
-      expect(ambiguous.failure).toContain("maple.prod");
-      expect(ambiguous.failure).toContain("maple.staging");
+  test("disconnect keeps the account, connector and explicit reference scopes distinct", () => {
+    expect(parseDisconnectArgs(["maple"])).toEqual(e.Result.succeed({ _tag: "Connector", connector: "maple", yes: false }));
+    expect(parseDisconnectArgs(["maple", "--yes"])).toEqual(e.Result.succeed({ _tag: "Connector", connector: "maple", yes: true }));
+    expect(parseDisconnectArgs(["maple", "prod"])).toEqual(e.Result.succeed({ _tag: "Account", connector: "maple", id: "prod" }));
+    expect(parseDisconnectArgs(["github", "default"])).toEqual(e.Result.succeed({ _tag: "Account", connector: "github", id: "default" }));
+    expect(parseDisconnectArgs(["maple.prod", "--forget-unreadable"])).toEqual(
+      e.Result.succeed({ _tag: "ExplicitConnection", connection: "maple.prod", forgetUnreadable: true }),
+    );
+  });
+
+  test("disconnect requires a connector and accepts --yes only once for connector removal", () => {
+    for (const args of [
+      [],
+      ["--yes"],
+      ["maple", "prod", "extra"],
+      ["maple", "--yes", "--yes"],
+      ["maple", "prod", "--yes"],
+      ["maple", "--yes", "prod"],
+      ["maple.prod", "--yes"],
+      ["maple:prod", "--yes"],
+      ["maple", "--forget-unreadable"],
+      ["maple", "prod", "--forget-unreadable"],
+      ["maple", "prod.other"],
+      ["maple", ""],
+      ["maple.prod", "other"],
+      ["maple", "--unknown"],
+      ["maple.prod", "--forget-unreadable", "--forget-unreadable"],
+      ["maple.prod", "--yes", "--forget-unreadable"],
+      ["maple:prod", "extra"],
+      ["maple.prod:other"],
+    ]) {
+      expect(e.Result.isFailure(parseDisconnectArgs(args)), args.join(" ")).toBe(true);
     }
-    expect(e.Result.isFailure(resolveDisconnectTarget({ target: "nonexistent", catalog }))).toBe(true);
   });
 
   test("parseOnRawArgs rejects --connection and --caller immediately and accepts negative numbers", () => {
@@ -1062,7 +1082,21 @@ describe("dynamic Tab completion for jive org", () => {
     expect(completeConnectWords({ catalog, typed: ["github", "--method", "jive-app", "--input"], current: "" })).toEqual([]);
     expect(completeConnectWords({ catalog, typed: ["maple", "--method"], current: "" })).toEqual(["default"]);
     expect(completeConnectWords({ catalog, typed: ["maple", "--resource"], current: "" })).toEqual(["observability.metric", "observability.monitor"]);
-    expect(completeDisconnectWords({ catalog, typed: [], current: "" })).toEqual(["datadog.staging", "github.default", "maple.prod", "maple.staging"]);
+  });
+
+  test("disconnect completes installed connectors first and scopes account nicknames to the chosen connector", () => {
+    const complete = (...typed: ReadonlyArray<string>) => completeDisconnectWords({ catalog, typed, current: "" });
+    expect(complete()).toEqual(["datadog", "github", "maple"]);
+    expect(complete("maple")).toEqual(expect.arrayContaining(["prod", "staging", "--yes"]));
+    expect(complete("maple")).not.toContain("default");
+    expect(complete("github")).toContain("default");
+    expect(complete("github")).not.toContain("staging");
+    expect(complete("maple", "prod")).not.toContain("--yes");
+    expect(complete("maple", "--yes")).toEqual([]);
+    expect(complete("maple.prod")).toEqual(["--forget-unreadable"]);
+    expect(complete("maple:c1")).toEqual(["--forget-unreadable"]);
+    expect(complete("maple.prod", "--forget-unreadable")).toEqual([]);
+    expect(complete("unknown")).toEqual([]);
   });
 });
 
@@ -1717,22 +1751,65 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(withoutIdentity.logs.join("\n")).toContain("https://<org-uuid>.org.jive.sh/connectors/github/webhook");
   });
 
-  test("disconnect supports <connector>.<id>, unambiguous bare <connector>, and refuses ambiguous bare <connector>", async () => {
-    const explicit = await runOrgCli(["org", "jive-sh", "disconnect", "maple.prod"], SIGNED_IN);
-    expect(explicit.exit).toEqual(e.Exit.void);
-    expect(explicit.calls.discoverUser).toBe(0);
-    expect(explicit.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection: "maple.prod", forgetUnreadable: false }]);
+  test("disconnect help shows each scope on its own line and reserves --yes for uninstalling the connector", async () => {
+    const help = await runOrgCli(["org", "jive-sh", "disconnect", "--help"], SIGNED_IN);
+    expect(help.exit).toEqual(e.Exit.void);
+    const forms = help.stdout.split("\n").filter((line) => line.includes("disconnect <connector>"));
+    expect(forms.some((line) => line.includes("disconnect <connector> <id>") && !line.includes("--yes"))).toBe(true);
+    expect(forms.some((line) => line.includes("disconnect <connector> [--yes]") && !line.includes("<id>"))).toBe(true);
+    expect(help.stdout).toMatch(/uninstall/i);
+    expect(help.stdout).toContain("<connector>.<id> [--forget-unreadable]");
+    expect(help.stdout).toContain("<mount>:<id> [--forget-unreadable]");
+    expect(help.stdout).toContain("unavailable");
+    expect(help.stdout).not.toContain("<connector>[.<id>]");
+    expect(help.calls.discoverUser).toBe(0);
+    expect(help.calls.disconnect).toHaveLength(0);
+  });
 
-    const unambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "github"], SIGNED_IN);
-    expect(unambiguous.exit).toEqual(e.Exit.void);
-    expect(unambiguous.calls.discoverUser).toBe(1);
-    expect(unambiguous.calls.disconnect).toEqual([
-      { session: expect.anything(), organization: "jive-sh", connection: "github.default", forgetUnreadable: false },
-    ]);
+  test("a nickname cannot bypass the missing dependency checks through the old single-account API", async () => {
+    const result = await runOrgCli(["org", "jive-sh", "disconnect", "maple", "prod"], SIGNED_IN);
+    expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+    expect(result.calls.disconnect).toHaveLength(0);
+    expect(result.calls.discoverUser).toBe(0);
+    expect(result.calls.promptQuestions).toHaveLength(0);
+  });
 
-    const ambiguous = await runOrgCli(["org", "jive-sh", "disconnect", "maple"], SIGNED_IN);
-    expect(errorsOf(ambiguous.exit)).toEqual(only(BadArgumentError));
-    expect(ambiguous.calls.disconnect).toHaveLength(0);
+  test("explicit account references keep their original owner checks and recovery flag", async () => {
+    for (const connection of ["maple.prod", "mapleMount:c1"]) {
+      for (const flags of [[], ["--forget-unreadable"]]) {
+        const args = ["org", "jive-sh", "disconnect", connection, ...flags];
+        const result = await runOrgCli(args, SIGNED_IN);
+        expect(result.exit).toEqual(e.Exit.void);
+        expect(result.calls.discoverUser).toBe(0);
+        expect(result.calls.disconnect).toEqual([{ session: expect.anything(), organization: "jive-sh", connection, forgetUnreadable: flags.length > 0 }]);
+        for (const state of [AS_JOB, { ...AS_JOB, env: {} }, { ...SIGNED_IN, env: AS_JOB.env }]) {
+          const job = await runOrgCli(args, state);
+          expect(errorsOf(job.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: expect.stringContaining("signed-in organization owner") }]);
+          expect(job.calls).toMatchObject({ userReads: 0, discoverCi: 0, discoverUser: 0, disconnect: [] });
+        }
+        const signedOut = await runOrgCli(args, { ...SIGNED_IN, mode: "signedOut" });
+        expect(errorsOf(signedOut.exit)).toEqual(only(NotLoggedInError));
+        expect(signedOut.calls.disconnect).toHaveLength(0);
+      }
+    }
+  });
+
+  test("disconnect with a nickname refuses --yes before it can remove an account", async () => {
+    const result = await runOrgCli(["org", "jive-sh", "disconnect", "maple", "prod", "--yes"], SIGNED_IN);
+    expect(errorsOf(result.exit)).toEqual(only(BadArgumentError));
+    expect(result.calls.disconnect).toHaveLength(0);
+  });
+
+  test("a server with only account removal cannot uninstall a connector, even with --yes or just one account", async () => {
+    for (const connector of ["github", "jive-connector-github", "maple"]) {
+      for (const flags of [[], ["--yes"]]) {
+        const result = await runOrgCli(["org", "jive-sh", "disconnect", connector, ...flags], SIGNED_IN);
+        expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+        expect(result.calls.discoverUser).toBe(0);
+        expect(result.calls.disconnect).toHaveLength(0);
+        expect(result.calls.promptQuestions).toHaveLength(0);
+      }
+    }
   });
 
   describe("connector action approvals", () => {
@@ -1978,6 +2055,20 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect((await runOrgCli(["--compgen", "org", "jive-sh", "on", "observability.monitor", "list", "--connector", ""], SIGNED_IN)).stdout).toBe(
       "datadog.staging\nmaple.prod\nmaple.staging\n",
     );
+  });
+
+  test("Tab offers only installed disconnect targets and keeps account nicknames private to their organization", async () => {
+    const tab = async (...words: ReadonlyArray<string>) => (await runOrgCli(["--compgen", "org", "jive-sh", "disconnect", ...words], SIGNED_IN)).stdout;
+    expect(await tab("")).toBe("datadog\ngithub\nmaple\n");
+    expect(await tab("maple", "p")).toBe("prod\n");
+    expect(await tab("github", "d")).toBe("default\n");
+    expect(await tab("maple", "--y")).toBe("--yes\n");
+    expect((await tab("maple", "prod", "--y")).trim()).toBe("");
+    expect((await tab("maple", "--yes", "")).trim()).toBe("");
+    const elsewhere = await runOrgCli(["--compgen", "org", "elsewhere", "disconnect", "maple", ""], SIGNED_IN);
+    expect(elsewhere.stdout.trim()).toBe("");
+    const signedOut = await runOrgCli(["--compgen", "org", "jive-sh", "disconnect", "maple", ""], { ...SIGNED_IN, mode: "signedOut" });
+    expect(signedOut.stdout.trim()).toBe("");
   });
 
   test("Tab combines public connectors with installed methods and inputs, scoped to a signed-in organization", async () => {
