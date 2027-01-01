@@ -141,7 +141,8 @@ test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       expect(await first.exited).toBe(255);
       expect(await new Response(first.stderr).text()).toContain("not signed in to Jive");
       const replacement = running.exited.then(() => {
-        if (running.signalCode !== "SIGKILL" || !service.includes(restartRule)) throw new Error("Expected a supervised crash");
+        const killed = e.Option.contains(e.Option.fromNullOr(running.signalCode), "SIGKILL");
+        if (!killed || !service.includes(restartRule)) throw new Error("Expected a supervised crash");
         return start();
       });
       running.kill("SIGKILL");
