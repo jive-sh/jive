@@ -2083,16 +2083,15 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0, discoverUser: 0, discoverCi: 0, invokeUser: [], invokeCi: [] });
   });
 
-  test.each([
-    { name: "CI job", state: AS_JOB },
-    { name: "job without environment markers", state: { ...AS_JOB, env: {} } },
-    ...missingLoginCases,
-  ])("workflow get never falls back to a personal session for $name", async ({ state }) => {
-    const result = await runOrgCli(["org", "jive-sh", "workflow", "release", "get"], state);
-    expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
-    expect(errorsOf(result.exit)).toMatchObject([{ cause: "Listing workflows requires a signed-in organization member. Run `jive user login` outside CI." }]);
-    expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0 });
-  });
+  test.each([{ name: "CI job", state: AS_JOB }, { name: "job without environment markers", state: { ...AS_JOB, env: {} } }, ...missingLoginCases])(
+    "workflow get never falls back to a personal session for $name",
+    async ({ state }) => {
+      const result = await runOrgCli(["org", "jive-sh", "workflow", "release", "get"], state);
+      expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+      expect(errorsOf(result.exit)).toMatchObject([{ cause: "Listing workflows requires a signed-in organization member. Run `jive user login` outside CI." }]);
+      expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0 });
+    },
+  );
 
   test("a cached workflow cannot replace a sign-in or override a permission refusal", async () => {
     const command = ["org", "jive-sh", "workflow", "release", "get"];
@@ -2128,10 +2127,15 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     budgets: { agents: { inUse: 0, limit: 2 }, cpu: { inUse: 0, limit: 2 } },
     runLimit: { inProgress: 0, limit: 2, overridden: false, per: { field: "region", limit: 1 } },
   } satisfies FunctionReturnType<typeof workflowCounts>;
-  const taskReply = {
+  const taskWithoutRuns = {
     ...task,
     createdAt: 123,
     files: [{ name: "report", ref: "private-file" }],
+    stepRuns: [],
+  } satisfies FunctionReturnType<typeof workflowTask>;
+  // The published run type intersects every field with a model record. Exercise private run data at the HTTP boundary.
+  const taskReply = {
+    ...taskWithoutRuns,
     stepRuns: [
       {
         step: "build",
@@ -2146,7 +2150,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         transcripts: [{ name: "log", ref: "private-transcript" }],
       },
     ],
-  } satisfies FunctionReturnType<typeof workflowTask>;
+  };
   const deployment = "https://jive-sh.convex.cloud";
   const command = ["org", "jive-sh", "workflow", "release"];
   const workflowServer = (reply: Response) =>
