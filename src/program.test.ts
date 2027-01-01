@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -627,7 +627,7 @@ describe("jive in the nearest git repository", () => {
     return { root, app, inner, leaf };
   }
 
-  async function loopbackRegistry(name: string, maybeRefusedGit: e.Option.Option<string> = e.Option.none()) {
+  async function loopbackRegistry(name: string) {
     const locked = "1.0.0";
     const newer = "1.1.0";
     const tarball = (version: string) => `/${name}/-/${name}-${version}.tgz`;
@@ -685,9 +685,6 @@ describe("jive in the nearest git repository", () => {
         const real = yield* OSPlatform;
         return Object.assign(Object.create(real), {
           *spawnProcess(input: SpawnProcessInput) {
-            if (input.command === "git" && e.Option.contains(maybeRefusedGit, input.args.join(" "))) {
-              return { exitCode: 1, stdout: "", stderr: "fixture refused submodule removal" };
-            }
             if (input.command !== "bun") return yield* real.spawnProcess(input);
             const result = yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
             installs.push({ args: input.args, cwd: e.Option.getOrThrow(input.maybeCwd), exitCode: result.exitCode });
@@ -812,10 +809,25 @@ describe("jive in the nearest git repository", () => {
       const relative = path.relative(root, app);
       const removal = `${command} ${relative}`;
       // Refuse deinit at the process boundary. For rm, let deinit run and have Git itself encounter a busy index.
-      const { registry, host, installs, requests, locked, url, tarball } = await loopbackRegistry(
-        name,
-        step === "deinit" ? e.Option.some(removal) : e.Option.none(),
+      const { registry, host, installs, requests, locked, url, tarball } = await loopbackRegistry(name);
+      const refusingGit = e.pipe(
+        e.Layer.effect(
+          OSPlatform,
+          e.Effect.gen(function* () {
+            const real = yield* OSPlatform;
+            return Object.assign(Object.create(real), {
+              *spawnProcess(input: SpawnProcessInput) {
+                if (input.command === "git" && input.args.join(" ") === removal && e.Option.contains(input.maybeCwd, root)) {
+                  return { exitCode: 1, stdout: "", stderr: "fixture refused submodule removal" };
+                }
+                return yield* real.spawnProcess(input);
+              },
+            });
+          }),
+        ),
+        e.Layer.provide(host),
       );
+      const platform = step === "deinit" ? refusingGit : host;
       try {
         const indexLock = path.join(root, ".git/index.lock");
         if (step === "rm") writeFileSync(indexLock, "busy", { flag: "wx" });
@@ -854,11 +866,7 @@ describe("jive in the nearest git repository", () => {
           sibling: realpathSync(other),
           notes: file(path.join(root, "README.md")),
           dependents: consumers.map(({ folder, modules, link }) => ({
-            target: e.pipe(
-              e.Option.fromUndefinedOr(lstatSync(link, { throwIfNoEntry: false })),
-              e.Option.filter((entry) => entry.isSymbolicLink()),
-              e.Option.map(() => readlinkSync(link)),
-            ),
+            target: existsSync(link) && realpathSync(link) === app ? e.Option.some(readlinkSync(link)) : e.Option.none<string>(),
             resolved: existsSync(link) ? e.Option.some(realpathSync(link)) : e.Option.none<string>(),
             content: file(path.join(link, "index.js")),
             manifest: file(path.join(folder, "package.json")),
@@ -869,11 +877,11 @@ describe("jive in the nearest git repository", () => {
         });
         const before = snapshot();
         const args = ["pkg", "unload", "acme", name];
-        const first = await runJiveIn(root, args, NOBODY, host);
+        const first = await runJiveIn(root, args, NOBODY, platform);
         const afterFailure = snapshot();
         const initialInstalls = installs.map(({ exitCode }) => exitCode);
         writeFileSync(path.join(root, "README.md"), "edited after failure");
-        const retry = await runJiveIn(root, args, NOBODY, host);
+        const retry = await runJiveIn(root, args, NOBODY, platform);
         const afterRetry = snapshot();
         const failure = errorOf(first.exit);
         expect(failure).toBeInstanceOf(BadPreconditionsError);
