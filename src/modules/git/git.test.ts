@@ -409,12 +409,18 @@ describe("unloading a submodule", () => {
   });
 
   const snapshot = () =>
-    [metadata, path.join(root, ".git", "index"), path.join(root, ".git", "config"), path.join(checkout, ".git"), manifest,
-      ...["HEAD", "config", "index"].map((name) => path.join(database, name))].map((file) => readFileSync(file));
+    [
+      metadata,
+      path.join(root, ".git", "index"),
+      path.join(root, ".git", "config"),
+      path.join(checkout, ".git"),
+      manifest,
+      ...["HEAD", "config", "index"].map((name) => path.join(database, name)),
+    ].map((file) => readFileSync(file));
 
   async function refused() {
     const before = snapshot();
-    const operations: ReadonlyArray<keyof Pick<IGit, "checkSubmoduleRemoval" | "removeSubmodule">> = ["checkSubmoduleRemoval", "removeSubmodule"];
+    const operations: ReadonlyArray<"checkSubmoduleRemoval" | "removeSubmodule"> = ["checkSubmoduleRemoval", "removeSubmodule"];
     for (const operation of operations) {
       const failure = await use(function* (service) {
         return yield* e.Effect.flip(e.Effect.gen(() => service[operation](repo)));
@@ -436,6 +442,11 @@ describe("unloading a submodule", () => {
     { change: "a second path", prepare: () => {
       git(root, "config", "-f", ".gitmodules", "--add", `submodule.${relative}.path`, relative);
       git(root, "commit", "-qam", "duplicate");
+    } },
+    { change: "a second name for the same path", prepare: () => {
+      git(root, "config", "-f", ".gitmodules", "submodule.alias.path", "./" + relative);
+      git(root, "config", "-f", ".gitmodules", "submodule.alias.url", "https://github.com/acme/alias");
+      git(root, "commit", "-qam", "alias");
     } },
     { change: "an ambiguous repository", prepare: () => {
       git(root, "config", "-f", ".gitmodules", "submodule.other.url", "https://github.com/acme/widget.git");

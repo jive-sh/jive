@@ -60,45 +60,58 @@ export class GitImpl
     repo: RepoIdentifier,
   ): EffectGen<{ readonly workspaceRoot: string; readonly relativePath: string }, BadArgumentError | BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
-    const { submoduleName, location: { relativePath, absolutePath } } = yield* this.loadedRepository(repo);
+    const {
+      submoduleName,
+      location: { relativePath, absolutePath },
+    } = yield* this.loadedRepository(repo);
     const ambiguous = new BadPreconditionsError({
       cause: `Cannot identify a single safe checkout of ${repo.toString()} to unload`,
       fix: "Check the package path, Git directory and unique path and URL in .gitmodules",
     });
     const packageName = relativePath.slice(PACKAGES_DIRECTORY.length + 1);
-    if (!isPackageName(packageName) || packageRelativePath(packageName) !== relativePath || (yield* this.repositoryRoot(workspaceRoot)) !== workspaceRoot) {
+    if (
+      !isPackageName(packageName) ||
+      packageRelativePath(packageName) !== relativePath ||
+      submoduleName.split(/[\\/]/).some((part) => part === ".." || part === "." || part === "") ||
+      (yield* this.repositoryRoot(workspaceRoot)) !== workspaceRoot
+    ) {
       return yield* ambiguous;
     }
 
     // The listing used for discovery accepts Git's last value. Removal needs an unambiguous, untrimmed mapping.
     const fields = yield* this.removalQuery(workspaceRoot, ["config", "--null", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.(path|url)$"]);
-    const paths: string[] = [];
-    const urls: string[] = [];
+    let paths = 0;
+    let urls = 0;
     for (const entry of fields.split("\0")) {
       if (entry === "") continue;
       const [key = "", value = "", ...extra] = entry.split("\n");
       if (extra.length !== 0 || value !== value.trim()) return yield* ambiguous;
-      if (key.endsWith(".path") && (value === relativePath || key === `submodule.${submoduleName}.path`)) paths.push(entry);
-      if (key.endsWith(".url") && (key === `submodule.${submoduleName}.url` || e.Option.exists(repoOfGitHubRemote(value), (named) => named.equals(repo)))) {
-        urls.push(entry);
+      if (key.endsWith(".path")) {
+        const samePath = path.resolve(workspaceRoot, value) === absolutePath;
+        const sameName = key === `submodule.${submoduleName}.path`;
+        if (samePath !== sameName || (sameName && value !== relativePath)) return yield* ambiguous;
+        if (sameName) paths++;
+      } else {
+        const sameRepo = e.Option.exists(repoOfGitHubRemote(value), (named) => named.equals(repo));
+        const sameName = key === `submodule.${submoduleName}.url`;
+        if (sameRepo !== sameName) return yield* ambiguous;
+        if (sameName) urls++;
       }
     }
-    if (paths.length !== 1 || paths[0] !== `submodule.${submoduleName}.path\n${relativePath}` || urls.length !== 1) return yield* ambiguous;
+    if (paths !== 1 || urls !== 1) return yield* ambiguous;
 
     const gitDirectory = yield* this.absoluteGitDirectory(workspaceRoot);
     yield* this.checkRemovalLocks(gitDirectory);
     if ((yield* this.readDirectory(workspaceRoot)).includes(".gitmodules.lock")) return yield* removalLocked(workspaceRoot);
     const index = yield* this.removalQuery(workspaceRoot, ["ls-files", "-v", "--stage", "-z", "--", ".gitmodules", relativePath]);
-    const [metadata = "", link = "", ...rest] = index.split("\0");
-    const [, , commit = ""] = link.split(" ");
-    if (!/^H 100644 [0-9a-f]+ 0\t\.gitmodules$/.test(metadata) || rest.length !== 1 || rest[0] !== "" || link !== `H ${GITLINK_MODE} ${commit} 0\t${relativePath}`) {
-      return yield* ambiguous;
-    }
+    const maybeLink = e.Option.fromNullOr(/^H 100644 [0-9a-f]+ 0\t\.gitmodules\0H 160000 ([0-9a-f]+) 0\t([^\0]+)\0$/.exec(index));
+    if (e.Option.isNone(maybeLink) || maybeLink.value[2] !== relativePath) return yield* ambiguous;
+    const [, commit = ""] = maybeLink.value;
     const changes = yield* this.removalQuery(workspaceRoot, ["status", "--porcelain=v1", "--ignore-submodules=none", "--", ".gitmodules", relativePath]);
     if (changes !== "") return yield* localWork(relativePath);
-    const modules = path.join(gitDirectory, "modules");
-    const directory = path.join(modules, submoduleName);
-    if (submoduleName.split(/[\\/]/).some((part) => part === ".." || part === "." || part === "") || !directory.startsWith(modules + path.sep) || (yield* this.absoluteGitDirectory(absolutePath)) !== directory) return yield* ambiguous;
+    const moduleRoot = path.join(gitDirectory, "modules");
+    const directory = path.join(moduleRoot, submoduleName);
+    if (!directory.startsWith(moduleRoot + path.sep) || (yield* this.absoluteGitDirectory(absolutePath)) !== directory) return yield* ambiguous;
     yield* this.checkCheckout(absolutePath, directory, commit, 0);
     return { workspaceRoot, relativePath };
   }
@@ -106,7 +119,10 @@ export class GitImpl
   private *checkCheckout(checkout: string, directory: string, commit: string, depth: number): EffectGen<void, BadPreconditionsError> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     for (const target of [checkout, directory]) {
-      const canonical = yield* e.pipe(fs.realPath(target), e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot resolve ${target}`, message)));
+      const canonical = yield* e.pipe(
+        fs.realPath(target),
+        e.Effect.mapError(({ message }) => BadPreconditionsError.fromInternalError(`Cannot resolve ${target}`, message)),
+      );
       if (canonical !== target) return yield* localWork(checkout);
     }
     if (depth > MAX_SUBMODULE_DEPTH || (yield* this.repositoryRoot(checkout)) !== checkout) return yield* localWork(checkout);
@@ -118,14 +134,15 @@ export class GitImpl
 
     // Status can hide assume-unchanged files, nested .git directories and ignored files inside a clean submodule.
     const index = yield* this.removalQuery(checkout, ["ls-files", "-v", "--stage", "-z"]);
-    const files = new Map<string, string>();
+    const files = new Map<string, e.FileSystem.File.Type>();
     const directories = new Set<string>();
     const children = new Map<string, string>();
     for (const entry of index.split("\0")) {
       if (entry === "") continue;
-      const match = e.Option.fromNullOr(/^H (100644|100755|120000|160000) ([0-9a-f]+) 0\t(.+)$/s.exec(entry));
-      if (e.Option.isNone(match)) return yield* localWork(checkout);
-      const [, mode, oid = "", name = ""] = match.value;
+      const maybeEntry = e.Option.fromNullOr(/^H (100644|100755|120000|160000) ([0-9a-f]+) 0\t(.+)$/s.exec(entry));
+      if (e.Option.isNone(maybeEntry)) return yield* localWork(checkout);
+      const [, mode, oid = "", name = ""] = maybeEntry.value;
+      if (name.includes("\uFFFD") || path.posix.isAbsolute(name)) return yield* localWork(checkout);
       if (mode === GITLINK_MODE) children.set(name, oid);
       else files.set(name, mode === "120000" ? "SymbolicLink" : "File");
       for (let parent = path.posix.dirname(name); parent !== "."; parent = path.posix.dirname(parent)) directories.add(parent);
@@ -153,7 +170,8 @@ export class GitImpl
 
   private *checkRemovalLocks(directory: string): EffectGen<void, BadPreconditionsError> {
     const entries = yield* this.readDirectory(directory);
-    if (entries.some((name) => name.endsWith(".lock") || ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"].includes(name))) {
+    const inProgress = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"];
+    if (entries.some((name) => name.endsWith(".lock") || inProgress.includes(name))) {
       return yield* removalLocked(directory);
     }
   }
