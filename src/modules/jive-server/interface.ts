@@ -11,6 +11,8 @@ import type { PendingOrganizationChallenge } from "./organization-two-factor";
 import type { Memberships } from "./memberships";
 import type { OrganizationIdentity } from "./organization-domain";
 import type { OrganizationPasskey } from "./organization-keys";
+import type { CreatedTask, CreateTaskRequest, MoveTaskRequest, TaskMove, WorkflowMutationReferences } from "./workflow-mutations";
+import type { WorkflowPageRequest, WorkflowTaskRows } from "./workflow-task-pages";
 import type { CiJobSession } from "@/modules/session/ci-job";
 import type { ConnectRequest, ConnectResult, DisconnectResult, DiscoverResult, OnRequest, OnResult } from "./organization-connectors";
 import type {
@@ -152,6 +154,11 @@ export interface CiConnectorRequest {
   readonly session: CiJobSession;
 }
 
+export interface WorkflowPageInput {
+  readonly organization: string;
+  readonly request: WorkflowPageRequest;
+}
+
 /** The audience a CI/CD job's ID token is minted for: it names Jive's API, whichever deployment serves it. */
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
 
@@ -161,6 +168,7 @@ export interface IJiveServer {
   listOrganizationWorkflows(input: { readonly session: Session; readonly organization: string }): EffectGen<WorkflowSummaries, JiveServerError>;
   organizationWorkflowCounts(input: WorkflowRequest & { readonly session: Session }): EffectGen<WorkflowCounts, JiveServerError>;
   organizationWorkflowTask(input: WorkflowTaskRequest & { readonly session: Session }): EffectGen<e.Option.Option<WorkflowTask>, JiveServerError>;
+  readWorkflowTaskPages(input: WorkflowPageInput & { readonly session: Session }): EffectGen<WorkflowTaskRows, JiveServerError>;
   /** Directs a signed publishing job to its organization's npm provisioning route. */
   provisionOrganizationNpm(input: {
     readonly packageName: string;
@@ -314,6 +322,10 @@ export interface IJiveServer {
     readonly organization: string;
     readonly challengeId: string;
   }): EffectGen<void, JiveServerError>;
+  /** The organization authorizes the owner and validates the event and fields in the workflow. */
+  createTask(input: CreateTaskRequest & { readonly session: Session }): EffectGen<CreatedTask, JiveServerError, WorkflowMutationReferences>;
+  /** The organization checks the current step and chooses the destination queue atomically. */
+  moveTaskTo(input: MoveTaskRequest & { readonly session: Session }): EffectGen<TaskMove, JiveServerError, WorkflowMutationReferences>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
   /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */

@@ -51,6 +51,12 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     return maybeTask.value;
   }
 
+  *readWorkflowTaskPages(input: Parameters<IOrgConnectors["readWorkflowTaskPages"]>[0]): ReturnType<IOrgConnectors["readWorkflowTaskPages"]> {
+    return yield* this.readWorkflow(input.organization, "Reading workflow tasks", (session) =>
+      this.dependencies.jiveServer.readWorkflowTaskPages({ ...input, session }),
+    );
+  }
+
   *discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {
     const { catalog } = yield* this.discoverForOn(organization);
     return catalog;
@@ -65,6 +71,16 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
         : yield* this.callAsUser(mode.session, (session) => jiveServer.discoverOrganizationConnectors({ session, organization }));
     if (reply.status === "refused") return yield* failed(reply.reason);
     return { catalog: reply, callerKind: mode._tag === "Ci" ? "ci" : "user" };
+  }
+
+  *createTask(input: Parameters<IOrgConnectors["createTask"]>[0]): ReturnType<IOrgConnectors["createTask"]> {
+    const session = yield* this.requireOwnerSession(input.organization, "Creating a workflow task");
+    return yield* this.callAsUser(session, (session) => this.dependencies.jiveServer.createTask({ ...input, session }));
+  }
+
+  *moveTaskTo(input: Parameters<IOrgConnectors["moveTaskTo"]>[0]): ReturnType<IOrgConnectors["moveTaskTo"]> {
+    const session = yield* this.requireOwnerSession(input.organization, "Moving a workflow task");
+    return yield* this.callAsUser(session, (session) => this.dependencies.jiveServer.moveTaskTo({ ...input, session }));
   }
 
   *discoverForConnect(organization: string): EffectGen<DiscoveredForConnect, NotLoggedInError | OrgConnectorFailed> {
@@ -167,7 +183,10 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     );
   }
 
-  private *callAsUser<A>(session: Session, call: (session: Session) => EffectGen<A, JiveServerError>): EffectGen<A, NotLoggedInError | OrgConnectorFailed> {
+  private *callAsUser<A, R>(
+    session: Session,
+    call: (session: Session) => EffectGen<A, JiveServerError, R>,
+  ): EffectGen<A, NotLoggedInError | OrgConnectorFailed, R> {
     const attempt = yield* e.Effect.result(e.Effect.gen(() => call(session)));
     if (e.Result.isSuccess(attempt)) return attempt.success;
     const failure = attempt.failure;

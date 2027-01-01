@@ -7,7 +7,10 @@ import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
 import { twoFactorCommands } from "@/two-factor-commands";
 import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
-import { completeWorkflowCommand, parseWorkflowCommand } from "@/workflow-task-words";
+import { isWorkflowText } from "@/modules/jive-server/workflow-mutations";
+import { workflowPagesAvailable } from "@/modules/jive-server/workflow-page-queries";
+import { describeWorkflowTaskRows } from "@/workflow-task-output";
+import { completeWorkflowCommand, parseWorkflowCommand, type WorkflowTaskRequest } from "@/workflow-task-words";
 import { workflowDescription, type WorkflowSpelling } from "@/workflow-words";
 import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
@@ -1004,8 +1007,54 @@ function resolveConnectMethodAndInputs({
   });
 }
 
+type WorkflowWrite = Extract<WorkflowTaskRequest, { readonly _tag: "CreateTask" | "MoveTask" }>;
+
+// Convex errors bypass the success decoder and can include a step name in the diagnostic.
+const safeWriteFailure = e.Effect.mapError((error: BadPreconditionsError | NotLoggedInError) => {
+  if (error._tag === "NotLoggedInError" || isWorkflowText(error.cause)) return error;
+  return new BadPreconditionsError({
+    cause: "The organization returned an unreadable workflow error.",
+    fix: "Check the task state before attempting another change.",
+  });
+});
+
+/** The installed workflow owns task validation, event selection and the atomic move. */
+export function* runWorkflowWrite({ organization, request }: { readonly organization: string; readonly request: WorkflowWrite }) {
+  const workflow = request.name;
+  if (request._tag === "CreateTask") {
+    const { fields, maybeEvent } = request;
+    const created = yield* e.pipe(
+      orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent })),
+      safeWriteFailure,
+    );
+    return yield* e.Effect.log(`Created task ${created.task}`);
+  }
+
+  const { task, step } = request;
+  const move = yield* e.pipe(
+    orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step })),
+    safeWriteFailure,
+  );
+  switch (move.status) {
+    case "moved":
+      return yield* e.Effect.log(`Moved task ${task} to ${move.step}`);
+    case "running":
+      return yield* new BadPreconditionsError({
+        cause: `Cannot move task ${task} while ${move.step} is running.`,
+        fix: "Wait for the running step to finish before moving the task.",
+      });
+    case "notFound":
+      return yield* new BadPreconditionsError({
+        cause: "No such task in this workflow.",
+        fix: "Check the workflow name and task ID.",
+      });
+    case "refused":
+      return yield* new BadPreconditionsError({ cause: move.reason, fix: "Check the task's current state before moving it." });
+  }
+}
+
 /** Runs an `orgConnectors` call, translating `OrgConnectorFailed` into `BadPreconditionsError` while preserving `NotLoggedInError`. */
-function orgConnectorCall<A>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed>) {
+function orgConnectorCall<A, R>(run: (orgConnectors: IOrgConnectors) => EffectGen<A, NotLoggedInError | OrgConnectorFailed, R>) {
   return e.Effect.gen(function* () {
     const orgConnectors = yield* modules.orgConnectors;
     return yield* e.pipe(
@@ -1051,6 +1100,11 @@ Use --input to inspect a field or check a choice without running anything.`,
             : yield* orgConnectorCall((org) => org.workflowTask({ organization, workflow, task: request.task }));
         const stdio = yield* e.Stdio.Stdio;
         return yield* e.Stream.run(e.Stream.make(`${e.Formatter.formatJson(result, { space: 2 })}\n`), stdio.stdout());
+      }
+      if ((request._tag === "ListTasks" || request._tag === "TaskNotes") && (yield* workflowPagesAvailable)) {
+        const rows = yield* orgConnectorCall((org) => org.readWorkflowTaskPages({ organization, request }));
+        const stdio = yield* e.Stdio.Stdio;
+        return yield* e.Stream.run(e.Stream.make(`${describeWorkflowTaskRows(rows)}\n`), stdio.stdout());
       }
       if (request._tag !== "List" && request._tag !== "Inspect") {
         return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
