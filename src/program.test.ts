@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -12,6 +12,11 @@ import { formatShellCommand, shellQuote } from "@/modules/command-echo/shell-com
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonRefused } from "@/modules/daemon-client/interface";
 import type { GitIdentity } from "@/modules/git/identity";
+import { modules } from "@/modules";
+import type { CheckoutRequest } from "@/modules/git/inventory";
+import { GitPreflightImpl } from "@/modules/git-preflight/impl";
+import type { IGitSetupReader } from "@/modules/git-preflight/interface";
+import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { GitHubImpl } from "@/modules/github/impl";
 import { GitHubUnanswered } from "@/modules/github/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
@@ -371,6 +376,323 @@ describe("jive in the nearest git repository", () => {
     return root;
   }
   const acme = (repo: string) => `https://github.com/acme/${repo}`;
+
+  describe("read-only Git setup preflight", () => {
+    const widgetRepo = new RepoIdentifier("acme", "widget");
+    const gadgetRepo = new RepoIdentifier("acme", "gadget");
+    const first = { name: "Sara Park", email: "sara@example.com" };
+    const second = { name: "Ari Li", email: "ari@example.com" };
+    const tip = "a".repeat(40);
+    const pin = "b".repeat(40);
+
+    const reader: IGitSetupReader = {
+      *author(selection) {
+        return e.Option.some({ ...selection, gitIdentity: selection.repo.equals(widgetRepo) ? first : second });
+      },
+      *checkoutTree({ repo, organization, maybeCommit }) {
+        const commit = e.Option.getOrElse(maybeCommit, () => tip);
+        const gitlinks = repo.equals(widgetRepo) ? [{ path: "gadget", repo: gadgetRepo, commit: pin }] : [];
+        return { repo, organization, commit, gitlinks, complete: true };
+      },
+    };
+
+    const defaults = { source: reader, refusal: e.Option.none<string>() };
+
+    interface PreflightInput {
+      readonly request: CheckoutRequest;
+      readonly source: IGitSetupReader;
+      readonly refusal: e.Option.Option<string>;
+    }
+
+    function preflight({ request, source, refusal }: PreflightInput) {
+      const owners: string[] = [];
+      const discovery = DaemonClientImpl.mockLayer({
+        *resolveGitHostOrganization(owner) {
+          owners.push(owner);
+          if (e.Option.isSome(refusal)) return yield* new DaemonRefused({ message: refusal.value });
+          if (owner === "acme") return "studio";
+          if (owner === "games-owner") return "games";
+          return yield* new DaemonRefused({ message: "No matching organization" });
+        },
+      });
+      return e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const planner = yield* modules.gitPreflight;
+            const result = yield* e.Effect.result(e.Effect.gen(() => planner.plan(request)));
+            return { result, owners };
+          }),
+          e.Effect.provide(GitPreflightImpl.Layer),
+          e.Effect.provide(e.Layer.succeed(modules.gitSetupReader, source)),
+          e.Effect.provide(discovery),
+          e.Effect.provide(ModulesLayer),
+          e.Effect.provide(scratchHost),
+          e.Effect.provide(BunServices.layer),
+        ),
+      );
+    }
+
+    test("init keeps authors separate under one owner and discovers a stand-alone nested repository", async () => {
+      const root = monorepo({ name: "git-plan", submodules: [{ path: "packages/widget", url: acme("widget") }] });
+      const board = new RepoIdentifier("games-owner", "board");
+      const nested = path.join(root, "untracked", "nested");
+      mkdirSync(nested, { recursive: true });
+      sh(["git", "init", "-q"], nested);
+      sh(["git", "remote", "add", "origin", "git@github.com:games-owner/board.git"], nested);
+      sh(["git", "commit", "--allow-empty", "-qm", "board"], nested);
+      const before = readFileSync(path.join(root, ".git", "config"));
+      const { result, owners } = await preflight({ ...defaults, request: { _tag: "Init", directory: root } });
+      if (e.Result.isFailure(result)) throw result.failure;
+      expect(owners).toEqual(["acme", "games-owner"]);
+      const indexed = sh(["git", "rev-parse", ":gadget"], path.join(root, "packages/widget"));
+      expect(result.success.repositories).toEqual([
+        { relativePath: "", repo: new RepoIdentifier("acme", "git-plan"), organization: "studio", gitIdentity: second, maybeCommit: e.Option.none() },
+        { relativePath: "packages/widget", repo: widgetRepo, organization: "studio", gitIdentity: first, maybeCommit: e.Option.none() },
+        { relativePath: "packages/widget/gadget", repo: gadgetRepo, organization: "studio", gitIdentity: second, maybeCommit: e.Option.some(indexed) },
+        { relativePath: "untracked/nested", repo: board, organization: "games", gitIdentity: second, maybeCommit: e.Option.none() },
+      ]);
+      expect(readFileSync(path.join(root, ".git", "config"))).toEqual(before);
+      expect(gitConfigIn(root, "user.email")).toBe(persona.email);
+      expect(existsSync(path.join(root, "packages/widget/gadget/.git"))).toBe(false);
+    });
+
+    test("pkg load follows a new clone's pinned descendants without creating the checkout or requiring a workspace author", async () => {
+      const root = monorepoWith("none", { name: "git-plan-clone", submodules: [] });
+      const { result } = await preflight({ ...defaults, request: { _tag: "Load", directory: root, repo: widgetRepo } });
+      if (e.Result.isFailure(result)) throw result.failure;
+      expect(result.success).toEqual({
+        maybeRoot: e.Option.none(),
+        repositories: [
+          { relativePath: "", repo: widgetRepo, organization: "studio", gitIdentity: first, maybeCommit: e.Option.some(tip) },
+          { relativePath: "gadget", repo: gadgetRepo, organization: "studio", gitIdentity: second, maybeCommit: e.Option.some(pin) },
+        ],
+      });
+      expect(existsSync(path.join(root, "packages"))).toBe(false);
+      expect(existsSync(path.join(root, ".gitmodules"))).toBe(false);
+      expect(status(root)).toBe("");
+    });
+
+    test("a denied nested read leaves unstaged URLs, indexes, configs and the missing checkout intact", async () => {
+      const root = monorepo({ name: "git-plan-denied", submodules: [{ path: "widget", url: acme("widget") }] });
+      sh(["git", "config", "-f", ".gitmodules", "submodule.widget.url", "git@github.com:acme/widget.git"], root);
+      const files = [".gitmodules", ".git/index", ".git/config", ".git/modules/widget/config", ".git/modules/widget/index", "widget/.gitmodules"];
+      const snapshot = () => files.map((file) => readFileSync(path.join(root, file)));
+      const before = snapshot();
+      const denied = new BadPreconditionsError({ cause: "Cannot read the pinned gadget revision", fix: "Check repository access" });
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Init", directory: root },
+        source: {
+          ...reader,
+          *checkoutTree({ repo, maybeCommit }) {
+            expect(repo).toEqual(gadgetRepo);
+            expect(maybeCommit).toEqual(e.Option.some(sh(["git", "rev-parse", ":gadget"], path.join(root, "widget"))));
+            return yield* denied;
+          },
+        },
+      });
+      expect(result).toEqual(e.Result.fail(denied));
+      expect(snapshot()).toEqual(before);
+      expect(existsSync(path.join(root, "widget/gadget/.git"))).toBe(false);
+      expect(existsSync(path.join(root, ".git/jive-load"))).toBe(false);
+    });
+
+    test("pkg load checks the adopted tree before staging, including a late missing author", async () => {
+      const root = monorepo({ name: "git-plan-adopt", submodules: [] });
+      const adopted = path.join(root, "packages", "@acme", "widget");
+      sh(["git", "clone", "-q", acme("widget"), adopted], root);
+      const before = readFileSync(path.join(root, ".git", "index"));
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: root, repo: widgetRepo },
+        source: {
+          ...reader,
+          *author(selection) {
+            if (selection.repo.equals(gadgetRepo)) return e.Option.none();
+            return yield* reader.author(selection);
+          },
+        },
+      });
+      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: "Jive could not verify the Git author name and email for acme/gadget" } });
+      expect(readFileSync(path.join(root, ".git", "index"))).toEqual(before);
+      expect(existsSync(path.join(root, ".gitmodules"))).toBe(false);
+      expect(existsSync(path.join(adopted, ".git", "config"))).toBe(true);
+    });
+
+    test.each([
+      { name: "changed session", reason: "The signed-in session changed during the Git host lookup. Try again." },
+      { name: "incomplete", reason: "Could not read Git host declarations for games." },
+      { name: "zero", reason: "None of your Jive organizations declares this Git host owner." },
+      { name: "ambiguous", reason: "More than one of your Jive organizations declares this Git host owner." },
+    ])("preserves the daemon's $name discovery refusal before any connection lookup", async ({ reason }) => {
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: scratch, repo: widgetRepo },
+        refusal: e.Option.some(reason),
+        source: {
+          ...reader,
+          *author() {
+            throw new Error("unexpected author read");
+          },
+        },
+      });
+      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: reason } });
+    });
+
+    test.each([
+      { name: "no name", gitIdentity: { ...first, name: "" } },
+      { name: "no email", gitIdentity: { ...first, email: "" } },
+      { name: "invalid address", gitIdentity: { ...first, email: "a@@example.com" } },
+      { name: "empty local part", gitIdentity: { ...first, email: "@example.com" } },
+      { name: "control in email", gitIdentity: { ...first, email: "a\0b@example.com" } },
+      { name: "name Git would rewrite", gitIdentity: { ...first, name: "Lee," } },
+      { name: "control character", gitIdentity: { ...first, name: "A\0B" } },
+      { name: "would need trimming", gitIdentity: { ...first, name: " Lee" } },
+    ])("init refuses a connection author with $name even with local author settings", async ({ name, gitIdentity }) => {
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Init", directory: monorepo({ name: "git-plan-invalid-" + name.replaceAll(" ", "-"), submodules: [] }) },
+        source: {
+          ...reader,
+          *author(selection) {
+            return e.Option.some({ ...selection, gitIdentity });
+          },
+        },
+      });
+      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining("could not verify the Git author") } });
+    });
+
+    test("pkg load uses the index pin for a deinitialized package and refuses a conflicting retained origin", async () => {
+      const relativePath = "packages/@acme/widget";
+      const root = monorepo({ name: "git-plan-retained", submodules: [{ path: relativePath, url: acme("widget") }] });
+      const commit = sh(["git", "rev-parse", ":" + relativePath], root);
+      sh(["git", "submodule", "deinit", "-f", "--", relativePath], root);
+      const request = { _tag: "Load", directory: root, repo: widgetRepo } as const;
+      const { result } = await preflight({ ...defaults, request });
+      if (e.Result.isFailure(result)) throw result.failure;
+      expect(result.success.maybeRoot).toEqual(e.Option.some(path.join(root, relativePath)));
+      expect(result.success.repositories.map((entry) => entry.maybeCommit)).toEqual([e.Option.some(commit), e.Option.some(pin)]);
+      const config = path.join(root, ".git", "modules", relativePath, "config");
+      sh(["git", "config", "-f", config, "remote.origin.url", acme("other")], root);
+      const changed = await preflight({ ...defaults, request });
+      expect(e.Result.isFailure(changed.result)).toBe(true);
+      expect(changed.owners).toEqual([]);
+      expect(existsSync(path.join(root, relativePath, ".git"))).toBe(false);
+    });
+
+    test("a symbolic link cannot redirect an indexed checkout", async () => {
+      const root = monorepo({ name: "git-plan-symlink", submodules: [{ path: "widget", url: acme("widget") }] });
+      sh(["git", "submodule", "deinit", "-f", "--", "widget"], root);
+      const location = path.join(root, "widget");
+      rmSync(location, { recursive: true, force: true });
+      symlinkSync(path.join(scratch, "widget-source"), location, "dir");
+      const { result, owners } = await preflight({ ...defaults, request: { _tag: "Init", directory: root } });
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(owners).toEqual([]);
+    });
+
+    test("a local author cannot substitute for an absent GitHub origin", async () => {
+      const root = monorepo({ name: "git-plan-no-origin", submodules: [] });
+      sh(["git", "remote", "remove", "origin"], root);
+      const { result, owners } = await preflight({ ...defaults, request: { _tag: "Init", directory: root } });
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(owners).toEqual([]);
+      expect(gitConfigIn(root, "user.email")).toBe(persona.email);
+    });
+
+    test("a different repository under the same owner cannot supply an author", async () => {
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: scratch, repo: widgetRepo },
+        source: {
+          ...reader,
+          *author(selection) {
+            return e.Option.some({ ...selection, repo: gadgetRepo, gitIdentity: first });
+          },
+        },
+      });
+      expect(e.Result.isFailure(result)).toBe(true);
+    });
+
+    test("canceling author selection leaves the workspace unchanged", async () => {
+      const root = monorepo({ name: "git-plan-cancel", submodules: [] });
+      const config = path.join(root, ".git", "config");
+      const before = readFileSync(config);
+      const canceled = new BadPreconditionsError({ cause: "Author selection was canceled", fix: "Select a connection to continue" });
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: root, repo: widgetRepo },
+        source: {
+          ...reader,
+          *author() {
+            return yield* canceled;
+          },
+        },
+      });
+      expect(result).toEqual(e.Result.fail(canceled));
+      expect(readFileSync(config)).toEqual(before);
+      expect(existsSync(path.join(root, "packages"))).toBe(false);
+      expect(existsSync(path.join(root, ".gitmodules"))).toBe(false);
+      expect(status(root)).toBe("");
+    });
+
+    test("an author read cannot change the signing organization", async () => {
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: scratch, repo: widgetRepo },
+        source: {
+          ...reader,
+          *author(selection) {
+            return e.Option.some({ ...selection, organization: "games", gitIdentity: first });
+          },
+        },
+      });
+      expect(e.Result.isFailure(result)).toBe(true);
+    });
+
+    const child = { repo: gadgetRepo, path: "gadget", commit: pin };
+    test.each([
+      { name: "truncated metadata", complete: false, gitlinks: [] },
+      { name: "an unpinned child", complete: true, gitlinks: [{ ...child, commit: "HEAD" }] },
+      { name: "a path escaping the checkout", complete: true, gitlinks: [{ ...child, path: "../outside" }] },
+      { name: "an absolute path", complete: true, gitlinks: [{ ...child, path: "/outside" }] },
+      { name: "a drive path", complete: true, gitlinks: [{ ...child, path: "C:\\outside" }] },
+      { name: "a Git directory", complete: true, gitlinks: [{ ...child, path: "child/.GIT/config" }] },
+      { name: "a Git directory alias", complete: true, gitlinks: [{ ...child, path: ".git./config" }] },
+      { name: "a control character", complete: true, gitlinks: [{ ...child, path: "foo\tbar" }] },
+      { name: "duplicate destinations", complete: true, gitlinks: [child, { ...child, path: "Gadget" }] },
+      { name: "overlapping destinations", complete: true, gitlinks: [child, { ...child, path: "gadget/nested" }] },
+    ])("pkg load refuses $name before reading the child", async ({ complete, gitlinks }) => {
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: scratch, repo: widgetRepo },
+        source: {
+          ...reader,
+          *checkoutTree({ repo, organization }) {
+            expect(repo).toEqual(widgetRepo);
+            return { repo, organization, complete, commit: tip, gitlinks };
+          },
+        },
+      });
+      expect(e.Result.isFailure(result)).toBe(true);
+      expect(existsSync(path.join(scratch, "widget"))).toBe(false);
+    });
+
+    test("pkg load refuses a mismatched commit before creating a checkout outside a workspace", async () => {
+      const { result } = await preflight({
+        ...defaults,
+        request: { _tag: "Load", directory: scratch, repo: widgetRepo },
+        source: {
+          ...reader,
+          *checkoutTree(selection) {
+            return { ...(yield* reader.checkoutTree(selection)), commit: tip };
+          },
+        },
+      });
+      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining("acme/gadget") } });
+      expect(existsSync(path.join(scratch, "widget"))).toBe(false);
+    });
+  });
 
   async function runJiveIn(directory: string, args: ReadonlyArray<string>, person = NOBODY): Promise<Outcome> {
     process.chdir(directory);

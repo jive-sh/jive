@@ -11,6 +11,17 @@ import { GITHUB_HTTPS, GITHUB_SSH, githubHttpsUrl, repoOfGitHubRemote } from "./
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
 import {
+  GITLINK_MODE,
+  MAX_SUBMODULE_DEPTH,
+  checkoutConflict,
+  gitlinksOf,
+  sameRepository,
+  validCheckoutPath,
+  validRepository,
+  type CheckoutTarget,
+  type IndexedGitlink,
+} from "./inventory";
+import {
   LoadOutcome,
   type IGit,
   type LoadedRepository,
@@ -26,14 +37,18 @@ const MISSING_SUBMODULE_LINE = /^-[0-9a-f]+ (.+)$/;
 const SUBMODULE_FIELD_LINE = /^submodule\.(.+)\.(path|url) (.+)$/;
 /** One line of `git config --get-regexp` over .gitmodules' URLs: the key, then the URL. */
 const SUBMODULE_URL_LINE = /^(submodule\..+\.url) (.+)$/;
-/** Submodules nest at most this deep; a loop past it means a submodule names itself. */
-const MAX_SUBMODULE_DEPTH = 16;
 /** Under the workspace's git directory: where `load` clones a repo to read its package name, before moving it in place. */
 const LOAD_STAGING_DIRECTORY = "jive-load";
 /** Under the workspace's git directory: the copy of the index's .gitmodules that `load` adds its entry to. */
 const STAGED_GITMODULES_FILE = "jive-load-gitmodules";
-const GITLINK_MODE = "160000";
+const READ_INDEX = ["--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files"];
 const ORGANIZATION_NAME = /^[a-z0-9][a-z0-9-]*$/;
+
+/** --get-all terminates each value with NUL. Multiple origins cannot select one organization key. */
+function singleOrigin(stdout: string) {
+  const url = stdout.slice(0, -1);
+  return stdout.endsWith("\0") && !/[\0\r\n]/.test(url) ? repoOfGitHubRemote(url) : e.Option.none<RepoIdentifier>();
+}
 
 /** One entry of a .gitmodules. */
 interface SubmoduleEntry {
@@ -124,6 +139,10 @@ export class GitImpl
   }
 
   *gitHostOrganization(repository: string): EffectGen<e.Option.Option<string>, BadPreconditionsError> {
+    return e.Option.map(yield* this.originRepository(repository), (repo) => repo.org);
+  }
+
+  private *originRepository(repository: string): EffectGen<e.Option.Option<RepoIdentifier>, BadPreconditionsError> {
     const { exitCode, stdout, stderr } = yield* this.gitAllowingFailure(
       ["config", "--local", "--no-includes", "--null", "--get-all", "remote.origin.url"],
       repository,
@@ -135,16 +154,131 @@ export class GitImpl
         fix: "Check that this is a Git repository and its local configuration is readable",
       });
     }
-    // --get-all terminates each value with NUL. Multiple origins cannot select one organization key.
-    const url = stdout.slice(0, -1);
-    const maybeRepo = repoOfGitHubRemote(url);
-    if (!stdout.endsWith("\0") || /[\0\r\n]/.test(url) || e.Option.isNone(maybeRepo)) {
+    const maybeRepo = singleOrigin(stdout);
+    if (e.Option.isNone(maybeRepo)) {
       return yield* new BadPreconditionsError({
         cause: `The origin in ${repository} must name one GitHub repository`,
         fix: "Set a single GitHub URL for the origin remote and try again",
       });
     }
-    return e.Option.some(maybeRepo.value.org);
+    return maybeRepo;
+  }
+
+  private *indexedSubmodules(directory: string): EffectGen<ReadonlyArray<IndexedGitlink>, BadPreconditionsError> {
+    const { stdout: index } = yield* this.git([...READ_INDEX, "--stage", "-z"], directory, "capture");
+    const file = path.join(directory, ".gitmodules");
+    const config = (yield* this.inventoryEntry(file, "File"))
+      ? (yield* this.git(["config", "--no-includes", "--null", "--file", ".gitmodules", "--list"], directory, "capture")).stdout
+      : "";
+    const maybeLinks = gitlinksOf({ index, config });
+    if (e.Option.isNone(maybeLinks)) return yield* checkoutConflict(directory);
+    return maybeLinks.value;
+  }
+
+  private *inventoryEntry(file: string, type: "File" | "Directory" | "GitMarker"): EffectGen<boolean, BadPreconditionsError> {
+    const result = yield* e.Effect.result(this.getDependency(e.FileSystem.FileSystem).lstat(file));
+    if (e.Result.isFailure(result)) {
+      if (result.failure.reason._tag === "NotFound") return false;
+      return yield* checkoutConflict(file);
+    }
+    const actual = result.success.type;
+    if (type === "GitMarker" ? actual !== "File" && actual !== "Directory" : actual !== type) return yield* checkoutConflict(file);
+    return true;
+  }
+
+  private *hasCheckout({ parent, relativePath }: { readonly parent: string; readonly relativePath: string }): EffectGen<boolean, BadPreconditionsError> {
+    if (!validCheckoutPath(relativePath)) return yield* checkoutConflict(parent);
+    let directory = parent;
+    for (const part of relativePath.split("/")) {
+      directory = path.join(directory, part);
+      if (!(yield* this.inventoryEntry(directory, "Directory"))) return false;
+    }
+    return yield* this.inventoryEntry(path.join(directory, ".git"), "GitMarker");
+  }
+
+  private *checkedOutLink({ parent, link }: { readonly parent: string; readonly link: IndexedGitlink }): EffectGen<boolean, BadPreconditionsError> {
+    if (yield* this.hasCheckout({ parent, relativePath: link.path })) return true;
+    // A deinitialized submodule can reuse a retained repository. Its origin must agree with the gitlink's URL.
+    let retained = yield* this.absoluteGitDirectory(parent);
+    for (const part of ["modules", ...link.name.split("/")]) {
+      retained = path.join(retained, part);
+      if (!(yield* this.inventoryEntry(retained, "Directory"))) return false;
+    }
+    const file = path.join(retained, "config");
+    if (!(yield* this.inventoryEntry(file, "File"))) return yield* checkoutConflict(retained);
+    const { stdout } = yield* this.git(["config", "--no-includes", "--file", file, "--null", "--get-all", "remote.origin.url"], parent, "capture");
+    if (!e.Option.exists(singleOrigin(stdout), (repo) => sameRepository(repo, link.repo))) {
+      return yield* checkoutConflict(retained);
+    }
+    return false;
+  }
+
+  *checkoutInventory(request: Parameters<IGit["checkoutInventory"]>[0]): ReturnType<IGit["checkoutInventory"]> {
+    const maybeWorkspace = yield* this.dependencies.toolState.findWorkspaceRoot(request.directory);
+    let root = request.directory;
+    if (e.Option.isSome(maybeWorkspace)) root = maybeWorkspace.value;
+    if (e.Option.isSome(maybeWorkspace) && !(yield* this.inventoryEntry(path.join(root, ".git"), "GitMarker"))) return yield* checkoutConflict(root);
+    if (request._tag === "Load") {
+      const { repo } = request;
+      if (!validRepository(repo)) return yield* checkoutConflict("the requested package");
+      const target = { repo, relativePath: "", depth: 0 };
+      const links = e.Option.isSome(maybeWorkspace) ? yield* this.indexedSubmodules(root) : [];
+      const matches = links.filter((entry) => sameRepository(entry.repo, repo));
+      if (matches.length > 1) return yield* checkoutConflict(root);
+      const maybeRegistered = e.Array.head(matches);
+      if (e.Option.isSome(maybeRegistered)) {
+        const link = maybeRegistered.value;
+        const directory = path.join(root, link.path);
+        if (!(yield* this.checkedOutLink({ parent: root, link }))) {
+          return { maybeRoot: e.Option.some(directory), targets: [{ ...target, source: { _tag: "Gitlink", commit: link.commit } }] };
+        }
+        root = directory;
+      } else {
+        const maybeCheckout = e.Option.isSome(maybeWorkspace) ? yield* this.uncommittedCheckoutOf({ repo, workspaceRoot: root }) : e.Option.none<string>();
+        if (e.Option.isNone(maybeCheckout)) return { maybeRoot: e.Option.none(), targets: [{ ...target, source: { _tag: "Clone" } }] };
+        if (!(yield* this.hasCheckout({ parent: root, relativePath: maybeCheckout.value }))) return yield* checkoutConflict(root);
+        root = path.join(root, maybeCheckout.value);
+      }
+    } else if (e.Option.isNone(maybeWorkspace)) {
+      return yield* checkoutConflict(root);
+    }
+
+    const targets: CheckoutTarget[] = [];
+    const pending = [{ relativePath: "", depth: 0, expected: request._tag === "Load" ? e.Option.some(request.repo) : e.Option.none<RepoIdentifier>() }];
+    for (const { relativePath, depth, expected } of pending) {
+      const directory = path.join(root, relativePath);
+      if (depth > MAX_SUBMODULE_DEPTH || path.resolve(yield* this.repositoryRoot(directory)) !== path.resolve(directory)) {
+        return yield* checkoutConflict(directory);
+      }
+      const maybeRepo = yield* this.originRepository(directory);
+      if (e.Option.isNone(maybeRepo)) {
+        return yield* new BadPreconditionsError({
+          cause: `Jive cannot verify a Git author for ${directory} because it has no origin`,
+          fix: "Add a GitHub origin and try again",
+        });
+      }
+      if (e.Option.exists(expected, (repo) => !sameRepository(repo, maybeRepo.value))) {
+        return yield* checkoutConflict(directory);
+      }
+      targets.push({ relativePath, depth, repo: maybeRepo.value, source: { _tag: "Existing" } });
+      for (const link of yield* this.indexedSubmodules(directory)) {
+        const child = { relativePath: path.posix.join(relativePath, link.path), depth: depth + 1 };
+        if (yield* this.checkedOutLink({ parent: directory, link })) {
+          pending.push({ ...child, expected: e.Option.some(link.repo) });
+        } else {
+          targets.push({ ...child, repo: link.repo, source: { _tag: "Gitlink", commit: link.commit } });
+        }
+      }
+      // --directory would collapse an entire untracked parent and hide checkouts below it.
+      const { stdout } = yield* this.git([...READ_INDEX, "--others", "--exclude-standard", "-z"], directory, "capture");
+      for (const entry of stdout.split("\0")) {
+        if (!entry.endsWith("/")) continue;
+        const nested = entry.slice(0, -1);
+        if (!(yield* this.hasCheckout({ parent: directory, relativePath: nested }))) return yield* checkoutConflict(directory);
+        pending.push({ relativePath: path.posix.join(relativePath, nested), depth: depth + 1, expected: e.Option.none() });
+      }
+    }
+    return { maybeRoot: e.Option.some(root), targets };
   }
 
   *configureIdentity(repository: string, gitIdentity: GitIdentity): EffectGen<void, BadPreconditionsError> {
@@ -381,7 +515,7 @@ export class GitImpl
     readonly workspaceRoot: string;
     readonly relativePath: string;
   }): EffectGen<boolean, BadPreconditionsError> {
-    const { stdout } = yield* this.git(["ls-files", "--stage", "--", relativePath], workspaceRoot, "capture");
+    const { stdout } = yield* this.git([...READ_INDEX, "--stage", "--", relativePath], workspaceRoot, "capture");
     return stdout.split("\n").some((line) => line.startsWith(`${GITLINK_MODE} `) && line.endsWith(`\t${relativePath}`));
   }
 
