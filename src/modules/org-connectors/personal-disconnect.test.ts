@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { convexUrl } from "@jive-sh/server-client";
 import * as e from "effect";
+import { FetchHttpClient } from "effect/http";
 import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
@@ -204,9 +205,18 @@ async function run(scenario: Scenario) {
       return scenario.maybeAnswer.value;
     },
   });
+  // Keep the fake fetch in the request context and isolate the client from the runtime's memoized layers.
+  const simulated = e.pipe(
+    OrgConnectorsImpl.Layer,
+    e.Layer.provideMerge(sessions),
+    e.Layer.provideMerge(JiveServerImpl.Layer),
+    e.Layer.provideMerge(layer),
+    e.Layer.fresh,
+  );
   const exit = await e.Effect.runPromiseExit(
     e.pipe(
       e.Effect.gen(function* () {
+        expect(yield* FetchHttpClient.Fetch).not.toBe(globalThis.fetch);
         const server = yield* modules.jiveServer;
         if (scenario.primeCache) yield* server.listOrganizations(session);
         const adapter = new PersonalDisconnectOperations(yield* modules.session, yield* OSPlatform, server);
@@ -247,9 +257,7 @@ async function run(scenario: Scenario) {
           }),
         ]),
       ),
-      e.Effect.provide(OrgConnectorsImpl.Layer),
-      e.Effect.provide(sessions),
-      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+      e.Effect.provide(simulated),
       e.Effect.provide(prompt),
       e.Effect.provide(ModulesLayer),
       e.Effect.provide(host),
