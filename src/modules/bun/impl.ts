@@ -356,7 +356,7 @@ function canLinkBeforeInstall(manifest: PackageManifest, dependency: WorkspacePa
   const { name, maybeVersion } = dependency;
   if (!e.Option.exists(maybeVersion, (version) => Bun.semver.satisfies(version, specifier))) return false;
   if (e.Option.exists(manifest.optionalDependencies, (entries) => Object.hasOwn(entries, name))) return false;
-  return [manifest.dependencies, manifest.devDependencies].some((field) => e.Option.exists(field, (entries) => Object.hasOwn(entries, name)));
+  return [manifest.dependencies, manifest.devDependencies].some((maybeField) => e.Option.exists(maybeField, (entries) => Object.hasOwn(entries, name)));
 }
 
 /** Each workspace dependency once, from the first field naming it (a runtime dependency before a dev or peer one). */
