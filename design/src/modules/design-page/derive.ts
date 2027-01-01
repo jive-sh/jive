@@ -60,16 +60,15 @@ export const packagesToLookUp = ({ data, folders }: DesignInputs): ReadonlyArray
   return [...shown.map((folder) => folder.name), ...generatedClientsOf(shown).map(({ client }) => client), ...data.packagesToDelete.map((entry) => entry.name)];
 };
 
-function* extendedAbstract(
-  folder: PackageFolder,
-  folderByName: ReadonlyMap<string, PackageFolder>,
-): Effect.fn.Return<Option.Option<string>, AmbiguousExtends> {
+function* extendedAbstract(folder: PackageFolder, folderByName: ReadonlyMap<string, PackageFolder>): Effect.fn.Return<Option.Option<string>, AmbiguousExtends> {
   const { contents } = folder;
   if (contents._tag !== "Manifest") return Option.none();
   const direct = contents.abstractDependencies;
   const called = [folder.name, ...direct].filter((name) => {
-    const provider = folderByName.get(name)?.contents;
-    return provider?._tag === "Manifest" && provider.abstractCommands.some((command) => contents.cicdCommands.has(command));
+    const maybeProvider = Option.fromUndefinedOr(folderByName.get(name));
+    return Option.exists(maybeProvider, ({ contents: provider }) => {
+      return provider._tag === "Manifest" && provider.abstractCommands.some((command) => contents.cicdCommands.has(command));
+    });
   });
   if (called.length > 1) return yield* new AmbiguousExtends({ packageName: folder.name, candidates: called });
   // A self-hosted abstract has no parent. Its build dependencies can depend on it in turn.
