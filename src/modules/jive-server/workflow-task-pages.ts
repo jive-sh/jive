@@ -19,6 +19,9 @@ const Note = e.Schema.Struct({
   by: e.Schema.optionalKey(e.Schema.Struct({ workflow: Name, step: Name, task: Name })),
 });
 
+const PaginationOptions = e.Schema.Struct({ numItems: e.Schema.Number, cursor: e.Schema.OptionFromNullOr(e.Schema.String) });
+const encodePaginationOptions = e.Schema.encodeSync(PaginationOptions);
+
 const pagination = {
   isDone: e.Schema.Boolean,
   continueCursor: e.Schema.String,
@@ -52,7 +55,7 @@ export class WorkflowTaskPages {
   constructor(private readonly request: WorkflowPageRequest) {}
 
   get paginationOpts() {
-    return { numItems: 50, cursor: e.Option.getOrNull(this.maybeCursor) };
+    return encodePaginationOptions({ numItems: 50, cursor: this.maybeCursor });
   }
 
   accept(value: unknown): PageResult {

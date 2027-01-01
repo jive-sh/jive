@@ -31,11 +31,12 @@ test("the active workflow parser and Tab keep unsupported task reads hidden", ()
 
 test("task rows keep server order across an empty page and carry opaque cursors unchanged", () => {
   const pages = new WorkflowTaskPages(list);
-  expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: e.Option.getOrNull(e.Option.none()) });
+  const firstPage = e.Schema.Struct({ numItems: e.Schema.Literal(50), cursor: e.Schema.Null });
+  expect(e.Schema.is(firstPage)(pages.paginationOpts)).toBe(true);
   expect(pages.accept({ ...more([latest]), pageStatus: "SplitRecommended", splitCursor: "split" })).toEqual(e.Result.succeed(e.Option.none()));
   expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "opaque+/=" });
   expect(pages.accept(more([], "next"))).toEqual(e.Result.succeed(e.Option.none()));
-  expect(pages.paginationOpts.cursor).toBe("next");
+  expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "next" });
   const output = finish(pages, done([oldest]));
   const start = 'Task "z"  Manual queue for "review"  Created at 1970-01-01T00:00:02.000Z  Fields {"x":[true,{"version":"5"}]}';
   const end = 'Task "a"  End "published"  Ended as "published"  Fields {}';
@@ -74,8 +75,12 @@ test.each([{ request: list }, { request: notes }])("refuses a required split or 
   expect(e.Result.isFailure(pages.accept(done([])))).toBe(true);
 });
 
+test("rejects a null task list", () => {
+  const pages = new WorkflowTaskPages(list);
+  expect(e.Result.isFailure(pages.accept(e.Option.getOrNull(e.Option.none())))).toBe(true);
+});
+
 test.each([
-  { reason: "null task list", page: e.Option.getOrNull(e.Option.none()) },
   { reason: "no cursor", page: { page: [], isDone: true } },
   { reason: "blank continuation", page: more([], " ") },
   { reason: "missing completion", page: { page: [], continueCursor: "" } },
