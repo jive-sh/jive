@@ -8,7 +8,7 @@ import { orgInitCommand } from "@/org-init-command";
 import { twoFactorCommands } from "@/two-factor-commands";
 import { completeAssignments, completionSnapshot, safeWords } from "@/completion-words";
 import { isWorkflowText } from "@/modules/jive-server/workflow-mutations";
-import { workflowPagesAvailable } from "@/modules/jive-server/workflow-page-queries";
+import { WorkflowClientFactory } from "@/modules/jive-server/workflow-client";
 import { describeWorkflowTaskRows } from "@/workflow-task-output";
 import { completeWorkflowCommand, parseWorkflowCommand, type WorkflowTaskRequest } from "@/workflow-task-words";
 import { workflowDescription, type WorkflowSpelling } from "@/workflow-words";
@@ -1101,13 +1101,14 @@ Use --input to inspect a field or check a choice without running anything.`,
         const stdio = yield* e.Stdio.Stdio;
         return yield* e.Stream.run(e.Stream.make(`${e.Formatter.formatJson(result, { space: 2 })}\n`), stdio.stdout());
       }
-      if ((request._tag === "ListTasks" || request._tag === "TaskNotes") && (yield* workflowPagesAvailable)) {
+      if (request._tag !== "List" && request._tag !== "Inspect") {
+        if (e.Option.isNone(yield* e.Effect.serviceOption(WorkflowClientFactory))) {
+          return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
+        }
+        if (request._tag === "CreateTask" || request._tag === "MoveTask") return yield* runWorkflowWrite({ organization, request });
         const rows = yield* orgConnectorCall((org) => org.readWorkflowTaskPages({ organization, request }));
         const stdio = yield* e.Stdio.Stdio;
         return yield* e.Stream.run(e.Stream.make(`${describeWorkflowTaskRows(rows)}\n`), stdio.stdout());
-      }
-      if (request._tag !== "List" && request._tag !== "Inspect") {
-        return yield* new BadArgumentError({ argument: "arguments", reason: `Use ${taskUsage}` });
       }
       const installed = yield* orgConnectorCall((orgConnectors) => orgConnectors.listWorkflows(organization));
       if (request._tag === "List") {

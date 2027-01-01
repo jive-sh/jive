@@ -1,24 +1,17 @@
 import { expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
-import { makeFunctionReference } from "convex/server";
 import * as e from "effect";
 import { OSPlatformImpl } from "jive-abstract-library";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/errors";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
-import { WorkflowMutationReferences } from "@/modules/jive-server/workflow-mutations";
+import { workflowClient } from "../test/workflow-client";
 import { OrgConnectorsImpl } from "@/modules/org-connectors/impl";
 import { SessionImpl } from "@/modules/session/impl";
 import { runWorkflowWrite } from "@/program";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { parseWorkflowCommand } from "@/workflow-task-words";
-
-// No mutation paths are registered in the CLI. These stand in for the two unpublished SDK references.
-const references = e.Layer.succeed(WorkflowMutationReferences, {
-  createTask: makeFunctionReference<"mutation">("workflowView:createTask"),
-  moveTaskTo: makeFunctionReference<"mutation">("workflowView:moveTaskTo"),
-});
 
 const organization = "acme";
 const deployment = "https://acme-org.convex.cloud";
@@ -48,6 +41,7 @@ async function write({ args, reply, mode, warm }: WriteCase) {
   let checks = 0;
   const logs: Array<string> = [];
   const { layer, requests } = fakeServers((request) => {
+    if (request.url === convexUrl + "/api/query" && convexCall(request).path === "organizationMemberships:list") return convexSuccess({ role: "owner" });
     if (request.url === convexUrl + "/api/query") {
       directoryReads += 1;
       const url = directoryReads === 1 ? deployment : "https://replacement.convex.cloud";
@@ -97,7 +91,7 @@ async function write({ args, reply, mode, warm }: WriteCase) {
       e.Effect.provide(
         e.pipe(
           OrgConnectorsImpl.Layer,
-          e.Layer.provideMerge(references),
+          e.Layer.provideMerge(workflowClient),
           e.Layer.provideMerge(sessions),
           e.Layer.provideMerge(host),
           e.Layer.provideMerge(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
@@ -144,14 +138,16 @@ test.each([
   const result = await write({ ...signedIn, args, reply: () => convexSuccess(answer) });
   expect(result.exit).toEqual(e.Exit.void);
   expect(result.logs).toEqual([line]);
-  expect(result.personalReads).toBe(1);
+  expect(result.personalReads).toBe(3);
   expect(result.checks).toBe(0);
   const sessionToken = await deriveOrgSessionToken(session.sessionToken, organization);
   expect(result.requests.map(convexCall)).toEqual([
     { path: "organizations:list", args: { sessionToken: session.sessionToken } },
+    { path: "organizationMemberships:list", args: { name: organization, sessionToken: session.sessionToken } },
     { path, args: { workflow: "release", ...input, sessionToken } },
   ]);
   expect(result.requests.map(({ url, redirect, maybeAuthorization }) => ({ url, redirect, maybeAuthorization }))).toEqual([
+    { url: convexUrl + "/api/query", redirect: "error", maybeAuthorization: e.Option.none() },
     { url: convexUrl + "/api/query", redirect: "error", maybeAuthorization: e.Option.none() },
     { url: deployment + "/api/mutation", redirect: "error", maybeAuthorization: e.Option.none() },
   ]);
@@ -166,7 +162,7 @@ test.each([
   expect(result.errors).toMatchObject([{ _tag: "BadPreconditionsError", cause }]);
   expect(result.logs).toEqual([]);
   expect(result.checks).toBe(0);
-  expect(result.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "workflowView:moveTaskTo"]);
+  expect(result.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "organizationMemberships:list", "workflowView:moveTaskTo"]);
 });
 
 test.each(operations)("$path rejects CI and signed-out callers before any network request", async ({ args }) => {
@@ -192,7 +188,7 @@ test.each([
   expect(result.errors).toMatchObject([{ _tag: "BadPreconditionsError", cause: message }]);
   expect(result.checks).toBe(1);
   expect(result.logs).toEqual([]);
-  expect(result.requests).toHaveLength(2);
+  expect(result.requests).toHaveLength(3);
 });
 
 test.each(operations)("$path never replays a write after a refused, lost or malformed reply on a cached deployment", async ({ args, path }) => {
@@ -214,8 +210,8 @@ test.each(operations)("$path never replays a write after a refused, lost or malf
     const result = await write({ ...signedIn, args, reply, warm: true });
     expect(result.errors).toEqual([expect.any(BadPreconditionsError)]);
     expect(result.logs).toEqual([]);
-    expect(result.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "workflowView:list", path]);
-    expect(result.requests.map(({ url }) => url)).toEqual([convexUrl + "/api/query", deployment + "/api/query", deployment + "/api/mutation"]);
+    expect(result.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "workflowView:list", "organizationMemberships:list", path]);
+    expect(result.requests.map(({ url }) => url)).toEqual([convexUrl + "/api/query", deployment + "/api/query", convexUrl + "/api/query", deployment + "/api/mutation"]);
   }
 });
 
@@ -224,7 +220,7 @@ test.each(operations)("$path does not renew or replay an expired session", async
   const result = await write({ ...signedIn, args, mode: "expired", reply });
   expect(result.errors).toEqual([expect.any(NotLoggedInError)]);
   expect(result.checks).toBe(1);
-  expect(result.requests).toHaveLength(2);
+  expect(result.requests).toHaveLength(3);
 });
 
 const invalidFields = [{ json: '{"nested":[{"$reserved":"private"}]}' }, { json: '{"nested":[{"__proto__":"private"}]}' }];
@@ -250,7 +246,7 @@ test.each(unsafeText)("never prints unsafe task IDs, step names or refusal reaso
     expect(result.errors).toEqual([expect.any(BadPreconditionsError)]);
     expect(result.errors).toMatchObject([{ cause: expect.stringContaining("unexpected shape") }]);
     expect(result.logs).toEqual([]);
-    expect(result.requests).toHaveLength(2);
+    expect(result.requests).toHaveLength(3);
   }
 });
 
@@ -265,7 +261,7 @@ test.each(operations)("$path withholds unsafe diagnostics and echoed credentials
     const result = await write({ ...signedIn, args, reply });
     expect(result.errors).toMatchObject([{ _tag: "BadPreconditionsError", cause }]);
     expect(result.logs).toEqual([]);
-    expect(result.requests).toHaveLength(2);
+    expect(result.requests).toHaveLength(3);
   }
 });
 

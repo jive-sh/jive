@@ -11,7 +11,7 @@ import type { PendingOrganizationChallenge } from "./organization-two-factor";
 import type { Memberships } from "./memberships";
 import type { OrganizationIdentity } from "./organization-domain";
 import type { OrganizationPasskey } from "./organization-keys";
-import type { CreatedTask, CreateTaskRequest, MoveTaskRequest, TaskMove, WorkflowMutationReferences } from "./workflow-mutations";
+import type { CreatedTask, CreateTaskRequest, MoveTaskRequest, TaskMove } from "./workflow-mutations";
 import type { WorkflowPageRequest, WorkflowTaskRows } from "./workflow-task-pages";
 import type { CiJobSession } from "@/modules/session/ci-job";
 import type { ConnectRequest, ConnectResult, DisconnectResult, DiscoverResult, OnRequest, OnResult } from "./organization-connectors";
@@ -323,9 +323,9 @@ export interface IJiveServer {
     readonly challengeId: string;
   }): EffectGen<void, JiveServerError>;
   /** The organization authorizes the owner and validates the event and fields in the workflow. */
-  createTask(input: CreateTaskRequest & { readonly session: Session }): EffectGen<CreatedTask, JiveServerError, WorkflowMutationReferences>;
+  createTask(input: CreateTaskRequest & { readonly session: Session }): EffectGen<CreatedTask, JiveServerError>;
   /** The organization checks the current step and chooses the destination queue atomically. */
-  moveTaskTo(input: MoveTaskRequest & { readonly session: Session }): EffectGen<TaskMove, JiveServerError, WorkflowMutationReferences>;
+  moveTaskTo(input: MoveTaskRequest & { readonly session: Session }): EffectGen<TaskMove, JiveServerError>;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
   /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */

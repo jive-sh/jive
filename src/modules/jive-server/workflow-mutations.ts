@@ -1,4 +1,3 @@
-import type { FunctionReference } from "convex/server";
 import * as e from "effect";
 
 export interface CreateTaskRequest {
@@ -30,21 +29,6 @@ export const TaskMove = e.Schema.Union([
   e.Schema.Struct({ status: e.Schema.Literal("refused"), reason: DisplayText }),
 ]);
 export type TaskMove = typeof TaskMove.Type;
-
-export function createTaskArgs({ workflow, fields, maybeEvent }: CreateTaskRequest) {
-  return e.Option.isSome(maybeEvent) ? { workflow, fields, event: maybeEvent.value } : { workflow, fields };
-}
-
-type Mutation<Args extends Record<string, unknown>, Result> = FunctionReference<"mutation", "public", Args & { readonly sessionToken: string }, Result>;
-
-/** Only tests provide these references until the organization SDK publishes them. */
-export class WorkflowMutationReferences extends e.Context.Service<
-  WorkflowMutationReferences,
-  {
-    readonly createTask: Mutation<ReturnType<typeof createTaskArgs>, CreatedTask>;
-    readonly moveTaskTo: Mutation<Pick<MoveTaskRequest, "workflow" | "task" | "step">, TaskMove>;
-  }
->()("@jive-sh/jive/WorkflowMutationReferences") {}
 
 // Convex assigns keys to ordinary objects when encoding. An own __proto__ would disappear or change the prototype.
 export function hasPrototypeKey(fields: e.Schema.JsonObject): boolean {

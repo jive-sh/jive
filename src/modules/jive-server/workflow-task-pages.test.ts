@@ -31,12 +31,11 @@ test("the active workflow parser and Tab keep unsupported task reads hidden", ()
 
 test("tasks stay newest first across an empty page, including a manual queue for a step with multiple incoming lines", () => {
   const pages = new WorkflowTaskPages(list);
-  const firstPage = e.Schema.Struct({ numItems: e.Schema.Literal(50), cursor: e.Schema.Null });
-  expect(e.Schema.is(firstPage)(pages.paginationOpts)).toBe(true);
+  expect(pages.pagination).toEqual({ numItems: 50, maybeCursor: e.Option.none() });
   expect(pages.accept({ ...more([latest]), pageStatus: "SplitRecommended", splitCursor: "split" })).toEqual(e.Result.succeed(e.Option.none()));
-  expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "opaque+/=" });
+  expect(pages.pagination).toEqual({ numItems: 50, maybeCursor: e.Option.some("opaque+/=") });
   expect(pages.accept(more([], "next"))).toEqual(e.Result.succeed(e.Option.none()));
-  expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "next" });
+  expect(pages.pagination).toEqual({ numItems: 50, maybeCursor: e.Option.some("next") });
   const previous = { id: "z", createdAt: 1000, fields: {}, at: { line: "incoming" } };
   const output = finish(pages, done([previous, oldest]));
   const start = 'Task "m"  Manual queue for "review"  Created at 1970-01-01T00:00:02.000Z  Fields {"x":[true,{"version":"5"}]}';
@@ -52,7 +51,7 @@ test("a run note stays where the run started even when it finished after later r
   expect(pages.accept(more([run]))).toEqual(e.Result.succeed(e.Option.none()));
   // An unfinished run can advance the cursor without contributing a note.
   expect(pages.accept(more([], "next"))).toEqual(e.Result.succeed(e.Option.none()));
-  expect(pages.paginationOpts).toEqual({ numItems: 50, cursor: "next" });
+  expect(pages.pagination).toEqual({ numItems: 50, maybeCursor: e.Option.some("next") });
   const output = finish(pages, done([first, last]));
   const line = 'At 1970-01-01T00:00:03.000Z  Step "build"  "finished"';
   const start = 'At 1970-01-01T00:00:01.000Z  "a\\nb"';

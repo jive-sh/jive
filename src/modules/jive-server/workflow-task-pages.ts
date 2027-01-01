@@ -1,4 +1,5 @@
 import * as e from "effect";
+import type { WorkflowClient } from "./workflow-client";
 import type { WorkflowTaskRequest } from "@/workflow-task-words";
 
 export type WorkflowPageRequest = Extract<WorkflowTaskRequest, { _tag: "ListTasks" | "TaskNotes" }>;
@@ -18,9 +19,6 @@ const Note = e.Schema.Struct({
   at: e.Schema.Finite,
   by: e.Schema.optionalKey(e.Schema.Struct({ workflow: Name, step: Name, task: Name })),
 });
-
-const PaginationOptions = e.Schema.Struct({ numItems: e.Schema.Number, cursor: e.Schema.OptionFromNullOr(e.Schema.String) });
-const encodePaginationOptions = e.Schema.encodeSync(PaginationOptions);
 
 const pagination = {
   isDone: e.Schema.Boolean,
@@ -54,8 +52,30 @@ export class WorkflowTaskPages {
 
   constructor(private readonly request: WorkflowPageRequest) {}
 
-  get paginationOpts() {
-    return encodePaginationOptions({ numItems: 50, cursor: this.maybeCursor });
+  get pagination() {
+    return { numItems: 50, maybeCursor: this.maybeCursor };
+  }
+
+  acceptDecoded(page: Awaited<ReturnType<WorkflowClient["tasks" | "taskNotes"]>>): PageResult {
+    if ("page" in page) {
+      return this.accept({
+        ...page,
+        page: page.page.map(({ createdAt, endedAs, ...task }) => ({
+          ...task,
+          ...(e.Option.isSome(createdAt) ? { createdAt: createdAt.value } : {}),
+          ...(e.Option.isSome(endedAs) ? { endedAs: endedAs.value } : {}),
+        })),
+      });
+    }
+    if (e.Option.isNone(page)) return this.accept(e.Option.getOrNull(page));
+    return this.accept({
+      ...page.value,
+      page: page.value.page.map(({ step, by, ...note }) => ({
+        ...note,
+        ...(e.Option.isSome(step) ? { step: step.value } : {}),
+        ...(e.Option.isSome(by) ? { by: by.value } : {}),
+      })),
+    });
   }
 
   accept(value: unknown): PageResult {
