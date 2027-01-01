@@ -15,7 +15,7 @@ import { SessionImpl } from "@/modules/session/impl";
 import { ToolStateImpl } from "@/modules/tool-state/impl";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { FirstCommitImpl } from "./impl";
-import type { FirstCommitSelection } from "./interface";
+import type { FirstCommitOutcome, FirstCommitSelection } from "./interface";
 
 const repo = new RepoIdentifier("Acme", "Studio");
 const selection: FirstCommitSelection = { repo, packageName: "@dance/client", branch: "release", visibility: "private" };
@@ -82,7 +82,7 @@ const submodule = {
   location: { absolutePath: "/work/packages/@dance/client", relativePath: "packages/@dance/client" },
   outcome: LoadOutcome.Adopted(),
 };
-const loaded = e.Result.succeed({ status: "loaded", submodule });
+const loaded = e.Result.succeed({ status: "loaded", submodule } satisfies FirstCommitOutcome);
 
 type Pause = "pin" | "sign" | "adopt" | "push reply" | "completion reply" | "before push" | "none";
 

@@ -301,7 +301,8 @@ test("interruption retains the exact operation and user edits without replaying 
   }
   expect((await host.run(retry)).exit).toEqual(e.Exit.void);
   expect(host.events).toEqual(["source", "record", "hook", "first commit", "first commit", ...postLoad]);
-  expect(host.selections).toEqual([host.selections[0], host.selections[0]]);
+  const firstSelection = e.Option.getOrThrow(e.Array.head(host.selections));
+  expect(host.selections).toEqual([firstSelection, firstSelection]);
   expect(readFileSync(host.manifest, "utf8")).toBe("edited");
 });
 
@@ -475,7 +476,7 @@ test("pkg create reconciles a lost push reply before registering the same signed
         git("-C", destination, "remote", "set-url", "origin", url);
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      const operation = args.find((word) => !word.startsWith("--"));
+      const operation = e.Option.getOrThrow(e.Array.findFirst(args, (word) => !word.startsWith("--")));
       expect(["config", "check-ref-format", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "hash-object",
         "for-each-ref", "symbolic-ref", "update-ref", "update-index", "submodule"]).toContain(operation);
       if (operation === "update-index" && args.some((word) => word.startsWith("160000,"))) {

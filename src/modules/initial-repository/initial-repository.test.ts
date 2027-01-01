@@ -10,7 +10,7 @@ import { SessionImpl } from "@/modules/session/impl";
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { InitialRepositoryImpl } from "./impl";
-import { Committed, Preparation } from "./interface";
+import { Committed, type InitialCommitAnswer, Preparation } from "./interface";
 
 const organization = "dance-studio";
 const repo = new RepoIdentifier("Acme", "Studio");
@@ -31,9 +31,13 @@ const repository = {
   url: "https://github.com/Acme/Studio",
 };
 const initial = { ...repository, initialDefaultBranch: "main" };
-const awaiting = { status: "awaitingInitialCommit", repository: initial };
-const resource = { ...repository, protected: true, requireSignedCommits: true };
-const ready = { status: "ready", resource, commit };
+const awaiting = { status: "awaitingInitialCommit", repository: initial } satisfies typeof InitialCommitAnswer.Encoded;
+const ready = {
+  status: "ready",
+  resource: { ...repository, protected: true, requireSignedCommits: true },
+  commit,
+} satisfies typeof InitialCommitAnswer.Encoded;
+const { resource } = ready;
 const connection = { ref: "github.work", connector: "github", mount: "forge", id: "work", connectionId: "forge:123" };
 const provider = "git-host";
 const field = { fieldType: { type: "string" }, optional: false };
@@ -238,7 +242,13 @@ test.each([
 });
 
 test("the same initial branch may be omitted and incomplete protection retains both pins", async () => {
-  const incomplete = { status: "incompleteProtection", repository, protected: true, requireSignedCommits: false, reason: "Signing not confirmed" };
+  const incomplete = {
+    status: "incompleteProtection",
+    repository,
+    protected: true,
+    requireSignedCommits: false,
+    reason: "Signing not confirmed",
+  } satisfies typeof InitialCommitAnswer.Encoded;
   for (const call of [start, finish]) {
     const { result, actions } = await invoke(call, { answer: () => answered(incomplete) });
     expect(result).toEqual(e.Result.succeed({ ...incomplete, repository: { ...repository, initialDefaultBranch: e.Option.none() } }));
@@ -247,8 +257,8 @@ test("the same initial branch may be omitted and incomplete protection retains b
 });
 
 test("a creation race and a missing pinned repository stay distinct from readiness and do not trigger another write", async () => {
-  const race = { status: "inProgress", retryAfterSeconds: 3 };
-  const missing = { status: "missing" };
+  const race = { status: "inProgress", retryAfterSeconds: 3 } satisfies typeof InitialCommitAnswer.Encoded;
+  const missing = { status: "missing" } satisfies typeof InitialCommitAnswer.Encoded;
   for (const { call, answer } of [{ call: start, answer: race }, { call: finish, answer: missing }]) {
     const outcome = await invoke(call, { answer: () => answered(answer) });
     expect(outcome.result).toEqual(e.Result.succeed(answer));
