@@ -46,19 +46,20 @@ export class GitImpl
   extends implementing(modules.git).uses(modules.toolState, modules.bun, modules.commandEcho, OSPlatform, e.FileSystem.FileSystem)
   implements IGit
 {
-  *checkSubmoduleRemoval(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
-    yield* this.removableSubmodule(repo);
+  *checkSubmoduleRemoval(loaded: LoadedRepository): EffectGen<void, BadArgumentError | BadPreconditionsError> {
+    yield* this.removableSubmodule(loaded);
   }
 
-  *removeSubmodule(repo: RepoIdentifier): EffectGen<void, BadArgumentError | BadPreconditionsError> {
+  *removeSubmodule(loaded: LoadedRepository): EffectGen<void, BadArgumentError | BadPreconditionsError> {
     // Links may have changed since preflight. Only remove the checkout we just checked, leaving Git's object store and refs intact.
-    const { workspaceRoot, relativePath } = yield* this.removableSubmodule(repo);
+    const { workspaceRoot, relativePath } = yield* this.removableSubmodule(loaded);
     yield* this.git(["rm", "--", relativePath], workspaceRoot);
   }
 
   private *removableSubmodule(
-    repo: RepoIdentifier,
+    loaded: LoadedRepository,
   ): EffectGen<{ readonly workspaceRoot: string; readonly relativePath: string }, BadArgumentError | BadPreconditionsError> {
+    const { repo } = loaded;
     const workspaceRoot = yield* this.workspaceRoot();
     const {
       submoduleName,
@@ -70,6 +71,9 @@ export class GitImpl
     });
     const packageName = relativePath.slice(PACKAGES_DIRECTORY.length + 1);
     if (
+      absolutePath !== loaded.location.absolutePath ||
+      relativePath !== loaded.location.relativePath ||
+      submoduleName !== loaded.submoduleName ||
       !isPackageName(packageName) ||
       packageRelativePath(packageName) !== relativePath ||
       submoduleName.split(/[\\/]/).some((part) => part === ".." || part === "." || part === "") ||

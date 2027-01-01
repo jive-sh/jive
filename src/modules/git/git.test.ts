@@ -385,6 +385,7 @@ describe("unloading a submodule", () => {
   const repo = new RepoIdentifier("acme", "widget");
   const relative = "packages/@acme/widget";
   const checkout = path.join(root, relative);
+  const loaded = { repo, submoduleName: relative, location: { absolutePath: checkout, relativePath: relative } };
   const database = path.join(root, ".git", "modules", relative);
   const source = path.join(scratch, "widget-source");
   const manifest = path.join(checkout, "package.json");
@@ -423,7 +424,7 @@ describe("unloading a submodule", () => {
     const operations: ReadonlyArray<"checkSubmoduleRemoval" | "removeSubmodule"> = ["checkSubmoduleRemoval", "removeSubmodule"];
     for (const operation of operations) {
       const failure = await use(function* (service) {
-        return yield* e.Effect.flip(e.Effect.gen(() => service[operation](repo)));
+        return yield* e.Effect.flip(e.Effect.gen(() => service[operation](loaded)));
       });
       expect(failure).toBeInstanceOf(BadPreconditionsError);
       expect(snapshot()).toEqual(before);
@@ -497,8 +498,27 @@ describe("unloading a submodule", () => {
     expect(readFileSync(edit, "utf8")).toBe("new work");
   });
 
+  test("a second clean checkout cannot replace the one selected before unlinking", async () => {
+    const other = "packages/other";
+    git(root, "submodule", "add", "-q", source, other);
+    const setUrl = (name: string, project: string) => git(root, "config", "-f", ".gitmodules", `submodule.${name}.url`, `https://github.com/acme/${project}`);
+    setUrl(other, "other");
+    git(root, "commit", "-qam", "second checkout");
+    expect(await use((service) => service.loadedRepository(repo))).toEqual(loaded);
+    await use((service) => service.checkSubmoduleRemoval(loaded));
+
+    setUrl(relative, "other");
+    setUrl(other, "widget");
+    git(root, "commit", "-qam", "swap registrations");
+    const replacement = await use((service) => service.loadedRepository(repo));
+    expect(replacement.location.relativePath).toBe(other);
+    await use((service) => service.checkSubmoduleRemoval(replacement));
+    await refused();
+    expect(git(path.join(root, other), "rev-parse", "HEAD")).toBe(git(checkout, "rev-parse", "HEAD"));
+  });
+
   test("checks ignored files again after a successful preflight", async () => {
-    await use((service) => service.checkSubmoduleRemoval(repo));
+    await use((service) => service.checkSubmoduleRemoval(loaded));
     mkdirSync(path.join(checkout, ".private"));
     const edit = path.join(checkout, ".private", "notes");
     writeFileSync(edit, "local");
@@ -512,7 +532,7 @@ describe("unloading a submodule", () => {
     git(root, "commit", "-qam", "update link");
     git(checkout, "config", "submodule.nested.ignore", "all");
     const nested = path.join(checkout, "nested");
-    await use((service) => service.checkSubmoduleRemoval(repo));
+    await use((service) => service.checkSubmoduleRemoval(loaded));
     mkdirSync(path.join(nested, ".private"));
     const edit = path.join(nested, ".private", "notes");
     writeFileSync(edit, "nested work");
@@ -553,9 +573,9 @@ describe("unloading a submodule", () => {
     git(root, "add", "unrelated");
     mkdirSync(path.join(checkout, "node_modules"));
     const before = snapshot();
-    await use((service) => service.checkSubmoduleRemoval(repo));
+    await use((service) => service.checkSubmoduleRemoval(loaded));
     expect(snapshot()).toEqual(before);
-    await use((service) => service.removeSubmodule(repo));
+    await use((service) => service.removeSubmodule(loaded));
     expect(echoed.map((command) => command.arguments)).toEqual([["rm", "--", relative]]);
     expect(existsSync(checkout)).toBe(false);
     expect(readFileSync(metadata, "utf8")).not.toContain(relative);
