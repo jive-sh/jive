@@ -52,10 +52,14 @@ export interface IGit {
   /** Where a loaded repo is, failing when the workspace's `.gitmodules` doesn't list it or it isn't checked out. */
   loadedRepository(repo: RepoIdentifier): EffectGen<LoadedRepository, BadArgumentError | BadPreconditionsError>;
   /** Remember the repository chosen at creation in this worktree's private Git directory until load attaches its history. */
-  recordCreatedPackage(input: { readonly workspaceRoot: string; readonly repo: RepoIdentifier; readonly packageName: string }): EffectGen<void, BadPreconditionsError>;
+  recordCreatedPackage(input: {
+    readonly workspaceRoot: string;
+    readonly repo: RepoIdentifier;
+    readonly packageName: string;
+  }): EffectGen<void, BadPreconditionsError>;
   /**
-   * Makes the repo a submodule of the workspace at `packages/<its package.json name>`: cloned by its https URL, or a
-   * attached to the matching package or checkout already there. Only its own `.gitmodules` entry and gitlink are staged. Nothing
+   * Makes the repo a submodule of the workspace at `packages/<its package.json name>`. It clones the repository or
+   * attaches it to a matching local package or checkout. Only its own `.gitmodules` entry and gitlink are staged. Nothing
    * else in the index changes, so uncommitted edits to `.gitmodules` stay unstaged. It logs where the repo goes, and
    * leaves its submodules and its config to `jive init`, which `jive load` runs in it afterwards. On a repo already
    * loaded it changes nothing.

@@ -843,56 +843,60 @@ describe("jive in the nearest git repository", () => {
     { name: "different-package" },
     { name: "invalid-manifest" },
     { name: "unborn" },
-  ])("pkg load refuses $name without attaching history or changing staged work", async ({ name }) => {
-    const root = monorepo({ name: `refuse-${name}`, submodules: [] });
-    const repo = name === "different-package" ? "server-repo" : name === "unborn" ? "empty" : "only-readme";
-    const packageName = "@tools/local";
-    const directory = await createPackage({ root, packageName, repo });
-    const manifest = path.join(directory, "package.json");
-    const modules = path.join(root, ".gitmodules");
-    const git = path.join(directory, ".git");
-    const outside = path.join(scratch, `outside-${name}`);
-    if (name === "ambiguous") await createPackage({ root, packageName: "second", repo });
-    if (name === "unborn") sh(["git", "init", "-q", "--bare", path.join(remotes, "acme", "empty.git")], root);
-    if (name === "replaced") {
-      renameSync(directory, outside);
-      mkdirSync(directory);
-      writeFileSync(manifest, readFileSync(path.join(outside, "package.json")));
-    }
-    if (name === "linked-scope" || name === "linked-package" || name === "linked-manifest") {
-      const target = name === "linked-scope" ? path.dirname(directory) : name === "linked-package" ? directory : manifest;
-      renameSync(target, outside);
-      symlinkSync(outside, target);
-    }
-    if (name === "linked-modules") symlinkSync(scratch, path.join(root, ".git", "modules"));
-    if (name === "nested-git") mkdirSync(path.join(directory, "src", ".git"));
-    if (name === "existing-git") writeFileSync(git, "gitdir: missing\n");
-    if (name === "other-checkout") sh(["git", "clone", "-q", acme(repo), "packages/elsewhere"], root);
-    if (name === "metadata") mkdirSync(path.join(root, ".git", "modules", "packages", packageName), { recursive: true });
-    if (name === "local-config") sh(["git", "config", "--local", "submodule.packages/@tools/local.url", acme("another")], root);
-    if (name === "index-lock") writeFileSync(path.join(root, ".git", "index.lock"), "busy");
-    if (name === "index") sh(["git", "add", "packages/@tools/local/package.json"], root);
-    if (name === "registered" || name === "indexed-registration") {
-      sh(["git", "config", "-f", ".gitmodules", "submodule.other.path", "packages/@tools/local"], root);
-      sh(["git", "config", "-f", ".gitmodules", "submodule.other.url", acme("another")], root);
-      if (name === "indexed-registration") {
-        sh(["git", "add", ".gitmodules"], root);
-        writeFileSync(modules, "");
+  ])(
+    "pkg load refuses $name without attaching history or changing staged work",
+    async ({ name }) => {
+      const root = monorepo({ name: `refuse-${name}`, submodules: [] });
+      const repo = name === "different-package" ? "server-repo" : name === "unborn" ? "empty" : "only-readme";
+      const packageName = "@tools/local";
+      const directory = await createPackage({ root, packageName, repo });
+      const manifest = path.join(directory, "package.json");
+      const modules = path.join(root, ".gitmodules");
+      const git = path.join(directory, ".git");
+      const outside = path.join(scratch, `outside-${name}`);
+      if (name === "ambiguous") await createPackage({ root, packageName: "second", repo });
+      if (name === "unborn") sh(["git", "init", "-q", "--bare", path.join(remotes, "acme", "empty.git")], root);
+      if (name === "replaced") {
+        renameSync(directory, outside);
+        mkdirSync(directory);
+        writeFileSync(manifest, readFileSync(path.join(outside, "package.json")));
       }
-    }
-    if (name === "invalid-manifest") writeFileSync(manifest, "{");
-    const before = () => ({
-      index: sh(["git", "ls-files", "--stage"], root),
-      config: readFileSync(path.join(root, ".git", "config")),
-      gitmodules: existsSync(modules) ? readFileSync(modules) : "absent",
-      manifest: readFileSync(manifest),
-      git: existsSync(git) ? readFileSync(git) : "absent",
-    });
-    const original = before();
-    const { exit } = await runJiveIn(root, ["pkg", "load", "acme", repo]);
-    expect(errorOf(exit)).toBeInstanceOf(BadPreconditionsError);
-    expect(before()).toEqual(original);
-  }, 30_000);
+      if (name === "linked-scope" || name === "linked-package" || name === "linked-manifest") {
+        const target = name === "linked-scope" ? path.dirname(directory) : name === "linked-package" ? directory : manifest;
+        renameSync(target, outside);
+        symlinkSync(outside, target);
+      }
+      if (name === "linked-modules") symlinkSync(scratch, path.join(root, ".git", "modules"));
+      if (name === "nested-git") mkdirSync(path.join(directory, "src", ".git"));
+      if (name === "existing-git") writeFileSync(git, "gitdir: missing\n");
+      if (name === "other-checkout") sh(["git", "clone", "-q", acme(repo), "packages/elsewhere"], root);
+      if (name === "metadata") mkdirSync(path.join(root, ".git", "modules", "packages", packageName), { recursive: true });
+      if (name === "local-config") sh(["git", "config", "--local", "submodule.packages/@tools/local.url", acme("another")], root);
+      if (name === "index-lock") writeFileSync(path.join(root, ".git", "index.lock"), "busy");
+      if (name === "index") sh(["git", "add", "packages/@tools/local/package.json"], root);
+      if (name === "registered" || name === "indexed-registration") {
+        sh(["git", "config", "-f", ".gitmodules", "submodule.other.path", "packages/@tools/local"], root);
+        sh(["git", "config", "-f", ".gitmodules", "submodule.other.url", acme("another")], root);
+        if (name === "indexed-registration") {
+          sh(["git", "add", ".gitmodules"], root);
+          writeFileSync(modules, "");
+        }
+      }
+      if (name === "invalid-manifest") writeFileSync(manifest, "{");
+      const before = () => ({
+        index: sh(["git", "ls-files", "--stage"], root),
+        config: readFileSync(path.join(root, ".git", "config")),
+        gitmodules: existsSync(modules) ? readFileSync(modules) : "absent",
+        manifest: readFileSync(manifest),
+        git: existsSync(git) ? readFileSync(git) : "absent",
+      });
+      const original = before();
+      const { exit } = await runJiveIn(root, ["pkg", "load", "acme", repo]);
+      expect(errorOf(exit)).toBeInstanceOf(BadPreconditionsError);
+      expect(before()).toEqual(original);
+    },
+    30_000,
+  );
 
   test("load adopts a checkout already at packages/<package name>, keeping its uncommitted work", async () => {
     const root = monorepo({ name: "adopting", submodules: [{ url: acme("aoe2-in-browser"), path: "packages/aoe2-in-browser" }] });

@@ -352,7 +352,7 @@ describe("the post-template hook", () => {
     expect(manifestOf("axle")).toEqual({ name: "axle", license: "Apache-2.0" });
     const choice = Bun.spawnSync(["git", "config", "--file", ".git/jive-created-packages", "--get", "package.axle.repository"], { cwd: workspaceRoot });
     expect(choice.exitCode).toBe(0);
-    expect(choice.stdout.toString().split("\n")[0]).toBe("https://github.com/acme/drive-system");
+    expect(e.Array.head(choice.stdout.toString().split("\n"))).toEqual(e.Option.some("https://github.com/acme/drive-system"));
   });
 });
 
