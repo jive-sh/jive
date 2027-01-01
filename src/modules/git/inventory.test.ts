@@ -17,6 +17,10 @@ test("the gitlink supplies the revision, even when the module name differs from 
 });
 
 test.each([
+  { name: "zero commit", index: index.replace(commit, "0".repeat(40)), config },
+  { name: "abbreviated commit", index: index.replace(commit, "abc123"), config },
+  { name: "unsafe module name", index, config: config.replaceAll(".package.", ".../other.") },
+  { name: "embedded credentials", index, config: config.replace("git@github.com:", "https://user@github.com/") },
   { name: "missing URL", index, config: location },
   { name: "duplicate URL", index, config: config + url },
   { name: "duplicate path", index, config: config + "submodule.other.path\npackages/two words\0" },

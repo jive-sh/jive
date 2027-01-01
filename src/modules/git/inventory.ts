@@ -48,14 +48,27 @@ export const checkoutConflict = (location: string) =>
   });
 
 export const validRepository = (repo: RepoIdentifier) =>
-  e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (parsed) => parsed.equals(repo));
+  validCheckoutPath(repo.repo) && e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (parsed) => parsed.equals(repo));
 
 export const sameRepository = (left: RepoIdentifier, right: RepoIdentifier) => left.toString().toLowerCase() === right.toString().toLowerCase();
 
 export const validCommit = (commit: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) && !/^0+$/.test(commit);
 
 export const validCheckoutPath = (value: string) =>
-  !/[\\:\0\r\n]/.test(value) && value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+  !/[\\:*?"<>|\p{Cc}\p{Cf}\ufffd]/u.test(value) &&
+  value.split("/").every((part) => part !== "" && !/[. ]$/.test(part) && !/^(?:\.git|git~1|(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?)$/i.test(part));
+
+/** Direct submodules cannot share a directory or be nested inside one another. */
+export function distinctGitlinkPaths(links: ReadonlyArray<Gitlink>): boolean {
+  const paths = new Set(links.map((link) => link.path.normalize("NFC").toLowerCase()));
+  if (paths.size !== links.length) return false;
+  for (const path of paths) {
+    for (let separator = path.indexOf("/"); separator >= 0; separator = path.indexOf("/", separator + 1)) {
+      if (paths.has(path.slice(0, separator))) return false;
+    }
+  }
+  return true;
+}
 
 /** The index decides what will be checked out. An entry in .gitmodules alone does not. */
 export function gitlinksOf({ index, config }: { readonly index: string; readonly config: string }): e.Option.Option<ReadonlyArray<IndexedGitlink>> {
@@ -63,9 +76,9 @@ export function gitlinksOf({ index, config }: { readonly index: string; readonly
   const paths = new Map<string, string>();
   const urls = new Map<string, string>();
   for (const record of config.split("\0")) {
-    const match = /^submodule\.(.+)\.(path|url)\n([\s\S]*)$/.exec(record);
-    if (match === null) continue;
-    const [, name = "", field = "", value = ""] = match;
+    const maybeMatch = e.Option.fromNullOr(/^submodule\.(.+)\.(path|url)\n([\s\S]*)$/.exec(record));
+    if (e.Option.isNone(maybeMatch)) continue;
+    const [, name = "", field = "", value = ""] = maybeMatch.value;
     const values = field === "path" ? paths : urls;
     if (values.has(name) || value.trim() !== value || /[\r\n]/.test(value)) return e.Option.none();
     values.set(name, value);
@@ -78,15 +91,16 @@ export function gitlinksOf({ index, config }: { readonly index: string; readonly
   const links: IndexedGitlink[] = [];
   for (const record of index.split("\0")) {
     if (!record.startsWith(GITLINK_MODE + " ")) continue;
-    const match = /^[0-9]+ ([0-9a-f]+) 0\t(.+)$/.exec(record);
-    if (match === null) return e.Option.none();
-    const [, commit = "", path = ""] = match;
-    const name = byPath.get(path);
-    if (name === undefined || !validCommit(commit)) return e.Option.none();
+    const maybeMatch = e.Option.fromNullOr(/^[0-9]+ ([0-9a-f]+) 0\t(.+)$/.exec(record));
+    if (e.Option.isNone(maybeMatch)) return e.Option.none();
+    const [, commit = "", path = ""] = maybeMatch.value;
+    const maybeName = e.Option.fromUndefinedOr(byPath.get(path));
+    if (e.Option.isNone(maybeName) || !validCommit(commit)) return e.Option.none();
+    const name = maybeName.value;
     const maybeRepo = e.Option.flatMap(e.Option.fromUndefinedOr(urls.get(name)), repoOfGitHubRemote);
-    if (e.Option.isNone(maybeRepo)) return e.Option.none();
+    if (e.Option.isNone(maybeRepo) || !validRepository(maybeRepo.value)) return e.Option.none();
     links.push({ name, path, commit, repo: maybeRepo.value });
     byPath.delete(path);
   }
-  return e.Option.some(links);
+  return distinctGitlinkPaths(links) ? e.Option.some(links) : e.Option.none();
 }

@@ -16,6 +16,7 @@ import {
   checkoutConflict,
   gitlinksOf,
   sameRepository,
+  validCheckoutPath,
   validRepository,
   type CheckoutTarget,
   type IndexedGitlink,
@@ -40,6 +41,7 @@ const SUBMODULE_URL_LINE = /^(submodule\..+\.url) (.+)$/;
 const LOAD_STAGING_DIRECTORY = "jive-load";
 /** Under the workspace's git directory: the copy of the index's .gitmodules that `load` adds its entry to. */
 const STAGED_GITMODULES_FILE = "jive-load-gitmodules";
+const READ_INDEX = ["--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files"];
 const ORGANIZATION_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 /** --get-all terminates each value with NUL. Multiple origins cannot select one organization key. */
@@ -163,7 +165,7 @@ export class GitImpl
   }
 
   private *indexedSubmodules(directory: string): EffectGen<ReadonlyArray<IndexedGitlink>, BadPreconditionsError> {
-    const { stdout: index } = yield* this.git(["--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"], directory, "capture");
+    const { stdout: index } = yield* this.git([...READ_INDEX, "--stage", "-z"], directory, "capture");
     const file = path.join(directory, ".gitmodules");
     const config = (yield* this.inventoryEntry(file, "File"))
       ? (yield* this.git(["config", "--no-includes", "--null", "--file", ".gitmodules", "--list"], directory, "capture")).stdout
@@ -185,6 +187,7 @@ export class GitImpl
   }
 
   private *hasCheckout({ parent, relativePath }: { readonly parent: string; readonly relativePath: string }): EffectGen<boolean, BadPreconditionsError> {
+    if (!validCheckoutPath(relativePath)) return yield* checkoutConflict(parent);
     let directory = parent;
     for (const part of relativePath.split("/")) {
       directory = path.join(directory, part);
@@ -214,16 +217,17 @@ export class GitImpl
     const maybeWorkspace = yield* this.dependencies.toolState.findWorkspaceRoot(request.directory);
     let root = request.directory;
     if (e.Option.isSome(maybeWorkspace)) root = maybeWorkspace.value;
+    if (e.Option.isSome(maybeWorkspace) && !(yield* this.inventoryEntry(path.join(root, ".git"), "GitMarker"))) return yield* checkoutConflict(root);
     if (request._tag === "Load") {
       const { repo } = request;
       if (!validRepository(repo)) return yield* checkoutConflict("the requested package");
       const target = { repo, relativePath: "", depth: 0 };
       const links = e.Option.isSome(maybeWorkspace) ? yield* this.indexedSubmodules(root) : [];
-      const matches = links.filter((entry) => entry.repo.equals(repo));
+      const matches = links.filter((entry) => sameRepository(entry.repo, repo));
       if (matches.length > 1) return yield* checkoutConflict(root);
-      const registered = e.Array.head(matches);
-      if (e.Option.isSome(registered)) {
-        const link = registered.value;
+      const maybeRegistered = e.Array.head(matches);
+      if (e.Option.isSome(maybeRegistered)) {
+        const link = maybeRegistered.value;
         const directory = path.join(root, link.path);
         if (!(yield* this.checkedOutLink({ parent: root, link }))) {
           return { maybeRoot: e.Option.some(directory), targets: [{ ...target, source: { _tag: "Gitlink", commit: link.commit } }] };
@@ -266,7 +270,7 @@ export class GitImpl
         }
       }
       // --directory would collapse an entire untracked parent and hide checkouts below it.
-      const { stdout } = yield* this.git(["--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--others", "--exclude-standard", "-z"], directory, "capture");
+      const { stdout } = yield* this.git([...READ_INDEX, "--others", "--exclude-standard", "-z"], directory, "capture");
       for (const entry of stdout.split("\0")) {
         if (!entry.endsWith("/")) continue;
         const nested = entry.slice(0, -1);
@@ -511,7 +515,7 @@ export class GitImpl
     readonly workspaceRoot: string;
     readonly relativePath: string;
   }): EffectGen<boolean, BadPreconditionsError> {
-    const { stdout } = yield* this.git(["ls-files", "--stage", "--", relativePath], workspaceRoot, "capture");
+    const { stdout } = yield* this.git([...READ_INDEX, "--stage", "--", relativePath], workspaceRoot, "capture");
     return stdout.split("\n").some((line) => line.startsWith(`${GITLINK_MODE} `) && line.endsWith(`\t${relativePath}`));
   }
 

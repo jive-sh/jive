@@ -7,6 +7,7 @@ import { sameGitAuthorMember } from "@/modules/jive-server/git-author";
 import {
   MAX_SUBMODULE_DEPTH,
   checkoutConflict,
+  distinctGitlinkPaths,
   sameRepository,
   validCheckoutPath,
   validCommit,
@@ -14,7 +15,7 @@ import {
   type CheckoutRequest,
 } from "@/modules/git/inventory";
 import type { Session } from "@/modules/jive-server/interface";
-import type { DiscoveredCatalog, DiscoveredConnection } from "@/modules/jive-server/organization-connectors";
+import { isGitHubOwnerLogin, type DiscoveredCatalog, type DiscoveredConnection } from "@/modules/jive-server/organization-connectors";
 import { isCiContext } from "@/modules/session/ci-context";
 import { daemonProblem } from "@/modules/ssh-wrappers/signing-session";
 import {
@@ -28,6 +29,7 @@ import {
   type Selected,
   type Target,
 } from "./connections";
+import { repositoryRead, unavailableRead, type RepositoryRead } from "./repository-read";
 import type { IGitPreflight, PlannedRepository, RepositorySelection } from "./interface";
 
 const matches = (requested: RepositorySelection, returned: RepositorySelection) =>
@@ -60,29 +62,42 @@ export class GitPreflightImpl
     const pending = [...targets];
     const owners = new Map<string, string>();
     const inventory: Target[] = [];
+    const reads: RepositoryRead[] = [];
     const paths = new Set<string>();
     for (const { repo, source, relativePath, depth } of pending) {
-      if (paths.has(relativePath) || depth > MAX_SUBMODULE_DEPTH || !validRepository(repo)) return yield* checkoutConflict("a repository in the checkout");
+      const key = relativePath.normalize("NFC").toLowerCase();
+      if (paths.has(key) || depth > MAX_SUBMODULE_DEPTH || !validRepository(repo) || !isGitHubOwnerLogin(repo.org) || repo.repo.length > 100) {
+        return yield* checkoutConflict("a repository in the checkout");
+      }
       if ([repo.org, repo.repo, relativePath].some((value) => containsCredential(value, user.sessionToken))) return yield* checkoutConflict("the checkout");
-      paths.add(relativePath);
+      paths.add(key);
       const login = repo.org.toLowerCase();
       const known = owners.get(login);
       const organization = known !== undefined ? known : yield* this.resolveOwner(repo.org);
-      if (containsCredential(organization, user.sessionToken)) return yield* checkoutConflict("the checkout");
-      yield* this.requireSameUser(user, organization);
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(organization) || containsCredential(organization, user.sessionToken)) return yield* checkoutConflict("the checkout");
+      if (source._tag === "Existing") yield* this.requireSameUser(user, organization);
       owners.set(login, organization);
       const selection = { repo, organization };
       let maybeCommit = e.Option.none<string>();
       if (source._tag !== "Existing") {
-        const pin = source._tag === "Gitlink" ? e.Option.some(source.commit) : e.Option.none<string>();
-        const tree = yield* e.pipe(
-          e.Effect.gen(() => gitSetupReader.checkoutTree({ ...selection, maybeCommit: pin })),
-          e.Effect.mapError(() => checkoutConflict(repo.toString())),
-        );
+        const maybePin = source._tag === "Gitlink" ? e.Option.some(source.commit) : e.Option.none<string>();
+        const read = yield* this.resolveRead(selection, user);
+        const response = yield* e.Effect.result(e.Effect.gen(() =>
+          gitSetupReader.checkoutTree({ ...read.target, session: user, connection: read.connection, maybeCommit: maybePin }),
+        ));
         yield* this.requireSameUser(user, organization);
-        if (!matches(selection, tree) || !validCommit(tree.commit) || e.Option.exists(pin, (commit) => commit !== tree.commit)) {
+        if (e.Result.isFailure(response)) return yield* unavailableRead(selection);
+        const tree = response.success;
+        if (
+          tree.complete !== true ||
+          !matches(selection, tree) ||
+          !validCommit(tree.commit) ||
+          e.Option.exists(maybePin, (commit) => commit !== tree.commit) ||
+          !distinctGitlinkPaths(tree.gitlinks)
+        ) {
           return yield* checkoutConflict(repo.toString());
         }
+        reads.push(read);
         maybeCommit = e.Option.some(tree.commit);
         for (const link of tree.gitlinks) {
           if (!validCheckoutPath(link.path) || !validCommit(link.commit)) return yield* checkoutConflict(repo.toString());
@@ -98,6 +113,7 @@ export class GitPreflightImpl
     }
 
     if (inventory.length === 0) return yield* checkoutConflict("the checkout");
+    yield* this.confirmReads(reads, user);
     const choices = yield* this.choices({ inventory, user });
     const ambiguous = choices.filter(({ candidates }) => candidates.length > 1);
     let answer = "";
@@ -123,6 +139,7 @@ export class GitPreflightImpl
         if ((yield* this.resolveOwner(owner)) !== organization) return yield* this.changed(owner);
         yield* this.requireSameUser(user, organization);
       }
+      yield* this.confirmReads(reads, user);
       const fresh = yield* this.choices({ inventory, user });
       for (const [index, { target, connection }] of selected.success.entries()) {
         const current = fresh[index];
@@ -150,11 +167,35 @@ export class GitPreflightImpl
     for (const selectedRepository of confirmed) {
       repositories.push(yield* this.readAuthor({ selected: selectedRepository, user }));
     }
+    yield* this.confirmReads(reads, user);
     const now = yield* e.Clock.currentTimeMillis;
     for (const entry of confirmed) {
       if (e.Option.exists(entry.connection.expiresAt, (expiry) => expiry <= now)) return yield* this.changed(authorLabel(entry));
     }
     return { maybeRoot, repositories };
+  }
+
+  private *resolveRead(target: RepositorySelection, user: Session): EffectGen<RepositoryRead, BadPreconditionsError> {
+    yield* this.requireSameUser(user, target.organization);
+    const response = yield* e.Effect.result(e.Effect.gen(() =>
+      this.dependencies.gitSetupReader.resolveRepositoryReadConnection({ ...target, session: user }),
+    ));
+    yield* this.requireSameUser(user, target.organization);
+    if (e.Result.isFailure(response)) return yield* unavailableRead(target);
+    const maybeRead = repositoryRead(target, response.success, user.sessionToken);
+    if (e.Option.isNone(maybeRead)) return yield* unavailableRead(target);
+    return maybeRead.value;
+  }
+
+  /** Recheck the original selection after inventory, after a prompt and before handing off the plan. Never replay a tree read. */
+  private *confirmReads(reads: ReadonlyArray<RepositoryRead>, user: Session): EffectGen<void, BadPreconditionsError> {
+    for (const { target, connection } of reads) {
+      const { connection: current } = yield* this.resolveRead(target, user);
+      if (
+        current.source !== connection.source || current.connectionId !== connection.connectionId ||
+        current.mount !== connection.mount || current.ref !== connection.ref
+      ) return yield* unavailableRead(target);
+    }
   }
 
   private *resolveOwner(owner: string): EffectGen<string, BadPreconditionsError> {
@@ -252,6 +293,13 @@ export class GitPreflightImpl
     }
     const author = result.success;
     if (!matches(selection, author) || author.connectionId !== connectionId || author.mount !== mount) return yield* this.changed(description);
+    // Preserve the checkout preflight's refusal when Git would strip punctuation from a verified identity.
+    if ([author.gitIdentity.name, author.gitIdentity.email].some((value) => /^[,:;"\\']|[,:;"\\']$/.test(value))) {
+      return yield* new BadPreconditionsError({
+        cause: "Git would change the author name or email for " + description,
+        fix: "Correct the Git host profile or select another eligible connection, then retry",
+      });
+    }
     return { ...target, connectionId, mount, gitIdentity: author.gitIdentity };
   }
 }

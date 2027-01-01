@@ -21,7 +21,18 @@ export interface VerifiedAuthor extends AuthorSelection {
   readonly gitIdentity: GitIdentity;
 }
 
+export type RepositoryReadResult =
+  | {
+      readonly status: "active";
+      readonly source: "binding" | "unique";
+      readonly connectionId: string;
+      readonly ref: string;
+      readonly mount: string;
+    }
+  | { readonly status: "unavailable" | "unbound" | "ambiguous" | "conflict" | "refused"; readonly reason: string };
+
 export interface CheckoutTree extends RepositorySelection {
+  readonly complete: boolean;
   readonly commit: string;
   readonly gitlinks: ReadonlyArray<Gitlink>;
 }
@@ -36,8 +47,16 @@ export interface IGitSetupReader {
     readonly selection: AuthorSelection;
     readonly session: Session;
   }): EffectGen<e.Result.Result<VerifiedAuthor, GitAuthorFailure>, BadPreconditionsError>;
-  /** All direct gitlinks at the requested commit, or at the resolved default head for a new clone. */
-  checkoutTree(input: RepositorySelection & { readonly maybeCommit: e.Option.Option<string> }): EffectGen<CheckoutTree, BadPreconditionsError>;
+  /** Only the organization can see both disconnected and numeric bindings. A missing query fails closed. */
+  resolveRepositoryReadConnection(input: RepositorySelection & {
+    readonly session: Session;
+  }): EffectGen<RepositoryReadResult, BadPreconditionsError>;
+  /** Read exactly this repository and connection once, under the same member session. */
+  checkoutTree(input: RepositorySelection & {
+    readonly session: Session;
+    readonly connection: Extract<RepositoryReadResult, { status: "active" }>;
+    readonly maybeCommit: e.Option.Option<string>;
+  }): EffectGen<CheckoutTree, BadPreconditionsError>;
 }
 
 export interface PlannedRepository extends VerifiedAuthor {
