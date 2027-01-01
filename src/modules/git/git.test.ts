@@ -433,26 +433,53 @@ describe("unloading a submodule", () => {
 
   test.each([
     { change: "tracked", prepare: () => writeFileSync(manifest, "edit") },
-    { change: "staged", prepare: () => { writeFileSync(manifest, "staged"); git(checkout, "add", "package.json"); } },
-    { change: "assume-unchanged", prepare: () => { git(checkout, "update-index", "--assume-unchanged", "package.json"); writeFileSync(manifest, "hidden"); } },
-    { change: "skip-worktree", prepare: () => { git(checkout, "update-index", "--skip-worktree", "package.json"); writeFileSync(manifest, "hidden"); } },
+    {
+      change: "staged",
+      prepare: () => {
+        writeFileSync(manifest, "staged");
+        git(checkout, "add", "package.json");
+      },
+    },
+    {
+      change: "assume-unchanged",
+      prepare: () => {
+        git(checkout, "update-index", "--assume-unchanged", "package.json");
+        writeFileSync(manifest, "hidden");
+      },
+    },
+    {
+      change: "skip-worktree",
+      prepare: () => {
+        git(checkout, "update-index", "--skip-worktree", "package.json");
+        writeFileSync(manifest, "hidden");
+      },
+    },
     { change: "a checkout lock", prepare: () => writeFileSync(path.join(database, "index.lock"), "busy") },
     { change: "a .gitmodules lock", prepare: () => writeFileSync(metadata + ".lock", "busy") },
     { change: "an uncommitted registration", prepare: () => git(root, "config", "-f", ".gitmodules", "submodule.extra.path", "packages/new") },
-    { change: "a second path", prepare: () => {
-      git(root, "config", "-f", ".gitmodules", "--add", `submodule.${relative}.path`, relative);
-      git(root, "commit", "-qam", "duplicate");
-    } },
-    { change: "a second name for the same path", prepare: () => {
-      git(root, "config", "-f", ".gitmodules", "submodule.alias.path", "./" + relative);
-      git(root, "config", "-f", ".gitmodules", "submodule.alias.url", "https://github.com/acme/alias");
-      git(root, "commit", "-qam", "alias");
-    } },
-    { change: "an ambiguous repository", prepare: () => {
-      git(root, "config", "-f", ".gitmodules", "submodule.other.url", "https://github.com/acme/widget.git");
-      git(root, "config", "-f", ".gitmodules", "submodule.other.path", "packages/other");
-      git(root, "commit", "-qam", "duplicate");
-    } },
+    {
+      change: "a second path",
+      prepare: () => {
+        git(root, "config", "-f", ".gitmodules", "--add", `submodule.${relative}.path`, relative);
+        git(root, "commit", "-qam", "duplicate");
+      },
+    },
+    {
+      change: "a second name for the same path",
+      prepare: () => {
+        git(root, "config", "-f", ".gitmodules", "submodule.alias.path", "./" + relative);
+        git(root, "config", "-f", ".gitmodules", "submodule.alias.url", "https://github.com/acme/alias");
+        git(root, "commit", "-qam", "alias");
+      },
+    },
+    {
+      change: "an ambiguous repository",
+      prepare: () => {
+        git(root, "config", "-f", ".gitmodules", "submodule.other.url", "https://github.com/acme/widget.git");
+        git(root, "config", "-f", ".gitmodules", "submodule.other.path", "packages/other");
+        git(root, "commit", "-qam", "duplicate");
+      },
+    },
     { change: "a second repository embedded in a tracked directory", prepare: () => git(path.join(checkout, "src"), "init", "-q") },
   ])("refuses $change without changing either repository", async ({ prepare }) => {
     prepare();
@@ -524,6 +551,7 @@ describe("unloading a submodule", () => {
     git(checkout, "checkout", "-q", "-");
     writeFileSync(path.join(root, "unrelated"), "keep");
     git(root, "add", "unrelated");
+    mkdirSync(path.join(checkout, "node_modules"));
     const before = snapshot();
     await use((service) => service.checkSubmoduleRemoval(repo));
     expect(snapshot()).toEqual(before);

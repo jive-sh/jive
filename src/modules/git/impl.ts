@@ -105,10 +105,19 @@ export class GitImpl
     if ((yield* this.readDirectory(workspaceRoot)).includes(".gitmodules.lock")) return yield* removalLocked(workspaceRoot);
     const index = yield* this.removalQuery(workspaceRoot, ["ls-files", "-v", "--stage", "-z", "--", ".gitmodules", relativePath]);
     const maybeLink = e.Option.fromNullOr(/^H 100644 [0-9a-f]+ 0\t\.gitmodules\0H 160000 ([0-9a-f]+) 0\t([^\0]+)\0$/.exec(index));
-    if (e.Option.isNone(maybeLink) || maybeLink.value[2] !== relativePath) return yield* ambiguous;
-    const [, commit = ""] = maybeLink.value;
+    if (e.Option.isNone(maybeLink)) return yield* ambiguous;
+    const [, commit = "", indexedPath = ""] = maybeLink.value;
+    if (indexedPath !== relativePath) return yield* ambiguous;
     const staged = yield* this.removalQuery(workspaceRoot, [
-      "diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", "--", ".gitmodules", relativePath,
+      "diff",
+      "--cached",
+      "--name-only",
+      "--no-renames",
+      "--ignore-submodules=none",
+      "-z",
+      "--",
+      ".gitmodules",
+      relativePath,
     ]);
     if (staged !== "") {
       return yield* new BadPreconditionsError({
@@ -142,7 +151,7 @@ export class GitImpl
     if (status.startsWith("!! ")) {
       return yield* new BadPreconditionsError({
         cause: `Cannot unload ${checkout} because it contains ignored files`,
-        fix: "Review them with \`git status --ignored\` in the checkout and move any files you want to keep outside it before retrying",
+        fix: "Review them with `git status --ignored` in the checkout and move any files you want to keep outside it before retrying",
       });
     }
     if (status !== "") return yield* localWork(checkout);
@@ -156,7 +165,7 @@ export class GitImpl
       if (entry === "") continue;
       const maybeEntry = e.Option.fromNullOr(/^H (100644|100755|120000|160000) ([0-9a-f]+) 0\t(.+)$/s.exec(entry));
       if (e.Option.isNone(maybeEntry)) return yield* localWork(checkout);
-      const [, mode, oid = "", name = ""] = maybeEntry.value;
+      const [, mode = "", oid = "", name = ""] = maybeEntry.value;
       if (name.includes("\uFFFD") || path.posix.isAbsolute(name)) return yield* localWork(checkout);
       if (mode === GITLINK_MODE) children.set(name, oid);
       else files.set(name, mode === "120000" ? "SymbolicLink" : "File");
@@ -176,8 +185,13 @@ export class GitImpl
           const gitDirectory = yield* this.absoluteGitDirectory(child);
           if (!gitDirectory.startsWith(path.join(directory, "modules") + path.sep)) return yield* localWork(child);
           yield* this.checkCheckout(child, gitDirectory, maybeChild.value, depth + 1);
-        } else if (entry.type === "Directory" ? !directories.has(name) : files.get(name) !== entry.type) {
-          return yield* localWork(checkout);
+        } else if (entry.type === "Directory") {
+          if (directories.has(name)) continue;
+          // Even an install with no dependencies can leave an empty node_modules directory.
+          if (name === "node_modules" && (yield* this.readDirectory(path.join(checkout, name))).length === 0) continue;
+          return yield* localWork(path.join(checkout, name));
+        } else if (!e.Option.contains(e.Option.fromUndefinedOr(files.get(name)), entry.type)) {
+          return yield* localWork(path.join(checkout, name));
         }
       }
     }
