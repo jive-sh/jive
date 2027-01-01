@@ -316,6 +316,7 @@ Jive puts the new package in packages/<package-name>.`,
             location: { absolutePath },
           } = yield* (yield* modules.git).loadedRepository(repo);
           const { repositories } = yield* workspaceRepositories();
+          yield* (yield* modules.git).checkSubmoduleRemoval(repo);
           const reinstalled = yield* (yield* modules.bun).unlinkPackage({ repositories, packageDirectory: absolutePath });
           if (reinstalled.length > 0) yield* e.Effect.log(`${repo.packageName()} unlinked from ${reinstalled.join(", ")}, which have their registry copy back`);
           yield* (yield* modules.git).removeSubmodule(repo);
