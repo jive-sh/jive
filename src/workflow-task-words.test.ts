@@ -87,7 +87,7 @@ test("task help shows the organization, exact arguments and the running-step res
   const commands = help
     .split("\n")
     .filter((line) => line.startsWith(prefix))
-    .map((line) => line.slice(prefix.length).replace(/  .*/, ""));
+    .map((line) => line.slice(prefix.length).replace(/ {2}.*/, ""));
   expect(commands).toEqual([
     "counts",
     "task list",
