@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: jive-sh/jive-abstract-library
-          ref: f4cb910aa9da942c01c2b3ee1d623fdb2063083b
+          ref: 20ee08cda559743934143abcac736be118ba7d8d
           path: library
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2

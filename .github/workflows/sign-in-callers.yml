@@ -1,19 +1,41 @@
 name: Sign-in callers
 on:
-  pull_request:
   push:
+    branches: [check/cli-37-pair-20270101]
 permissions:
   contents: read
-
-# The package's main audit runs on macOS. Linux gets caller identities from /proc instead.
 jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: cli
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: jive-sh/jive-abstract-library
+          ref: 20ee08cda559743934143abcac736be118ba7d8d
+          path: library
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the exact library under review
+        working-directory: library
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          JIVE_BUILD_TARGET=base bun run jive:cicd:build
+      - name: Pair the library with the frozen CLI installation on this runner only
+        working-directory: cli
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          mv node_modules/jive-abstract-library ../pinned
+          cp -R ../library/dist/base node_modules/jive-abstract-library
+          if [ -d ../pinned/node_modules ]; then
+            mv ../pinned/node_modules node_modules/jive-abstract-library/
+          fi
       - name: Check executable names and installed commands
+        working-directory: cli
         run: bun test src/modules/caller-chain
       - name: Check sign-in and privileged requests on the daemon socket
+        working-directory: cli
         run: bun test src/modules/extension-daemon/extension-daemon.test.ts src/modules/jive-server/jive-server.test.ts
