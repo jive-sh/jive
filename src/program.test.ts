@@ -19,6 +19,7 @@ import type { IGitSetupReader, RepositoryReadResult } from "@/modules/git-prefli
 import { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { gitAuthorLookup } from "@/modules/jive-server/git-author";
+import { submoduleTree, type SubmoduleReply } from "@/modules/jive-server/submodule-tree";
 import { JiveServerRefused } from "@/modules/jive-server/interface";
 import { DiscoverResultValue, DiscoveredCatalog, type DiscoveredConnection, type DiscoveredConnector } from "@/modules/jive-server/organization-connectors";
 import { SessionImpl } from "@/modules/session/impl";
@@ -465,6 +466,20 @@ describe("jive in the nearest git repository", () => {
 
     const parentRead = { status: "active", source: "binding", mount: "parent", connectionId: "parent:c1", ref: "github.primary" } as const;
     const childRead = { status: "active", source: "unique", mount: "child", connectionId: "child:c2", ref: "github.secondary" } as const;
+    const parentEcho = { source: "explicit", mount: "parent", connectionId: "parent:c1", ref: "github.primary", connector: "github", id: "primary" } as const;
+    const childEcho = { source: "explicit", mount: "child", connectionId: "child:c2", ref: "github.secondary", connector: "github", id: "secondary" } as const;
+    const gadgetLink = { path: "gadget", repository: "acme/gadget", commit: pin };
+    type TreeInput = Parameters<IGitSetupReader["checkoutTree"]>[0];
+    type TreeRead = ReturnType<IGitSetupReader["checkoutTree"]>;
+
+    function* mappedTree(input: TreeInput, reply: SubmoduleReply, maybeCurrent = e.Option.some(input.session)): TreeRead {
+      const { repo, organization, session, connection, maybeCommit } = input;
+      const target = { repo, organization };
+      const tree = submoduleTree({ ...target, session, maybeCurrent, maybeCommit, maybeSelected: e.Option.some({ target, connection }), reply });
+      if (e.Result.isFailure(tree)) return yield* tree.failure;
+      return tree.success;
+    }
+
     const reader: IGitSetupReader = {
       *resolveRepositoryReadConnection({ repo }) {
         return repo.equals(widgetRepo) ? parentRead : childRead;
@@ -473,10 +488,14 @@ describe("jive in the nearest git repository", () => {
         const { connectionId, mount } = input.selection;
         return validatedAuthor(input, { status: "resolved", connectionId, mount, author: connectionId === personal.connectionId ? first : second });
       },
-      *checkoutTree({ repo, organization, maybeCommit }) {
-        const commit = e.Option.getOrElse(maybeCommit, () => tip);
-        const gitlinks = repo.equals(widgetRepo) ? [{ path: "gadget", repo: gadgetRepo, commit: pin }] : [];
-        return { repo, organization, complete: true, commit, gitlinks };
+      *checkoutTree(input) {
+        const parent = input.repo.equals(widgetRepo);
+        const commit = e.Option.getOrElse(input.maybeCommit, () => tip);
+        return yield* mappedTree(input, {
+          status: "answered",
+          connection: parent ? parentEcho : childEcho,
+          result: { status: "complete", commit, submodules: parent ? [gadgetLink] : [] },
+        });
       },
     };
 
@@ -630,8 +649,19 @@ describe("jive in the nearest git repository", () => {
             return input.repo.equals(board) ? boardRead : yield* reader.resolveRepositoryReadConnection(input);
           },
           *checkoutTree(input) {
-            const tree = yield* reader.checkoutTree(input);
-            return input.repo.equals(gadgetRepo) ? { ...tree, gitlinks: [{ path: "board", repo: board, commit: tip }] } : tree;
+            if (input.repo.equals(widgetRepo)) return yield* reader.checkoutTree(input);
+            if (input.repo.equals(gadgetRepo)) {
+              return yield* mappedTree(input, {
+                status: "answered",
+                connection: childEcho,
+                result: { status: "complete", commit: pin, submodules: [{ path: "board", repository: "games-owner/board", commit: tip }] },
+              });
+            }
+            return yield* mappedTree(input, {
+              status: "answered",
+              connection: { source: "explicit", mount: "games", connectionId: "games:c3", ref: "github.third", connector: "github", id: "third" },
+              result: { status: "complete", commit: tip, submodules: [] },
+            });
           },
         },
       });
@@ -653,7 +683,9 @@ describe("jive in the nearest git repository", () => {
         "author board work:c2",
       ]);
       expect(questions).toHaveLength(1);
-      expect(questions.join("")).not.toMatch(/github\.(primary|secondary|third)/);
+      expect(questions.join("")).not.toMatch(/private-test-session|parent:c1|child:c2|games:c3|github\.(primary|secondary|third)/);
+      expect(result.success.repositories.map(({ relativePath }) => relativePath)).toEqual(["", "gadget", "gadget/board"]);
+      expect(result.success.repositories.map(({ maybeCommit }) => maybeCommit)).toEqual([e.Option.some(tip), e.Option.some(pin), e.Option.some(tip)]);
       expect(result.success.repositories.map(({ connectionId }) => connectionId)).toEqual(["work:c2", "work:c1", "work:c2"]);
       expect(JSON.stringify(result.success)).not.toMatch(/private-test-session|parent:c1|child:c2|games:c3/);
     });
@@ -717,8 +749,9 @@ describe("jive in the nearest git repository", () => {
       expect(events).toEqual(switchAt === "resolve" ? [] : ["tree widget"]);
     });
 
-    test("an unavailable nested binding stops before the child read, review or edits", async () => {
-      const directory = monorepo({ name: "git-plan-unavailable", submodules: [] });
+    const unresolved = [{ status: "unavailable" }, { status: "ambiguous" }] as const;
+    test.each(unresolved)("a nested $status result stops before the child read, review or edits", async ({ status }) => {
+      const directory = monorepo({ name: "git-plan-" + status, submodules: [] });
       const snapshot = () => ["config", "index", "HEAD"].map((file) => readFileSync(path.join(directory, ".git", file)));
       const before = snapshot();
       const { result, queries, events } = await preflight({
@@ -729,7 +762,7 @@ describe("jive in the nearest git repository", () => {
         source: {
           ...reader,
           *resolveRepositoryReadConnection({ repo }) {
-            return repo.equals(widgetRepo) ? parentRead : { status: "unavailable" as const, reason: "private reason" };
+            return repo.equals(widgetRepo) ? parentRead : { status, reason: "private reason" };
           },
         },
       });
@@ -740,6 +773,64 @@ describe("jive in the nearest git repository", () => {
       expect(snapshot()).toEqual(before);
       expect(existsSync(path.join(directory, "packages"))).toBe(false);
       expect(existsSync(path.join(directory, ".gitmodules"))).toBe(false);
+    });
+
+    const leaf = { status: "complete", commit: pin, submodules: [] } as const;
+    const childAnswer = { status: "answered", connection: childEcho, result: leaf } as const;
+    const privateReason = "private-test-session ghp_hidden private provider response";
+    const invalidTrees: ReadonlyArray<{ readonly name: string; readonly reply: SubmoduleReply }> = [
+      { name: "changed connection", reply: { ...childAnswer, connection: parentEcho } },
+      { name: "changed alias", reply: { ...childAnswer, connection: { ...childEcho, id: "private" } } },
+      { name: "wrong pin", reply: { ...childAnswer, result: { ...leaf, commit: tip } } },
+      { name: "missing revision", reply: { ...childAnswer, result: { status: "missing" } } },
+      { name: "partial tree", reply: { ...childAnswer, result: { status: "incomplete", reason: privateReason } } },
+      { name: "refused read", reply: { status: "refused", connection: e.Option.none(), reason: privateReason } },
+      {
+        name: "unsafe path",
+        reply: { ...childAnswer, result: { ...leaf, submodules: [{ ...gadgetLink, path: "lib/COM¹" }] } },
+      },
+      {
+        name: "sensitive path",
+        reply: { ...childAnswer, result: { ...leaf, submodules: [{ ...gadgetLink, path: "lib/ghp_hidden" }] } },
+      },
+    ];
+    test.each(invalidTrees)("a nested $name stops inventory before author review or writes", async ({ reply }) => {
+      const { result, questions, events, queries, reads } = await preflight({
+        ...scenario,
+        catalog: multiple,
+        maybeAnswer: e.Option.some("1 2"),
+        source: {
+          ...reader,
+          *checkoutTree(input) {
+            if (input.repo.equals(widgetRepo)) return yield* reader.checkoutTree(input);
+            return yield* mappedTree(input, reply);
+          },
+        },
+      });
+      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining("acme/gadget") } });
+      expect(JSON.stringify(result)).not.toMatch(/private|ghp_hidden|parent:c1|child:c2|github\.secondary/);
+      expect(queries).toEqual(["studio acme/widget", "studio acme/gadget"]);
+      expect(reads).toEqual(["studio acme/widget parent:c1 HEAD", "studio acme/gadget child:c2 " + pin]);
+      expect(events).toEqual(["tree widget", "tree gadget"]);
+      expect(questions).toEqual([]);
+      expect(existsSync(path.join(scratch, "widget"))).toBe(false);
+    });
+
+    test("a different current member at the child reply invalidates the entire inventory", async () => {
+      const { result, events } = await preflight({
+        ...scenario,
+        source: {
+          ...reader,
+          *checkoutTree(input) {
+            if (input.repo.equals(widgetRepo)) return yield* reader.checkoutTree(input);
+            return yield* mappedTree(input, childAnswer, e.Option.some({ ...input.session, sessionToken: "private-replacement" }));
+          },
+        },
+      });
+      expect(result).toMatchObject({ _tag: "Failure", failure: { cause: expect.stringContaining("acme/gadget") } });
+      expect(JSON.stringify(result)).not.toContain("private");
+      expect(events).toEqual(["tree widget", "tree gadget"]);
+      expect(existsSync(path.join(scratch, "widget"))).toBe(false);
     });
 
     test.each([
