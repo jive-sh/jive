@@ -664,10 +664,10 @@ describe("jive in the nearest git repository", () => {
               return [version, { name, version, dist: { tarball: origin + tarball(version), integrity } }];
             }),
           );
-          return Response.json({ name, versions, "dist-tags": { latest: available.at(-1) } });
+          return Response.json({ name, versions, "dist-tags": { latest: e.Option.getOrThrow(e.Array.last(available)) } });
         }
-        const archive = archives.get(pathname);
-        return archive === undefined ? new Response("unpublished", { status: 404 }) : new Response(archive);
+        const maybeArchive = e.Option.fromUndefinedOr(archives.get(pathname));
+        return e.Option.isSome(maybeArchive) ? new Response(maybeArchive.value) : new Response("unpublished", { status: 404 });
       },
     });
     try {
