@@ -217,7 +217,10 @@ export class GitImpl
     return e.Option.some(result.success);
   }
 
-  private *packageDirectory({ workspaceRoot, packageName }: Pick<PackageTarget, "workspaceRoot" | "packageName">): EffectGen<e.Option.Option<FileInfo>, BadPreconditionsError> {
+  private *packageDirectory({
+    workspaceRoot,
+    packageName,
+  }: Pick<PackageTarget, "workspaceRoot" | "packageName">): EffectGen<e.Option.Option<FileInfo>, BadPreconditionsError> {
     const relativePath = packageRelativePath(packageName);
     let directory = workspaceRoot;
     for (const part of relativePath.split("/").slice(0, -1)) {
