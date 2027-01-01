@@ -299,21 +299,18 @@ describe("a package's first signed commit", () => {
     expect(git(root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags")).toBe("");
   });
 
-  test.each([{ kind: "commit" }, { kind: "tree" }, { kind: "blob" }])(
-    "a missing $kind prevents retry and adoption before cloning",
-    async ({ kind }) => {
-      const { signedRoot, tree, blob, verified } = await bindTree();
-      const ref = pinned();
-      const oid = kind === "commit" ? signedRoot : kind === "tree" ? tree : blob;
-      const before = snapshot();
-      rmSync(path.join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
-      await expect(plan()).rejects.toThrow();
-      await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone())).rejects.toThrow();
-      expect(echoed).toEqual([]);
-      expect(git(root, "rev-parse", "--verify", ref)).toBe(signedRoot);
-      expect(snapshot()).toEqual(before);
-    },
-  );
+  test.each([{ kind: "commit" }, { kind: "tree" }, { kind: "blob" }])("a missing $kind prevents retry and adoption before cloning", async ({ kind }) => {
+    const { signedRoot, tree, blob, verified } = await bindTree();
+    const ref = pinned();
+    const oid = kind === "commit" ? signedRoot : kind === "tree" ? tree : blob;
+    const before = snapshot();
+    rmSync(path.join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    await expect(plan()).rejects.toThrow();
+    await expect(use((service) => service.loadAsSubmodule(repo, target.organization, e.Option.some(verified)), localClone())).rejects.toThrow();
+    expect(echoed).toEqual([]);
+    expect(git(root, "rev-parse", "--verify", ref)).toBe(signedRoot);
+    expect(snapshot()).toEqual(before);
+  });
 
   test.each([{ change: "missing" }, { change: "retargeted" }, { change: "symbolic" }])(
     "a $change pin is never repaired by overwriting another reference",
@@ -592,21 +589,19 @@ describe("a package's first signed commit", () => {
     expect((await plan()).maybeSignedRoot).toEqual(e.Option.none());
   });
 
-  test.each([{ published: false }, { published: true }])(
-    "a killed writer leaves one authoritative record (published: $published)",
-    async ({ published }) => {
-      const original = await pin();
-      const signedRoot = signedRootObject("first");
-      const persist = () => use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
-      if (published) await persist();
-      const before = snapshot();
-      const lock = `${creationFile}.lock`;
-      const abandoned = mkdtempSync(path.join(root, ".git", "jive-records-"));
-      writeFileSync(path.join(abandoned, "records"), "not a config");
-      writeFileSync(path.join(abandoned, "records.lock"), "incomplete");
+  test.each([{ published: false }, { published: true }])("a killed writer leaves one authoritative record (published: $published)", async ({ published }) => {
+    const original = await pin();
+    const signedRoot = signedRootObject("first");
+    const persist = () => use((service) => service.recordSignedRoot({ plan: original, signedRoot }));
+    if (published) await persist();
+    const before = snapshot();
+    const lock = `${creationFile}.lock`;
+    const abandoned = mkdtempSync(path.join(root, ".git", "jive-records-"));
+    writeFileSync(path.join(abandoned, "records"), "not a config");
+    writeFileSync(path.join(abandoned, "records.lock"), "incomplete");
 
-      // Match the writer's lock-only transaction on either side of the record rename.
-      const script = `
+    // Match the writer's lock-only transaction on either side of the record rename.
+    const script = `
         import { Database } from "bun:sqlite";
         import { linkSync } from "node:fs";
         const file = ${JSON.stringify(creationFile)};
@@ -619,27 +614,26 @@ describe("a package's first signed commit", () => {
         await Bun.sleep(20_000);
         db.close();
       `;
-      const writer = Bun.spawn([process.execPath, "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
-      try {
-        const ready = await writer.stdout.getReader().read();
-        expect(ready.done).toBe(false);
-        await expect(persist()).rejects.toThrow();
-        expect(existsSync(lock)).toBe(true);
-        expect(snapshot()).toEqual(before);
-      } finally {
-        writer.kill("SIGKILL");
-        await writer.exited;
-      }
+    const writer = Bun.spawn([process.execPath, "-e", script], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
+    try {
+      const ready = await writer.stdout.getReader().read();
+      expect(ready.done).toBe(false);
+      await expect(persist()).rejects.toThrow();
       expect(existsSync(lock)).toBe(true);
-      const recovered = await plan();
-      expect(recovered.maybeSignedRoot).toEqual(published ? e.Option.some(signedRoot) : e.Option.none());
       expect(snapshot()).toEqual(before);
-      expect(existsSync(lock)).toBe(false);
-      await persist();
-      expect((await plan()).maybeSignedRoot).toEqual(e.Option.some(signedRoot));
-      expect(readFileSync(path.join(abandoned, "records.lock"), "utf8")).toBe("incomplete");
-    },
-  );
+    } finally {
+      writer.kill("SIGKILL");
+      await writer.exited;
+    }
+    expect(existsSync(lock)).toBe(true);
+    const recovered = await plan();
+    expect(recovered.maybeSignedRoot).toEqual(published ? e.Option.some(signedRoot) : e.Option.none());
+    expect(snapshot()).toEqual(before);
+    expect(existsSync(lock)).toBe(false);
+    await persist();
+    expect((await plan()).maybeSignedRoot).toEqual(e.Option.some(signedRoot));
+    expect(readFileSync(path.join(abandoned, "records.lock"), "utf8")).toBe("incomplete");
+  });
 
   test("two signers starting from the same plan cannot both publish different roots", async () => {
     const original = await pin();
@@ -725,9 +719,7 @@ describe("a package's first signed commit", () => {
       expect(pinned() !== "").toBe(failCleanup === "pin");
       expect(git(directory, "config", "--local", "--list").includes("jive.pendingadoption=")).toBe(failCleanup === "config");
       const stale = await use(function* (service) {
-        return yield* e.Effect.result(
-          e.Effect.gen(() => service.repositorySetup({ workspaceRoot: root, selection: setup, maybeGeneration: e.Option.none() })),
-        );
+        return yield* e.Effect.result(e.Effect.gen(() => service.repositorySetup({ workspaceRoot: root, selection: setup, maybeGeneration: e.Option.none() })));
       });
       expect(stale).toEqual(
         e.Result.fail(

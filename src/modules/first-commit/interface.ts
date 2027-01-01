@@ -22,13 +22,7 @@ export type FirstCommitOutcome =
   | { readonly status: "unconfirmedCreation" }
   | { readonly status: "loaded"; readonly submodule: LoadedSubmodule };
 
-export type FirstCommitError =
-  | InitialRepositoryError
-  | BadArgumentError
-  | BadPreconditionsError
-  | NotInWorkspaceError
-  | OrganizationKeyNotSaved
-  | SignInFailed;
+export type FirstCommitError = InitialRepositoryError | BadArgumentError | BadPreconditionsError | NotInWorkspaceError | OrganizationKeyNotSaved | SignInFailed;
 
 export interface IFirstCommit {
   /** Resume the recorded package creation. Only the host's confirmation of its saved root permits adoption. */

@@ -275,7 +275,10 @@ test("the host reports the initial branch even when it matches the requested bra
 test("a creation race and a missing pinned repository stay distinct from readiness and do not trigger another write", async () => {
   const race = { status: "inProgress", retryAfterSeconds: 3 } satisfies typeof InitialCommitAnswer.Encoded;
   const missing = { status: "missing" } satisfies typeof InitialCommitAnswer.Encoded;
-  for (const { call, answer } of [{ call: start, answer: race }, { call: finish, answer: missing }]) {
+  for (const { call, answer } of [
+    { call: start, answer: race },
+    { call: finish, answer: missing },
+  ]) {
     const outcome = await invoke(call, { answer: () => answered(answer) });
     expect(outcome.result).toEqual(e.Result.succeed(answer));
     expect(outcome.actions).toHaveLength(1);
@@ -333,9 +336,17 @@ test.each([
   { name: "awaiting on completion", call: finish, result: awaiting },
   { name: "wrong requested branch", call: start, result: { ...awaiting, repository: { ...initial, defaultBranch: "main" } } },
   { name: "missing initial branch", call: start, result: { ...awaiting, repository } },
-  { name: "missing initial branch on incomplete protection", call: finish, result: {
-    status: "incompleteProtection", repository, protected: false, requireSignedCommits: false, reason: "Unconfirmed",
-  } },
+  {
+    name: "missing initial branch on incomplete protection",
+    call: finish,
+    result: {
+      status: "incompleteProtection",
+      repository,
+      protected: false,
+      requireSignedCommits: false,
+      reason: "Unconfirmed",
+    },
+  },
   { name: "invalid initial branch", call: start, result: { ...awaiting, repository: { ...initial, initialDefaultBranch: "" } } },
   { name: "wrong empty repository", call: resume, result: { ...awaiting, repository: { ...initial, immutableId: "9" } } },
   { name: "missing owner ID", call: start, result: { ...awaiting, repository: withoutOwner } },

@@ -21,14 +21,18 @@ export type FirstCommitTarget = typeof FirstCommitTarget.Type;
 export const FirstCommitLookup = e.Schema.Union([FirstCommitRequest, FirstCommitTarget]);
 
 export const creationMarker = (generation: string) => `.jive-creation-${generation}`;
-export const PackageCreation = e.Schema.fromJsonString(e.Schema.Struct({
-  generation: e.Schema.String.check(e.Schema.isPattern(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)),
-  maybeSetup: e.Schema.OptionFromOptionalKey(e.Schema.Struct({
-    packageName: FirstCommitRequest.fields.packageName,
-    branch: Selection.fields.branch,
-    visibility: Selection.fields.visibility,
-  })),
-}));
+export const PackageCreation = e.Schema.fromJsonString(
+  e.Schema.Struct({
+    generation: e.Schema.String.check(e.Schema.isPattern(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)),
+    maybeSetup: e.Schema.OptionFromOptionalKey(
+      e.Schema.Struct({
+        packageName: FirstCommitRequest.fields.packageName,
+        branch: Selection.fields.branch,
+        visibility: Selection.fields.visibility,
+      }),
+    ),
+  }),
+);
 export type PackageCreation = typeof PackageCreation.Type;
 
 export const CommitId = e.Schema.String.check(e.Schema.isPattern(/^(?!0{40}$)[0-9a-f]{40}$/));

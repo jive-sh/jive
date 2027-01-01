@@ -51,9 +51,11 @@ export function loadCreatedPackage({ selection, workspaceRoot, maybeGeneration }
       e.Effect.gen(() => firstCommit.loadCreatedPackage({ selection, identity })),
       e.Effect.mapError(commandFailure),
       e.Effect.tapError(() => e.Effect.logWarning(resume)),
-      e.Effect.onInterrupt(() => e.Effect.logWarning(
-        `If the repository is already attached, run jive pkg load ${repo.org} ${repo.repo}. If setup stopped earlier, keep ${relative}. Check GitHub before retrying. If the repository exists without saved IDs, Jive cannot attach it by name. Otherwise run ${retryCommand(selection)}`,
-      )),
+      e.Effect.onInterrupt(() =>
+        e.Effect.logWarning(
+          `If the repository is already attached, run jive pkg load ${repo.org} ${repo.repo}. If setup stopped earlier, keep ${relative}. Check GitHub before retrying. If the repository exists without saved IDs, Jive cannot attach it by name. Otherwise run ${retryCommand(selection)}`,
+        ),
+      ),
     );
     switch (answer.status) {
       case "unconfirmedCreation":

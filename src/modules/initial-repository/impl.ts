@@ -43,12 +43,13 @@ function initialOperation(resource: SerializedResourceType, action: typeof prepa
   );
 }
 
-const commonArguments = ({ repo, visibility, defaultBranch }: typeof Preparation.Type) => ({
-  id: `${repo.org}/${repo.repo}`,
-  visibility,
-  defaultBranch,
-  requireSignedCommits: true,
-} as const);
+const commonArguments = ({ repo, visibility, defaultBranch }: typeof Preparation.Type) =>
+  ({
+    id: `${repo.org}/${repo.repo}`,
+    visibility,
+    defaultBranch,
+    requireSignedCommits: true,
+  }) as const;
 
 function preparation(input: typeof Preparation.Type) {
   return {

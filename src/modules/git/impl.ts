@@ -61,12 +61,11 @@ interface CreatedPackage {
   readonly file: string;
 }
 
-const matchesSetup = (
-  maybeCreation: CreatedPackage["maybeCreation"],
-  selection: Pick<FirstCommitRequest, "packageName" | "visibility" | "branch">,
-) => e.Option.exists(e.Option.flatMap(maybeCreation, (creation) => creation.maybeSetup), (setup) =>
-  setup.packageName === selection.packageName && setup.branch === selection.branch && setup.visibility === selection.visibility,
-);
+const matchesSetup = (maybeCreation: CreatedPackage["maybeCreation"], selection: Pick<FirstCommitRequest, "packageName" | "visibility" | "branch">) =>
+  e.Option.exists(
+    e.Option.flatMap(maybeCreation, (creation) => creation.maybeSetup),
+    (setup) => setup.packageName === selection.packageName && setup.branch === selection.branch && setup.visibility === selection.visibility,
+  );
 
 // A digest keeps arbitrary package names, directory identities and branch names out of ref paths.
 // A changed creation or canonical record (including both provider IDs) cannot borrow another pin.
@@ -169,7 +168,8 @@ export class GitImpl
         !e.Option.contains(current.ino, stable.ino.value) ||
         !e.Option.contains(stable.nlink, 2n) ||
         !e.Option.contains(current.nlink, 2n)
-      ) return yield* unavailable();
+      )
+        return yield* unavailable();
     });
 
     return yield* e.Effect.acquireUseRelease(
@@ -208,10 +208,7 @@ export class GitImpl
     );
   }
 
-  private *editCreations<A>(
-    file: string,
-    edit: (locked: string) => e.Effect.Effect<A, BadPreconditionsError>,
-  ): EffectGen<A, BadPreconditionsError> {
+  private *editCreations<A>(file: string, edit: (locked: string) => e.Effect.Effect<A, BadPreconditionsError>): EffectGen<A, BadPreconditionsError> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const failed = ({ message }: { readonly message: string }) =>
       BadPreconditionsError.fromInternalError("Cannot update the workspace's package creation records", message);
@@ -219,10 +216,7 @@ export class GitImpl
       e.Effect.scoped(
         e.Effect.gen({ self: this }, function* () {
           // An orphaned git config process can finish only in its own draft directory.
-          const scratch = yield* e.pipe(
-            fs.makeTempDirectoryScoped({ directory: path.dirname(file), prefix: "jive-records-" }),
-            e.Effect.mapError(failed),
-          );
+          const scratch = yield* e.pipe(fs.makeTempDirectoryScoped({ directory: path.dirname(file), prefix: "jive-records-" }), e.Effect.mapError(failed));
           const draft = path.join(scratch, "records");
           const contents = e.Option.isSome(yield* this.checkEntry(file, "File"))
             ? yield* e.pipe(fs.readFile(file), e.Effect.mapError(failed))
@@ -261,42 +255,48 @@ export class GitImpl
     const { repo, packageName, branch, visibility } = selection;
     const target = { workspaceRoot, repo, packageName };
     const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
-    const mismatch = () => new BadPreconditionsError({
-      cause: `Jive could not match ${packageRelativePath(packageName)} to a completed package creation with these repository settings.`,
-      fix: "Keep the original folder and use the original retry command in the same workspace.",
-    });
-    const open = (records: string) => e.Effect.gen({ self: this }, function* () {
-      const maybeCreated = yield* this.readCreationRecord({ workspaceRoot, repo, file: records });
-      if (e.Option.isNone(maybeCreated) && e.Option.isNone(maybeGeneration)) {
-        const relativePath = packageRelativePath(packageName);
-        const registered = (yield* this.submoduleEntries(workspaceRoot)).some(
-          (entry) => entry.path === relativePath && e.Option.exists(repoOfGitHubRemote(entry.url), (named) => named.equals(repo)),
-        );
-        if (registered && (yield* this.isGitlink({ workspaceRoot, relativePath }))) {
-          return yield* new BadPreconditionsError({
-            cause: `${repo.org}/${repo.repo} is already attached at ${relativePath}`,
-            fix: `Run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo} to finish installation and linking`,
-          });
+    const mismatch = () =>
+      new BadPreconditionsError({
+        cause: `Jive could not match ${packageRelativePath(packageName)} to a completed package creation with these repository settings.`,
+        fix: "Keep the original folder and use the original retry command in the same workspace.",
+      });
+    const open = (records: string) =>
+      e.Effect.gen({ self: this }, function* () {
+        const maybeCreated = yield* this.readCreationRecord({ workspaceRoot, repo, file: records });
+        if (e.Option.isNone(maybeCreated) && e.Option.isNone(maybeGeneration)) {
+          const relativePath = packageRelativePath(packageName);
+          const registered = (yield* this.submoduleEntries(workspaceRoot)).some(
+            (entry) => entry.path === relativePath && e.Option.exists(repoOfGitHubRemote(entry.url), (named) => named.equals(repo)),
+          );
+          if (registered && (yield* this.isGitlink({ workspaceRoot, relativePath }))) {
+            return yield* new BadPreconditionsError({
+              cause: `${repo.org}/${repo.repo} is already attached at ${relativePath}`,
+              fix: `Run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo} to finish installation and linking`,
+            });
+          }
         }
-      }
-      if (e.Option.isNone(maybeCreated) || maybeCreated.value.packageName !== packageName) return yield* mismatch();
-      const { identity, key, value, maybeCreation } = maybeCreated.value;
-      if (e.Option.isNone(maybeCreation)) return yield* mismatch();
-      const { generation, maybeSetup } = maybeCreation.value;
-      if ((yield* this.packageIdentity(target, maybeCreation)) !== identity) return yield* mismatch();
-      if (e.Option.isNone(maybeGeneration)) {
-        if (!matchesSetup(maybeCreation, selection)) return yield* mismatch();
-        yield* this.resumeCreationPin(workspaceRoot, repo, maybeCreated.value);
-        return identity;
-      }
-      yield* this.assertPin(workspaceRoot, repo, maybeCreated.value);
-      if (generation !== maybeGeneration.value || e.Option.isSome(maybeSetup) || value !== identity) return yield* mismatch();
-      const completed = yield* this.packageIdentity(target, e.Option.some({
-        generation, maybeSetup: e.Option.some({ packageName, branch, visibility }),
-      }));
-      yield* this.git(["config", "--file", records, "--fixed-value", "--replace-all", key, completed, value], workspaceRoot, "capture");
-      return completed;
-    });
+        if (e.Option.isNone(maybeCreated) || maybeCreated.value.packageName !== packageName) return yield* mismatch();
+        const { identity, key, value, maybeCreation } = maybeCreated.value;
+        if (e.Option.isNone(maybeCreation)) return yield* mismatch();
+        const { generation, maybeSetup } = maybeCreation.value;
+        if ((yield* this.packageIdentity(target, maybeCreation)) !== identity) return yield* mismatch();
+        if (e.Option.isNone(maybeGeneration)) {
+          if (!matchesSetup(maybeCreation, selection)) return yield* mismatch();
+          yield* this.resumeCreationPin(workspaceRoot, repo, maybeCreated.value);
+          return identity;
+        }
+        yield* this.assertPin(workspaceRoot, repo, maybeCreated.value);
+        if (generation !== maybeGeneration.value || e.Option.isSome(maybeSetup) || value !== identity) return yield* mismatch();
+        const completed = yield* this.packageIdentity(
+          target,
+          e.Option.some({
+            generation,
+            maybeSetup: e.Option.some({ packageName, branch, visibility }),
+          }),
+        );
+        yield* this.git(["config", "--file", records, "--fixed-value", "--replace-all", key, completed, value], workspaceRoot, "capture");
+        return completed;
+      });
     return yield* this.editCreations(file, open);
   }
 
@@ -325,7 +325,8 @@ export class GitImpl
               e.Option.isNone(created.maybeFirstCommit) ||
               e.Option.exists(previous.maybeSignedRoot, (root) => !e.Option.contains(maybeCurrentRoot, root)),
           )
-        ) return yield* this.firstCommitMismatch(repo);
+        )
+          return yield* this.firstCommitMismatch(repo);
         // Another invocation may have signed this exact target while the provider was answering.
         if (e.Option.isSome(created.maybeFirstCommit)) return;
         yield* this.writeFirstCommit({
@@ -355,9 +356,7 @@ export class GitImpl
   ): EffectGen<{ readonly created: CreatedPackage; readonly repo: RepoIdentifier }, BadPreconditionsError> {
     const workspaceRoot = yield* this.workspaceRoot();
     const file = path.join(yield* this.absoluteGitDirectory(workspaceRoot), CREATED_PACKAGES);
-    return yield* this.withCreationWriter(file, () =>
-      e.Effect.gen(() => this.firstCommitContext({ workspaceRoot, file, target })),
-    );
+    return yield* this.withCreationWriter(file, () => e.Effect.gen(() => this.firstCommitContext({ workspaceRoot, file, target })));
   }
 
   private *firstCommitContext({
@@ -414,7 +413,8 @@ export class GitImpl
           plan.creation.identity !== current.creation.identity ||
           e.Option.exists(plan.maybeSignedRoot, (root) => root !== signedRoot || !e.Option.contains(current.maybeSignedRoot, root)) ||
           e.Option.exists(current.maybeSignedRoot, (root) => root !== signedRoot)
-        ) return yield* this.firstCommitMismatch(repo);
+        )
+          return yield* this.firstCommitMismatch(repo);
         yield* this.assertSignedRoot({ directory: workspaceRoot, repo, signedRoot });
         if (e.Option.isSome(current.maybeSignedRoot)) return;
         yield* this.writeFirstCommit({ workspaceRoot, file: locked, created, repo, plan: { ...current, maybeSignedRoot: e.Option.some(signedRoot) } });
@@ -535,8 +535,11 @@ export class GitImpl
 
   private *currentFirstCommit(plan: FirstCommitPlan): EffectGen<FirstCommitPlan, BadPreconditionsError> {
     const current = yield* this.firstCommitFor(plan.target);
-    if (current.creation.identity !== plan.creation.identity || current.creation.packageName !== plan.creation.packageName ||
-      !e.Equal.equals(current.maybeSignedRoot, plan.maybeSignedRoot)) {
+    if (
+      current.creation.identity !== plan.creation.identity ||
+      current.creation.packageName !== plan.creation.packageName ||
+      !e.Equal.equals(current.maybeSignedRoot, plan.maybeSignedRoot)
+    ) {
       return yield* this.firstCommitMismatch(new RepoIdentifier(plan.target.owner, plan.target.repository));
     }
     return current;
@@ -637,13 +640,17 @@ export class GitImpl
           const pending = maybePending.value;
           if (
             pending.target.organization !== organization ||
-            !e.Option.exists(maybeVerified, ({ identity, target, verifiedRoot }) =>
-              identity === pending.creation.identity && sameTarget(pending.target, target) && e.Option.contains(pending.maybeSignedRoot, verifiedRoot),
+            !e.Option.exists(
+              maybeVerified,
+              ({ identity, target, verifiedRoot }) =>
+                identity === pending.creation.identity && sameTarget(pending.target, target) && e.Option.contains(pending.maybeSignedRoot, verifiedRoot),
             )
-          ) return yield* this.firstCommitMismatch(repo);
-        } else if (e.Option.isSome(maybeVerified) || e.Option.exists(maybeCreated, (created) =>
-          e.Option.exists(created.maybeCreation, (creation) => e.Option.isSome(creation.maybeSetup)),
-        )) {
+          )
+            return yield* this.firstCommitMismatch(repo);
+        } else if (
+          e.Option.isSome(maybeVerified) ||
+          e.Option.exists(maybeCreated, (created) => e.Option.exists(created.maybeCreation, (creation) => e.Option.isSome(creation.maybeSetup)))
+        ) {
           return yield* this.firstCommitMismatch(repo);
         }
         if (e.Option.isSome(maybeCreated)) {
@@ -818,10 +825,15 @@ export class GitImpl
       const separator = value.indexOf("\n", value.indexOf("\n") + 1);
       const identity = separator < 0 ? value : value.slice(0, separator);
       const metadata = identity.indexOf(" ");
-      const maybeCreation = metadata < 0 ? e.Option.none<PackageCreation>() : e.Option.some(yield* e.pipe(
-        e.Schema.decodeUnknownEffect(PackageCreation, { onExcessProperty: "error" })(identity.slice(metadata + 1)),
-        e.Effect.mapError(() => this.firstCommitMismatch(repo)),
-      ));
+      const maybeCreation =
+        metadata < 0
+          ? e.Option.none<PackageCreation>()
+          : e.Option.some(
+              yield* e.pipe(
+                e.Schema.decodeUnknownEffect(PackageCreation, { onExcessProperty: "error" })(identity.slice(metadata + 1)),
+                e.Effect.mapError(() => this.firstCommitMismatch(repo)),
+              ),
+            );
       let maybeFirstCommit = e.Option.none<PendingFirstCommit>();
       if (separator >= 0) {
         const pending = yield* e.pipe(
@@ -839,7 +851,8 @@ export class GitImpl
           pending.target.owner !== repo.org ||
           pending.target.repository !== repo.repo ||
           !matchesSetup(maybeCreation, { ...pending.target, packageName })
-        ) return yield* this.firstCommitMismatch(repo);
+        )
+          return yield* this.firstCommitMismatch(repo);
         maybeFirstCommit = e.Option.some(pending);
       }
       maybeCreated = e.Option.some({ packageName, key, identity, value, file, maybeCreation, maybeFirstCommit });
@@ -1009,10 +1022,7 @@ export class GitImpl
     return { packageName, location: { relativePath, absolutePath: directory }, outcome: LoadOutcome.Adopted() };
   }
 
-  private *checkAdoption(
-    { workspaceRoot, repo, packageName }: PackageTarget,
-    maybeHead: e.Option.Option<string>,
-  ): EffectGen<void, BadPreconditionsError> {
+  private *checkAdoption({ workspaceRoot, repo, packageName }: PackageTarget, maybeHead: e.Option.Option<string>): EffectGen<void, BadPreconditionsError> {
     const relativePath = packageRelativePath(packageName);
     const directory = path.join(workspaceRoot, relativePath);
     yield* this.checkRegistration({ workspaceRoot, relativePath, repo, maybeHead });

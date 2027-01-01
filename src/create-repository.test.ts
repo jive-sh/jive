@@ -82,16 +82,31 @@ function fixture() {
   };
   const shared = e.Layer.mergeAll(
     ToolStateImpl.mockLayer({
-      *assertInWorkspace() { return { workspaceRoot }; },
-      *findWorkspaceRoot(directory) { return e.Option.some(directory); },
+      *assertInWorkspace() {
+        return { workspaceRoot };
+      },
+      *findWorkspaceRoot(directory) {
+        return e.Option.some(directory);
+      },
     }),
     AbstractsImpl.mockLayer({
       *getWorkspaceBuild({ name }) {
         events.push("source");
-        return e.Option.some({ name, version: "1.0.0", templateFiles, replacements, hasEntrypoint: true, source: AbstractSource.Workspace({ directory: workspaceRoot }) });
+        return e.Option.some({
+          name,
+          version: "1.0.0",
+          templateFiles,
+          replacements,
+          hasEntrypoint: true,
+          source: AbstractSource.Workspace({ directory: workspaceRoot }),
+        });
       },
     }),
-    AbstractCreateCodeImpl.mockLayer({ *load() { return e.Option.some(code); } }),
+    AbstractCreateCodeImpl.mockLayer({
+      *load() {
+        return e.Option.some(code);
+      },
+    }),
     OrganizationsImpl.mockLayer({
       *create() {
         events.push("organization");
@@ -104,14 +119,23 @@ function fixture() {
         events.push("onboard");
         return { status: "satisfied" } as const;
       },
-      *resolveGitHostOrganization() { return "studio"; },
+      *resolveGitHostOrganization() {
+        return "studio";
+      },
       *completions() {
         return {
           organizations: [],
-          index: { format: 1, packages: [{
-            kind: "abstraction", name: "jive-abstract-widget", version: "1.0.0",
-            inputs: [{ name: "branch", input: { _tag: "Choice", options: ["template-value"] } }],
-          }] },
+          index: {
+            format: 1,
+            packages: [
+              {
+                kind: "abstraction",
+                name: "jive-abstract-widget",
+                version: "1.0.0",
+                inputs: [{ name: "branch", input: { _tag: "Choice", options: ["template-value"] } }],
+              },
+            ],
+          },
         };
       },
     }),
@@ -119,10 +143,14 @@ function fixture() {
   const mocks = e.Layer.mergeAll(
     shared,
     OrganizationKeyImpl.mockLayer({
-      *ensureOrganization(organization) { return { organization, publicKey: "fake", publicKeyFile: "fake.pub" }; },
+      *ensureOrganization(organization) {
+        return { organization, publicKey: "fake", publicKeyFile: "fake.pub" };
+      },
     }),
     GitImpl.mockLayer({
-      *localIdentity() { return e.Option.some(identity); },
+      *localIdentity() {
+        return e.Option.some(identity);
+      },
       *recordCreatedPackage({ generation: next, ...input }) {
         generation = next;
         maybeSaved = e.Option.none();
@@ -137,22 +165,41 @@ function fixture() {
           expect(e.Option.getOrThrow(e.Array.last(events))).toBe("hook");
           maybeSaved = e.Option.some(selection);
         }
-        if (!existsSync(path.join(absolutePath, creationMarker(generation))) ||
-          !e.Option.exists(maybeSaved, (saved) => saved.repo.equals(selection.repo) && saved.packageName === selection.packageName &&
-            saved.branch === selection.branch && saved.visibility === selection.visibility)) {
+        if (
+          !existsSync(path.join(absolutePath, creationMarker(generation))) ||
+          !e.Option.exists(
+            maybeSaved,
+            (saved) =>
+              saved.repo.equals(selection.repo) &&
+              saved.packageName === selection.packageName &&
+              saved.branch === selection.branch &&
+              saved.visibility === selection.visibility,
+          )
+        ) {
           return yield* BadPreconditionsError.withoutFix("could not match");
         }
         return generation;
       },
-      *localOrgs() { return [repo.org]; },
+      *localOrgs() {
+        return [repo.org];
+      },
       *loadAsSubmodule() {
         events.push("normal load");
         return submodule;
       },
-      *useHttpsSubmoduleUrls() { events.push("urls"); return 0; },
-      *repositoriesUnder(root) { return root === workspaceRoot ? [workspaceRoot, absolutePath] : [absolutePath]; },
-      *gitHostOrganization() { return e.Option.some(repo.org); },
-      *checkOutSubmodulesOverHttps() { return { rewritten: 0, checkedOut: 0 }; },
+      *useHttpsSubmoduleUrls() {
+        events.push("urls");
+        return 0;
+      },
+      *repositoriesUnder(root) {
+        return root === workspaceRoot ? [workspaceRoot, absolutePath] : [absolutePath];
+      },
+      *gitHostOrganization() {
+        return e.Option.some(repo.org);
+      },
+      *checkOutSubmodulesOverHttps() {
+        return { rewritten: 0, checkedOut: 0 };
+      },
       *configureRepository({ repository, settings }) {
         expect(repository).toBe(absolutePath);
         expect(settings.gitIdentity).toEqual(identity);
@@ -187,20 +234,36 @@ function fixture() {
     const exit = await e.Effect.runPromiseExit(
       e.pipe(
         Cli.run(jive, { version: "0.0.0-test" }),
-        e.Effect.provide(e.Logger.layer([e.Logger.make(({ message }) => {
-          logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
-        })])),
+        e.Effect.provide(
+          e.Logger.layer([
+            e.Logger.make(({ message }) => {
+              logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+            }),
+          ]),
+        ),
         e.Effect.provide(services),
         e.Effect.provide(ModulesLayer),
-        e.Effect.provide(OSPlatformImpl.mockLayer({
-          *getHomeDirectory() { return home; },
-          *getCurrentDirectory() { return workspaceRoot; },
-        })),
-        e.Effect.provide(e.Stdio.layerTest({
-          args: e.Effect.succeed(args),
-          stdout: () => e.Sink.forEach((chunk: string | Uint8Array) =>
-            e.Effect.sync(() => { stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)); })),
-        })),
+        e.Effect.provide(
+          OSPlatformImpl.mockLayer({
+            *getHomeDirectory() {
+              return home;
+            },
+            *getCurrentDirectory() {
+              return workspaceRoot;
+            },
+          }),
+        ),
+        e.Effect.provide(
+          e.Stdio.layerTest({
+            args: e.Effect.succeed(args),
+            stdout: () =>
+              e.Sink.forEach((chunk: string | Uint8Array) =>
+                e.Effect.sync(() => {
+                  stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+                }),
+              ),
+          }),
+        ),
         e.Effect.provide(BunServices.layer),
       ),
     );
@@ -285,7 +348,9 @@ test("a failed hook cannot be retried as a successful package or run again over 
 test("interruption retains the exact operation and user edits without replaying the template or hook", async () => {
   const host = fixture();
   const original = host.state.load;
-  host.state.load = function* () { return yield* e.Effect.interrupt; };
+  host.state.load = function* () {
+    return yield* e.Effect.interrupt;
+  };
   const interrupted = await host.run(create);
   expect(e.Exit.hasInterrupts(interrupted.exit)).toBe(true);
   expect(interrupted.logs).toContain(resume);
@@ -296,7 +361,7 @@ test("interruption retains the exact operation and user edits without replaying 
     { from: "release/v1", to: "main" },
     { from: "--repository=Acme/Website", to: "--repository=Acme/Other" },
   ]) {
-    const words = retry.map((word) => word === from ? to : word);
+    const words = retry.map((word) => (word === from ? to : word));
     expect(badPreconditions((await host.run(words)).error).cause).toContain("could not match");
   }
   expect((await host.run(retry)).exit).toEqual(e.Exit.void);
@@ -308,8 +373,10 @@ test("interruption retains the exact operation and user edits without replaying 
 
 test("only the repository branch is quoted in the retry command and template inputs stay private", async () => {
   const host = fixture();
-  host.state.load = function* () { return { status: "inProgress", retryAfterSeconds: 1 } as const; };
-  const result = await host.run(create.map((word) => word === "release/v1" ? "user/$topic" : word));
+  host.state.load = function* () {
+    return { status: "inProgress", retryAfterSeconds: 1 } as const;
+  };
+  const result = await host.run(create.map((word) => (word === "release/v1" ? "user/$topic" : word)));
   const { fix } = badPreconditions(result.error);
   expect(fix).toContain("--branch 'user/$topic'");
   expect(fix).not.toContain("template-value");
@@ -317,7 +384,9 @@ test("only the repository branch is quoted in the retry command and template inp
 
 test("a replacement folder cannot borrow permission to retry", async () => {
   const host = fixture();
-  host.state.load = function* () { return yield* new NotLoggedInError({ maybeReason: e.Option.none() }); };
+  host.state.load = function* () {
+    return yield* new NotLoggedInError({ maybeReason: e.Option.none() });
+  };
   const failed = await host.run(create);
   expect(e.Option.getOrThrow(failed.error)).toBeInstanceOf(NotLoggedInError);
   expect(failed.logs).toContain(resume);
@@ -329,7 +398,9 @@ test("a replacement folder cannot borrow permission to retry", async () => {
 
 test("a lost creation response requires a GitHub check before retrying", async () => {
   const host = fixture();
-  host.state.load = function* () { return { status: "unconfirmedCreation" } as const; };
+  host.state.load = function* () {
+    return { status: "unconfirmedCreation" } as const;
+  };
   const result = await host.run(create);
   const error = badPreconditions(result.error);
   expect(error.fix).toContain("Check Acme/Website on GitHub");
@@ -341,7 +412,9 @@ test("a lost creation response requires a GitHub check before retrying", async (
 
 test("a refusal gives a safe retry, with no untrusted server text or ordinary load fallback", async () => {
   const host = fixture();
-  host.state.load = function* () { return yield* new OrgConnectorFailed({ reason: "secret", maybeFix: e.Option.some("secret") }); };
+  host.state.load = function* () {
+    return yield* new OrgConnectorFailed({ reason: "secret", maybeFix: e.Option.some("secret") });
+  };
   const result = await host.run(create);
   const error = badPreconditions(result.error);
   expect(result.logs).toContain(resume);
@@ -352,14 +425,32 @@ test("a refusal gives a safe retry, with no untrusted server text or ordinary lo
 test.each([
   { name: "pending", answer: { status: "inProgress", retryAfterSeconds: 3 }, message: "Wait 3 seconds" },
   { name: "missing", answer: { status: "missing" }, message: "Check access" },
-  { name: "unprotected", answer: {
-    status: "incompleteProtection", protected: false, requireSignedCommits: false, reason: "secret",
-    repository: { id: "Acme/Website", organization: "Acme", name: "Website", immutableId: "42", ownerImmutableId: "43",
-      defaultBranch: "release/v1", visibility: "private", url: "https://github.com/Acme/Website", initialDefaultBranch: "release/v1" },
-  }, message: "branch rules" },
+  {
+    name: "unprotected",
+    answer: {
+      status: "incompleteProtection",
+      protected: false,
+      requireSignedCommits: false,
+      reason: "secret",
+      repository: {
+        id: "Acme/Website",
+        organization: "Acme",
+        name: "Website",
+        immutableId: "42",
+        ownerImmutableId: "43",
+        defaultBranch: "release/v1",
+        visibility: "private",
+        url: "https://github.com/Acme/Website",
+        initialDefaultBranch: "release/v1",
+      },
+    },
+    message: "branch rules",
+  },
 ] satisfies Array<{ name: string; answer: FirstCommitOutcome; message: string }>)("stops on $name and gives the same retry", async ({ answer, message }) => {
   const host = fixture();
-  host.state.load = function* () { return answer; };
+  host.state.load = function* () {
+    return answer;
+  };
   const error = badPreconditions((await host.run(create)).error);
   expect(error.fix).toContain(message);
   expect(error.fix).toContain(resume);
@@ -450,9 +541,15 @@ test("pkg create reconciles a lost push reply before registering the same signed
     expect(existsSync(path.join(absolutePath, ".git"))).toBe(false);
   };
   const platform = OSPlatformImpl.mockLayer({
-    *getCurrentDirectory() { return workspaceRoot; },
-    *getHomeDirectory() { return home; },
-    *getExecutablePath() { return "/fixture/bin/jive"; },
+    *getCurrentDirectory() {
+      return workspaceRoot;
+    },
+    *getHomeDirectory() {
+      return home;
+    },
+    *getExecutablePath() {
+      return "/fixture/bin/jive";
+    },
     *spawnProcess({ command, args, maybeCwd }) {
       const cwd = e.Option.getOrThrow(maybeCwd);
       if (command === "bun") {
@@ -464,7 +561,9 @@ test("pkg create reconciles a lost push reply before registering the same signed
       const relative = path.relative(realpathSync(workspaceRoot), realpathSync(cwd));
       expect(path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)).toBe(false);
       if (args.includes("commit-tree")) {
-        expect(args).toEqual(expect.arrayContaining(["-S", "gpg.format=ssh", "gpg.ssh.program=/fixture/bin/jive-ssh-sign", `user.signingKey=${publicKeyFile}`]));
+        expect(args).toEqual(
+          expect.arrayContaining(["-S", "gpg.format=ssh", "gpg.ssh.program=/fixture/bin/jive-ssh-sign", `user.signingKey=${publicKeyFile}`]),
+        );
         events.push("sign");
         // Only the disposable key may sign. Git still builds the commit from the command's tree and message.
         return local(cwd, ["-c", "gpg.format=ssh", "-c", `user.signingKey=${key}`, ...args.slice(args.indexOf("commit-tree"))]);
@@ -489,8 +588,21 @@ test("pkg create reconciles a lost push reply before registering the same signed
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       const operation = e.Option.getOrThrow(e.Array.findFirst(args, (word) => !word.startsWith("--")));
-      expect(["config", "check-ref-format", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "hash-object",
-        "for-each-ref", "symbolic-ref", "update-ref", "update-index", "submodule"]).toContain(operation);
+      expect([
+        "config",
+        "check-ref-format",
+        "rev-parse",
+        "rev-list",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "hash-object",
+        "for-each-ref",
+        "symbolic-ref",
+        "update-ref",
+        "update-index",
+        "submodule",
+      ]).toContain(operation);
       if (operation === "update-index" && args.some((word) => word.startsWith("160000,"))) {
         expect(events).toContain("verified");
         events.push("register");
@@ -504,36 +616,52 @@ test("pkg create reconciles a lost push reply before registering the same signed
     e.Layer.provideMerge(BunImpl.Layer),
     e.Layer.provideMerge(shared),
     e.Layer.provideMerge(CommandEchoImpl.mockLayer({ *show() {} })),
-    e.Layer.provideMerge(SessionImpl.mockLayer({ *currentUser() { return e.Option.some(user); } })),
-    e.Layer.provideMerge(JiveServerImpl.mockLayer({
-      *listOrganizations() { return [organization]; },
-      *organizationIdentity() { return e.Option.some({ uuid: organizationUuid, domain: `${organizationUuid}.org.jive.sh` }); },
-    })),
-    e.Layer.provideMerge(OrganizationKeyImpl.mockLayer({
-      *ensureOrganization(name) {
-        expect(name).toBe(organization);
-        return { organization, publicKey, publicKeyFile };
-      },
-    })),
-    e.Layer.provideMerge(InitialRepositoryImpl.mockLayer({
-      *prepareInitialRepository(input, session) {
-        expect(session).toEqual(user);
-        unregistered();
-        const commit = pin();
-        if (commit === "") expect(input).toEqual({ ...selection, _tag: "New" });
-        else if (!events.includes("push")) expect(input).toEqual({ ...selection, ...ids, _tag: "Pinned" });
-        else expect(input).toEqual({ ...selection, ...ids, _tag: "Committed", commit });
-        const tip = git("-C", remote, "for-each-ref", "--format=%(objectname)", ref);
-        if (tip === "") {
-          events.push(input._tag);
-          return { status: "awaitingInitialCommit", repository: { ...resource, initialDefaultBranch: "main" } } as const;
-        }
-        expect(tip).toBe(commit);
-        git("-C", remote, "-c", `gpg.ssh.allowedSignersFile=${allowed}`, "verify-commit", tip);
-        events.push("verified");
-        return { status: "ready", resource: { ...resource, protected: true, requireSignedCommits: true }, commit: tip } as const;
-      },
-    })),
+    e.Layer.provideMerge(
+      SessionImpl.mockLayer({
+        *currentUser() {
+          return e.Option.some(user);
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      JiveServerImpl.mockLayer({
+        *listOrganizations() {
+          return [organization];
+        },
+        *organizationIdentity() {
+          return e.Option.some({ uuid: organizationUuid, domain: `${organizationUuid}.org.jive.sh` });
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      OrganizationKeyImpl.mockLayer({
+        *ensureOrganization(name) {
+          expect(name).toBe(organization);
+          return { organization, publicKey, publicKeyFile };
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      InitialRepositoryImpl.mockLayer({
+        *prepareInitialRepository(input, session) {
+          expect(session).toEqual(user);
+          unregistered();
+          const commit = pin();
+          if (commit === "") expect(input).toEqual({ ...selection, _tag: "New" });
+          else if (!events.includes("push")) expect(input).toEqual({ ...selection, ...ids, _tag: "Pinned" });
+          else expect(input).toEqual({ ...selection, ...ids, _tag: "Committed", commit });
+          const tip = git("-C", remote, "for-each-ref", "--format=%(objectname)", ref);
+          if (tip === "") {
+            events.push(input._tag);
+            return { status: "awaitingInitialCommit", repository: { ...resource, initialDefaultBranch: "main" } } as const;
+          }
+          expect(tip).toBe(commit);
+          git("-C", remote, "-c", `gpg.ssh.allowedSignersFile=${allowed}`, "verify-commit", tip);
+          events.push("verified");
+          return { status: "ready", resource: { ...resource, protected: true, requireSignedCommits: true }, commit: tip } as const;
+        },
+      }),
+    ),
     e.Layer.provide(platform),
     e.Layer.provide(BunServices.layer),
   );

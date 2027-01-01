@@ -31,9 +31,7 @@ function preparation({ repo, intent }: { readonly repo: RepoIdentifier; readonly
   if (e.Option.isNone(intent.maybePlan)) return { ...selection, _tag: "New" };
   const { target, maybeSignedRoot } = intent.maybePlan.value;
   const pinned = { ...selection, immutableId: target.repositoryId, ownerImmutableId: target.ownerId };
-  return e.Option.isSome(maybeSignedRoot)
-    ? { ...pinned, _tag: "Committed", commit: maybeSignedRoot.value }
-    : { ...pinned, _tag: "Pinned" };
+  return e.Option.isSome(maybeSignedRoot) ? { ...pinned, _tag: "Committed", commit: maybeSignedRoot.value } : { ...pinned, _tag: "Pinned" };
 }
 
 type Repository = Extract<InitialRepositoryAnswer, { status: "awaitingInitialCommit" }>["repository"];
@@ -91,7 +89,8 @@ export class FirstCommitImpl
       intent.creation.packageName !== packageName ||
       intent.creation.identity !== identity ||
       e.Option.exists(maybePlan, (plan) => !matchesCreation(intent, plan) || e.Option.exists(plan.maybeSignedRoot, (root) => !e.Schema.is(CommitId)(root)))
-    ) return yield* mismatch();
+    )
+      return yield* mismatch();
 
     const prepare = preparation({ repo, intent });
     yield* this.assertSession(user);
@@ -119,8 +118,12 @@ export class FirstCommitImpl
       !matchesCreation(intent, plan) ||
       target.ownerId !== ownerId ||
       target.repositoryId !== repositoryId ||
-      !e.Equal.equals(maybeSignedRoot, e.Option.flatMap(maybePlan, (previous) => previous.maybeSignedRoot))
-    ) return yield* mismatch();
+      !e.Equal.equals(
+        maybeSignedRoot,
+        e.Option.flatMap(maybePlan, (previous) => previous.maybeSignedRoot),
+      )
+    )
+      return yield* mismatch();
     if (answer.status === "incompleteProtection") return answer;
 
     let commit: string;
@@ -157,15 +160,18 @@ export class FirstCommitImpl
     // Signing can take time. Reconcile against both immutable IDs before the first push, just as on a retry.
     if (prepare._tag !== "Committed") {
       yield* this.assertSession(user);
-      const refreshed = yield* initialRepository.prepareInitialRepository({
-        _tag: "Pinned",
-        repo,
-        ...authority,
-        visibility,
-        defaultBranch: branch,
-        immutableId: repositoryId,
-        ownerImmutableId: ownerId,
-      }, user);
+      const refreshed = yield* initialRepository.prepareInitialRepository(
+        {
+          _tag: "Pinned",
+          repo,
+          ...authority,
+          visibility,
+          defaultBranch: branch,
+          immutableId: repositoryId,
+          ownerImmutableId: ownerId,
+        },
+        user,
+      );
       if (refreshed.status === "inProgress") return refreshed;
       if (refreshed.status === "ready") return yield* mismatch();
       if (!matchesRequest(committed, refreshed.repository)) return yield* mismatch();
@@ -216,18 +222,33 @@ export class FirstCommitImpl
     if (organization !== input.target.organization || organizationUuid !== input.target.organizationUuid) return yield* mismatch();
   }
 
-  private *savedRoot({ intent, target, commit }: {
+  private *savedRoot({
+    intent,
+    target,
+    commit,
+  }: {
     readonly intent: FirstCommitIntent;
     readonly target: FirstCommitTarget;
     readonly commit: string;
   }): EffectGen<FirstCommitPlan, BadPreconditionsError> {
     const current = yield* this.dependencies.git.firstCommitFor(target);
-    if (!matchesCreation(intent, current) || !sameTarget(current.target, target) ||
-      !e.Schema.is(CommitId)(commit) || !e.Option.contains(current.maybeSignedRoot, commit)) return yield* mismatch();
+    if (
+      !matchesCreation(intent, current) ||
+      !sameTarget(current.target, target) ||
+      !e.Schema.is(CommitId)(commit) ||
+      !e.Option.contains(current.maybeSignedRoot, commit)
+    )
+      return yield* mismatch();
     return current;
   }
 
-  private *adopt({ user, intent, plan, committed, answer }: {
+  private *adopt({
+    user,
+    intent,
+    plan,
+    committed,
+    answer,
+  }: {
     readonly user: Session;
     readonly intent: FirstCommitIntent;
     readonly plan: FirstCommitPlan;
@@ -236,13 +257,19 @@ export class FirstCommitImpl
   }): ReturnType<IFirstCommit["loadCreatedPackage"]> {
     const { target } = plan;
     const { repo, commit: verifiedRoot } = committed;
-    if (!matchesRequest(committed, answer.resource) || answer.commit !== verifiedRoot ||
-      !e.Option.contains(plan.maybeSignedRoot, verifiedRoot)) return yield* mismatch();
+    if (!matchesRequest(committed, answer.resource) || answer.commit !== verifiedRoot || !e.Option.contains(plan.maybeSignedRoot, verifiedRoot))
+      return yield* mismatch();
     yield* this.confirmAuthority({ user, repo, target });
     yield* this.savedRoot({ intent, target, commit: verifiedRoot });
-    const submodule = yield* this.dependencies.git.loadAsSubmodule(repo, target.organization, e.Option.some({
-      target, verifiedRoot, identity: plan.creation.identity,
-    }));
+    const submodule = yield* this.dependencies.git.loadAsSubmodule(
+      repo,
+      target.organization,
+      e.Option.some({
+        target,
+        verifiedRoot,
+        identity: plan.creation.identity,
+      }),
+    );
     return { status: "loaded", submodule };
   }
 }

@@ -119,117 +119,132 @@ function fixture(pause: Pause = "none") {
   };
   const layer = e.pipe(
     FirstCommitImpl.Layer,
-    e.Layer.provide(SessionImpl.mockLayer({
-      *currentUser() {
-        return state.signedIn ? e.Option.some(user) : e.Option.none();
-      },
-    })),
-    e.Layer.provide(DaemonClientImpl.mockLayer({
-      *resolveGitHostOrganization(owner) {
-        expect(owner).toBe(repo.org);
-        return organization;
-      },
-    })),
-    e.Layer.provide(JiveServerImpl.mockLayer({
-      *listOrganizations(session) {
-        expect(session).toEqual(user);
-        return [organization];
-      },
-      *organizationIdentity(input) {
-        expect(input).toEqual({ session: user, organization });
-        return e.Option.some({ uuid: state.uuid, domain: `${state.uuid}.org.jive.sh` });
-      },
-    })),
-    e.Layer.provide(ToolStateImpl.mockLayer({
-      *assertInWorkspace() {
-        return { workspaceRoot: "/work" };
-      },
-    })),
-    e.Layer.provide(OrganizationKeyImpl.mockLayer({
-      *ensureOrganization(name) {
-        expect(name).toBe(organization);
-        events.push("key");
-        return key;
-      },
-    })),
-    e.Layer.provide(InitialRepositoryImpl.mockLayer({
-      *prepareInitialRepository(input, session) {
-        expect(session).toEqual(user);
-        events.push(input._tag);
-        preparations.push(input);
-        if (stop("preparation reply")) return yield* new OrgConnectorFailed({ reason: "Response lost", maybeFix: e.Option.none() });
-        return state.prepare;
-      },
-      *completeInitialCommit(input, session) {
-        expect(session).toEqual(user);
-        events.push("complete");
-        completions.push(input);
-        if (stop("completion reply")) {
-          return yield* new OrgConnectorFailed({ reason: "Response lost", maybeFix: e.Option.none() });
-        }
-        return state.complete;
-      },
-    })),
-    e.Layer.provide(GitImpl.mockLayer({
-      *firstCommitIntent(input) {
-        events.push("intent");
-        return { request: input, creation, maybePlan: state.maybePlan };
-      },
-      *pinFirstCommit({ intent, ownerId, repositoryId }) {
-        events.push("pin");
-        expect(intent).toEqual({ request, creation, maybePlan: state.maybePlan });
-        expect({ ownerId, repositoryId }).toEqual({ ownerId: target.ownerId, repositoryId: target.repositoryId });
-        const plan = e.Option.getOrElse(state.maybePlan, () => pinned);
-        state.maybePlan = e.Option.some(plan);
-        if (stop("pin")) return yield* e.Effect.interrupt;
-        return state.afterPin(plan);
-      },
-      *localIdentity(directory) {
-        expect(directory).toBe("/work");
-        return e.Option.some(gitIdentity);
-      },
-      *signInitialCommit(plan, settings) {
-        events.push("sign");
-        expect(plan).toEqual(pinned);
-        expect(state.maybePlan).toEqual(e.Option.some(plan));
-        expect(settings).toEqual({ organizationKey: key, gitIdentity });
-        state.maybePlan = e.Option.some(signed);
-        state.prepare = state.afterSign;
-        if (state.changeAccountAfterSigning) state.signedIn = false;
-        if (stop("sign")) return yield* e.Effect.interrupt;
-        return commit;
-      },
-      *firstCommitFor(input) {
-        events.push("read");
-        expect(input).toEqual(target);
-        if (e.Option.isNone(state.maybePlan)) return yield* BadPreconditionsError.withoutFix("Missing saved plan");
-        return state.afterRead(state.maybePlan.value);
-      },
-      *pushInitialCommit(plan) {
-        events.push("push");
-        pushes.push(plan);
-        expect(plan).toEqual(signed);
-        if (stop("before push")) return yield* BadPreconditionsError.withoutFix("Offline");
-        state.prepare = ready;
-        if (stop("push reply")) return yield* BadPreconditionsError.withoutFix("Response lost");
-      },
-      *loadAsSubmodule(input, name, maybeVerified) {
-        events.push("adopt");
-        expect(input).toEqual(repo);
-        expect(name).toBe(organization);
-        expect(maybeVerified).toEqual(e.Option.some({ target, verifiedRoot: commit, identity: creation.identity }));
-        if (stop("adopt")) return yield* e.Effect.interrupt;
-        return submodule;
-      },
-    })),
+    e.Layer.provide(
+      SessionImpl.mockLayer({
+        *currentUser() {
+          return state.signedIn ? e.Option.some(user) : e.Option.none();
+        },
+      }),
+    ),
+    e.Layer.provide(
+      DaemonClientImpl.mockLayer({
+        *resolveGitHostOrganization(owner) {
+          expect(owner).toBe(repo.org);
+          return organization;
+        },
+      }),
+    ),
+    e.Layer.provide(
+      JiveServerImpl.mockLayer({
+        *listOrganizations(session) {
+          expect(session).toEqual(user);
+          return [organization];
+        },
+        *organizationIdentity(input) {
+          expect(input).toEqual({ session: user, organization });
+          return e.Option.some({ uuid: state.uuid, domain: `${state.uuid}.org.jive.sh` });
+        },
+      }),
+    ),
+    e.Layer.provide(
+      ToolStateImpl.mockLayer({
+        *assertInWorkspace() {
+          return { workspaceRoot: "/work" };
+        },
+      }),
+    ),
+    e.Layer.provide(
+      OrganizationKeyImpl.mockLayer({
+        *ensureOrganization(name) {
+          expect(name).toBe(organization);
+          events.push("key");
+          return key;
+        },
+      }),
+    ),
+    e.Layer.provide(
+      InitialRepositoryImpl.mockLayer({
+        *prepareInitialRepository(input, session) {
+          expect(session).toEqual(user);
+          events.push(input._tag);
+          preparations.push(input);
+          if (stop("preparation reply")) return yield* new OrgConnectorFailed({ reason: "Response lost", maybeFix: e.Option.none() });
+          return state.prepare;
+        },
+        *completeInitialCommit(input, session) {
+          expect(session).toEqual(user);
+          events.push("complete");
+          completions.push(input);
+          if (stop("completion reply")) {
+            return yield* new OrgConnectorFailed({ reason: "Response lost", maybeFix: e.Option.none() });
+          }
+          return state.complete;
+        },
+      }),
+    ),
+    e.Layer.provide(
+      GitImpl.mockLayer({
+        *firstCommitIntent(input) {
+          events.push("intent");
+          return { request: input, creation, maybePlan: state.maybePlan };
+        },
+        *pinFirstCommit({ intent, ownerId, repositoryId }) {
+          events.push("pin");
+          expect(intent).toEqual({ request, creation, maybePlan: state.maybePlan });
+          expect({ ownerId, repositoryId }).toEqual({ ownerId: target.ownerId, repositoryId: target.repositoryId });
+          const plan = e.Option.getOrElse(state.maybePlan, () => pinned);
+          state.maybePlan = e.Option.some(plan);
+          if (stop("pin")) return yield* e.Effect.interrupt;
+          return state.afterPin(plan);
+        },
+        *localIdentity(directory) {
+          expect(directory).toBe("/work");
+          return e.Option.some(gitIdentity);
+        },
+        *signInitialCommit(plan, settings) {
+          events.push("sign");
+          expect(plan).toEqual(pinned);
+          expect(state.maybePlan).toEqual(e.Option.some(plan));
+          expect(settings).toEqual({ organizationKey: key, gitIdentity });
+          state.maybePlan = e.Option.some(signed);
+          state.prepare = state.afterSign;
+          if (state.changeAccountAfterSigning) state.signedIn = false;
+          if (stop("sign")) return yield* e.Effect.interrupt;
+          return commit;
+        },
+        *firstCommitFor(input) {
+          events.push("read");
+          expect(input).toEqual(target);
+          if (e.Option.isNone(state.maybePlan)) return yield* BadPreconditionsError.withoutFix("Missing saved plan");
+          return state.afterRead(state.maybePlan.value);
+        },
+        *pushInitialCommit(plan) {
+          events.push("push");
+          pushes.push(plan);
+          expect(plan).toEqual(signed);
+          if (stop("before push")) return yield* BadPreconditionsError.withoutFix("Offline");
+          state.prepare = ready;
+          if (stop("push reply")) return yield* BadPreconditionsError.withoutFix("Response lost");
+        },
+        *loadAsSubmodule(input, name, maybeVerified) {
+          events.push("adopt");
+          expect(input).toEqual(repo);
+          expect(name).toBe(organization);
+          expect(maybeVerified).toEqual(e.Option.some({ target, verifiedRoot: commit, identity: creation.identity }));
+          if (stop("adopt")) return yield* e.Effect.interrupt;
+          return submodule;
+        },
+      }),
+    ),
   );
-  const attempt = (input: FirstCommitSelection = selection, identity = creation.identity) => e.pipe(
-    e.Effect.gen(function* () {
-      return yield* (yield* modules.firstCommit).loadCreatedPackage({ selection: input, identity });
-    }),
-    e.Effect.provide(layer),
-    e.Effect.result,
-  );
+  const attempt = (input: FirstCommitSelection = selection, identity = creation.identity) =>
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.firstCommit).loadCreatedPackage({ selection: input, identity });
+      }),
+      e.Effect.provide(layer),
+      e.Effect.result,
+    );
   const run = (input: FirstCommitSelection = selection) => e.Effect.runPromise(attempt(input));
   return { events, preparations, completions, pushes, state, attempt, run };
 }

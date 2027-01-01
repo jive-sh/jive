@@ -44,7 +44,13 @@ function repositoryPrefix(words: ReadonlyArray<string>) {
   };
 }
 
-export function createOperation({ args, canonical }: { readonly args: ReadonlyArray<string>; readonly canonical: boolean }): e.Result.Result<Operation, string> {
+export function createOperation({
+  args,
+  canonical,
+}: {
+  readonly args: ReadonlyArray<string>;
+  readonly canonical: boolean;
+}): e.Result.Result<Operation, string> {
   const { maybeMode, maybeVisibility, maybeBranch, rest } = repositoryPrefix(args);
   if (!canonical || e.Option.isNone(maybeMode)) {
     return e.Result.map(parseCreateArguments(args), (inputs): Operation => ({ _tag: "Create", inputs, maybeDestination: e.Option.none() }));

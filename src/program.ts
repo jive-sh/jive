@@ -135,7 +135,12 @@ function finishPackageLoad(input: {
   readonly resolveKey: ResolveKey;
 }) {
   return e.Effect.gen(function* () {
-    const { repo: { org, repo }, submodule: { packageName, location, outcome }, gitIdentity, resolveKey } = input;
+    const {
+      repo: { org, repo },
+      submodule: { packageName, location, outcome },
+      gitIdentity,
+      resolveKey,
+    } = input;
     const git = yield* modules.git;
     yield* e.Effect.log(
       e.pipe(
@@ -184,7 +189,7 @@ Jive puts the new package in packages/<package-name>.`,
           { onNone: () => [], onSome: (cached) => inputCandidates({ cached, flagWords: position.flagWords, current }) },
         );
       };
-      return completeAssignments(words, (input) => canonical ? completeCreate(input, ordinary) : ordinary(input));
+      return completeAssignments(words, (input) => (canonical ? completeCreate(input, ordinary) : ordinary(input)));
     }),
     *run({ args }) {
       // Scoped so what loading the create code unpacked stays until its hook has run.
@@ -201,9 +206,10 @@ Jive puts the new package in packages/<package-name>.`,
             e.Effect.gen(function* () {
               const submodule = yield* loadCreatedPackage({ workspaceRoot, selection, maybeGeneration });
               const { repo } = selection;
-              const resume = () => e.Effect.logWarning(
-                `The repository is already attached. To finish installation and linking, run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo}`,
-              );
+              const resume = () =>
+                e.Effect.logWarning(
+                  `The repository is already attached. To finish installation and linking, run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo}`,
+                );
               yield* e.pipe(
                 finishPackageLoad({ repo, submodule, gitIdentity, resolveKey: yield* workspaceKeys() }),
                 e.Effect.tapError(resume),
@@ -218,9 +224,7 @@ Jive puts the new package in packages/<package-name>.`,
           const abstractName = kindWords.length > 0 ? yield* fromResult(abstractNameForKind(kindWords), "kind") : yield* chooseKind();
           const { workspaceRoot } = yield* workspace;
           const maybeSetup = yield* e.Effect.transposeOption(
-            e.Option.map(operation.maybeDestination, (destination) =>
-              e.Effect.map(workspaceGitIdentity(), (gitIdentity) => ({ destination, gitIdentity })),
-            ),
+            e.Option.map(operation.maybeDestination, (destination) => e.Effect.map(workspaceGitIdentity(), (gitIdentity) => ({ destination, gitIdentity }))),
           );
           const { abstract, askedInputs, maybeCreateCode, optionsFromCache } = yield* createSource({ abstractName, workspaceRoot });
           const inputNames = askedInputs.map(({ name }) => name);
