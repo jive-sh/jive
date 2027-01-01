@@ -2,6 +2,7 @@ import * as e from "effect";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { peerProgramOfPid } from "./modules/caller-chain/peer-program";
+import { unrelatedWindowsProcess } from "./daemon-pid-file-windows";
 import { parsePid } from "./pid";
 
 const readText = e.Option.liftThrowable((pidFile: string) => readFileSync(pidFile, "utf-8"));
@@ -9,14 +10,20 @@ const readPid = (pidFile: string) => e.Option.flatMap(readText(pidFile), parsePi
 const missingProcess = e.Schema.is(e.Schema.Struct({ code: e.Schema.Literal("ESRCH") }));
 const readProgram = e.Option.liftThrowable(peerProgramOfPid);
 
+const probePid = (pid: number) => process.kill(pid, 0);
+
 /** Signal zero sends nothing. Only ESRCH confirms that the process is gone. */
-export function mayBeRunning(pid: number, probe: (pid: number) => void = (value) => process.kill(value, 0)): boolean {
+function processState(pid: number, probe: (pid: number) => void = probePid) {
   try {
     probe(pid);
-    return true;
+    return "running";
   } catch (error) {
-    return !missingProcess(error);
+    return missingProcess(error) ? "missing" : "unknown";
   }
+}
+
+export function mayBeRunning(pid: number, probe: (pid: number) => void = probePid): boolean {
+  return processState(pid, probe) !== "missing";
 }
 
 /**
@@ -26,11 +33,19 @@ export function mayBeRunning(pid: number, probe: (pid: number) => void = (value)
  */
 const incumbentPid = ({ pidFile, daemonName }: { readonly pidFile: string; readonly daemonName: string }): e.Option.Option<number> =>
   e.Option.filter(readPid(pidFile), (pid) => {
-    if (pid === process.pid || !mayBeRunning(pid)) return false;
-    const maybeProgram = readProgram(pid);
-    if (e.Option.isNone(maybeProgram)) return true;
-    const command = path.basename(maybeProgram.value.argument0);
-    if (command === daemonName || command === "bun" || command === "bun-debug" || command === "bun-profile") return true;
+    if (pid === process.pid) return false;
+    if (process.platform === "win32") {
+      // Both the liveness probe and OpenProcess take a DWORD. Never inspect a truncated PID.
+      if (pid > 0xffffffff) return true;
+      const state = processState(pid);
+      if (state === "unknown" || (state === "running" && !unrelatedWindowsProcess({ pid, daemonName }))) return true;
+    } else {
+      if (!mayBeRunning(pid)) return false;
+      const maybeProgram = readProgram(pid);
+      if (e.Option.isNone(maybeProgram)) return true;
+      const command = path.basename(maybeProgram.value.argument0);
+      if (command === daemonName || command === "bun" || command === "bun-debug" || command === "bun-profile") return true;
+    }
     // If a new daemon claimed the file while we inspected its predecessor, leave its sockets alone.
     return !e.Option.contains(readPid(pidFile), pid);
   });

@@ -1,9 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import * as e from "effect";
 import { currentEnvironment } from "jive-abstract-library";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { mayBeRunning } from "./daemon-pid-file";
+import { unrelatedWindowsProcess } from "./daemon-pid-file-windows";
 
 /** How a daemon keeps to one per person, each case in a process of its own, since standing down ends the process. */
 
@@ -67,6 +69,74 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   });
 });
 
+describe.skipIf(process.platform !== "win32")("Windows daemon startup", () => {
+  test.each([
+    { scenario: "reused", proceed: true },
+    { scenario: "inaccessible", proceed: false },
+    { scenario: "replaced during inspection", proceed: false },
+  ])("a PID that is $scenario leaves the unrelated process running", async ({ scenario, proceed }) => {
+    const child = Bun.spawn(["cmd.exe", "/d", "/q"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    try {
+      const file = pidFile(String(child.pid));
+      // Only the contender's signal-zero probe changes. The process and image lookup are native.
+      let setup = "";
+      if (scenario === "inaccessible") setup = `process.kill = () => { throw Object.assign(new Error("access denied"), { code: "EPERM" }); };`;
+      if (scenario === "replaced during inspection") {
+        setup = `const probe = process.kill;
+          process.kill = (id, signal) => {
+            const result = probe(id, signal);
+            require("node:fs").writeFileSync(${JSON.stringify(file)}, "${process.pid}");
+            return result;
+          };`;
+      }
+      const stderr = proceed ? "" : `a-daemon ${child.pid} already serves /the.sock; standing down`;
+      expect(await run(setup + standDown(file))).toMatchObject({ exitCode: 0, stdout: proceed ? "after" : "", stderr });
+      expect(readFileSync(file, "utf8")).toBe(String(scenario === "replaced during inspection" ? process.pid : child.pid));
+      child.stdin.write("echo still-running\r\nexit 0\r\n");
+      await child.stdin.end();
+      expect(await new Response(child.stdout).text()).toContain("still-running");
+      expect(await child.exited).toBe(0);
+    } finally {
+      if (e.Option.isNone(e.Option.fromNullOr(child.exitCode))) child.kill();
+      await child.exited;
+    }
+  });
+
+  test("a failed Windows process lookup cannot rule out the owner", () => {
+    // OpenProcess always fails for the System Idle Process.
+    expect(unrelatedWindowsProcess({ pid: 0, daemonName: "a-daemon" })).toBe(false);
+  });
+
+  test("a competing startup leaves another installation serving", async () => {
+    const executable = path.join(scratch, "A-DAEMON.EXE");
+    copyFileSync(process.execPath, executable);
+    const file = pidFile("");
+    const owner = Bun.spawn(
+      [
+        executable,
+        "-e",
+        `import * as pid from ${module};
+         pid.holdPidFile(${JSON.stringify(file)});
+         const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(String(process.pid)) });
+         console.log(server.url.href);`,
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      const value = e.Option.getOrThrow(e.Option.fromUndefinedOr((await owner.stdout.getReader().read()).value));
+      const url = new TextDecoder().decode(value).trim();
+      expect(await (await fetch(url)).text()).toBe(String(owner.pid));
+      const stderr = `a-daemon ${owner.pid} already serves /the.sock; standing down`;
+      expect(await run(standDown(file))).toMatchObject({ exitCode: 0, stdout: "", stderr });
+      expect(readFileSync(file, "utf8")).toBe(String(owner.pid));
+      expect(await (await fetch(url)).text()).toBe(String(owner.pid));
+    } finally {
+      owner.kill();
+      await owner.exited;
+    }
+  });
+});
+
 describe("it goes on", () => {
   const goesOn = { exitCode: 0, stdout: "after", stderr: "" };
   test("when there is no pidfile, or it names nothing", async () => {
@@ -110,7 +180,7 @@ describe("the pidfile a daemon holds", () => {
     );
     expect(stdout).toBe("true\nafter");
     expect(existsSync(file)).toBe(false);
-    expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
   });
   test("is left alone when a later daemon has written its own", async () => {
     const file = path.join(scratch, "held", "b.pid");
