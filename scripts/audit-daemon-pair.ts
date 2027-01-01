@@ -4,16 +4,18 @@ import type { EffectGen } from "effective-modules";
 import { dirname, join } from "node:path";
 
 const revision = "0019d13e5eecc509eb90708cabf68381cb41618f";
-const target = process.env["JIVE_BUILD_TARGET"];
+const environment = (name: string) => e.Option.getOrElse(e.Option.fromUndefinedOr(process.env[name]), () => "");
 
 const audit = e.Effect.gen(function* () {
-  if (process.env["GITHUB_ACTIONS"] !== "true" || process.env["GITHUB_REF"] !== "refs/heads/check/cli-37-42-bun-20270101") return;
+  if (environment("GITHUB_ACTIONS") !== "true" || environment("GITHUB_REF") !== "refs/heads/check/cli-37-42-bun-20270101") return;
+  const target = environment("JIVE_BUILD_TARGET");
   if (target !== "linux-x64" && target !== "darwin-arm64") return;
-  if (target !== `${process.platform}-${process.arch}` || process.getuid?.() === 0) return yield* e.Effect.fail(`Expected an unprivileged ${target} runner`);
+  const unprivileged = e.Option.exists(e.Option.fromUndefinedOr(process.getuid), (getuid) => getuid() !== 0);
+  if (target !== `${process.platform}-${process.arch}` || !unprivileged) return yield* e.Effect.fail(`Expected an unprivileged ${target} runner`);
 
   const fs = yield* e.FileSystem.FileSystem;
-  const temp = process.env["RUNNER_TEMP"];
-  if (temp === undefined || temp === "") return yield* e.Effect.fail("Missing runner temporary directory");
+  const temp = environment("RUNNER_TEMP");
+  if (temp === "") return yield* e.Effect.fail("Missing runner temporary directory");
   const root = yield* fs.makeTempDirectoryScoped({ directory: temp, prefix: "jp-" });
   const cli = join(root, "cli");
   const library = join(root, "library");
@@ -21,13 +23,13 @@ const audit = e.Effect.gen(function* () {
   for (const path of [cli, library, home]) yield* fs.makeDirectory(path);
 
   // The library emits TypeScript through node -e, which requires Node's process.argv layout.
-  const node = Bun.which("node");
-  if (node === null) return yield* e.Effect.fail("The library build requires Node.js");
+  const maybeNode = e.Option.fromNullOr(Bun.which("node"));
+  if (e.Option.isNone(maybeNode)) return yield* e.Effect.fail("The library build requires Node.js");
   // Neither the checkout credentials nor the job's token and OIDC environment belong to the pair.
   const env = {
     HOME: home,
     TMPDIR: root,
-    PATH: `${dirname(node)}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${dirname(maybeNode.value)}:${dirname(process.execPath)}:/usr/bin:/bin`,
     CI: "true",
     GIT_TERMINAL_PROMPT: "0",
     BUN_INSTALL: join(home, ".bun"),
