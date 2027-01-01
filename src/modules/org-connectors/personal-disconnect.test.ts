@@ -506,8 +506,8 @@ test.each([
   const outcome = e.Option.getOrThrow(e.Array.last(result.outcomes));
   expect(outcome).toEqual(e.Result.succeed(expect.objectContaining({ status: reply.status, reason: expect.any(String) })));
   if (reply.status === "partial_failure") {
-    const failedConnectionId = reply === partial ? e.Option.some(second.connectionId) : e.Option.none();
-    expect(outcome).toEqual(e.Result.succeed(expect.objectContaining({ failedConnectionId })));
+    const maybeFailedConnectionId = reply === partial ? e.Option.some(second.connectionId) : e.Option.none();
+    expect(outcome).toEqual(e.Result.succeed(expect.objectContaining({ failedConnectionId: maybeFailedConnectionId })));
   }
 });
 

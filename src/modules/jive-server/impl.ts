@@ -480,7 +480,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   }
 
   connectorDisconnectReview(session: Session, organization: string): OrganizationDisconnectReview {
-    const server = this;
+    const callOnce = this.call.bind(this);
     const personal = session.sessionToken;
     const invalid = (call: string) =>
       new JiveServerRefused({ call, reason: "Could not verify this disconnect request. Review the organization's connectors again." });
@@ -512,7 +512,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
         // Use one live directory snapshot for both membership and routing. Ignore the shared URL cache.
         const directory = yield* e.pipe(
-          e.Effect.gen(() => server.call("query", api.organizations.list, { sessionToken: personal }, OrganizationServers)),
+          e.Effect.gen(() => callOnce("query", api.organizations.list, { sessionToken: personal }, OrganizationServers)),
           e.Effect.mapError(() => invalid(call)),
         );
         const organizations = namesOf(directory);
@@ -524,7 +524,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
         const discovery = getFunctionName(connectorsDiscover);
         const sessionToken = yield* derive(discovery);
         const catalog = yield* e.pipe(
-          e.Effect.gen(() => server.call("query", connectorsDiscover, { sessionToken }, DiscoverResultValue, e.Option.none(), url)),
+          e.Effect.gen(() => callOnce("query", connectorsDiscover, { sessionToken }, DiscoverResultValue, e.Option.none(), url)),
           e.Effect.mapError(() => invalid(discovery)),
         );
         if (catalog.status !== "discovered" || !catalog.canManage || catalog.organization !== organization || repeatsCredential(catalog, [personal])) {
@@ -545,7 +545,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
         if (e.Option.isNone(maybePreview)) return yield* invalid(call);
         const args = encodeDisconnectPreviewArgs(maybePreview.value);
         const reply = yield* e.pipe(
-          e.Effect.gen(() => server.call("query", connectorsPreviewDisconnect, args, DisconnectPreviewResultSchema, e.Option.none(), url)),
+          e.Effect.gen(() => callOnce("query", connectorsPreviewDisconnect, args, DisconnectPreviewResultSchema, e.Option.none(), url)),
           e.Effect.mapError(() => invalid(call)),
         );
         if (reply.status === "refused") return { status: "refused" };
@@ -604,7 +604,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
         // callOrganizationServer may replay an action after refreshing a stale URL.
         const attempt = yield* e.Effect.result(
-          e.Effect.gen(() => server.call("action", connectorsExecuteDisconnect, args, DisconnectExecuteResultSchema, e.Option.none(), url)),
+          e.Effect.gen(() => callOnce("action", connectorsExecuteDisconnect, args, DisconnectExecuteResultSchema, e.Option.none(), url)),
         );
         if (e.Result.isFailure(attempt)) return { status: "unknown" };
         const reply = attempt.success;
