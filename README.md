@@ -206,6 +206,11 @@ jive pkg on acme widget git -- status --short
 Jive [finds the organization](#initializing-a-workspace) from the GitHub owner. GitHub decides which
 repositories its key can access.
 
+When you install Jive globally, `jive-daemon` checks for updates every five minutes. It waits until
+the new version is available for your platform, then uses your package manager to install it.
+The daemon restarts with your existing session. If you only have read access to a shared installation,
+the daemon waits for someone with write access to update it. Project dependencies keep their pinned versions.
+
 **Upgrading from 0.36.x or earlier?** Run `jive init` in each existing workspace before your next
 fetch or push. The standalone `jive-ssh` command has been removed. Initialization updates each
 repository's local Git settings to use `jive org <organization> ssh`. Update scripts that called

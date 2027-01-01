@@ -1,8 +1,8 @@
 import * as e from "effect";
 import { BunRuntime, BunServices } from "@effect/platform-bun";
-import { OSPlatform, OSPlatformImpl, exitWhenUninstalled } from "jive-abstract-library";
+import { OSPlatform, OSPlatformImpl, autoUpgradeGlobal, exitWhenUninstalled } from "jive-abstract-library";
 import { homedir } from "node:os";
-import { DAEMON_NAME } from "@/constants";
+import { DAEMON_NAME, PACKAGE_NAME } from "@/constants";
 import { holdPidFile, standDownIfAnotherServes, standDownIfStillServedAfter } from "@/daemon-pid-file";
 import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
@@ -39,6 +39,8 @@ standDownIfStillServedAfter({
 exitWhenUninstalled();
 
 holdPidFile(paths.daemonPidFile);
+// A second copy must stand down before it can start an install. Project dependencies keep their pins.
+autoUpgradeGlobal({ packageName: PACKAGE_NAME, maybeCommandPath: e.Option.none() });
 
 BunRuntime.runMain(
   e.pipe(
