@@ -342,8 +342,12 @@ jive pkg load acme widget
 In a workspace, Jive checks the root's Git identity first. If it is missing, run `jive init`. Jive clones the
 repository or adopts an existing checkout whose remote matches, keeping its uncommitted work. It stages only
 the new submodule entry and its Git link. Other edits to `.gitmodules`, including URL changes, stay unstaged.
-Jive makes no commit. It runs `bun install`, links workspace dependencies in both directions and runs `jive init`
-in the checkout with the workspace's Git identity. Repeating the command runs just those last three steps.
+Jive makes no commit.
+
+Before Bun runs, Jive links [matching workspace dependencies](#workspace-links) so you can load a package
+that depends on an unpublished version. Bun installs dependencies only in the loaded checkout. Jive then
+links installed packages in both directions and runs `jive init` in the checkout with the workspace's Git
+identity. Run `jive pkg load` again to repeat these steps in the same checkout.
 
 Outside a repository, Jive clones into `./<repo>` and initializes that checkout, asking for a Git identity if
 its local config has none.
@@ -362,12 +366,21 @@ and run `jive init` again. `jive pkg load` copies the workspace identity into th
 
 ## Workspace links
 
-A workspace's packages are separate repositories, each with its own `package.json`, `bun.lock` and pipeline. Linking
-makes them use each other the way a monorepo's members do, without changing what any of them installs in CI.
+Each repository in the workspace whose `package.json` declares a name is a member. Jive creates a relative
+symlink at `node_modules/<name>` in the consuming package. Linking leaves `package.json` and `bun.lock`
+unchanged. Each repository still uses its own pins in CI.
 
-Every repository in the workspace whose `package.json` names a package is a member. Wherever one member depends on
-another, `jive pkg load` and `jive init` replace the dependent's `node_modules/<name>` with a relative
-symlink to the dependency's checkout:
+- **Before installation**, `jive pkg load` links required dependencies in `dependencies` and `devDependencies`
+  only if the checkout version satisfies the declared range. For each linked package, Jive follows only its
+  runtime dependencies (`dependencies`) and applies the same rule at each step. Jive passes direct links to
+  `bun add --no-save` so Bun skips the registry for those packages and uses the lockfile for the rest.
+  Without direct links, Jive runs `bun install`.
+- **After installation**, Jive can replace an installed copy with a workspace link even if the checkout
+  version falls outside the declared range. Jive reports the mismatch. If Bun can't install the requested
+  version, the load stops before this step.
+- **To refresh links across the workspace**, run `jive init` at the root. Jive applies the same rules to
+  missing and installed packages without running Bun. Run `jive init` again if `bun install` or `bun add`
+  restores registry copies.
 
 ```
 $ jive init
@@ -379,18 +392,12 @@ Left jive-abstract-library into @jive-sh/jive: jive-abstract-library's build is 
 1 workspace link in place; 1 left as installed
 ```
 
-- **What a link points at.** A package whose source `package.json` names an entry point (`exports`, `main` or
-  `module`) is linked at its checkout. A package built by a Jive abstract names none, since its build writes
-  `exports`, so it is linked at the build in its `dist/base`, which must be of its checkout's version; after editing
-  it, rebuild it (`bun run jive:cicd:build`) and the link serves the new build.
-- **The checkout wins over the pin.** A link is made whatever version the dependent pins, and the line says when the
-  checkout's version is outside the pin, since CI will install the pin.
-- **Nothing in any repository changes.** No `package.json` or `bun.lock` is written, so each repository installs alone
-  from its own lockfile, locally and in CI, exactly as before.
-- **Left as installed:** a dependency the dependent names locally itself (`link:`, `file:`, `workspace:`), one `bun
-  install` didn't install there (a peer dependency), one with no build or a build of another version, and a name two
-  members share.
-- **A `bun install` or `bun add` in a dependent puts the registry copies back.** Run `jive init` again afterwards.
+- **When Jive skips a link.** Jive leaves missing optional and peer-only dependencies to Bun. It keeps explicit
+  `link:`, `file:`, `workspace:` and `portal:` paths and skips names shared by multiple workspace members.
+- **Builds.** Jive links to the checkout if its `package.json` declares `exports`, `main` or `module`.
+  Otherwise, Jive links to `dist/base` only if the build matches the package name and checkout version.
+  A local build can have the `-local` suffix. If the build is missing or stale, run `bun run jive:cicd:build`
+  in the dependency, then run `jive init` at the workspace root.
 - **Shared peers.** A linked package resolves its own imports from its checkout, so a peer it shares with the
   dependent (`effect`) is a second copy there. TypeScript needs `"preserveSymlinks": true` in the dependent's
   tsconfig to type-check against one copy, as jive's has. At run time Bun loads both copies unless it runs with
