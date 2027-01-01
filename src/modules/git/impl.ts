@@ -221,9 +221,9 @@ export class GitImpl
       const links = e.Option.isSome(maybeWorkspace) ? yield* this.indexedSubmodules(root) : [];
       const matches = links.filter((entry) => entry.repo.equals(repo));
       if (matches.length > 1) return yield* checkoutConflict(root);
-      const registered = e.Array.head(matches);
-      if (e.Option.isSome(registered)) {
-        const link = registered.value;
+      const maybeRegistered = e.Array.head(matches);
+      if (e.Option.isSome(maybeRegistered)) {
+        const link = maybeRegistered.value;
         const directory = path.join(root, link.path);
         if (!(yield* this.checkedOutLink({ parent: root, link }))) {
           return { maybeRoot: e.Option.some(directory), targets: [{ ...target, source: { _tag: "Gitlink", commit: link.commit } }] };
@@ -266,7 +266,11 @@ export class GitImpl
         }
       }
       // --directory would collapse an entire untracked parent and hide checkouts below it.
-      const { stdout } = yield* this.git(["--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--others", "--exclude-standard", "-z"], directory, "capture");
+      const { stdout } = yield* this.git(
+        ["--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "--others", "--exclude-standard", "-z"],
+        directory,
+        "capture",
+      );
       for (const entry of stdout.split("\0")) {
         if (!entry.endsWith("/")) continue;
         const nested = entry.slice(0, -1);

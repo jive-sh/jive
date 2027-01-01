@@ -47,8 +47,7 @@ export const checkoutConflict = (location: string) =>
     fix: "Check the GitHub origin, submodule URLs and indexed submodule commits, then try again",
   });
 
-export const validRepository = (repo: RepoIdentifier) =>
-  e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (parsed) => parsed.equals(repo));
+export const validRepository = (repo: RepoIdentifier) => e.Option.exists(repoOfGitHubRemote(githubHttpsUrl(repo)), (parsed) => parsed.equals(repo));
 
 export const sameRepository = (left: RepoIdentifier, right: RepoIdentifier) => left.toString().toLowerCase() === right.toString().toLowerCase();
 
@@ -63,9 +62,9 @@ export function gitlinksOf({ index, config }: { readonly index: string; readonly
   const paths = new Map<string, string>();
   const urls = new Map<string, string>();
   for (const record of config.split("\0")) {
-    const match = /^submodule\.(.+)\.(path|url)\n([\s\S]*)$/.exec(record);
-    if (match === null) continue;
-    const [, name = "", field = "", value = ""] = match;
+    const maybeMatch = e.Option.fromNullOr(/^submodule\.(.+)\.(path|url)\n([\s\S]*)$/.exec(record));
+    if (e.Option.isNone(maybeMatch)) continue;
+    const [, name = "", field = "", value = ""] = maybeMatch.value;
     const values = field === "path" ? paths : urls;
     if (values.has(name) || value.trim() !== value || /[\r\n]/.test(value)) return e.Option.none();
     values.set(name, value);
@@ -78,11 +77,12 @@ export function gitlinksOf({ index, config }: { readonly index: string; readonly
   const links: IndexedGitlink[] = [];
   for (const record of index.split("\0")) {
     if (!record.startsWith(GITLINK_MODE + " ")) continue;
-    const match = /^[0-9]+ ([0-9a-f]+) 0\t(.+)$/.exec(record);
-    if (match === null) return e.Option.none();
-    const [, commit = "", path = ""] = match;
-    const name = byPath.get(path);
-    if (name === undefined || !validCommit(commit)) return e.Option.none();
+    const maybeMatch = e.Option.fromNullOr(/^[0-9]+ ([0-9a-f]+) 0\t(.+)$/.exec(record));
+    if (e.Option.isNone(maybeMatch)) return e.Option.none();
+    const [, commit = "", path = ""] = maybeMatch.value;
+    const maybeName = e.Option.fromUndefinedOr(byPath.get(path));
+    if (e.Option.isNone(maybeName) || !validCommit(commit)) return e.Option.none();
+    const name = maybeName.value;
     const maybeRepo = e.Option.flatMap(e.Option.fromUndefinedOr(urls.get(name)), repoOfGitHubRemote);
     if (e.Option.isNone(maybeRepo)) return e.Option.none();
     links.push({ name, path, commit, repo: maybeRepo.value });

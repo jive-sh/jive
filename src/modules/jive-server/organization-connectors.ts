@@ -146,7 +146,7 @@ export const DiscoveredConnection = e.Schema.Struct({
   expiresAt: e.Schema.OptionFromNullOr(e.Schema.Number),
   enabled: e.Schema.Array(RequestedResource),
   enabledRestricted: e.Schema.optionalKey(e.Schema.Boolean),
-}).check(e.Schema.makeFilter(({ enabled, enabledRestricted }) => enabledRestricted !== false || enabled.length === 0));
+}).check(e.Schema.makeFilter((entry) => entry.enabled.length === 0 || !e.Option.contains(e.Option.fromUndefinedOr(entry.enabledRestricted), false)));
 export type DiscoveredConnection = typeof DiscoveredConnection.Type;
 
 export const DiscoveredConnector = e.Schema.Struct({

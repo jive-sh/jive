@@ -72,7 +72,8 @@ export function gitAuthorLookup(request: GitAuthorRequest): e.Result.Result<GitA
   const { sessionToken } = session;
   const parsed = parseRepositoryName(repository);
   const credential = /(?:github_pat_|gh[pousr]_)[a-zA-Z0-9_]+/;
-  const unsafe = (value: string) => unsafeText.test(value) || value.includes(sessionToken) || value.includes(ORG_SESSION_TOKEN_PREFIX) || credential.test(value);
+  const unsafe = (value: string) =>
+    unsafeText.test(value) || value.includes(sessionToken) || value.includes(ORG_SESSION_TOKEN_PREFIX) || credential.test(value);
   if (
     !validToken(sessionToken) ||
     !isGitHubOwnerLogin(owner) ||
@@ -108,7 +109,8 @@ export function gitAuthorLookup(request: GitAuthorRequest): e.Result.Result<GitA
       }
       if (reply.status === "unavailable") {
         const { fields, detail } = unavailable[reply.code];
-        if (fields.length !== reply.missing.length || fields.some((field, index) => reply.missing[index] !== field)) return e.Result.fail(failed);
+        if (fields.length !== reply.missing.length) return e.Result.fail(failed);
+        if (fields.some((field, index) => !e.Option.contains(e.Array.get(reply.missing, index), field))) return e.Result.fail(failed);
         const fix = fields.length === 0 ? "Try again later" : "Correct the Git host account details";
         return e.Result.fail({
           kind: "unavailable",
