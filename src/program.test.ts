@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -627,22 +627,26 @@ describe("jive in the nearest git repository", () => {
     return { root, app, inner, leaf };
   }
 
-  test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
-    const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
-    const name = "jive-test-ordinary";
+  async function loopbackRegistry(name: string, withTransitive = false) {
     const locked = "1.0.0";
     const newer = "1.1.0";
-    const tarball = (version: string) => `/${name}/-/${name}-${version}.tgz`;
+    const child = "jive-test-transitive";
+    const names = withTransitive ? [name, child] : [name];
+    const tarball = (version: string, pkg = name) => `/${pkg}/-/${pkg}-${version}.tgz`;
     const archives = new Map<string, Uint8Array<ArrayBuffer>>();
-    for (const version of [locked, newer]) {
-      const archive = new Bun.Archive(
-        {
-          "package/package.json": JSON.stringify({ name, version, main: "index.js" }),
-          "package/index.js": `module.exports = ${JSON.stringify(version)};`,
-        },
-        { compress: "gzip" },
-      );
-      archives.set(tarball(version), new Uint8Array(await archive.bytes()));
+    const dependencies = (pkg: string) => (withTransitive && pkg === name ? { [child]: "^1.0.0" } : {});
+    for (const pkg of names) {
+      for (const version of [locked, newer]) {
+        const source = withTransitive && pkg === name ? `require("${child}")` : JSON.stringify(version);
+        const archive = new Bun.Archive(
+          {
+            "package/package.json": JSON.stringify({ name: pkg, version, main: "index.js", dependencies: dependencies(pkg) }),
+            "package/index.js": `module.exports = ${source};`,
+          },
+          { compress: "gzip" },
+        );
+        archives.set(tarball(version, pkg), new Uint8Array(await archive.bytes()));
+      }
     }
     const requests: Array<string> = [];
     const available = [locked];
@@ -656,30 +660,194 @@ describe("jive in the nearest git repository", () => {
           requests.push("unexpected credentials");
           return new Response("unexpected credentials", { status: 403 });
         }
-        if (pathname === `/${name}`) {
+        const pkg = pathname.slice(1);
+        if (names.includes(pkg)) {
           const versions = Object.fromEntries(
             available.map((version) => {
-              const bytes = e.Option.getOrThrow(e.Option.fromUndefinedOr(archives.get(tarball(version))));
+              const bytes = e.Option.getOrThrow(e.Option.fromUndefinedOr(archives.get(tarball(version, pkg))));
               const integrity = `sha512-${new Bun.CryptoHasher("sha512").update(bytes).digest("base64")}`;
-              return [version, { name, version, dist: { tarball: origin + tarball(version), integrity } }];
+              return [version, { name: pkg, version, dependencies: dependencies(pkg), dist: { tarball: origin + tarball(version, pkg), integrity } }];
             }),
           );
-          return Response.json({ name, versions, "dist-tags": { latest: e.Option.getOrThrow(e.Array.last(available)) } });
+          return Response.json({ name: pkg, versions, "dist-tags": { latest: e.Option.getOrThrow(e.Array.last(available)) } });
         }
         const maybeArchive = e.Option.fromUndefinedOr(archives.get(pathname));
         return e.Option.isSome(maybeArchive) ? new Response(maybeArchive.value) : new Response("unpublished", { status: 404 });
       },
     });
+    const url = `http://127.0.0.1:${e.Option.getOrThrow(e.Option.fromUndefinedOr(registry.port))}/`;
+    const homeDirectory = mkdtempSync(path.join(scratch, "registry-home-"));
+    const env = {
+      PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+      HOME: homeDirectory,
+      BUN_INSTALL: path.join(homeDirectory, "bun"),
+      BUN_INSTALL_CACHE_DIR: path.join(homeDirectory, "cache"),
+      BUN_CONFIG_REGISTRY: url,
+      NPM_CONFIG_REGISTRY: url,
+    };
+    const installs: Array<{ args: ReadonlyArray<string>; cwd: string; exitCode: number; settings: ReadonlyArray<string> }> = [];
+    const host = e.Layer.effect(
+      OSPlatform,
+      e.Effect.gen(function* () {
+        const real = yield* OSPlatform;
+        return Object.assign(Object.create(real), {
+          *spawnProcess(input: SpawnProcessInput) {
+            if (input.command !== "bun") return yield* real.spawnProcess(input);
+            const cwd = e.Option.getOrThrow(input.maybeCwd);
+            const settings = [".npmrc", "bunfig.toml"]
+              .map((file) => path.join(cwd, file))
+              .filter((file) => existsSync(file) && lstatSync(file).isSymbolicLink())
+              .map((file) => readlinkSync(file));
+            const result = yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
+            installs.push({ args: input.args, cwd, exitCode: result.exitCode, settings });
+            return result;
+          },
+        });
+      }),
+    ).pipe(e.Layer.provide(scratchHost));
+    return { registry, url, env, requests, locked, newer, available, tarball, installs, host, child };
+  }
+
+  for (const scenario of ["unpublished", "later failure", "swap failure", "available", "locked transitive import"]) {
+    test(`pkg unload restores registry copies only when every dependent can install them (${scenario})`, async () => {
+      const { root, app, inner, leaf } = unpublishedWorkspace(`unload-${scenario.replaceAll(" ", "-")}`);
+      const name = "decomp-project-image";
+      const transitive = scenario === "locked transitive import";
+      const { registry, url, env, requests, locked, newer, available, tarball, installs, host, child } = await loopbackRegistry(name, transitive);
+      try {
+        const marker = path.join(root, "sibling-hook");
+        const scripts = { postinstall: `echo ran >> ${shellQuote(marker)}` };
+        const missing = "2.0.0-unpublished.73";
+        const sibling = "@acme/aoe2-in-browser";
+        const pin = transitive ? "^1.0.0" : locked;
+        const secondPin = scenario === "unpublished" || scenario === "later failure" ? missing : pin;
+        const manifests = [
+          {
+            folder: leaf,
+            manifest: { name: sibling, version: missing, main: "index.js", scripts, dependencies: { [name]: scenario === "unpublished" ? missing : pin } },
+          },
+          {
+            folder: inner,
+            manifest: { name: "@acme/inner", scripts, dependencies: { [name]: secondPin, [sibling]: missing } },
+          },
+        ];
+        const link = (folder: string) => path.join(folder, "node_modules", name);
+        const npmrc = `registry=${url}\n//example.invalid/:_authToken=fixture-only\n`;
+        const bunfig = `[install.scopes]\n"@private" = { url = "http://127.0.0.1:1/", token = "fixture-only" }\n`;
+        const locks = new Map<string, string>();
+        for (const { folder, manifest } of manifests) {
+          writeFileSync(path.join(folder, ".npmrc"), npmrc);
+          writeFileSync(path.join(folder, "bunfig.toml"), bunfig);
+          const lock = path.join(folder, "bun.lock");
+          if (transitive) {
+            // Lock both ranges before another workspace dependency is added and newer releases appear.
+            writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: manifest.name, dependencies: { [name]: pin } }));
+            const seed = Bun.spawn([process.execPath, "install", "--lockfile-only", "--ignore-scripts"], {
+              cwd: folder,
+              env: { ...env, BUN_INSTALL_CACHE_DIR: path.join(root, "seed-cache") },
+              stderr: "inherit",
+            });
+            expect(await seed.exited).toBe(0);
+            expect(readFileSync(lock, "utf8")).toContain(`${child}@${locked}`);
+          } else {
+            writeFileSync(lock, JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: {} }));
+          }
+          locks.set(folder, readFileSync(lock, "utf8"));
+          writeFileSync(path.join(folder, "package.json"), JSON.stringify(manifest));
+          mkdirSync(path.dirname(link(folder)), { recursive: true });
+          symlinkSync(path.relative(path.dirname(link(folder)), app), link(folder), "dir");
+          writeFileSync(path.join(folder, "node_modules", "keep"), "user data");
+        }
+        if (transitive) {
+          available.push(newer);
+          requests.length = 0;
+        }
+        const other = path.join(inner, "node_modules", sibling);
+        mkdirSync(path.dirname(other), { recursive: true });
+        symlinkSync(path.relative(path.dirname(other), leaf), other, "dir");
+        const modules = readFileSync(path.join(root, ".gitmodules"));
+        const index = sh(["git", "ls-files", "--stage"], root);
+        const checkout = sh(["git", "rev-parse", "HEAD"], app);
+        let refusedSwap = false;
+        const files = e.Layer.effect(
+          e.FileSystem.FileSystem,
+          e.Effect.gen(function* () {
+            const fs = yield* e.FileSystem.FileSystem;
+            return {
+              ...fs,
+              rename(from: string, to: string) {
+                if (scenario === "swap failure" && to === link(inner) && !refusedSwap) {
+                  refusedSwap = true;
+                  return fs.rename(path.join(root, "absent"), to);
+                }
+                return fs.rename(from, to);
+              },
+            };
+          }),
+        ).pipe(e.Layer.provide(BunServices.layer));
+        const outcome = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, e.Layer.merge(host, files));
+        expect(refusedSwap).toBe(scenario === "swap failure");
+        const exits = installs.map(({ exitCode }) => exitCode);
+        for (const { cwd, settings } of installs) {
+          expect([leaf, inner]).toContain(path.dirname(cwd));
+          expect(settings).toEqual([path.join("..", ".npmrc"), path.join("..", "bunfig.toml")]);
+          expect(existsSync(cwd)).toBe(false);
+        }
+        if (scenario === "available" || transitive) {
+          succeeded(outcome);
+          expect(exits).toEqual([0, 0]);
+          expect(existsSync(app)).toBe(false);
+          if (transitive) expect(requests).toContain(tarball(locked, child));
+          expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).not.toContain(name);
+          expect(sh(["git", "ls-files", "--stage"], root)).not.toContain(name);
+          for (const { folder } of manifests) {
+            expect(packageJsonIn(link(folder))).toMatchObject({ name, version: locked });
+            const consumer = Bun.spawn([process.execPath, "-e", `console.log(require("${name}"))`], { cwd: folder, env, stdout: "pipe" });
+            expect(await consumer.exited).toBe(0);
+            expect((await new Response(consumer.stdout).text()).trim()).toBe(locked);
+          }
+        } else {
+          expect(errorOf(outcome.exit)).toBeInstanceOf(BadPreconditionsError);
+          expect(requests).toContain(`/${name}`);
+          expect(sh(["git", "rev-parse", "HEAD"], app)).toBe(checkout);
+          expect(readFileSync(path.join(root, ".gitmodules"))).toEqual(modules);
+          expect(sh(["git", "ls-files", "--stage"], root)).toBe(index);
+          for (const { folder } of manifests) {
+            expect(existsSync(link(folder))).toBe(true);
+            expect(readlinkSync(link(folder))).toBe(path.relative(path.dirname(link(folder)), app));
+            expect(realpathSync(link(folder))).toBe(app);
+          }
+          if (scenario === "swap failure") expect(exits).toEqual([0, 0]);
+          if (scenario === "later failure") {
+            expect(e.Option.getOrThrow(e.Array.head(exits))).toBe(0);
+            expect(exits).toHaveLength(2);
+            expect(e.Option.getOrThrow(e.Array.last(exits))).not.toBe(0);
+            expect(requests).toContain(tarball(locked));
+          }
+        }
+        const allowed = [tarball(locked), `/${name}`];
+        if (transitive) allowed.push(tarball(locked, child), `/${child}`);
+        expect(requests.filter((request) => !allowed.includes(request))).toEqual([]);
+        expect(realpathSync(other)).toBe(leaf);
+        expect(existsSync(marker)).toBe(false);
+        for (const { folder, manifest } of manifests) {
+          expect(readFileSync(path.join(folder, "node_modules", "keep"), "utf8")).toBe("user data");
+          expect(readFileSync(path.join(folder, "package.json"), "utf8")).toBe(JSON.stringify(manifest));
+          expect(readFileSync(path.join(folder, "bun.lock"), "utf8")).toBe(e.Option.getOrThrow(e.Option.fromUndefinedOr(locks.get(folder))));
+          expect(readFileSync(path.join(folder, ".npmrc"), "utf8")).toBe(npmrc);
+          expect(readFileSync(path.join(folder, "bunfig.toml"), "utf8")).toBe(bunfig);
+        }
+      } finally {
+        registry.stop(true);
+      }
+    }, 30_000);
+  }
+
+  test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
+    const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
+    const name = "jive-test-ordinary";
+    const { registry, url, env, requests, locked, newer, available, tarball, installs, host } = await loopbackRegistry(name);
     try {
-      const url = `http://127.0.0.1:${e.Option.getOrThrow(e.Option.fromUndefinedOr(registry.port))}/`;
-      const env = {
-        PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
-        HOME: mkdtempSync(path.join(scratch, "mixed-home-")),
-        BUN_INSTALL: path.join(scratch, "mixed-bun"),
-        BUN_INSTALL_CACHE_DIR: path.join(scratch, "mixed-cache"),
-        BUN_CONFIG_REGISTRY: url,
-        NPM_CONFIG_REGISTRY: url,
-      };
       for (const folder of [app, inner, leaf]) writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
       // Lock the ordinary dependency before the unpublished pin is added. A fresh resolution would now pick 1.1.0.
       const consumer = { name: "decomp-project-image", version: "0.0.0", dependencies: { [name]: "^1.0.0" } };
@@ -720,26 +888,11 @@ describe("jive in the nearest git repository", () => {
         path.join(app, "check-links.js"),
         `require("node:fs").appendFileSync("resolved.txt", JSON.stringify([process.cwd(), require("@acme/inner"), require("${name}")]));`,
       );
-      const commands: Array<ReadonlyArray<string>> = [];
-      const isolatedHost = e.Layer.effect(
-        OSPlatform,
-        e.Effect.gen(function* () {
-          const real = yield* OSPlatform;
-          return Object.assign(Object.create(real), {
-            *spawnProcess(input: SpawnProcessInput) {
-              if (input.command !== "bun") return yield* real.spawnProcess(input);
-              commands.push(input.args);
-              return yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
-            },
-          });
-        }),
-      ).pipe(e.Layer.provide(scratchHost));
-
       for (const attempt of [1, 2]) {
-        const outcome = await runJiveIn(root, ["pkg", "load", "acme", consumer.name], NOBODY, isolatedHost);
+        const outcome = await runJiveIn(root, ["pkg", "load", "acme", consumer.name], NOBODY, host);
         expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
         succeeded(outcome);
-        expect(commands.splice(0)).toEqual([["add", "--no-save", "@acme/inner@link:./../@acme/inner"]]);
+        expect(installs.splice(0).map(({ args }) => args)).toEqual([["add", "--no-save", "@acme/inner@link:./../@acme/inner"]]);
         expect(requests).toContain(tarball(locked));
         expect(packageJsonIn(path.join(app, "node_modules", name))).toMatchObject({ name, version: locked });
         expect(readFileSync(path.join(app, "resolved.txt"), "utf8")).toBe(JSON.stringify([app, "from checkout", locked]).repeat(attempt));
