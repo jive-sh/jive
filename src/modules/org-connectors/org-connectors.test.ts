@@ -2454,6 +2454,24 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     ]);
   });
 
+  test.each(readCommands)("the SDK refuses a changed session or a credential echo for $path", async ({ words, path }) => {
+    const answer = path === "workflowView:counts" ? countsReply : taskReply;
+    const changed = await runWithClient(words, () => convexSuccess(answer), { ...SIGNED_IN, changeSessionAfter: e.Option.some(2) });
+    expect(errorsOf(changed.exit)).toMatchObject([{ cause: expect.stringContaining("session changed") }]);
+    expect(changed.stdout).toBe("");
+    for (const secret of ["user-tok-secret", changed.token]) {
+      for (const response of [
+        () => convexSuccess({ ...answer, extra: { [secret]: true } }),
+        () => Response.json({ status: "error", errorMessage: secret }),
+      ]) {
+        const result = await runWithClient(words, response);
+        expect(errorsOf(result.exit)).toMatchObject([{ cause: "The server returned a credential in its reply." }]);
+        expect(result.stdout).toBe("");
+        expect(result.requests).toHaveLength(2);
+      }
+    }
+  });
+
   test.each(writes)("the SDK dispatches $path once after checking ownership", async ({ words, path, args, reply, line }) => {
     const result = await runWithClient(words, () => convexSuccess(reply));
     expect(result.exit).toEqual(e.Exit.void);
@@ -2483,6 +2501,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(errorsOf(changed.exit)).toMatchObject([{ cause: expect.stringContaining("session changed") }]);
     expect(changed.requests.some(({ url }) => url.endsWith("/api/mutation"))).toBe(false);
     expect(changed.logs).toEqual([]);
+    const switched = await runWithClient(words, () => convexSuccess(reply), { ...SIGNED_IN, changeSessionAfter: e.Option.some(2) });
+    expect(errorsOf(switched.exit)).toMatchObject([{ cause: expect.stringContaining("session changed") }]);
+    expect(switched.requests.filter(({ url }) => url.endsWith("/api/mutation"))).toHaveLength(1);
+    expect(switched.logs).toEqual([]);
   });
 
   test("move-to names the running step and never claims success", async () => {

@@ -28,7 +28,7 @@ export interface WorkflowClient {
 export interface WorkflowTransport {
   readonly kind: "query" | "mutation";
   readonly reference: FunctionReference<"query" | "mutation", "public", Record<string, unknown>, unknown>;
-  readonly args: Record<string, unknown>;
+  readonly args: Record<string, unknown> & { readonly sessionToken: string };
 }
 
 export type RunWorkflowCall = (call: WorkflowTransport) => EffectGen<unknown, JiveServerError>;
