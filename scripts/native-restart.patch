@@ -1,0 +1,340 @@
+diff --git a/src/modules/daemon-client/native-manager.ts b/src/modules/daemon-client/native-manager.ts
+new file mode 100644
+--- /dev/null
++++ b/src/modules/daemon-client/native-manager.ts
+@@ -0,0 +1,109 @@
++import * as e from "effect";
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { DAEMON_NAME } from "@/constants";
++import { fileIdentity, peerProgramOfPid } from "@/modules/caller-chain/peer-program";
++import type { EffectGen } from "effective-modules";
++
++export interface Runner {
++  readonly uid: number;
++  readonly home: string;
++  readonly env: Record<string, string>;
++  readonly executable: string;
++}
++
++export const present = (path: string) => e.Option.isSome(e.Option.fromUndefinedOr(lstatSync(path, { throwIfNoEntry: false })));
++
++export function userManager({ uid, home, env, executable }: Runner) {
++  const mac = process.platform === "darwin";
++  const domain = `gui/${uid}`;
++  const pkg = dirname(dirname(executable));
++  const digest = createHash("sha256").update(pkg).digest("hex").slice(0, 10);
++  const id = `jive-daemon.jive-sh.jive.${DAEMON_NAME}.${digest}`;
++  const label = mac ? id : `${id}.service`;
++  const target = mac ? `${domain}/${id}` : label;
++  const config = e.Option.getOrElse(e.Option.fromUndefinedOr(env["XDG_CONFIG_HOME"]), () => join(home, ".config"));
++  const directory = mac ? join(home, "Library", "LaunchAgents") : join(config, "systemd", "user");
++  const file = join(directory, mac ? `${id}.plist` : label);
++  const link = join(directory, "default.target.wants", label);
++  const command = (args: string[]) => {
++    const cmd = mac ? ["/bin/launchctl", ...args] : ["/usr/bin/systemctl", "--user", ...args];
++    const result = Bun.spawnSync(cmd, { env, stdin: "ignore", timeout: 10_000 });
++    assert(result.success, `${cmd.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
++    return result.stdout.toString().trim();
++  };
++  const inventory = () =>
++    mac
++      ? [command(["print", domain]), command(["print-disabled", domain])]
++      : [command(["list-units", "--all", "--no-legend", "--no-pager"]), command(["list-unit-files", "--no-legend", "--no-pager"])];
++  const noConflict = () => {
++    for (const listing of inventory()) assert(!listing.includes("jive-daemon"), "Found an existing Jive service or override");
++    for (const dir of mac ? [directory] : [directory, dirname(link)]) {
++      if (!present(dir)) continue;
++      assert(lstatSync(dir).isDirectory() && realpathSync(dir) === dir, `Unexpected service directory ${dir}`);
++      assert(!readdirSync(dir).some((name) => name.includes("jive-daemon")), `Found an existing Jive registration in ${dir}`);
++    }
++  };
++  const ownsFile = () => {
++    const stat = lstatSync(file);
++    assert(stat.isFile() && stat.uid === uid);
++    const contents = readFileSync(file, "utf8");
++    const program = mac ? `<key>ProgramArguments</key><array><string>${executable}</string></array>` : `ExecStart=${executable}\n`;
++    assert(contents.includes(program), "Refusing to manage a different executable");
++    return contents;
++  };
++  const verify = (pid: number) => {
++    const contents = ownsFile();
++    if (mac) {
++      assert(contents.includes("<key>RunAtLoad</key><true/>"));
++      assert(contents.includes("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>"));
++      const overrides = command(["print-disabled", domain]).split("\n").filter((line) => line.includes(id));
++      assert(overrides.every((line) => /=>\s*(enabled|false)\s*$/.test(line)), "LaunchAgent disabled");
++      const info = command(["print", target]);
++      assert(info.includes(`path = ${file}\n`) && info.includes(`program = ${executable}\n`));
++      assert(info.includes("state = running") && info.includes(`pid = ${pid}\n`));
++    } else {
++      assert(contents.includes("Restart=on-failure\n"));
++      assert.equal(realpathSync(link), file);
++      assert.equal(command(["is-enabled", label]), "enabled");
++      assert.equal(command(["is-active", label]), "active");
++      assert.equal(command(["show", "-p", "FragmentPath", "--value", label]), file);
++      assert.equal(command(["show", "-p", "MainPID", "--value", label]), String(pid));
++    }
++    const owner = Bun.spawnSync(["/bin/ps", "-p", String(pid), "-o", "uid="], { env });
++    assert(owner.success && Number(owner.stdout.toString().trim()) === uid);
++    const peer = peerProgramOfPid(pid);
++    assert.equal(peer.argument0, executable);
++    assert.deepEqual(peer.executable, fileIdentity(executable));
++  };
++  return {
++    id, target, file, verify, noConflict,
++    crash(pid: number) {
++      verify(pid);
++      command(mac ? ["kill", "SIGKILL", target] : ["kill", "--signal=SIGKILL", "--kill-whom=main", label]);
++    },
++    *unregister(): EffectGen<void> {
++      if (!present(file)) return;
++      ownsFile();
++      if (mac) {
++        if (command(["print", domain]).includes(id)) command(["bootout", target]);
++      } else {
++        command(["disable", "--now", label]);
++      }
++      for (let attempt = 0; attempt < 100; attempt++) {
++        if (!inventory()[0]?.includes(id)) break;
++        yield* e.Effect.sleep("100 millis");
++      }
++      ownsFile();
++      rmSync(file);
++      if (!mac) {
++        command(["daemon-reload"]);
++        assert(!present(link));
++      }
++      noConflict();
++      assert(!present(file));
++    },
++  };
++}
+diff --git a/src/modules/daemon-client/native-restart.fixture.ts b/src/modules/daemon-client/native-restart.fixture.ts
+new file mode 100644
+--- /dev/null
++++ b/src/modules/daemon-client/native-restart.fixture.ts
+@@ -0,0 +1,33 @@
++import { BunRuntime, BunServices } from "@effect/platform-bun";
++import * as e from "effect";
++import { OSPlatformImpl } from "jive-abstract-library";
++import { homedir } from "node:os";
++import { basename } from "node:path";
++import { DAEMON_NAME, SIGNING_COMMAND_NAME } from "@/constants";
++import { DaemonLayer } from "@/daemon-auto-upgrade.fixture";
++import { holdPidFile } from "@/daemon-pid-file";
++import { jiveHomePaths } from "@/jive-home";
++import { runExtensionDaemon } from "@/modules/extension-daemon/run";
++import { serveSigningAgent } from "@/modules/signing-agent/socket-server";
++
++const command = basename(process.execPath);
++if (command === SIGNING_COMMAND_NAME) {
++  await import("@/entrypoints/jive-ssh-sign");
++} else if (command === DAEMON_NAME) {
++  // Only the operating system starts this entrypoint. No updater, network jobs or external signing.
++  const paths = jiveHomePaths(homedir());
++  holdPidFile(paths.daemonPidFile);
++  BunRuntime.runMain(
++    e.pipe(
++      e.Effect.all([serveSigningAgent(paths.agentSocket), runExtensionDaemon({ paths, legacyManifestDirs: [] })], { concurrency: "unbounded" }),
++      e.Effect.andThen(e.Effect.log(`Both sockets ready in PID ${process.pid}.`)),
++      e.Effect.andThen(e.Effect.never),
++      e.Effect.scoped,
++      e.Effect.provide(DaemonLayer),
++      e.Effect.provide(OSPlatformImpl.Layer),
++      e.Effect.provide(BunServices.layer),
++    ),
++  );
++} else {
++  process.exit(1);
++}
+diff --git a/src/modules/daemon-client/native-restart.ts b/src/modules/daemon-client/native-restart.ts
+new file mode 100644
+--- /dev/null
++++ b/src/modules/daemon-client/native-restart.ts
+@@ -0,0 +1,183 @@
++import * as e from "effect";
++import type { EffectGen } from "effective-modules";
++import assert from "node:assert/strict";
++import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
++import { createConnection } from "node:net";
++import { userInfo } from "node:os";
++import { dirname, join } from "node:path";
++import { DAEMON_NAME, PACKAGE_NAME, SIGNING_COMMAND_NAME } from "@/constants";
++import { mayBeRunning } from "@/daemon-pid-file";
++import { jiveHomePaths } from "@/jive-home";
++import { fileIdentity } from "@/modules/caller-chain/peer-program";
++import { readPidFile } from "@/test-pid-file";
++import { present, userManager } from "./native-manager";
++
++const required = (key: string) => e.Option.getOrThrow(e.Option.fromUndefinedOr(process.env[key]));
++
++const connect = (path: string) =>
++  e.Effect.callback<void, string>((resume) => {
++    const socket = createConnection(path);
++    socket.once("connect", () => resume(e.Effect.void));
++    socket.once("error", (error) => resume(e.Effect.fail(`${path}: ${error.message}`)));
++    socket.setTimeout(2_000, () => resume(e.Effect.fail(`Timed out connecting to ${path}`)));
++    return e.Effect.sync(() => socket.destroy());
++  });
++
++const proof = e.Effect.gen(function* () {
++  assert.equal(required("GITHUB_REF"), "refs/heads/check/cli-42-native-20270101");
++  assert.equal(required("GITHUB_REPOSITORY"), "jive-sh/jive");
++  assert.equal(required("GITHUB_ACTIONS"), "true");
++  assert.equal(required("RUNNER_ENVIRONMENT"), "github-hosted");
++  assert.equal(required("CI"), "true");
++  const platform = `${process.platform}-${process.arch}`;
++  assert.equal(required("JIVE_BUILD_TARGET"), platform);
++  assert(platform === "linux-x64" || platform === "darwin-arm64");
++  const { uid, homedir: home, username } = userInfo();
++  assert(uid > 0 && uid === process.getuid?.() && uid === process.geteuid?.());
++  assert.equal(required("HOME"), home);
++  const temp = realpathSync(required("NATIVE_TEST_ROOT"));
++  assert.equal(dirname(temp), realpathSync(required("RUNNER_TEMP")));
++  const paths = jiveHomePaths(home);
++  const prefix = join(temp, ".nvm/versions/node/v22.0.0");
++  const root = join(prefix, "lib");
++  const pkg = join(root, "node_modules", PACKAGE_NAME);
++  const bin = join(pkg, "bin");
++  const executable = join(bin, DAEMON_NAME);
++  const command = join(prefix, "bin", SIGNING_COMMAND_NAME);
++  const env: Record<string, string> = { HOME: home, USER: username, LOGNAME: username, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", CI: "true" };
++  for (const key of ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "TMPDIR", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "GITHUB_REF"]) {
++    const maybeValue = e.Option.fromUndefinedOr(process.env[key]);
++    if (e.Option.isSome(maybeValue)) env[key] = maybeValue.value;
++  }
++  const manager = userManager({ uid, home, env, executable });
++  yield* e.Effect.log(`Checking ${platform} uid ${uid}, service ${manager.target}, executable ${executable}`);
++  if (process.platform === "linux") {
++    const runtime = e.Option.getOrElse(e.Option.fromUndefinedOr(env["XDG_RUNTIME_DIR"]), () => `/run/user/${uid}`);
++    const bus = join(runtime, "bus");
++    assert(present(bus), `No systemd user bus socket at ${bus} for uid ${uid}`);
++    assert(lstatSync(bus).isSocket() && lstatSync(bus).uid === uid);
++    env["XDG_RUNTIME_DIR"] = runtime;
++    env["DBUS_SESSION_BUS_ADDRESS"] = e.Option.getOrElse(e.Option.fromUndefinedOr(env["DBUS_SESSION_BUS_ADDRESS"]), () => `unix:path=${bus}`);
++    assert.equal(env["DBUS_SESSION_BUS_ADDRESS"], `unix:path=${bus}`);
++    yield* connect(bus);
++  }
++  manager.noConflict();
++  assert(!present(paths.jiveHome), `Existing Jive state at ${paths.jiveHome}`);
++
++  const source = join(temp, "package");
++  mkdirSync(join(source, "bin"), { recursive: true });
++  const manifest = {
++    name: PACKAGE_NAME, version: "1.0.0",
++    bin: { [SIGNING_COMMAND_NAME]: `bin/${SIGNING_COMMAND_NAME}`, [DAEMON_NAME]: `bin/${DAEMON_NAME}` },
++    jive: { daemons: [DAEMON_NAME] },
++  };
++  writeFileSync(join(source, "package.json"), JSON.stringify(manifest));
++  const build = yield* e.Effect.tryPromise({
++    try: () => Bun.build({
++      entrypoints: [join(import.meta.dir, "native-restart.fixture.ts")],
++      target: "bun",
++      compile: { outfile: join(source, "bin", SIGNING_COMMAND_NAME), autoloadPackageJson: false, autoloadDotenv: false, autoloadBunfig: false },
++    }),
++    catch: String,
++  });
++  assert(build.success, build.logs.map(String).join("\n"));
++  const npm = (...args: string[]) => {
++    const result = Bun.spawnSync(["npm", ...args, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], {
++      env: { PATH: required("PATH"), HOME: join(temp, "home"), CI: "true", TMPDIR: temp },
++      cwd: source, stdin: "ignore",
++    });
++    assert(result.success, result.stderr.toString());
++    return result.stdout.toString().trim();
++  };
++  const archive = npm("pack", "--silent");
++  npm("install", "--global", "--prefix", prefix, join(source, archive));
++  const signing = join(bin, SIGNING_COMMAND_NAME);
++  assert.equal(realpathSync(command), signing);
++  linkSync(signing, executable);
++  assert.deepEqual(fileIdentity(command), fileIdentity(executable));
++  const directories = [prefix, join(prefix, "bin"), root, join(root, "node_modules"), dirname(pkg), pkg, bin];
++  const record = join(paths.jiveHome, "daemons", `${manager.id}.json`);
++  const log = join(paths.jiveHome, "logs", `${manager.id}.log`);
++  const text = (file: string) => readFileSync(file, "utf8");
++  const sign = () => {
++    // CI remains set on the audit, build, npm and all manager probes. Only this child exercises interactive registration.
++    const signingEnv = { ...env };
++    delete signingEnv["CI"];
++    const key = join(paths.organizationPublicKeyDirectory, "demo.pub");
++    const result = Bun.spawnSync([command, "-Y", "sign", "-f", key, "-n", "git"], {
++      cwd: temp, env: signingEnv, stdin: "ignore", timeout: 30_000,
++    });
++    assert.equal(result.exitCode, 255, result.stderr.toString());
++    assert.match(result.stderr.toString(), /not signed in to Jive/);
++    assert.equal(result.stdout.length, 0);
++  };
++
++  const pids = new Set<number>();
++  function* ready(): EffectGen<number, string> {
++    for (let attempt = 0; attempt < 300; attempt++) {
++      const maybePid = readPidFile(paths.daemonPidFile);
++      if (e.Option.isSome(maybePid) && !pids.has(maybePid.value) && present(log) && text(log).includes(`Both sockets ready in PID ${maybePid.value}.`)) {
++        const pid = maybePid.value;
++        pids.add(pid);
++        manager.verify(pid);
++        for (const path of [paths.daemonSocket, paths.agentSocket]) {
++          const socket = lstatSync(path);
++          assert(socket.isSocket() && socket.uid === uid);
++          yield* connect(path);
++        }
++        manager.verify(pid);
++        yield* e.Effect.log(`${manager.target} enabled and running as uid ${uid}, PID ${pid}, verified executable and both live sockets`);
++        return pid;
++      }
++      yield* e.Effect.sleep("100 millis");
++    }
++    return yield* e.Effect.fail(`No fresh daemon PID and socket readiness for ${manager.target}`);
++  }
++
++  manager.noConflict();
++  mkdirSync(paths.jiveHome, { mode: 0o700 });
++  const identity = fileIdentity(paths.jiveHome);
++  try {
++    chmodSync(signing, 0o555);
++    chmodSync(join(pkg, "package.json"), 0o444);
++    for (const dir of directories) chmodSync(dir, 0o555);
++    sign();
++    const registration = e.Schema.fromJsonString(e.Schema.Struct({
++      id: e.Schema.String, executable: e.Schema.String, packageDir: e.Schema.String, name: e.Schema.String, packageName: e.Schema.String,
++    }));
++    assert.deepEqual(e.Schema.decodeUnknownSync(registration)(text(record)), {
++      id: manager.id, executable, packageDir: pkg, name: DAEMON_NAME, packageName: PACKAGE_NAME,
++    });
++    const first = yield* ready();
++    yield* e.Effect.log(`First signing refused while signed out. Waiting before crashing PID ${first}`);
++    if (process.platform === "darwin") yield* e.Effect.sleep("11 seconds");
++    manager.crash(first);
++    yield* e.Effect.log(`Sent SIGKILL to the verified service. Waiting without invoking the CLI`);
++    const second = yield* ready();
++    assert(!mayBeRunning(first) && second !== first);
++    yield* e.Effect.log(`Manager replaced PID ${first} with ${second} before another signing command`);
++    sign();
++    manager.verify(second);
++    assert(e.Option.contains(readPidFile(paths.daemonPidFile), second));
++    assert.equal(lstatSync(signing).mode & 0o777, 0o555);
++    yield* e.Effect.log(`Second signing refused while signed out and retained PID ${second}`);
++  } finally {
++    for (const dir of directories) chmodSync(dir, 0o755);
++    const maybeLast = readPidFile(paths.daemonPidFile);
++    if (e.Option.isSome(maybeLast)) pids.add(maybeLast.value);
++    yield* manager.unregister();
++    for (const pid of pids) {
++      for (let attempt = 0; attempt < 100 && mayBeRunning(pid); attempt++) yield* e.Effect.sleep("100 millis");
++      assert(!mayBeRunning(pid), `Daemon PID ${pid} still exists`);
++    }
++    assert.deepEqual(fileIdentity(paths.jiveHome), identity);
++    for (const path of [paths.agentSocket, paths.daemonSocket, paths.daemonPidFile, record, log]) rmSync(path, { force: true });
++    for (const dir of [dirname(record), dirname(log), paths.jiveHome]) if (present(dir)) rmdirSync(dir);
++    assert(!present(paths.jiveHome));
++    manager.noConflict();
++    yield* e.Effect.log("Verified service, registration, processes, sockets and test state removed");
++  }
++  writeFileSync(join(temp, "native-restart.passed"), `native restart and cleanup verified for ${manager.target} PIDs ${[...pids].join(" -> ")}`);
++});
++
++await e.Effect.runPromise(proof);
