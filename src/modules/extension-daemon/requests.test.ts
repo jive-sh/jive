@@ -150,7 +150,11 @@ const layer = e.pipe(
       },
       *proxyOrganizationWorkerHttp() {
         if (!server.reachable) {
-          return yield* new JiveServerUnreachable({ call: "/worker/files", url: "https://acme.convex.site", transportFailure: "TransportError" });
+          return yield* new JiveServerUnreachable({
+            call: "/worker/files",
+            url: "https://acme.convex.site",
+            transportFailure: "TransportError",
+          });
         }
         return { status: 403, maybeContentType: e.Option.none<string>(), bodyBase64: "" };
       },
@@ -376,12 +380,17 @@ test("an unsafe SSH cache cannot produce a successful logout or remove keys else
 
 test("the installed worker can tell a server refusal from a transport failure", async () => {
   signIn();
-  const request = '{"_tag":"ProxyOrganizationWorkerHttp","organization":"acme","method":"GET","pathAndQuery":"/worker/files?ref=private-file"}';
-  expect(await answersFor("skill-sync", request)).toEqual([answered('{"_tag":"ProxiedWorkerHttp","status":403,"bodyBase64":""}')]);
+  const request = JSON.stringify({
+    _tag: "ProxyOrganizationWorkerHttp",
+    organization: "acme",
+    method: "GET",
+    pathAndQuery: "/worker/files?ref=private-file",
+  });
+  const forbidden = answered('{"_tag":"ProxiedWorkerHttp","status":403,"bodyBase64":""}');
+  expect(await answersFor("skill-sync", request)).toEqual([forbidden]);
   server.reachable = false;
-  expect(await answersFor("skill-sync", request)).toEqual([
-    answered('{"_tag":"Refused","reason":"could not reach https://acme.convex.site: TransportError"}'),
-  ]);
+  const unreachable = answered('{"_tag":"Refused","reason":"could not reach https://acme.convex.site: TransportError"}');
+  expect(await answersFor("skill-sync", request)).toEqual([unreachable]);
 });
 
 describe("signed out", () => {
