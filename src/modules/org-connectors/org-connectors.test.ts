@@ -1394,6 +1394,15 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const asJson = await runOrgCli(["org", "jive-sh", "connectors", "--json"], SIGNED_IN);
     expect(asJson.exit).toEqual(e.Exit.void);
     expect(JSON.parse(asJson.stdout)).toMatchObject({ status: "discovered", organization: "jive-sh" });
+    expect(JSON.parse(asJson.stdout)).not.toHaveProperty("declaredResources");
+
+    const resource = { provider: "git-host", resourceType: "organization", connectorMount: "github", id: "jive-sh" };
+    const withDeclarations = await runOrgCli(["org", "jive-sh", "connectors", "--json"], {
+      ...SIGNED_IN,
+      discoveredCatalog: { ...catalog, declaredResources: [{ ...resource, name: e.Option.none(), immutableId: e.Option.some("123") }] },
+    });
+    expect(withDeclarations.exit).toEqual(e.Exit.void);
+    expect(JSON.parse(withDeclarations.stdout)).toMatchObject({ declaredResources: [{ ...resource, immutableId: "123" }] });
 
     for (const removed of ["install", "uninstall"]) {
       const outcome = await runOrgCli(["org", "jive-sh", "connector", removed, "maple"], SIGNED_IN);
