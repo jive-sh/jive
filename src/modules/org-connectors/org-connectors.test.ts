@@ -1034,6 +1034,34 @@ describe("action schema binding precedence", () => {
 });
 
 describe("dynamic Tab completion for jive org", () => {
+  test("Tab distinguishes generated metric names from a catalog with only wire names", () => {
+    const typed = ["observability.metric"];
+    const maple = e.Option.getOrThrow(e.Array.findFirst(catalog.connectors, (connector) => connector.connector === "maple"));
+    const provider = e.Option.getOrThrow(e.Array.findFirst(maple.providers, (entry) => entry.provider === "observability"));
+    const metric = e.Option.getOrThrow(e.Array.findFirst(provider.resourceTypes, (entry) => entry.name === "metric"));
+    const resource = {
+      ...metric,
+      parent: { type: "object", value: {} },
+      cli: {
+        name: "metric",
+        actions: {
+          create: { name: "create", args: { namespace: "namespace" } },
+          get: { name: "get", args: { id: "id" } },
+          list: { name: "list", args: {} },
+          update: { name: "update", args: { id: "id" } },
+          remove: { name: "remove", args: { id: "id" } },
+          ingestBatch: { name: "ingest-batch", args: { id: "id", samples: "samples", dryRun: "dry-run" } },
+        },
+      },
+    };
+    const generated = { ...catalog, connectors: [{ ...maple, providers: [{ ...provider, resourceTypes: [resource] }] }] };
+    expect(completeOnWords({ catalog: generated, typed, current: "" })).toEqual(["create", "get", "ingest-batch", "list", "remove", "update"]);
+    const flags = completeOnWords({ catalog: generated, typed: [...typed, "ingest-batch"], current: "--" });
+    expect(flags).toContain("--dry-run");
+    expect(flags).not.toContain("--dryRun");
+    expect(completeOnWords({ catalog: generated, typed: [...typed, "ingestBatch", "--dry-run"], current: "" })).toEqual(["false", "true"]);
+  });
+
   test("completes targets, actions, dynamic field flags, literal values, and filters --connector to connections implementing <resource-provider>", () => {
     expect(completeOnWords({ catalog, typed: [], current: "" })).toEqual(["git-host.repository", "observability.metric", "observability.monitor"]);
     expect(completeOnWords({ catalog, typed: ["observability.metric"], current: "" })).toEqual(["create", "get", "ingestBatch", "list", "remove", "update"]);

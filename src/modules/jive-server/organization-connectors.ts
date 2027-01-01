@@ -82,8 +82,34 @@ export const SerializedOperation = e.Schema.Struct({
 });
 export type SerializedOperation = typeof SerializedOperation.Type;
 
+const CliName = e.Schema.String.check(e.Schema.isPattern(/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]+)*$/));
+
+const ResourceCliNames = e.Schema.Struct({
+  name: CliName,
+  actions: e.Schema.Record(e.Schema.String, e.Schema.Struct({ name: CliName, args: e.Schema.Record(e.Schema.String, CliName) })),
+});
+
+// Retain the provider's deployment contract in discovery and the completion cache.
+// Only the organization deployment can invoke this hook.
+const DeploySetup = e.Schema.Struct({
+  requires: e.Schema.String,
+  authorizeAt: e.Schema.optionalKey(e.Schema.Literal("createdIn")),
+  resourceArguments: e.Schema.Array(
+    e.Schema.Struct({
+      argument: e.Schema.String,
+      provider: e.Schema.String,
+      resourceType: e.Schema.String,
+      optional: e.Schema.Boolean,
+    }),
+  ),
+  args: e.Schema.Record(e.Schema.String, SerializedObjectField),
+  returns: e.Schema.Unknown,
+});
+
 export const SerializedResourceType = e.Schema.Struct({
   name: e.Schema.String,
+  cli: e.Schema.optionalKey(ResourceCliNames),
+  setup: e.Schema.optionalKey(DeploySetup),
   module: e.Schema.String,
   label: e.Schema.String,
   description: e.Schema.String,
