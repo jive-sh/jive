@@ -3,6 +3,7 @@ import { currentEnvironment } from "jive-abstract-library";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { mayBeRunning } from "./daemon-pid-file";
 
 /** How a daemon keeps to one per person, each case in a process of its own, since standing down ends the process. */
 
@@ -34,15 +35,42 @@ async function exitedPid(): Promise<number> {
   return child.pid;
 }
 
-test("a daemon stands down, exiting zero, when the pidfile names a live process", async () => {
+test("a daemon stands down, exiting zero, when the pidfile may name a running source daemon", async () => {
   const { exitCode, stdout, stderr } = await run(standDown(pidFile(`${process.pid}\n`)));
   expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: `a-daemon ${process.pid} already serves /the.sock; standing down` });
+});
+
+test("only a missing process lets a second daemon take over after a failed probe", () => {
+  const failed = (code: string) => () => {
+    throw Object.assign(new Error("probe failed"), { code });
+  };
+  expect(mayBeRunning(123, failed("ESRCH"))).toBe(false);
+  expect(mayBeRunning(123, failed("EPERM"))).toBe(true);
+  expect(mayBeRunning(123, failed("EIO"))).toBe(true);
+});
+
+describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a live PID in a freshly written file", () => {
+  test.each([
+    { command: "/bin/sleep", serves: false },
+    { command: "/another install/bin/a-daemon", serves: true },
+  ])("checks the command $command before standing down", async ({ command, serves }) => {
+    const child = Bun.spawn(["/bin/sleep", "60"], { argv0: command, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    try {
+      const result = await run(standDown(pidFile(String(child.pid))));
+      const stderr = serves ? `a-daemon ${child.pid} already serves /the.sock; standing down` : "";
+      expect(result).toMatchObject({ exitCode: 0, stdout: serves ? "" : "after", stderr });
+      expect(child.killed).toBe(false);
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  });
 });
 
 describe("it goes on", () => {
   const goesOn = { exitCode: 0, stdout: "after", stderr: "" };
   test("when there is no pidfile, or it names nothing", async () => {
-    for (const file of [path.join(scratch, "missing"), pidFile(""), pidFile("not a pid")]) {
+    for (const file of [path.join(scratch, "missing"), pidFile(""), pidFile("not a pid"), pidFile(`${process.pid}junk`)]) {
       expect(await run(standDown(file))).toMatchObject(goesOn);
     }
   });
