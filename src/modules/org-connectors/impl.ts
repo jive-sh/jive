@@ -21,10 +21,34 @@ const failed = (reason: string) => new OrgConnectorFailed({ reason, maybeFix: e.
 const isChallengeId = e.Schema.is(ChallengeId);
 
 export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(modules.session, modules.jiveServer, OSPlatform) implements IOrgConnectors {
-  *listWorkflows(organization: string): ReturnType<IOrgConnectors["listWorkflows"]> {
+  private *readWorkflow<A>(
+    organization: string,
+    action: string,
+    read: (session: Session) => EffectGen<A, JiveServerError>,
+  ): EffectGen<A, NotLoggedInError | OrgConnectorFailed> {
     const mode = yield* this.requireCallerMode(organization);
-    if (mode._tag === "Ci") return yield* failed("Listing workflows requires a signed-in organization member. Run `jive user login` outside CI.");
-    return yield* this.callAsUser(mode.session, (session) => this.dependencies.jiveServer.listOrganizationWorkflows({ session, organization }));
+    if (mode._tag === "Ci") return yield* failed(`${action} requires a signed-in organization member. Run \`jive user login\` outside CI.`);
+    return yield* this.callAsUser(mode.session, read);
+  }
+
+  *listWorkflows(organization: string): ReturnType<IOrgConnectors["listWorkflows"]> {
+    return yield* this.readWorkflow(organization, "Listing workflows", (session) =>
+      this.dependencies.jiveServer.listOrganizationWorkflows({ session, organization }),
+    );
+  }
+
+  *workflowCounts(input: Parameters<IOrgConnectors["workflowCounts"]>[0]): ReturnType<IOrgConnectors["workflowCounts"]> {
+    return yield* this.readWorkflow(input.organization, "Reading workflow counts", (session) =>
+      this.dependencies.jiveServer.organizationWorkflowCounts({ ...input, session }),
+    );
+  }
+
+  *workflowTask(input: Parameters<IOrgConnectors["workflowTask"]>[0]): ReturnType<IOrgConnectors["workflowTask"]> {
+    const maybeTask = yield* this.readWorkflow(input.organization, "Reading a workflow task", (session) =>
+      this.dependencies.jiveServer.organizationWorkflowTask({ ...input, session }),
+    );
+    if (e.Option.isNone(maybeTask)) return yield* failed("No such task in this workflow. Check the workflow name and task ID.");
+    return maybeTask.value;
   }
 
   *discover(organization: string): EffectGen<DiscoveredCatalog, NotLoggedInError | OrgConnectorFailed> {
