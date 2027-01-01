@@ -843,6 +843,115 @@ describe("jive in the nearest git repository", () => {
     }, 30_000);
   }
 
+  for (const scenario of ["vacant", "user-file"]) {
+    test.if(e.Option.contains(e.Option.fromUndefinedOr(process.env["GITHUB_ACTIONS"]), "true"))(
+      `pkg unload recovers after exit between link moves (${scenario})`,
+      async () => {
+        const { root, app, inner } = unpublishedWorkspace(`unload-interrupted-${scenario}`);
+        const name = "decomp-project-image";
+        const { registry, url, env, requests, locked, tarball, host } = await loopbackRegistry(name);
+        try {
+          const modules = path.join(inner, "node_modules");
+          const link = path.join(modules, name);
+          const target = path.relative(modules, app);
+          const keep = path.join(modules, "keep");
+          const manifest = JSON.stringify({ name: "@acme/inner", dependencies: { [name]: locked } });
+          const lock = JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: {} });
+          const npmrc = `registry=${url}\n# synthetic private settings\n`;
+          const bunfig = "# synthetic registry configuration\n";
+          const inputs = { "package.json": manifest, "bun.lock": lock, ".npmrc": npmrc, "bunfig.toml": bunfig };
+          for (const [file, contents] of Object.entries(inputs)) writeFileSync(path.join(inner, file), contents);
+          mkdirSync(modules);
+          symlinkSync(target, link, "dir");
+          writeFileSync(keep, "unrelated file");
+
+          const gitDirectory = sh(["git", "rev-parse", "--absolute-git-dir"], app);
+          const checkout = () => ({
+            head: sh(["git", "rev-parse", "HEAD"], app),
+            manifest: readFileSync(path.join(app, "package.json")),
+            config: readFileSync(path.join(gitDirectory, "config")),
+            modules: readFileSync(path.join(root, ".gitmodules")),
+            index: sh(["git", "ls-files", "--stage"], root),
+          });
+          const before = checkout();
+          const checkInputs = () => {
+            for (const [file, contents] of Object.entries(inputs)) expect(readFileSync(path.join(inner, file), "utf8")).toBe(contents);
+            expect(readFileSync(keep, "utf8")).toBe("unrelated file");
+            expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
+          };
+          const linkPresent = () => e.Option.isSome(e.Option.fromUndefinedOr(lstatSync(link, { throwIfNoEntry: false })));
+          const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "test-interrupted-unload.ts")], {
+            cwd: root,
+            env: {
+              ...env,
+              GIT_CONFIG_GLOBAL: path.join(scratch, "gitconfig"),
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_ALLOW_PROTOCOL: "file",
+              JIVE_UNLOAD_TEST_PARENT: String(process.pid),
+            },
+            stdout: "ignore",
+            stderr: "inherit",
+          });
+          expect(await child.exited).toBe(76);
+          expect(requests).toContain(tarball(locked));
+          expect(checkout()).toEqual(before);
+          checkInputs();
+          expect(linkPresent()).toBe(false);
+          const original = readFileSync(path.join(env.HOME, "displaced-link"), "utf8");
+          const stage = path.dirname(original);
+          expect(realpathSync(stage).startsWith(inner + path.sep)).toBe(true);
+          const settings = () =>
+            [".npmrc", "bunfig.toml"].filter((file) => {
+              const maybeFile = e.Option.fromUndefinedOr(lstatSync(path.join(stage, file), { throwIfNoEntry: false }));
+              return e.Option.exists(maybeFile, (entry) => !entry.isSymbolicLink());
+            });
+          expect(readlinkSync(original)).toBe(target);
+          expect(packageJsonIn(path.join(stage, "replacement"))).toMatchObject({ name, version: locked });
+          // Check both snapshots after retry so leftover settings cannot mask a destructive second invocation.
+          const settingsAtExit = settings();
+          if (scenario === "user-file") writeFileSync(link, "created after interruption", { flag: "wx" });
+
+          const retry = await runJiveIn(root, ["pkg", "unload", "acme", name], NOBODY, host);
+          checkInputs();
+          const completed = e.Exit.isSuccess(retry.exit);
+          const resumed = scenario === "vacant" && completed;
+          if (scenario === "user-file") expect(readFileSync(link, "utf8")).toBe("created after interruption");
+          expect({
+            settingsAtExit,
+            settingsAfterRetry: settings(),
+            checkoutPresent: existsSync(app),
+            submodulePresent: existsSync(gitDirectory),
+            linkPathPresent: linkPresent(),
+            completedDespiteUserFile: scenario === "user-file" && completed,
+          }).toEqual({
+            settingsAtExit: [],
+            settingsAfterRetry: [],
+            checkoutPresent: !resumed,
+            submodulePresent: !resumed,
+            linkPathPresent: true,
+            completedDespiteUserFile: false,
+          });
+          if (resumed) {
+            expect(existsSync(stage)).toBe(false);
+            expect(packageJsonIn(link)).toMatchObject({ name, version: locked });
+            expect(sh(["git", "ls-files", "--stage"], root)).not.toContain(name);
+            expect(readFileSync(path.join(root, ".gitmodules"), "utf8")).not.toContain(name);
+          } else {
+            expect(checkout()).toEqual(before);
+            const error = errorOf(retry.exit);
+            expect(error).toBeInstanceOf(BadPreconditionsError);
+            expect(error instanceof BadPreconditionsError && error.fix).toMatch(/restore|recover|move|rename|retry/i);
+            if (scenario === "user-file") expect(readlinkSync(original)).toBe(target);
+            else expect(realpathSync(link)).toBe(app);
+          }
+        } finally {
+          registry.stop(true);
+        }
+      },
+      30_000,
+    );
+  }
+
   test("pkg load installs the locked registry version alongside transitive unpublished workspace pins", async () => {
     const { root, app, inner, leaf } = unpublishedWorkspace("mixed-load");
     const name = "jive-test-ordinary";
