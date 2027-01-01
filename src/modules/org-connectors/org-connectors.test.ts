@@ -2061,15 +2061,14 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0, discoverUser: 0, discoverCi: 0, invokeUser: [], invokeCi: [] });
   });
 
-  test.each([
-    { name: "CI job", state: AS_JOB },
-    { name: "job without environment markers", state: { ...AS_JOB, env: {} } },
-    ...missingLoginCases,
-  ])("workflow get never falls back to a personal session for $name", async ({ state }) => {
-    const result = await runOrgCli(["org", "jive-sh", "workflow", "release", "get"], state);
-    expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
-    expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0 });
-  });
+  test.each([{ name: "CI job", state: AS_JOB }, { name: "job without environment markers", state: { ...AS_JOB, env: {} } }, ...missingLoginCases])(
+    "workflow get never falls back to a personal session for $name",
+    async ({ state }) => {
+      const result = await runOrgCli(["org", "jive-sh", "workflow", "release", "get"], state);
+      expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+      expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0 });
+    },
+  );
 
   test("a cached workflow cannot replace a sign-in or override a permission refusal", async () => {
     const command = ["org", "jive-sh", "workflow", "release", "get"];
