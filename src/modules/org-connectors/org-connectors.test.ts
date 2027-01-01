@@ -1119,6 +1119,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     readonly afterDiscovery: "unchanged" | "expired" | "refused";
     readonly stdinText: string;
     readonly maybeOnReply: e.Option.Option<OnResult>;
+    readonly maybeWorkflowRefusal: e.Option.Option<string>;
     readonly connectReply: ConnectResult;
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
@@ -1142,6 +1143,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     afterDiscovery: "unchanged",
     stdinText: "",
     maybeOnReply: e.Option.none(),
+    maybeWorkflowRefusal: e.Option.none(),
     connectReply: connected,
     pollReplies: [connected],
     prompt: NON_INTERACTIVE_PROMPT,
@@ -1275,6 +1277,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const fakeServer = JiveServerImpl.mockLayer({
       *listOrganizationWorkflows() {
         calls.workflowReads += 1;
+        if (e.Option.isSome(state.maybeWorkflowRefusal)) {
+          return yield* new JiveServerRefused({ call: "workflowView:list", reason: state.maybeWorkflowRefusal.value });
+        }
         return installed;
       },
       *organizationIdentity() {
@@ -2028,6 +2033,54 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(await tab("sentry", "--input=mode=")).toBe("--input=mode=auto\n--input=mode=manual\n");
     expect((await runOrgCli(["--compgen", "org", "elsewhere", "connect", ""], SIGNED_IN)).stdout.trim()).toBe("");
     expect((await runOrgCli(["--compgen", "org", "jive-sh", "connect", ""], { ...SIGNED_IN, mode: "signedOut" })).stdout.trim()).toBe("");
+  });
+
+  test("workflow help and Tab expose only the operations with handlers", async () => {
+    const command = ["org", "jive-sh", "workflow"];
+    const help = await runOrgCli([...command, "--help"], SIGNED_IN);
+    expect(help.exit).toEqual(e.Exit.void);
+    expect(help.stdout).toContain("workflow list | workflow <workflow> get [--input <field>[=<choice>]]");
+    expect(help.stdout).not.toMatch(/\b(counts|task|move-to)\b/);
+    expect(help.calls.workflowReads).toBe(0);
+    const tab = async (...words: ReadonlyArray<string>) => (await runOrgCli(["--compgen", ...command, "release", ...words], SIGNED_IN)).stdout;
+    expect(await tab("")).toBe("get\n");
+    expect(await tab("task", "")).toBe("");
+    expect(await tab("get", "--input", "region", "=", "e")).toBe("eu\n");
+  });
+
+  test.each([
+    { words: ["counts"] },
+    { words: ["task", "list"] },
+    { words: ["task", "create", "--fields", "{}"] },
+    { words: ["task", "abc", "get"] },
+    { words: ["task", "abc", "notes"] },
+    { words: ["task", "abc", "move-to", "review"] },
+  ])("the CLI refuses unwired $words before reading workflow data or invoking a connector", async ({ words }) => {
+    const result = await runOrgCli(["org", "jive-sh", "workflow", "release", ...words], SIGNED_IN);
+    expect(errorsOf(result.exit)).toEqual(only(BadArgumentError));
+    expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0, discoverUser: 0, discoverCi: 0, invokeUser: [], invokeCi: [] });
+  });
+
+  test.each([
+    { name: "CI job", state: AS_JOB },
+    { name: "job without environment markers", state: { ...AS_JOB, env: {} } },
+    ...missingLoginCases,
+  ])("workflow get never falls back to a personal session for $name", async ({ state }) => {
+    const result = await runOrgCli(["org", "jive-sh", "workflow", "release", "get"], state);
+    expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+    expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0 });
+  });
+
+  test("a cached workflow cannot replace a sign-in or override a permission refusal", async () => {
+    const command = ["org", "jive-sh", "workflow", "release", "get"];
+    const signedOut = await runOrgCli(command, { ...SIGNED_IN, mode: "signedOut" });
+    expect(errorsOf(signedOut.exit)).toEqual(only(NotLoggedInError));
+    expect(signedOut.calls.workflowReads).toBe(0);
+    const reason = "Only a member of this organization may read its workflows.";
+    const denied = await runOrgCli(command, { ...SIGNED_IN, maybeWorkflowRefusal: e.Option.some(reason) });
+    expect(errorsOf(denied.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: reason }]);
+    expect(denied.calls).toMatchObject({ workflowReads: 1, userChecks: 1, invokeUser: [], invokeCi: [] });
+    expect(denied.logs.join("")).not.toContain("release (installed)");
   });
 
   test("Tab offers workflow inputs and choices only for a matching package version", async () => {
