@@ -307,13 +307,13 @@ describe("jive in a workspace", () => {
     expect(notLoaded).toEqual(new BadArgumentError({ argument: "repo", reason: `There is no repo "@acme/gadget" in this workspace` }));
   });
 
-  test("unload removes the submodule, its entry and its git directory", async () => {
+  test("unload protects the package and its untracked files", async () => {
     expect(errorOf((await runJive(["pkg", "unload", "acme", "widget", "extra"])).exit)).toBeInstanceOf(BadArgumentError);
     expect(existsSync(widget())).toBe(true);
-    expect((await runJive(["pkg", "unload", "acme", "widget"])).exit).toEqual(e.Exit.void);
-    expect(existsSync(widget())).toBe(false);
-    expect(readFileSync(path.join(workspace, ".gitmodules"), "utf8")).not.toContain("acme/widget");
-    expect(existsSync(path.join(workspace, ".git", "modules", "packages", "@acme", "widget"))).toBe(false);
+    expect(errorOf((await runJive(["pkg", "unload", "acme", "widget"])).exit)).toBeInstanceOf(BadPreconditionsError);
+    expect(readFileSync(path.join(widget(), "ran-here.txt"), "utf8").trim()).toBe(widget());
+    expect(readFileSync(path.join(workspace, ".gitmodules"), "utf8")).toContain("acme/widget");
+    expect(existsSync(path.join(widget(), ".git"))).toBe(true);
   });
 
   test("outside a workspace, a command says so", async () => {
@@ -456,7 +456,13 @@ describe("jive in the nearest git repository", () => {
     expect(readFileSync(path.join(inner, "packages", "decomp-project-image", "ran-here.txt"), "utf8").trim()).toBe(
       path.join(inner, "packages", "decomp-project-image"),
     );
-    expect((await runJiveIn(inner, ["unload", "acme", "decomp-project-image"])).exit).toEqual(e.Exit.void);
+    const unload = ["unload", "acme", "decomp-project-image"];
+    expect(errorOf((await runJiveIn(inner, unload)).exit)).toBeInstanceOf(BadPreconditionsError);
+    const checkout = path.join(inner, "packages", "decomp-project-image");
+    expect(readFileSync(path.join(checkout, "ran-here.txt"), "utf8").trim()).toBe(checkout);
+    rmSync(path.join(checkout, "ran-here.txt"));
+    sh(["git", "-c", "commit.gpgSign=false", "commit", "-qm", "record the package"], inner);
+    expect((await runJiveIn(inner, unload)).exit).toEqual(e.Exit.void);
     expect(existsSync(path.join(inner, "packages", "decomp-project-image"))).toBe(false);
     expect(existsSync(path.join(outer, "packages", "jive-abstract-library"))).toBe(true);
   }, 60_000);

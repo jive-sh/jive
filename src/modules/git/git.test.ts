@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from 
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import { currentEnvironment, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadPreconditionsError } from "@/errors";
@@ -379,4 +379,137 @@ test.each([
   { url: "", names: "none" },
 ])("the GitHub repository $url names", ({ url, names }) => {
   expect(e.Option.match(repoOfGitHubRemote(url), { onNone: () => "none", onSome: String })).toBe(names);
+});
+
+describe("unloading a submodule", () => {
+  const repo = new RepoIdentifier("acme", "widget");
+  const relative = "packages/@acme/widget";
+  const checkout = path.join(root, relative);
+  const database = path.join(root, ".git", "modules", relative);
+  const source = path.join(scratch, "widget-source");
+  const manifest = path.join(checkout, "package.json");
+  const metadata = path.join(root, ".gitmodules");
+  const workspaceLock = path.join(root, ".git", "index.lock");
+
+  beforeEach(() => {
+    if (!existsSync(source)) {
+      mkdirSync(source);
+      git(source, "init", "-q");
+      writeFileSync(path.join(source, "package.json"), '{"name":"@acme/widget"}\n');
+      writeFileSync(path.join(source, ".gitignore"), ".private/\n");
+      mkdirSync(path.join(source, "src"));
+      writeFileSync(path.join(source, "src", "index.ts"), "export {}\n");
+      git(source, "add", ".");
+      git(source, "commit", "-qm", "original");
+    }
+    git(root, "submodule", "add", "-q", source, relative);
+    git(root, "config", "-f", ".gitmodules", `submodule.${relative}.url`, "https://github.com/acme/widget");
+    git(root, "add", ".gitmodules");
+    git(root, "commit", "-qm", "workspace");
+  });
+
+  const snapshot = () =>
+    [metadata, path.join(root, ".git", "index"), path.join(root, ".git", "config"), path.join(checkout, ".git"), manifest,
+      ...["HEAD", "config", "index"].map((name) => path.join(database, name))].map((file) => readFileSync(file));
+
+  async function refused() {
+    const before = snapshot();
+    const operations: ReadonlyArray<keyof Pick<IGit, "checkSubmoduleRemoval" | "removeSubmodule">> = ["checkSubmoduleRemoval", "removeSubmodule"];
+    for (const operation of operations) {
+      const failure = await use(function* (service) {
+        return yield* e.Effect.flip(e.Effect.gen(() => service[operation](repo)));
+      });
+      expect(failure).toBeInstanceOf(BadPreconditionsError);
+      expect(snapshot()).toEqual(before);
+    }
+    expect(echoed).toEqual([]);
+  }
+
+  test.each([
+    { change: "tracked", prepare: () => writeFileSync(manifest, "edit") },
+    { change: "staged", prepare: () => { writeFileSync(manifest, "staged"); git(checkout, "add", "package.json"); } },
+    { change: "assume-unchanged", prepare: () => { git(checkout, "update-index", "--assume-unchanged", "package.json"); writeFileSync(manifest, "hidden"); } },
+    { change: "skip-worktree", prepare: () => { git(checkout, "update-index", "--skip-worktree", "package.json"); writeFileSync(manifest, "hidden"); } },
+    { change: "a checkout lock", prepare: () => writeFileSync(path.join(database, "index.lock"), "busy") },
+    { change: "a .gitmodules lock", prepare: () => writeFileSync(metadata + ".lock", "busy") },
+    { change: "an uncommitted registration", prepare: () => git(root, "config", "-f", ".gitmodules", "submodule.extra.path", "packages/new") },
+    { change: "a second path", prepare: () => {
+      git(root, "config", "-f", ".gitmodules", "--add", `submodule.${relative}.path`, relative);
+      git(root, "commit", "-qam", "duplicate");
+    } },
+    { change: "an ambiguous repository", prepare: () => {
+      git(root, "config", "-f", ".gitmodules", "submodule.other.url", "https://github.com/acme/widget.git");
+      git(root, "config", "-f", ".gitmodules", "submodule.other.path", "packages/other");
+      git(root, "commit", "-qam", "duplicate");
+    } },
+    { change: "a second repository embedded in a tracked directory", prepare: () => git(path.join(checkout, "src"), "init", "-q") },
+  ])("refuses $change without changing either repository", async ({ prepare }) => {
+    prepare();
+    await refused();
+  });
+
+  test("a locked workspace and a retry after a new edit both preserve the checkout", async () => {
+    writeFileSync(workspaceLock, "busy");
+    await refused();
+    expect(readFileSync(workspaceLock, "utf8")).toBe("busy");
+    rmSync(workspaceLock);
+    const edit = path.join(checkout, "untracked.ts");
+    writeFileSync(edit, "new work");
+    await refused();
+    expect(readFileSync(edit, "utf8")).toBe("new work");
+  });
+
+  test("checks ignored files again after a successful preflight", async () => {
+    await use((service) => service.checkSubmoduleRemoval(repo));
+    mkdirSync(path.join(checkout, ".private"));
+    const edit = path.join(checkout, ".private", "notes");
+    writeFileSync(edit, "local");
+    await refused();
+    expect(readFileSync(edit, "utf8")).toBe("local");
+  });
+
+  test("protects an ignored file inside a nested submodule even when Git ignores the submodule", async () => {
+    git(checkout, "submodule", "add", "-q", source, "nested");
+    git(checkout, "commit", "-qm", "nested");
+    git(root, "commit", "-qam", "update link");
+    git(checkout, "config", "submodule.nested.ignore", "all");
+    const nested = path.join(checkout, "nested");
+    await use((service) => service.checkSubmoduleRemoval(repo));
+    mkdirSync(path.join(nested, ".private"));
+    const edit = path.join(nested, ".private", "notes");
+    writeFileSync(edit, "nested work");
+    await refused();
+    expect(readFileSync(edit, "utf8")).toBe("nested work");
+    expect(git(nested, "rev-parse", "HEAD")).toBe(git(source, "rev-parse", "HEAD"));
+  });
+
+  test("protects an unrecorded local commit, including a detached HEAD", async () => {
+    git(checkout, "checkout", "-q", "--detach");
+    git(checkout, "commit", "-qm", "only here", "--allow-empty");
+    const head = git(checkout, "rev-parse", "HEAD");
+    git(root, "config", `submodule.${relative}.ignore`, "all");
+    await refused();
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(head);
+    git(root, "update-index", "--cacheinfo", `160000,${head},${relative}`);
+    await refused();
+  });
+
+  test("clean removal stages only the submodule removal and keeps local-only refs, objects and unrelated work", async () => {
+    git(checkout, "checkout", "-qb", "unpublished");
+    git(checkout, "commit", "-qm", "local", "--allow-empty");
+    const local = git(checkout, "rev-parse", "HEAD");
+    git(checkout, "checkout", "-q", "-");
+    writeFileSync(path.join(root, "unrelated"), "keep");
+    git(root, "add", "unrelated");
+    const before = snapshot();
+    await use((service) => service.checkSubmoduleRemoval(repo));
+    expect(snapshot()).toEqual(before);
+    await use((service) => service.removeSubmodule(repo));
+    expect(echoed.map((command) => command.arguments)).toEqual([["rm", "--", relative]]);
+    expect(existsSync(checkout)).toBe(false);
+    expect(readFileSync(metadata, "utf8")).not.toContain(relative);
+    expect(git(root, "ls-files", "--", relative)).toBe("");
+    expect(git(root, "show", ":unrelated")).toBe("keep");
+    expect(git(root, `--git-dir=${database}`, `--work-tree=${root}`, "rev-parse", "--verify", "refs/heads/unpublished^{commit}")).toBe(local);
+  });
 });
