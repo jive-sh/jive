@@ -48,7 +48,6 @@ interface Run {
   readonly as: Caller;
   readonly stdin: string;
   readonly args: ReadonlyArray<string>;
-  readonly completionCatalog?: DiscoveredCatalog;
 }
 
 /** Each connector name connects its own way. */
@@ -113,8 +112,9 @@ function answerOf(request: FakeRequest): Response {
 }
 
 async function transcript(
-  { as, stdin, args, completionCatalog = cachedCatalog }: Run,
+  { as, stdin, args }: Run,
   answer: (request: FakeRequest) => Response = answerOf,
+  completionCatalog: DiscoveredCatalog = cachedCatalog,
 ): Promise<string> {
   const lines: Array<string> = [];
   let requests = 0;
@@ -569,24 +569,23 @@ const callers = [
   { as: "job", token: jobToken },
 ] satisfies Array<{ as: "user" | "job"; token: string }>;
 
-interface NamedRun {
-  readonly as?: "user" | "job";
-  readonly args: Run["args"];
-  readonly discovery?: typeof DiscoveredCatalog.Encoded;
-  readonly refuseAction?: boolean;
-}
-
-async function namedRun({ as = "user", args, discovery = as === "job" ? jobDiscovery : generated, refuseAction = false }: NamedRun) {
+async function namedRun(
+  args: Run["args"],
+  as: "user" | "job" = "user",
+  discovery: typeof DiscoveredCatalog.Encoded = as === "job" ? jobDiscovery : generated,
+  outcome: "success" | "refused" = "success",
+) {
   const requests: Array<FakeRequest> = [];
   const completionCatalog = e.Schema.decodeUnknownSync(DiscoveredCatalog)(discovery);
-  const output = await transcript({ as, stdin: "", args, completionCatalog }, (request) => {
+  const answer = (request: FakeRequest) => {
     requests.push(request);
     const { path } = convexCall(request);
     if (path === "connectors:discover") return convexSuccess(discovery);
-    if (path === "connectors:on" && refuseAction) return convexSuccess({ status: "refused", reason: "This repository cannot read the pull request" });
+    if (path === "connectors:on" && outcome === "refused") return convexSuccess({ status: "refused", reason: "This repository cannot read the pull request" });
     return answerOf(request);
-  });
-  if (args[0] === "--compgen" || args.includes("--help")) {
+  };
+  const output = await transcript({ as, stdin: "", args }, answer, completionCatalog);
+  if (e.Option.contains(e.Array.head(args), "--compgen") || args.includes("--help")) {
     expect(requests).toEqual([]);
     return { output, actions: [] };
   }
@@ -609,7 +608,7 @@ async function namedRun({ as = "user", args, discovery = as === "job" ? jobDisco
   return { output, actions: actions.map(convexCall) };
 }
 
-const namedCommand = (...args: ReadonlyArray<string>) => namedRun({ args });
+const namedCommand = (...args: ReadonlyArray<string>) => namedRun(args);
 const complete = async (...words: ReadonlyArray<string>) => (await namedCommand(...tab(...words))).output;
 const decodeJson = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown));
 
@@ -618,8 +617,9 @@ test.each([
   { name: "legacy", discovery: legacy },
 ])("connector list --json and the daemon snapshot preserve the $name discovery response", async ({ discovery }) => {
   const snapshot = e.Schema.decodeUnknownSync(CompletionSnapshot)({ index: { format: 1, packages: [] }, organizations: ["acme"], catalog: discovery });
-  expect(e.Schema.encodeSync(CompletionSnapshot)(snapshot).catalog).toEqual(discovery);
-  const { output, actions } = await namedRun({ discovery, args: ["org", "acme", "connector", "list", "--json"] });
+  const maybeCatalog = e.Option.fromUndefinedOr(e.Schema.encodeSync(CompletionSnapshot)(snapshot).catalog);
+  expect(e.Option.getOrThrow(maybeCatalog)).toEqual(discovery);
+  const { output, actions } = await namedRun(["org", "acme", "connector", "list", "--json"], "user", discovery);
   expect(actions).toEqual([]);
   expect(output).toEndWith("exit 0");
   const json = e.Option.getOrThrow(e.Array.last(output.split("stdout "))).replace(/\nexit 0$/, "");
@@ -655,7 +655,7 @@ const calls = [
 test.each(calls)("generated and original spellings send identical authenticated $name requests", async ({ words, original, expected }) => {
   for (const { as, token } of callers) {
     for (const args of [words, original]) {
-      const run = await namedRun({ as, args });
+      const run = await namedRun(args, as);
       expect(run.output).toEndWith("exit 0");
       expect(run.actions).toEqual([{ path: "connectors:on", args: { sessionToken: token, ...expected } }]);
     }
@@ -665,7 +665,7 @@ test.each(calls)("generated and original spellings send identical authenticated 
 const pullTargets = [{ target: "git-host.pull-request" }, { target: "git-host.pullRequest" }];
 test.each(pullTargets)("$target preserves an explicit connection ID for both session types", async ({ target }) => {
   for (const { as, token } of callers) {
-    const run = await namedRun({ as, args: on(target, "get", "--id", pull, "--connector", account.connectionId) });
+    const run = await namedRun(on(target, "get", "--id", pull, "--connector", account.connectionId), as);
     expect(run.output).toEndWith("exit 0");
     expect(run.actions).toEqual([{ path: "connectors:on", args: { sessionToken: token, ...pullArgs, connector: account.connectionId } }]);
   }
@@ -685,7 +685,7 @@ test.each([
     ],
   };
   for (const { target } of pullTargets) {
-    const run = await namedRun({ as: "job", discovery, args: on(target, "get", "--id", pull) });
+    const run = await namedRun(on(target, "get", "--id", pull), "job", discovery);
     expect(run.output).toContain('bound connection "demo.prod" for repository "421" is not active on acme');
     expect(run.output).toEndWith("exit 1");
     expect(run.actions).toEqual([]);
@@ -705,11 +705,11 @@ test.each(pullTargets)("$target cannot trigger a session exchange or personal fa
 
 test.each(pullTargets)("$target stops at a mismatched organization or a repository refusal without retrying", async ({ target }) => {
   const args = on(target, "get", "--id", pull);
-  const mismatch = await namedRun({ as: "job", args, discovery: { ...jobDiscovery, organization: "elsewhere" } });
+  const mismatch = await namedRun(args, "job", { ...jobDiscovery, organization: "elsewhere" });
   expect(mismatch.output).toContain("different organization");
   expect(mismatch.output).toEndWith("exit 1");
   expect(mismatch.actions).toEqual([]);
-  const refused = await namedRun({ as: "job", args, refuseAction: true });
+  const refused = await namedRun(args, "job", jobDiscovery, "refused");
   expect(refused.output).toContain("This repository cannot read the pull request");
   expect(refused.output).toEndWith("exit 1");
   expect(refused.actions).toEqual([{ path: "connectors:on", args: { sessionToken: jobToken, ...pullArgs } }]);
@@ -720,7 +720,7 @@ test("JSON uses canonical keys inside wrappers and flat operations", async () =>
     on("domain-host.record-set", "update", "--input", JSON.stringify(update)),
     on("domain-host.recordSet", "update", "--id", record, "--changes", JSON.stringify(update.changes)),
   ]) {
-    const run = await namedRun({ args });
+    const run = await namedRun(args);
     expect(run.output).toEndWith("exit 0");
     expect(run.actions).toEqual([{ path: "connectors:on", args: { sessionToken, provider: "domain-host", resource: "recordSet", action: "update", args: update } }]);
   }
@@ -750,7 +750,7 @@ beforeAll(() => {
 
 test.each(pageActions)("Pages jobs preserve $action JSON for every spelling", async ({ action, cli, args }) => {
   for (const spelling of new Set([action, cli])) {
-    const run = await namedRun({ as: "job", args: on("static-site-host.site", spelling, "--input", `@$scratch/${action}.json`) });
+    const run = await namedRun(on("static-site-host.site", spelling, "--input", `@$scratch/${action}.json`), "job");
     expect(run.output).toEndWith("exit 0");
     expect(run.actions).toEqual([{ path: "connectors:on", args: { sessionToken: jobToken, provider: "static-site-host", resource: "site", action, args } }]);
   }
@@ -769,7 +769,7 @@ test.each(setupCatalogs)("deployment setup stays out of commands, hints and Tab 
   ];
   for (const { as } of callers) {
     for (const args of commands) {
-      const run = await namedRun({ as, discovery, args });
+      const run = await namedRun(args, as, discovery);
       expect(run.actions).toEqual([]);
       expect(run.output).toEndWith("exit 1");
       expect(run.output).toContain('unknown action "setup"');
@@ -778,10 +778,10 @@ test.each(setupCatalogs)("deployment setup stays out of commands, hints and Tab 
     }
   }
   for (const target of ["package-registry.package", "static-site-host.site"]) {
-    const actions = await namedRun({ discovery, args: tab("on", target, "") });
+    const actions = await namedRun(tab("on", target, ""), "user", discovery);
     expect(actions.output).toContain("stdout create\nget\nlist\n");
     expect(actions.output).not.toContain("setup");
-    const flags = await namedRun({ discovery, args: tab("on", target, "setup", "--") });
+    const flags = await namedRun(tab("on", target, "setup", "--"), "user", discovery);
     expect(flags.output).toBe("stdout --connector\n--input\n--workflow\n\nexit 0");
   }
 });
@@ -799,7 +799,7 @@ test.each([
     { path: "connectors:on", args: { sessionToken, provider: "workpool", resource: "task", action: "create", workflow: "dispatch", args: { spec: taskSpec } } },
   ]);
 
-  const job = await namedRun({ as: "job", args: [...createTask, "--workflow", "dispatch", flag, JSON.stringify(json)] });
+  const job = await namedRun([...createTask, "--workflow", "dispatch", flag, JSON.stringify(json)], "job");
   expect(job.output).toContain("CI jobs may not pass --workflow");
   expect(job.output).toEndWith("exit 1");
   expect(job.actions).toEqual([]);
@@ -808,7 +808,7 @@ test.each([
 test.each(callers)("workpool.task JSON alone sets no routing selector for a $as session", async ({ as, token }) => {
   for (const { taskId, flowId } of [{ taskId: "--task-id", flowId: "--flow-id" }, { taskId: "--taskId", flowId: "--flowId" }]) {
     const args = [...createTask, "--spec", JSON.stringify({ workflow: "refine" }), "--pool", "agents", taskId, "task-42", "--step", "draft", flowId, "flow-42"];
-    const run = await namedRun({ as, args });
+    const run = await namedRun(args, as);
     expect(run.output).toEndWith("exit 0");
     expect(run.actions).toEqual([
       { path: "connectors:on", args: { sessionToken: token, provider: "workpool", resource: "task", action: "create", args: { spec: taskSpec } } },
@@ -846,7 +846,7 @@ const connectAction = { path: "connectors:connect", args: { sessionToken, connec
 
 test("connect resolves both resource spellings and human lists show only generated targets", async () => {
   for (const args of [generatedConnect, originalConnect]) {
-    const run = await namedRun({ args });
+    const run = await namedRun(args);
     expect(run.output).toEndWith("exit 0");
     expect(run.actions).toEqual([connectAction]);
   }
@@ -894,7 +894,7 @@ test.each([
     args: on("static-site-host.site", "stage-files", "--input", JSON.stringify({ ...site, files: [{ path: "index.html", "content-base64": "SGk=" }] })),
   },
 ])("CLI spellings are invalid JSON keys for a $name", async ({ args }) => {
-  const run = await namedRun({ args });
+  const run = await namedRun(args);
   expect(run.actions).toEqual([]);
   expect(run.output).toEndWith("exit 1");
 });
@@ -904,7 +904,7 @@ test.each([
   { first: "--owner-immutable-id", second: "--ownerImmutableId" },
 ])("source access rejects $first followed by $second before dispatch", async ({ first, second }) => {
   const args = on("git-host.repository", "source-write-access", "--id", pin.id, "--repository-immutable-id", "00123", first, "0042", `${second}=other`);
-  const run = await namedRun({ as: "job", args });
+  const run = await namedRun(args, "job");
   expect(run.actions).toEqual([]);
   expect(run.output).toEndWith("exit 1");
   expect(run.output).toContain("--owner-immutable-id");
@@ -918,7 +918,7 @@ test.each([
   { name: "operation", collision: "action", args: on("static-site-host.site", "published-files", "--id", site.id) },
   { name: "flag", collision: "flag", args: on("static-site-host.site", "publish", "--expected-head-sha", "abc") },
 ] satisfies Array<{ name: string; collision: CatalogKind; args: Run["args"] }>)("rejects an ambiguous $name even when one declaration matches literally", async ({ args, collision }) => {
-  const { output, actions } = await namedRun({ args, discovery: discoveryForNames(collision) });
+  const { output, actions } = await namedRun(args, "user", discoveryForNames(collision));
   expect(actions).toEqual([]);
   expect(output).toEndWith("exit 1");
   expect(output).toMatch(/ambiguous|more than one|multiple|colli[ds]/i);
@@ -959,10 +959,10 @@ test("Tab shows generated spellings and recognizes flags already supplied by eit
 });
 
 test.each(calls)("without metadata only the original $name command dispatches", async ({ words, original, expected }) => {
-  const exact = await namedRun({ args: original, discovery: legacy });
+  const exact = await namedRun(original, "user", legacy);
   expect(exact.output).toEndWith("exit 0");
   expect(exact.actions).toEqual([{ path: "connectors:on", args: { sessionToken, ...expected } }]);
-  const guessed = await namedRun({ args: words, discovery: legacy });
+  const guessed = await namedRun(words, "user", legacy);
   expect(guessed.output).toEndWith("exit 1");
   expect(guessed.actions).toEqual([]);
 });
@@ -972,16 +972,16 @@ test.each([
   { name: "action", args: on("static-site-host.site", "published-files", "--id", site.id) },
   { name: "requested resource", args: generatedConnect },
 ])("without metadata a guessed $name cannot dispatch even if all other inputs are exact", async ({ args }) => {
-  const run = await namedRun({ args, discovery: legacy });
+  const run = await namedRun(args, "user", legacy);
   expect(run.output).toEndWith("exit 1");
   expect(run.actions).toEqual([]);
 });
 
 test("without metadata connect, listing and cached suggestions retain exact catalog names", async () => {
-  const exact = await namedRun({ args: originalConnect, discovery: legacy });
+  const exact = await namedRun(originalConnect, "user", legacy);
   expect(exact.output).toEndWith("exit 0");
   expect(exact.actions).toEqual([connectAction]);
-  const oldOutput = async (...args: ReadonlyArray<string>) => (await namedRun({ args, discovery: legacy })).output;
+  const oldOutput = async (...args: ReadonlyArray<string>) => (await namedRun(args, "user", legacy)).output;
   for (const args of [["org", "acme", "connectors"], tab("on", ""), tab("connect", "demo", "--resource", "")]) {
     const output = await oldOutput(...args);
     expect(output).toContain("domain-host.recordSet");

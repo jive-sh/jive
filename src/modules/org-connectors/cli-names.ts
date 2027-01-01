@@ -29,7 +29,7 @@ function candidates(names: ReadonlyArray<CliName>): ReadonlyArray<string> {
 }
 
 export function resourceName(type: SerializedResourceType): string {
-  return type.cli === undefined ? type.name : type.cli.name;
+  return e.Option.match(e.Option.fromUndefinedOr(type.cli), { onNone: () => type.name, onSome: ({ name }) => name });
 }
 
 type Catalog = Pick<DiscoveredCatalog, "connectors">;

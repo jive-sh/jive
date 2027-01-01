@@ -9,6 +9,7 @@ import {
   CONNECTOR_PACKAGE_PREFIX,
   actionInputSchemaOf,
   findDiscoveredConnector,
+  findFieldFlag,
   findMatchingBinding,
   isValidatorJson,
   parseResourceTarget,
@@ -66,9 +67,10 @@ export function completeOnWords(input: {
     if (flag.name === "connector" && e.Option.isSome(maybeValue)) maybeExplicitConnector = maybeValue;
     if (flag.name === "workflow" && e.Option.isSome(maybeValue)) maybeWorkflow = maybeValue;
   }
-  const inline = input.current.startsWith("--") && input.current.includes("=") ? e.Option.some(readFlagWord(input.current).name) : e.Option.none<string>();
-  if (e.Option.isSome(inline)) maybePendingFlag = inline;
-  const withPrefix = (value: string) => e.Option.match(inline, { onNone: () => value, onSome: (name) => `--${name}=${value}` });
+  const maybeInlineFlag =
+    input.current.startsWith("--") && input.current.includes("=") ? e.Option.some(readFlagWord(input.current).name) : e.Option.none<string>();
+  if (e.Option.isSome(maybeInlineFlag)) maybePendingFlag = maybeInlineFlag;
+  const withPrefix = (value: string) => e.Option.match(maybeInlineFlag, { onNone: () => value, onSome: (name) => `--${name}=${value}` });
 
   // Completing the value of `--connector`: filter strictly to active connections implementing `<resource-provider>`.
   if (e.Option.contains(maybePendingFlag, "connector")) {
@@ -121,7 +123,7 @@ export function completeOnWords(input: {
       candidates.add("--id");
     }
     if (schema.workflowInSpec && !givenFlags.has("spec")) candidates.add("--spec");
-    const used = new Set([...givenFlags].map((name) => schema.flags.get(name)?.wire));
+    const used = new Set(e.Array.getSomes([...givenFlags].map((name) => findFieldFlag(schema, name))).map(({ wire }) => wire));
     for (const { wire, cli, negated } of schema.flags.values()) {
       if (negated || SERVER_RESERVED_FIELDS.has(wire) || used.has(wire)) continue;
       candidates.add(`--${cli}`);
@@ -166,8 +168,11 @@ function fieldValidatorForCompletion(schema: ActionInputSchema, fieldName: strin
   if (schema.mode === "wrapped" && schema.hasId && fieldName === "id") {
     return e.Option.some({ type: "string" });
   }
-  const flag = schema.flags.get(fieldName);
-  return flag === undefined || flag.negated ? e.Option.none() : e.Option.some(flag.field.fieldType);
+  return e.pipe(
+    findFieldFlag(schema, fieldName),
+    e.Option.filter(({ negated }) => !negated),
+    e.Option.map(({ field }) => field.fieldType),
+  );
 }
 
 function valueCandidatesForValidator(validator: unknown): ReadonlyArray<string> {
