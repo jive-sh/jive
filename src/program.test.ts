@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -627,7 +627,7 @@ describe("jive in the nearest git repository", () => {
     return { root, app, inner, leaf };
   }
 
-  async function loopbackRegistry(name: string) {
+  async function loopbackRegistry(name: string, maybeRefusedGit: e.Option.Option<string> = e.Option.none()) {
     const locked = "1.0.0";
     const newer = "1.1.0";
     const tarball = (version: string) => `/${name}/-/${name}-${version}.tgz`;
@@ -685,6 +685,9 @@ describe("jive in the nearest git repository", () => {
         const real = yield* OSPlatform;
         return Object.assign(Object.create(real), {
           *spawnProcess(input: SpawnProcessInput) {
+            if (input.command === "git" && e.Option.contains(maybeRefusedGit, input.args.join(" "))) {
+              return { exitCode: 1, stdout: "", stderr: "fixture refused submodule removal" };
+            }
             if (input.command !== "bun") return yield* real.spawnProcess(input);
             const result = yield* real.spawnProcess({ ...input, maybeEnv: e.Option.some(env) });
             installs.push({ args: input.args, cwd: e.Option.getOrThrow(input.maybeCwd), exitCode: result.exitCode });
@@ -793,6 +796,95 @@ describe("jive in the nearest git repository", () => {
           expect(readFileSync(path.join(folder, "package.json"), "utf8")).toBe(JSON.stringify(manifest));
           expect(readFileSync(path.join(folder, "bun.lock"), "utf8")).toBe(lock);
         }
+      } finally {
+        registry.stop(true);
+      }
+    }, 30_000);
+  }
+
+  for (const { step, command } of [
+    { step: "deinit", command: "submodule deinit -f" },
+    { step: "rm", command: "rm -f" },
+  ]) {
+    test(`pkg unload preserves the checkout and both links when git ${step} fails and on retry`, async () => {
+      const { root, app, inner, leaf } = unpublishedWorkspace(`unload-git-${step}`);
+      const name = "decomp-project-image";
+      const relative = path.relative(root, app);
+      const removal = `${command} ${relative}`;
+      // Refuse deinit at the process boundary. For rm, let deinit run and have Git itself encounter a busy index.
+      const { registry, host, installs, requests, locked, url, tarball } = await loopbackRegistry(
+        name,
+        step === "deinit" ? e.Option.some(removal) : e.Option.none(),
+      );
+      try {
+        const indexLock = path.join(root, ".git/index.lock");
+        if (step === "rm") writeFileSync(indexLock, "busy", { flag: "wx" });
+        const sibling = "@acme/aoe2-in-browser";
+        const consumers = [
+          { folder: leaf, packageName: sibling },
+          { folder: inner, packageName: "@acme/inner" },
+        ].map(({ folder, packageName }) => {
+          const modules = path.join(folder, "node_modules");
+          const link = path.join(modules, name);
+          mkdirSync(modules);
+          symlinkSync(path.relative(modules, app), link, "dir");
+          writeFileSync(path.join(modules, "keep"), "user data");
+          writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: packageName, dependencies: { [name]: locked } }));
+          writeFileSync(path.join(folder, "bun.lock"), JSON.stringify({ lockfileVersion: 1, workspaces: { "": {} }, packages: {} }));
+          writeFileSync(path.join(folder, ".npmrc"), `registry=${url}\n`);
+          return { folder, modules, link };
+        });
+        const other = path.join(inner, "node_modules", sibling);
+        mkdirSync(path.dirname(other), { recursive: true });
+        symlinkSync(path.relative(path.dirname(other), leaf), other, "dir");
+        const source = path.join(app, "index.js");
+        writeFileSync(source, 'module.exports = "local edits";');
+        const gitDirectory = sh(["git", "rev-parse", "--absolute-git-dir"], app);
+        const file = (location: string) => (existsSync(location) ? e.Option.some(readFileSync(location, "utf8")) : e.Option.none<string>());
+        const snapshot = () => ({
+          checkout: file(source),
+          manifest: file(path.join(app, "package.json")),
+          gitFile: file(path.join(app, ".git")),
+          gitHead: file(path.join(gitDirectory, "HEAD")),
+          gitConfig: file(path.join(gitDirectory, "config")),
+          registered: file(path.join(root, ".git/config")),
+          gitmodules: file(path.join(root, ".gitmodules")),
+          index: sh(["git", "ls-files", "--stage"], root),
+          indexLock: file(indexLock),
+          sibling: realpathSync(other),
+          notes: file(path.join(root, "README.md")),
+          dependents: consumers.map(({ folder, modules, link }) => ({
+            target: e.pipe(
+              e.Option.fromUndefinedOr(lstatSync(link, { throwIfNoEntry: false })),
+              e.Option.filter((entry) => entry.isSymbolicLink()),
+              e.Option.map(() => readlinkSync(link)),
+            ),
+            resolved: existsSync(link) ? e.Option.some(realpathSync(link)) : e.Option.none<string>(),
+            content: file(path.join(link, "index.js")),
+            manifest: file(path.join(folder, "package.json")),
+            lock: file(path.join(folder, "bun.lock")),
+            registry: file(path.join(folder, ".npmrc")),
+            unrelated: file(path.join(modules, "keep")),
+          })),
+        });
+        const before = snapshot();
+        const args = ["pkg", "unload", "acme", name];
+        const first = await runJiveIn(root, args, NOBODY, host);
+        const afterFailure = snapshot();
+        const initialInstalls = installs.map(({ exitCode }) => exitCode);
+        writeFileSync(path.join(root, "README.md"), "edited after failure");
+        const retry = await runJiveIn(root, args, NOBODY, host);
+        const afterRetry = snapshot();
+        const failure = errorOf(first.exit);
+        expect(failure).toBeInstanceOf(BadPreconditionsError);
+        expect(failure instanceof BadPreconditionsError && failure.cause.includes(`git ${removal} exited with code`)).toBe(true);
+        expect(initialInstalls).toEqual([0, 0]);
+        expect(requests).toContain(tarball(locked));
+        expect(requests.filter((request) => request !== tarball(locked) && request !== `/${name}`)).toEqual([]);
+        for (const { cwd } of installs) expect(existsSync(cwd)).toBe(false);
+        expect(errorOf(retry.exit)).toBeInstanceOf(BadPreconditionsError);
+        const expectedRetry = { ...before, notes: e.Option.some("edited after failure") };
+        expect({ afterFailure, afterRetry }).toEqual({ afterFailure: before, afterRetry: expectedRetry });
       } finally {
         registry.stop(true);
       }
