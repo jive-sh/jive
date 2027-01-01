@@ -67,7 +67,7 @@ export class WorkflowTaskPages {
         })),
       });
     }
-    if (e.Option.isNone(page)) return this.accept(e.Option.getOrNull(page));
+    if (e.Option.isNone(page)) return this.missingTask();
     return this.accept({
       ...page.value,
       page: page.value.page.map(({ step, by, ...note }) => ({
@@ -99,7 +99,7 @@ export class WorkflowTaskPages {
 
     const result = decodeNotes(value);
     if (e.Result.isFailure(result)) return e.Result.fail(invalidPage);
-    if (e.Option.isNone(result.success)) return e.Result.fail("No such task in this workflow. Check the workflow and task ID.");
+    if (e.Option.isNone(result.success)) return this.missingTask();
     const page = result.success.value;
     // Distinct notes can have identical contents. Only the continuation cursor identifies progress.
     for (const note of page.page) {
@@ -107,6 +107,11 @@ export class WorkflowTaskPages {
       this.notes.push(note);
     }
     return this.advance(page, { _tag: "Notes", notes: this.notes });
+  }
+
+  private missingTask(): PageResult {
+    this.closed = true;
+    return e.Result.fail("No such task in this workflow. Check the workflow and task ID.");
   }
 
   private advance(page: Pick<typeof Tasks.Type, "isDone" | "continueCursor">, rows: WorkflowTaskRows): PageResult {

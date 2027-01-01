@@ -362,14 +362,16 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     yield* checkSession();
     const result = yield* e.Effect.result(effunct(() => decodeConvexReply(reply, e.Schema.Unknown))());
     if (e.Result.isFailure(result)) {
-      if (e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken) && this.organizationUrlCache.get(organization) === url) {
+      const maybeCachedUrl = e.Option.fromUndefinedOr(this.organizationUrlCache.get(organization));
+      if (e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken) && e.Option.contains(maybeCachedUrl, url)) {
         this.organizationUrlCache.delete(organization);
         this.organizationIdentityCache.delete(organization);
       }
       if (isWorkflowAccessRefused(reply.body) && "paginationOpts" in args) {
         return yield* refuse("You need permission to read this organization's workflows. Ask an owner for access.");
       }
-      return yield* ("paginationOpts" in args ? unavailable() : result.failure);
+      if ("paginationOpts" in args) return yield* unavailable();
+      return yield* result.failure;
     }
     // The SDK drops excess keys. Reject incomplete pages before it can erase Convex's split marker.
     if ("paginationOpts" in args && e.Option.contains(field(result.success, "pageStatus"), "SplitRequired")) {

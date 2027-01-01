@@ -91,7 +91,7 @@ async function write({ args, reply, mode, warm }: WriteCase) {
       e.Effect.provide(
         e.pipe(
           OrgConnectorsImpl.Layer,
-          e.Layer.provideMerge(workflowClient),
+          e.Layer.provideMerge(workflowClient(layer)),
           e.Layer.provideMerge(sessions),
           e.Layer.provideMerge(host),
           e.Layer.provideMerge(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),

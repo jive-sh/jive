@@ -1369,7 +1369,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const exit = await e.Effect.runPromise(
       e.pipe(
         Cli.run(jive, { version: "0.0.0-test" }),
-        e.Effect.provide(state.withWorkflowClient ? workflowClient : e.Layer.empty),
+        e.Effect.provide(state.withWorkflowClient ? workflowClient(e.Option.getOrThrow(state.maybeWorkflowServer).layer) : e.Layer.empty),
         e.Effect.provide(
           e.Logger.layer([
             e.Logger.make(({ message }) => {
@@ -2535,16 +2535,16 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(result.stdout).toBe('At 1970-01-01T00:00:03.000Z  Step "build"  "finished"\n' + noteLine + "\n");
   });
 
-  test.each([
-    { words: ["task", "list", "extra"] },
-    { words: ["task", "abc", "notes", "--event", "publish"] },
-  ])("providing the SDK still rejects malformed $words", async ({ words }) => {
-    const result = await runPages(words, []);
-    expect(errorsOf(result.exit)).toEqual(only(BadArgumentError));
-    expect(result.calls.userReads).toBe(0);
-    expect(result.requests).toEqual([]);
-    expect(result.stdout).toBe("");
-  });
+  test.each([{ words: ["task", "list", "extra"] }, { words: ["task", "abc", "notes", "--event", "publish"] }])(
+    "providing the SDK still rejects malformed $words",
+    async ({ words }) => {
+      const result = await runPages(words, []);
+      expect(errorsOf(result.exit)).toEqual(only(BadArgumentError));
+      expect(result.calls.userReads).toBe(0);
+      expect(result.requests).toEqual([]);
+      expect(result.stdout).toBe("");
+    },
+  );
 
   test("Tab offers workflow inputs and choices only for a matching package version", async () => {
     const tab = async (...words: ReadonlyArray<string>) => (await runOrgCli(["--compgen", "org", "jive-sh", "workflows", ...words], SIGNED_IN)).stdout;
