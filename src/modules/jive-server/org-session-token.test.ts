@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { convexUrl } from "@jive-sh/server-client";
 import * as e from "effect";
+import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
 import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
@@ -10,6 +11,198 @@ const jiveShDeployment = "https://jive-sh-org.convex.cloud";
 const jiveShSite = "https://jive-sh-org.convex.site";
 const ozymanDeployment = "https://ozyman42-org.convex.cloud";
 const ozymanSite = "https://ozyman42-org.convex.site";
+
+describe("Skill Sync classifier proxy", () => {
+  const session = { sessionToken: "jive_session_classifier_owner", expiresAt: Date.now() + 3_600_000 };
+  const action = { provider: "classifier", resource: "classifier", action: "classify" };
+  const classify = { ...action, args: { text: "hello" } };
+  const organization = "ozyman42";
+  const answered = {
+    status: "answered",
+    connection: { ref: "typesafe.main", connector: "typesafe", id: "main", mount: "typesafe", connectionId: "c1", source: "default" },
+    result: { label: "greeting" },
+  };
+
+  const fixture = (value: unknown) => {
+    const { layer, requests } = fakeServers((request) => {
+      if (request.url.startsWith(convexUrl) && convexCall(request).path === "organizations:list") {
+        return convexSuccess([{ name: organization, convexServer: { hosting: "managed", url: ozymanDeployment } }]);
+      }
+      if (request.url === `${ozymanDeployment}/api/action`) return value instanceof Response ? value : convexSuccess(value);
+      throw new Error(`Unexpected request: ${request.url}`);
+    });
+    const fullLayer = e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer));
+    const call = (args: unknown, kind: "query" | "mutation" | "action" = "action", target = organization) =>
+      e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const server = yield* modules.jiveServer;
+            return yield* server.proxyOrganizationWorkerFunction({
+              session,
+              organization: target,
+              path: CONNECTORS_ON_ACTION,
+              kind,
+              argsJson: JSON.stringify(args),
+            });
+          }),
+          e.Effect.result,
+          e.Effect.provide(fullLayer),
+        ),
+      );
+    return { call, requests };
+  };
+
+  test("only the selected organization receives the action with its derived token", async () => {
+    const expected = await deriveOrgSessionToken(session.sessionToken, organization);
+    for (const input of [classify, [{ ...classify, sessionToken: "" }]]) {
+      const { call, requests } = fixture(answered);
+      const result = await call(input);
+      expect(e.Result.isSuccess(result) ? result.success : result.failure).toEqual({
+        status: 200,
+        bodyJson: JSON.stringify({ status: "success", value: answered }),
+      });
+      expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", CONNECTORS_ON_ACTION]);
+      expect(e.Option.map(e.Array.get(requests, 1), (request) => ({ url: request.url, args: convexCall(request).args }))).toEqual(
+        e.Option.some({ url: `${ozymanDeployment}/api/action`, args: { ...classify, sessionToken: expected } }),
+      );
+    }
+  });
+
+  test("a missing membership never falls back to another organization", async () => {
+    const { call, requests } = fixture(answered);
+    const result = await call(classify, "action", "unlisted");
+    expect(e.Result.isFailure(result) ? result.failure : result.success).toMatchObject({ _tag: "JiveServerRefused", call: "organizations:list" });
+    expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list"]);
+  });
+
+  test("a denied grant is returned intact without a retry", async () => {
+    const refusal = { status: "refused", reason: "No classifier grant" };
+    const { call, requests } = fixture(refusal);
+    const result = await call(classify);
+    expect(e.Result.isSuccess(result) ? result.success : result.failure).toEqual({
+      status: 200,
+      bodyJson: JSON.stringify({ status: "success", value: refusal }),
+    });
+    expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", CONNECTORS_ON_ACTION]);
+  });
+
+  test("the caller cannot change the function kind, action, credentials or binding", async () => {
+    const { call, requests } = fixture(answered);
+    const invalid: ReadonlyArray<{ readonly kind: "query" | "mutation" | "action"; readonly input: unknown }> = [
+      { kind: "query", input: classify },
+      { kind: "mutation", input: classify },
+      { kind: "action", input: { ...classify, provider: "git-host" } },
+      { kind: "action", input: { ...classify, resource: "repository" } },
+      { kind: "action", input: { ...classify, action: "delete" } },
+      { kind: "action", input: { ...classify, connector: "other" } },
+      { kind: "action", input: { ...classify, workflow: "other" } },
+      { kind: "action", input: { ...classify, twoFactorApprovalId: "other" } },
+      { kind: "action", input: [{ ...classify, sessionToken: "spoofed" }] },
+      { kind: "action", input: { ...classify, extra: true } },
+      { kind: "action", input: { ...action, args: [] } },
+      { kind: "action", input: action },
+    ];
+    for (const { kind, input } of invalid) {
+      const result = await call(input, kind);
+      expect(e.Result.isFailure(result) ? result.failure : result.success).toMatchObject({
+        _tag: "JiveServerRefused",
+        call: CONNECTORS_ON_ACTION,
+        reason: "The worker proxy only allows classifier.classifier classify without overrides.",
+      });
+    }
+    expect(requests).toEqual([]);
+  });
+
+  test("a successful reply omits private fields outside the classifier contract", async () => {
+    const { call } = fixture(Response.json({ status: "success", value: { ...answered, challengeNonce: "private-nonce" }, logLines: ["private-log"] }));
+    const outcome = await call(classify);
+    expect(e.Result.isSuccess(outcome) ? outcome.success : outcome.failure).toEqual({
+      status: 200,
+      bodyJson: JSON.stringify({ status: "success", value: answered }),
+    });
+  });
+
+  test("a decoded credential in a classifier response key or value never reaches the worker", async () => {
+    const derived = await deriveOrgSessionToken(session.sessionToken, organization);
+    for (const credential of [session.sessionToken, derived]) {
+      for (const result of [{ label: credential }, { nested: [{ [credential]: "sample" }] }]) {
+        const json = JSON.stringify({ status: "success", value: { ...answered, result } });
+        const escaped = json.replace(credential, "\\u006a" + credential.slice(1));
+        expect(escaped).not.toContain(credential);
+        const { call, requests } = fixture(new Response(escaped));
+        const outcome = await call(classify);
+        expect(e.Result.isFailure(outcome) ? outcome.failure : outcome.success).toMatchObject({
+          _tag: "JiveServerRefused",
+          reason: "The server returned a credential in its reply.",
+        });
+        expect(JSON.stringify(outcome)).not.toContain(credential);
+        expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", CONNECTORS_ON_ACTION]);
+      }
+    }
+  });
+
+  test("malformed classifier replies and server errors expose no raw body", async () => {
+    for (const response of [
+      new Response("private-malformed"),
+      Response.json({ status: "error", errorMessage: "private-reason" }),
+      Response.json({ status: "success", value: { status: "answered", result: "private-result" } }),
+      Response.json({ status: "success", value: answered }, { status: 500 }),
+    ]) {
+      const { call } = fixture(response);
+      const outcome = await call(classify);
+      expect(e.Result.isFailure(outcome) ? outcome.failure : outcome.success).toMatchObject({
+        _tag: "JiveServerRefused",
+        reason: "The organization returned an invalid classifier response.",
+      });
+      expect(JSON.stringify(outcome)).not.toContain("private-");
+    }
+  });
+
+  test("a classifier challenge is refused once without forwarding the approval details", async () => {
+    const { call, requests } = fixture({
+      status: "two_factor_required",
+      connection: answered.connection,
+      challengeId: "private-id",
+      challengeNonce: "private-nonce",
+      webAuthnChallenge: "private-passkey",
+      argsHash: "private-hash",
+      reason: "private-reason",
+      actor: "agent",
+      provider: action.provider,
+      resourceType: action.resource,
+      connectorMount: answered.connection.mount,
+      instance: "main",
+      permission: "classify",
+      functionName: action.action,
+      changeSummary: "Classify",
+      actionLabel: "Classify",
+      resourceTypeLabel: "Classifier",
+      targetLabel: "Main",
+      expiresAt: Date.now() + 60_000,
+    });
+    const outcome = await call(classify);
+    expect(e.Result.isFailure(outcome) ? outcome.failure : outcome.success).toMatchObject({
+      _tag: "JiveServerRefused",
+      reason: "The classifier action requires approval.",
+    });
+    expect(JSON.stringify(outcome)).not.toContain("private-");
+    expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", CONNECTORS_ON_ACTION]);
+  });
+
+  test("if the server echoes either credential, the caller receives only a refusal", async () => {
+    const derived = await deriveOrgSessionToken(session.sessionToken, organization);
+    for (const token of [session.sessionToken, derived]) {
+      const { call, requests } = fixture({ ...answered, result: { label: token } });
+      const result = await call(classify);
+      expect(e.Result.isFailure(result) ? result.failure : result.success).toMatchObject({
+        _tag: "JiveServerRefused",
+        reason: "The server returned a credential in its reply.",
+      });
+      expect(JSON.stringify(result)).not.toContain(token);
+      expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", CONNECTORS_ON_ACTION]);
+    }
+  });
+});
 
 describe("deriveOrgSessionToken and worker proxy", () => {
   test("domain-separates derived tokens per organization and never matches raw sessionToken", async () => {

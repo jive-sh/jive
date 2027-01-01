@@ -1,9 +1,10 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import * as e from "effect";
 import { currentEnvironment } from "jive-abstract-library";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { jiveHomePaths } from "@/jive-home";
 import { version } from "../package.json";
 
 /** The `jive` entrypoint run as a process, as a person runs it; none of these commands reaches a network. */
@@ -22,10 +23,15 @@ Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
 afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
 async function jiveWithEnv(extraEnv: Readonly<Record<string, string>>, ...args: ReadonlyArray<string>) {
+  // Each test decides whether the CLI runs as a person or as a job, independent of the runner.
+  const env = { ...currentEnvironment() };
+  delete env["GITHUB_ACTIONS"];
+  delete env["ACTIONS_ID_TOKEN_REQUEST_URL"];
+  delete env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"];
   // Async spawn, so the test process stays responsive while the child runs.
   const proc = Bun.spawn(["bun", entrypoint, ...args], {
     cwd: workspace,
-    env: { ...currentEnvironment(), ...extraEnv },
+    env: { ...env, ...extraEnv },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -72,10 +78,13 @@ test("package and user menus keep summaries separate from instructions", async (
 });
 
 test("org offers init, SSH and lists connectors without a subcommand", async () => {
-  await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on", "ssh", "workflows"]);
+  await menu(["org", "acme"], ["connect", "connectors", "disconnect", "on", "ssh", "two-factor", "workflows"]);
+  await menu(["org", "acme", "two-factor"], ["deny", "list"]);
   const orgHelp = await jive("org", "--help");
   expect(orgHelp.exitCode).toBe(0);
   expect(orgHelp.stdout).toContain("jive org init [--connector <system>]");
+  expect(orgHelp.stdout).toContain("jive org <organization> two-factor list");
+  expect(orgHelp.stdout).toContain("jive org <organization> two-factor deny <challenge-id>");
   const initHelp = await jive("org", "init", "--help");
   expect(initHelp.exitCode).toBe(0);
   expect(initHelp.stdout).toContain("--connector <value>");
@@ -100,7 +109,14 @@ test("the overview stays compact with no arguments, -h and unknown commands", as
 
 test("grouped help keeps package examples and the CI sign-in flag", async () => {
   expect((await jive("pkg", "create", "--help")).stdout).toContain("jive pkg create [<kind>] [--repository <owner>/<name>]");
-  expect((await jive("user", "login", "--help")).stdout).toContain("--cicd");
+  for (const command of [["user", "login"], ["login"]]) {
+    const help = await jive(...command, "--help");
+    expect(help.stdout).toMatch(/--ci\b/);
+    expect(help.stdout).toContain("--cicd");
+    const mixed = await jive(...command, "--ci", "--cicd");
+    expect(mixed.exitCode).toBe(2);
+    expect(mixed.stderr).toContain("separately");
+  }
 });
 
 test("provision is no longer a command, even with valid arguments", async () => {
@@ -120,6 +136,26 @@ test("init and pkg load require no organization flag or environment selection", 
   const rejected = await jive("init", "--organization", "acme");
   expect(rejected.exitCode).toBe(2);
   expect(rejected.stderr).toContain("Unknown flag '--organization'");
+});
+
+test("workspace setup rejects both kinds of CI job before contacting the daemon or changing login state", async () => {
+  const home = mkdtempSync(path.join(workspace, "ci-home-"));
+  const { sessionFile } = jiveHomePaths(home);
+  mkdirSync(path.dirname(sessionFile), { recursive: true, mode: 0o700 });
+  for (const pipeline of [true, false]) {
+    const saved = JSON.stringify({ sessionToken: "saved-session", expiresAt: Date.now() + 60_000, ...(pipeline ? { pipeline: true } : {}) }) + "\n";
+    writeFileSync(sessionFile, saved, { mode: 0o600 });
+    const env = { HOME: home, GITHUB_ACTIONS: pipeline ? "false" : "true" };
+    for (const command of [["init"], ["load", "acme", "widget"], ["pkg", "load", "acme", "widget"]]) {
+      const result = await jiveWithEnv(env, ...command);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("cannot run in a CI job");
+      expect(result.stderr).not.toContain("git clone");
+      expect(result.stderr).not.toContain("daemon");
+      expect(result.stderr).not.toContain("saved-session");
+      expect(readFileSync(sessionFile, "utf8")).toBe(saved);
+    }
+  }
 });
 
 test("pkg load refuses before cloning when the daemon cannot resolve the GitHub owner", async () => {

@@ -1,14 +1,14 @@
 import { makeFunctionReference } from "convex/server";
 import * as e from "effect";
+import { OnActionArgsSchema, type ConnectorActionCall } from "jive-abstract-organization/app/connectors/on-client.js";
 
-/**
- * Function references, HTTP paths, and Effect schemas for the organization CLI v2 connector APIs
- * (`jive-abstract-organization@0.34.0`, `app/connectors/cli.ts`, `app/connectors/cli-tables.ts`,
- * and `app/connectors/functions.ts`).
- */
-
-export const CI_CONNECTORS_DISCOVER_PATH = "/ci/connectors/discover";
-export const CI_CONNECTORS_ON_PATH = "/ci/connectors/on";
+export {
+  connectorsOn,
+  OnResultSchema as OnResultValue,
+  ResolvedConnectionSchema as ResolvedConnectionValue,
+  type DecodedOnResult as OnResult,
+  type ResolvedConnection,
+} from "jive-abstract-organization/app/connectors/on-client.js";
 
 export const RequestedResource = e.Schema.Struct({
   provider: e.Schema.String,
@@ -175,6 +175,7 @@ export const DiscoveredBinding = e.Schema.Struct({
   resource: e.Schema.OptionFromOptionalKey(e.Schema.String),
   ref: e.Schema.String,
   connectionId: e.Schema.String,
+  unavailable: e.Schema.optionalKey(e.Schema.Literal(true)),
 });
 export type DiscoveredBinding = typeof DiscoveredBinding.Type;
 
@@ -272,30 +273,6 @@ export const DisconnectResultValue = e.Schema.Union([
 ]);
 export type DisconnectResult = typeof DisconnectResultValue.Type;
 
-export const ResolvedConnectionValue = e.Schema.Struct({
-  ref: e.Schema.String,
-  connector: e.Schema.String,
-  id: e.Schema.String,
-  mount: e.Schema.String,
-  connectionId: e.Schema.String,
-  source: e.Schema.Literals(["explicit", "binding", "default"]),
-});
-export type ResolvedConnection = typeof ResolvedConnectionValue.Type;
-
-export const OnResultValue = e.Schema.Union([
-  e.Schema.Struct({
-    status: e.Schema.Literal("answered"),
-    connection: ResolvedConnectionValue,
-    result: e.Schema.Unknown,
-  }),
-  e.Schema.Struct({
-    status: e.Schema.Literal("refused"),
-    reason: e.Schema.String,
-    connection: e.Schema.OptionFromOptionalKey(ResolvedConnectionValue),
-  }),
-]);
-export type OnResult = typeof OnResultValue.Type;
-
 export const connectorsDiscover = makeFunctionReference<"query", { readonly sessionToken: string }, DiscoverResult>("connectors:discover");
 
 const ConnectArguments = e.Schema.Struct({
@@ -365,31 +342,22 @@ export const disconnectArguments = ({ connection, forgetUnreadable }: { readonly
     forgetUnreadable: forgetUnreadable ? e.Option.some(true) : e.Option.none(),
   });
 
-/** An action on a resource, and the connection it goes through when the organization isn't to choose. */
-export interface OnRequest {
-  readonly provider: string;
-  readonly resource: string;
-  readonly action: string;
-  readonly maybeConnector: e.Option.Option<string>;
+/** CLI callers always supply an action payload. The transport owns authentication. */
+export type OnRequest = Pick<ConnectorActionCall, "provider" | "resource" | "action" | "maybeConnector"> & {
   readonly args: unknown;
-}
+};
 
-const OnArguments = e.Schema.Struct({
-  provider: e.Schema.String,
-  resource: e.Schema.String,
-  action: e.Schema.String,
-  connector: e.Schema.OptionFromOptionalKey(e.Schema.String),
-  workflow: e.Schema.OptionFromOptionalKey(e.Schema.String),
-  args: e.Schema.Unknown,
-});
-const encodeOnArguments = e.Schema.encodeSync(OnArguments);
+const encodeOnArguments = e.Schema.encodeSync(
+  e.Schema.Struct(e.Struct.pick(OnActionArgsSchema.fields, ["provider", "resource", "action", "connector", "workflow", "args"])),
+);
 
-export const connectorsOn = makeFunctionReference<"action", typeof OnArguments.Encoded & { readonly sessionToken: string }, OnResult>("connectors:on");
-
-/** `connectors:on`'s arguments, and the body of `CI_CONNECTORS_ON_PATH`, which takes no workflow. */
-export const onArguments = ({ maybeConnector, maybeWorkflow, ...request }: OnRequest & { readonly maybeWorkflow: e.Option.Option<string> }) =>
+/** Both transports send only action inputs. CI jobs omit the workflow and use repository bindings. */
+export const onArguments = ({ provider, resource, action, args, maybeConnector, maybeWorkflow }: OnRequest & Pick<ConnectorActionCall, "maybeWorkflow">) =>
   encodeOnArguments({
-    ...request,
+    provider,
+    resource,
+    action,
+    args: e.Option.some(args),
     connector: maybeConnector,
     workflow: maybeWorkflow,
   });

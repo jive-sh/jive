@@ -564,14 +564,14 @@ function connectorOfConnection({ catalog, provider, resource }: ActionTarget, sp
 
 /** The connector of a matching repository or workflow binding, when its connection is active and provides the resource. */
 function connectorByBinding({ catalog, provider, resource }: ActionTarget, binding: DiscoveredBinding): e.Result.Result<DiscoveredConnector, string> {
-  const maybeMatch = e.Option.orElse(findConnectionInCatalog(catalog, binding.connectionId), () => findConnectionInCatalog(catalog, binding.ref));
-  if (e.Option.isNone(maybeMatch)) {
+  // A nickname can be reused after disconnection. Only the original connection ID satisfies the binding.
+  const maybeConnector = e.Array.findFirst(catalog.connectors, ({ connections }) => connections.some((c) => c.connectionId === binding.connectionId));
+  if (e.Option.isSome(e.Option.fromUndefinedOr(binding.unavailable)) || e.Option.isNone(maybeConnector)) {
     return e.Result.fail(`bound connection "${binding.ref}" for ${binding.scopeKind} "${binding.scopeId}" is not active on ${catalog.organization}`);
   }
-  const { connector, connection } = maybeMatch.value;
-  return e.Option.isSome(resourceTypeOf(connector, provider, resource))
-    ? e.Result.succeed(connector)
-    : e.Result.fail(`bound connection "${connection.ref}" does not provide ${provider}.${resource}`);
+  return e.Option.isSome(resourceTypeOf(maybeConnector.value, provider, resource))
+    ? e.Result.succeed(maybeConnector.value)
+    : e.Result.fail(`bound connection "${binding.ref}" does not provide ${provider}.${resource}`);
 }
 
 /** The connector an action goes to when no connection is named: the provider's default, or else the first connected one that provides the resource. */

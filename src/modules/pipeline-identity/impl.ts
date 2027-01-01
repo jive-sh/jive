@@ -1,5 +1,5 @@
 import * as e from "effect";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform } from "jive-abstract-library";
 import { modules } from "@/modules";
@@ -22,7 +22,7 @@ export class GitHubActionsIdentityImpl extends implementing(modules.pipelineIden
     const maybeRequestToken = yield* osPlatform.readEnv(REQUEST_TOKEN_VARIABLE);
     if (e.Option.isNone(maybeRequestUrl) || e.Option.isNone(maybeRequestToken)) {
       return yield* e.Effect.fail(
-        `${REQUEST_URL_VARIABLE} and ${REQUEST_TOKEN_VARIABLE} are not set: \`jive user login --cicd\` runs in a GitHub Actions job` +
+        `${REQUEST_URL_VARIABLE} and ${REQUEST_TOKEN_VARIABLE} are required in a GitHub Actions job` +
           " with the `id-token: write` permission, which Jive's reusable pipeline grants its deploy job",
       );
     }
@@ -34,7 +34,8 @@ export class GitHubActionsIdentityImpl extends implementing(modules.pipelineIden
           HttpClientRequest.bearerToken(maybeRequestToken.value),
         ),
       ),
-      e.Effect.mapError((error) => `could not ${operation}: ${error.message}`),
+      e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      e.Effect.mapError(() => `could not ${operation}`),
     );
     if (response.status !== 200) {
       return yield* e.Effect.fail(`could not ${operation}: GitHub answered ${response.status}`);

@@ -11,22 +11,21 @@ import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DiscoveredCatalog } from "@/modules/jive-server/organization-connectors";
 import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
-import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
 import { SessionImpl } from "@/modules/session/impl";
 import { jive } from "@/program";
-import { convexCall, fakeServers, type FakeRequest } from "@/test-servers";
+import { convexCall, convexSuccess, fakeServers, type FakeRequest } from "@/test-servers";
 import { OrgConnectorsImpl } from "./impl";
 
 /**
  * What `jive org acme …` prints, exits with and sends, one snapshot per command line. The CLI, its parsing and its server
- * client are the real ones; the servers are fakes answering over HTTP, and the session and the job's ID token are made up.
+ * client are the real ones. The servers are fakes answering over HTTP with test user and job sessions.
  */
 
 const deployment = "https://acme-org.convex.cloud";
-const ciOrigin = "https://acme-org.convex.site";
+const jobToken = "the-job-session";
 const catalog = readFileSync(path.join(import.meta.dir, "transcript.catalog.json"), "utf8");
 
 const cachedCatalog = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(DiscoveredCatalog))(catalog);
@@ -40,7 +39,7 @@ beforeAll(() => {
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 type Caller = "user" | "user whose session ended" | "user of another organization" | "job" | "job not signed in" | "nobody";
-/** The session each person has; a job's is any. */
+/** Personal sessions that receive a different response. */
 const SESSION_TOKENS: Readonly<Record<string, string>> = {
   "user whose session ended": "an-ended-session",
   "user of another organization": "another-session",
@@ -71,17 +70,10 @@ const CONNECTED =
 const FAR = "9000000000000";
 const ANOTHER_ORG_TOKEN = await deriveOrgSessionToken("another-session", "acme");
 
+const success = (value: string) => new Response(`{ "status": "success", "value": ${value} }`);
+
 function answerOf(request: FakeRequest): Response {
-  const { url, text } = request;
-  const success = (value: string) => new Response(`{ "status": "success", "value": ${value} }`);
-  if (url === `${ciOrigin}/ci/connectors/discover`) return new Response(catalog);
-  if (url === `${ciOrigin}/ci/connectors/on`) {
-    return text.includes('"action":"poke"')
-      ? new Response('{ "status": "refused", "reason": "This repository may not poke" }', { status: 403 })
-      : new Response(
-          `{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "binding" }, "result": null }`,
-        );
-  }
+  const { url } = request;
   if (!url.startsWith(`${convexUrl}/api/`) && !url.startsWith(`${deployment}/api/`)) throw new Error(`Unexpected request: ${url}`);
   const { path: name, args } = convexCall(request);
   switch (name) {
@@ -89,8 +81,6 @@ function answerOf(request: FakeRequest): Response {
       if (args["sessionToken"] === "an-ended-session")
         return new Response('{ "status": "error", "errorMessage": "Uncaught ConvexError", "errorData": "The session token opens no live session." }');
       return success(`[{ "name": "acme", "convexServer": { "hosting": "managed", "url": "${deployment}" } }, { "name": "unhosted" }]`);
-    case "organizationBuildPlan:authenticatedUrl":
-      return success(args["name"] === "acme" ? `"${deployment}"` : "null");
     case "connectors:discover":
       return success(args["sessionToken"] === ANOTHER_ORG_TOKEN ? '{ "status": "refused", "reason": "Only members see its connectors" }' : catalog);
     case "connectors:connect":
@@ -105,6 +95,13 @@ function answerOf(request: FakeRequest): Response {
           : '{ "status": "disconnected", "connectionId": "demoMount:c2" }',
       );
     case "connectors:on":
+      if (args["sessionToken"] === jobToken) {
+        return args["action"] === "poke"
+          ? success('{ "status": "refused", "reason": "This repository may not poke" }')
+          : success(
+              '{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "binding" }, "result": null }',
+            );
+      }
       if (args["action"] === "remove") return success('{ "status": "refused", "reason": "It is still in use" }');
       return success(
         `{ "status": "answered", "connection": { "ref": "demo.prod", "connector": "demo", "id": "prod", "mount": "demoMount", "connectionId": "demoMount:c1", "source": "default" }, "result": { "id": "t1", "parent": null, "tags": [], "size": 1.5 } }`,
@@ -114,17 +111,17 @@ function answerOf(request: FakeRequest): Response {
   }
 }
 
-async function transcript({ as, stdin, args }: Run): Promise<string> {
+async function transcript({ as, stdin, args }: Run, answer: (request: FakeRequest) => Response = answerOf): Promise<string> {
   const lines: Array<string> = [];
   let requests = 0;
   const servers = fakeServers((request) => {
     requests += 1;
     const { method, url, maybeAuthorization, text } = request;
-    // Which organization server a name leads to, and the token for it, are the same in every run.
-    if (!/"path":"(organizations:|organizationBuildPlan:)/.test(text)) {
+    // A job must use its session's deployment directly. Include every request it makes.
+    if (as.startsWith("job") || !text.includes('"path":"organizations:')) {
       lines.push(`sent ${method} ${url} as ${e.Option.getOrElse(maybeAuthorization, () => "nobody")}: ${text}`);
     }
-    return answerOf(request);
+    return answer(request);
   });
 
   const session = {
@@ -142,7 +139,7 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
           get: (target, name) =>
             name === "readEnv"
               ? function* (variable: string) {
-                  return as === "job not signed in" && variable.startsWith("ACTIONS_ID_TOKEN_REQUEST_") ? e.Option.some("set") : e.Option.none();
+                  return as.startsWith("job") && variable === "GITHUB_ACTIONS" ? e.Option.some("true") : e.Option.none();
                 }
               : Reflect.get(target, name, target),
         }),
@@ -175,11 +172,16 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
           OrgConnectorsImpl.Layer,
           e.Layer.provideMerge(
             SessionImpl.mockLayer({
-              *current() {
-                return as.startsWith("user") || as === "job" ? e.Option.some(session) : e.Option.none();
+              *currentUser() {
+                return as.startsWith("user") ? e.Option.some(session) : e.Option.none();
+              },
+              *currentCiJob(organization) {
+                return as === "job" && organization === "acme"
+                  ? e.Option.some({ organization, url: deployment, sessionToken: jobToken, expiresAt: Number(FAR) })
+                  : e.Option.none();
               },
               *currentPipeline() {
-                return as === "job" ? e.Option.some(session) : e.Option.none();
+                return e.Option.none();
               },
               *checkWithServer(checked) {
                 return as === "user whose session ended" ? e.Option.none() : e.Option.some({ username: "someone", session: checked });
@@ -188,13 +190,6 @@ async function transcript({ as, stdin, args }: Run): Promise<string> {
           ),
           e.Layer.provideMerge(JiveServerImpl.Layer),
           e.Layer.provideMerge(servers.layer),
-          e.Layer.provideMerge(
-            GitHubActionsIdentityImpl.mockLayer({
-              *idToken(audience: string) {
-                return `id-token-for-${audience}`;
-              },
-            }),
-          ),
           e.Layer.provideMerge(
             TerminalPromptImpl.mockLayer({
               *isInteractive() {
@@ -565,6 +560,56 @@ const show = (args: ReadonlyArray<string>) => args.map((word) => JSON.stringify(
 
 test.each(COMMAND_LINES.map((args) => ({ name: show(args), args })))("$name", async ({ args }) => {
   expect(await transcript({ as: "user", stdin: '{"name":"from stdin"}', args })).toMatchSnapshot();
+});
+
+test("CI validates against the repository's resource binding without overriding the server's connection choice", async () => {
+  // Only other.default offers spin. Both the provider-wide binding and the organization default select demo.prod.
+  const scope = { scopeKind: "repository", scopeId: "421", provider: "things" };
+  const requests: Array<FakeRequest> = [];
+  const result = await transcript({ as: "job", stdin: "", args: on("things.thing", "spin", "--id", "t1") }, (request) => {
+    requests.push(request);
+    if (convexCall(request).path === "connectors:discover") {
+      return convexSuccess({
+        ...e.Schema.encodeSync(DiscoveredCatalog)(cachedCatalog),
+        canManage: false,
+        bindings: [
+          { ...scope, ref: "demo.prod", connectionId: "demoMount:c1" },
+          { ...scope, resource: "thing", ref: "other.default", connectionId: "other:c1" },
+        ],
+      });
+    }
+    return success(
+      '{ "status": "answered", "connection": { "ref": "other.default", "connector": "other", "id": "default", "mount": "other", "connectionId": "other:c1", "source": "binding" }, "result": null }',
+    );
+  });
+  expect(result).toMatch(/exit 0$/);
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/query`, `${deployment}/api/action`]);
+  expect(requests.map(convexCall)).toEqual([
+    { path: "connectors:discover", args: { sessionToken: jobToken } },
+    { path: "connectors:on", args: { sessionToken: jobToken, provider: "things", resource: "thing", action: "spin", args: { id: "t1" } } },
+  ]);
+});
+
+test.each([
+  { ref: "demoMount:gone", connectionId: "demoMount:gone", unavailable: true },
+  { ref: "other:c1", connectionId: "other:c1", unavailable: true },
+  { ref: "other.default", connectionId: "other:gone" },
+])("CI rejects the inactive repository binding $connectionId before validating against another account", async (binding) => {
+  // The default lacks spin, while the live account that reused other.default offers it. Neither can replace the bound account.
+  const requests: Array<FakeRequest> = [];
+  const result = await transcript({ as: "job", stdin: "", args: on("things.thing", "spin", "--id", "t1") }, (request) => {
+    requests.push(request);
+    if (convexCall(request).path !== "connectors:discover") return answerOf(request);
+    return convexSuccess({
+      ...e.Schema.encodeSync(DiscoveredCatalog)(cachedCatalog),
+      canManage: false,
+      bindings: [{ scopeKind: "repository", scopeId: "421", provider: "things", resource: "thing", ...binding }],
+    });
+  });
+  expect(result).toContain("is not active");
+  expect(result).toMatch(/exit 1$/);
+  expect(requests.map(({ url }) => url)).toEqual([`${deployment}/api/query`]);
+  expect(requests.map(convexCall)).toEqual([{ path: "connectors:discover", args: { sessionToken: jobToken } }]);
 });
 
 const AS_OTHERS: ReadonlyArray<ReadonlyArray<string>> = [

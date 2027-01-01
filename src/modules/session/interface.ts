@@ -1,6 +1,7 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import type { JiveServerError, JiveServerRefused, Session } from "@/modules/jive-server/interface";
+import type { CiJobSession } from "./ci-job";
 
 /**
  * This machine's session on `@jive-sh/server`, shared by the CLI, the signing agent and `jive-daemon` through one
@@ -28,14 +29,18 @@ export const SignedInAccount = e.Data.taggedEnum<SignedInAccount>();
 
 export interface ISession {
   /**
-   * The stored session, whatever its saved end: every use extends a session on the server, so only the server can say
-   * it has ended (`checkWithServer`, or a refused call).
+   * A stored personal session stays current until the server ends it. A legacy pipeline session expires
+   * at its fixed deadline and is never sent to the account endpoint.
    */
   current(): EffectGen<e.Option.Option<Session>>;
   /** Reads the user session in one pass, excluding pipeline and revoked sessions. */
   currentUser(): EffectGen<e.Option.Option<Session>>;
   /** The stored session when it is a CI/CD job's, opened with `signInAsPipeline`; none for a person's. */
   currentPipeline(): EffectGen<e.Option.Option<Session>>;
+  /** Reads only the matching, unexpired Actions job credential under RUNNER_TEMP. */
+  currentCiJob(organization: string): EffectGen<e.Option.Option<CiJobSession>>;
+  /** Exchanges one GitHub OIDC credential at the organization without replacing the human session. */
+  signInCiJob(): EffectGen<CiJobSession, SignInFailed>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
   signIn(): EffectGen<Session, SignInFailed>;
   /** The stored session even when the server has ended it: the one a new sign-in request names so the account's phones are asked. */
@@ -44,7 +49,7 @@ export interface ISession {
   adopt(session: Session): EffectGen<void, SignInFailed>;
   /**
    * Signs a CI/CD job in by exchanging its ID token for a session of its pipeline, replacing any stored session. The
-   * only other way to a session; nothing here accepts a token from elsewhere.
+   * legacy provisioning flow is separate from organization connector sessions.
    */
   signInAsPipeline(): EffectGen<Session, SignInFailed>;
   /**
@@ -53,10 +58,9 @@ export interface ISession {
    */
   ensureSignedIn(): EffectGen<Session, SignInFailed>;
   /**
-   * Asks the server whether it still honours `session` (`accounts:me`). When it does, the stored session takes the
-   * end and the username the server gives; when it does not, `current` stops returning it, and the next sign-in names
-   * it to the server so the account's phones are asked. Either applies only while `session` is still the one stored.
-   * `renew` also moves the session's end a day on.
+   * Check the current person's session with `accounts:me`. Return none without a request for a job or a replaced session.
+   * Only the same personal login can receive a new expiry and username or be marked as ended.
+   * `renew` requests a one-day extension.
    */
   checkWithServer(
     session: Session,
