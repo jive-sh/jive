@@ -2,6 +2,7 @@ import { BunServices } from "@effect/platform-bun";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { TestClock } from "effect/testing";
+import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -40,6 +41,14 @@ const server = {
   replaceSession: false,
   requestedMemberships: e.Array.empty<string>(),
 };
+const classifierCalls = e.Array.empty<{
+  readonly organization: string;
+  readonly sessionToken: string;
+  readonly kind: string;
+  readonly path: string;
+  readonly argsJson: string;
+}>();
+const classifierBody = JSON.stringify({ status: "success", value: { status: "refused", reason: "No grant" } });
 const declarations = new Map<string, ReadonlyArray<string>>();
 const gitHostRequests: Array<{
   readonly organization: string;
@@ -136,6 +145,10 @@ const layer = e.pipe(
           });
         return maybeOwners.value;
       },
+      *proxyOrganizationWorkerFunction({ session, organization, kind, path, argsJson }) {
+        classifierCalls.push({ organization, sessionToken: session.sessionToken, kind, path, argsJson });
+        return { status: 200, bodyJson: classifierBody };
+      },
       *createOrganizationPasskey() {
         return yield* new JiveServerRefused({
           call: "keys:createPasskey",
@@ -194,6 +207,7 @@ beforeEach(() => {
     replaceSession: false,
     requestedMemberships: [],
   });
+  classifierCalls.length = 0;
   gitHostRequests.length = 0;
   maybeStalled = e.Option.none();
   declarations.clear();
@@ -213,6 +227,40 @@ test("only the installed CLI receives private completion data, and no Tab reques
     answered('{"_tag":"Completions","snapshot":{"index":{"format":1,"packages":[]},"organizations":["acme"],"workflows":[{"name":"release"}]}}'),
   ]);
   expect(server.requestedMemberships).toEqual([]);
+});
+
+describe("Skill Sync classifier requests", () => {
+  const call = {
+    organization: "acme",
+    kind: "action",
+    path: CONNECTORS_ON_ACTION,
+    argsJson: JSON.stringify({ provider: "classifier", resource: "classifier", action: "classify", args: { text: "hello" } }),
+  };
+  const request = JSON.stringify({ _tag: "ProxyOrganizationWorkerFunction", ...call });
+
+  test("the installed daemon gets the grant decision once without supplying or receiving a session", async () => {
+    signIn();
+    expect(await answersFor("skill-sync", request)).toEqual([
+      answered(JSON.stringify({ _tag: "ProxiedWorkerFunction", status: 200, bodyJson: classifierBody })),
+    ]);
+    expect(classifierCalls).toEqual([{ ...call, sessionToken: "stored-session" }]);
+  });
+
+  test("another caller cannot use a signed-in user's session to classify", async () => {
+    signIn();
+    const refused = answered('{"_tag":"Refused","reason":"worker proxy requests are available only to the installed skill-sync daemon"}');
+    expect(await answersFor("other", request)).toEqual([refused]);
+    expect(await answers(request)).toEqual([refused]);
+    expect(classifierCalls).toEqual([]);
+  });
+
+  test("the installed daemon cannot classify when signed out or signed in only as a pipeline", async () => {
+    const refused = answered('{"_tag":"Refused","reason":"this machine is not signed in to Jive"}');
+    expect(await answersFor("skill-sync", request)).toEqual([refused]);
+    writeFileSync(paths.sessionFile, '{"sessionToken":"job","expiresAt":3,"pipeline":true}');
+    expect(await answersFor("skill-sync", request)).toEqual([refused]);
+    expect(classifierCalls).toEqual([]);
+  });
 });
 
 describe("Git host organization", () => {

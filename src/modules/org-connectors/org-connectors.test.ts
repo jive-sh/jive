@@ -24,6 +24,7 @@ import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
 import { ModulesLayer } from "@/modules/runtime";
+import type { CiJobSession } from "@/modules/session/ci-job";
 import { SessionImpl } from "@/modules/session/impl";
 import { jive } from "@/program";
 import { completeConnectWords, completeDisconnectWords, completeOnWords } from "./completion";
@@ -1084,8 +1085,12 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
   }
   const NON_INTERACTIVE_PROMPT: PromptScript = { interactive: false, choices: [], answers: [] };
   interface HarnessState {
-    readonly mode: "user" | "ci" | "signedOut";
+    readonly mode: "user" | "pipeline" | "signedOut";
+    readonly env: Readonly<Record<string, string>>;
+    readonly maybeJob: e.Option.Option<CiJobSession>;
+    readonly afterDiscovery: "unchanged" | "expired" | "refused";
     readonly stdinText: string;
+    readonly maybeOnReply: e.Option.Option<OnResult>;
     readonly connectReply: ConnectResult;
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
@@ -1104,14 +1109,24 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
   };
   const SIGNED_IN: HarnessState = {
     mode: "user",
+    env: {},
+    maybeJob: e.Option.none(),
+    afterDiscovery: "unchanged",
     stdinText: "",
+    maybeOnReply: e.Option.none(),
     connectReply: connected,
     pollReplies: [connected],
     prompt: NON_INTERACTIVE_PROMPT,
     discoveredCatalog: catalog,
     maybeOrganizationIdentity: e.Option.none(),
   };
-  const AS_JOB: HarnessState = { ...SIGNED_IN, mode: "ci" };
+  const job: CiJobSession = {
+    organization: "jive-sh",
+    url: "https://jive-sh.convex.cloud",
+    sessionToken: "ci-job-secret",
+    expiresAt: Date.now() + 3_600_000,
+  };
+  const AS_JOB: HarnessState = { ...SIGNED_IN, env: { GITHUB_ACTIONS: "true" }, maybeJob: e.Option.some(job) };
 
   const workflowPackage = "jive-agentic-workflow-release";
   const installed = [
@@ -1172,7 +1187,20 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const invokeUser: Array<unknown> = [];
     const invokeCi: Array<unknown> = [];
     const promptQuestions: Array<{ readonly question: string; readonly maybeOptions: e.Option.Option<ReadonlyArray<string>>; readonly secret: boolean }> = [];
-    const calls = { connect, poll, disconnect, invokeUser, invokeCi, discoverCi: 0, discoverUser: 0, workflowReads: 0, promptQuestions };
+    const calls = {
+      connect,
+      poll,
+      disconnect,
+      invokeUser,
+      invokeCi,
+      promptQuestions,
+      discoverCi: 0,
+      discoverUser: 0,
+      workflowReads: 0,
+      oidc: 0,
+      userReads: 0,
+      userChecks: 0,
+    };
     let choiceIndex = 0;
     let answerIndex = 0;
     const promptScript = state.prompt;
@@ -1198,17 +1226,20 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     });
 
     const fakeSession = SessionImpl.mockLayer({
-      *current() {
-        return state.mode === "user"
-          ? e.Option.some({ sessionToken: "user-tok-secret", expiresAt: Date.now() + 3_600_000 })
-          : state.mode === "ci"
-            ? e.Option.some({ sessionToken: "ci-pipeline-secret", expiresAt: Date.now() + 3_600_000 })
-            : e.Option.none();
+      *currentUser() {
+        calls.userReads += 1;
+        return state.mode === "user" ? e.Option.some({ sessionToken: "user-tok-secret", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
+      },
+      *currentCiJob(organization) {
+        expect(organization).toBe("jive-sh");
+        if (calls.discoverCi > 0 && state.afterDiscovery === "expired") return e.Option.none();
+        return e.Option.filter(state.maybeJob, (session) => session.organization === organization);
       },
       *currentPipeline() {
-        return state.mode === "ci" ? e.Option.some({ sessionToken: "ci-pipeline-secret", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
+        return state.mode === "pipeline" ? e.Option.some({ sessionToken: "ci-pipeline-secret", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
       },
       *checkWithServer(session) {
+        calls.userChecks += 1;
         return e.Option.some({ username: "alex", session });
       },
     });
@@ -1225,13 +1256,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         calls.discoverUser += 1;
         return state.discoveredCatalog;
       },
-      *discoverOrganizationConnectorsAsCi({ idToken }) {
+      *discoverOrganizationConnectorsAsCi(input) {
         calls.discoverCi += 1;
-        // Exercise the OIDC token callback so we verify it is requested and never leaked.
-        yield* e.pipe(
-          e.Effect.gen(() => idToken("jive-organization:jive-sh")),
-          e.Effect.mapError((reason) => new JiveServerRefused({ call: "/ci/connectors/discover", reason })),
-        );
+        expect(input).toEqual({ organization: "jive-sh", session: job });
         return state.discoveredCatalog;
       },
       *connectOrganizationConnector(input) {
@@ -1248,6 +1275,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
       *invokeOrganizationConnector(input) {
         calls.invokeUser.push(input);
+        if (e.Option.isSome(state.maybeOnReply)) return state.maybeOnReply.value;
         return {
           status: "answered",
           connection: { ref: "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1", source: "default" },
@@ -1256,10 +1284,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
       *invokeOrganizationConnectorAsCi(input) {
         calls.invokeCi.push(input);
-        yield* e.pipe(
-          e.Effect.gen(() => input.idToken("jive-organization:jive-sh")),
-          e.Effect.mapError((reason) => new JiveServerRefused({ call: "/ci/connectors/on", reason })),
-        );
+        if (state.afterDiscovery === "refused") {
+          return yield* new JiveServerRefused({ call: "connectors:on", reason: "The job session has ended." });
+        }
+        if (e.Option.isSome(state.maybeOnReply)) return state.maybeOnReply.value;
         return {
           status: "answered",
           connection: { ref: "maple.prod", connector: "maple", id: "prod", mount: "maple", connectionId: "maple:c1", source: "binding" },
@@ -1270,6 +1298,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
     const fakePipelineIdentity = GitHubActionsIdentityImpl.mockLayer({
       *idToken(audience: string) {
+        calls.oidc += 1;
         return `oidc-secret-token-for-${audience}`;
       },
     });
@@ -1279,8 +1308,8 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       e.Effect.gen(function* () {
         const real = yield* OSPlatform;
         return Object.assign(Object.create(real), {
-          *readEnv() {
-            return e.Option.none();
+          *readEnv(name: string) {
+            return e.Record.get(state.env, name);
           },
         });
       }),
@@ -1345,6 +1374,8 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const combined = stdout.join("") + stderr.join("") + logs.join("\n");
     expect(combined).not.toContain("user-tok-secret");
     expect(combined).not.toContain("ci-pipeline-secret");
+    expect(combined).not.toContain("ci-job-secret");
+    expect(calls.oidc).toBe(0);
     expect(combined).not.toContain("oidc-secret-token");
     return { stdout: stdout.join(""), stderr: stderr.join(""), logs, exit, calls };
   }
@@ -1704,6 +1735,70 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(ambiguous.calls.disconnect).toHaveLength(0);
   });
 
+  describe("connector action approvals", () => {
+    const challengeId = "tfa_86242adf-1377-4cff-b8d4-8d135313a640";
+    const challenge = {
+      status: "two_factor_required",
+      challengeId,
+      challengeNonce: "private-nonce",
+      webAuthnChallenge: e.Option.some("private-passkey"),
+      argsHash: "private-hash",
+      reason: "private reason",
+      actor: "human",
+      provider: "observability",
+      resourceType: "monitor",
+      connectorMount: "datadog",
+      instance: "staging",
+      permission: "read",
+      functionName: "list",
+      changeSummary: "List monitors",
+      actionLabel: "List",
+      resourceTypeLabel: "Monitor",
+      targetLabel: "Staging",
+      deviceId: e.Option.none(),
+      description: e.Option.none(),
+      expiresAt: Date.now() + 60_000,
+      connection: { ref: "datadog.staging", connector: "datadog", id: "staging", mount: "datadog", connectionId: "c1", source: "explicit" },
+    } satisfies OnResult;
+
+    const list = (state: HarnessState, id: string) =>
+      runOrgCli(["org", "jive-sh", "on", "observability.monitor", "list", "--connector", "datadog.staging", "--namespace", "prod"], {
+        ...state,
+        maybeOnReply: e.Option.some({ ...challenge, challengeId: id }),
+      });
+
+    test("a human sees only a validated request ID and the action stops", async () => {
+      for (const [id, cause] of [
+        [challengeId, `This action requires approval. Request ID: ${challengeId}.`],
+        [challengeId + "\nprivate-injection", "The organization returned an invalid approval request ID."],
+      ] as const) {
+        const outcome = await list(SIGNED_IN, id);
+        expect(errorsOf(outcome.exit)).toEqual([expect.objectContaining({ _tag: "BadPreconditionsError", cause })]);
+        expect(outcome.calls.invokeUser).toHaveLength(1);
+        expect(outcome.calls.invokeCi).toHaveLength(0);
+        expect(outcome.stdout).toBe("");
+        expect(JSON.stringify([errorsOf(outcome.exit), outcome.stderr, outcome.logs])).not.toContain("private");
+      }
+    });
+
+    test("a CI job never retries an approval challenge or prints its contents", async () => {
+      const outcome = await runOrgCli(["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"], {
+        ...AS_JOB,
+        stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.9 }] }),
+        maybeOnReply: e.Option.some(challenge),
+      });
+      expect(errorsOf(outcome.exit)).toEqual([
+        expect.objectContaining({ _tag: "BadPreconditionsError", cause: "This action requires approval. The CI job cannot approve it." }),
+      ]);
+      expect(outcome.calls.invokeCi).toHaveLength(1);
+      expect(outcome.calls.invokeUser).toHaveLength(0);
+      expect(outcome.stdout).toBe("");
+      const output = JSON.stringify([errorsOf(outcome.exit), outcome.stderr, outcome.logs]);
+      expect(output).not.toContain(challengeId);
+      expect(output).not.toContain("private");
+    });
+  });
+
   test("on invokes CRUD and custom operations with typed flags, --connector, --workflow, --input -, and @path", async () => {
     const listed = await runOrgCli(
       ["org", "jive-sh", "on", "observability.monitor", "list", "--connector", "datadog.staging", "--namespace", "prod"],
@@ -1748,7 +1843,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(withWorkflow.calls.invokeUser).toMatchObject([{ maybeWorkflow: e.Option.some("deploy"), args: { id: "jive-sh/jive" } }]);
   });
 
-  test("CI OIDC path calls /ci/connectors/discover and /ci/connectors/on and refuses owner-only connect/disconnect/--workflow", async () => {
+  test("a job uses its organization session for discovery and invocation, even with a personal session saved", async () => {
     const ciOn = await runOrgCli(["org", "jive-sh", "on", "observability.metric", "ingestBatch", "--id", "prod", "--input", "-"], {
       ...AS_JOB,
       stdinText: JSON.stringify({ samples: [{ name: "cpu", value: 0.9 }] }),
@@ -1756,21 +1851,64 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(ciOn.exit).toEqual(e.Exit.void);
     expect(ciOn.calls.discoverCi).toBe(1);
     expect(ciOn.calls.discoverUser).toBe(0);
-    expect(ciOn.calls.invokeCi).toHaveLength(1);
+    expect(ciOn.calls.invokeCi).toMatchObject([{ organization: "jive-sh", session: job }]);
+    expect(ciOn.calls.userReads).toBe(0);
     expect(ciOn.calls.invokeUser).toHaveLength(0);
     expect(JSON.parse(ciOn.stdout)).toEqual({ status: "ingested", count: 1 });
+  });
 
+  test("only a signed-in person can choose a workflow, inspect workflows, connect or disconnect", async () => {
     const ciWorkflow = await runOrgCli(["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive", "--workflow", "deploy"], AS_JOB);
     expect(errorsOf(ciWorkflow.exit)).toEqual(only(BadPreconditionsError));
+    expect(ciWorkflow.calls.invokeCi).toHaveLength(0);
+    expect(ciWorkflow.calls.invokeUser).toHaveLength(0);
+
+    const ciList = await runOrgCli(["org", "jive-sh", "workflows"], AS_JOB);
+    expect(errorsOf(ciList.exit)).toEqual(only(BadPreconditionsError));
+    expect(ciList.calls.workflowReads).toBe(0);
 
     const ciConnect = await runOrgCli(["org", "jive-sh", "connect", "maple"], AS_JOB);
     expect(errorsOf(ciConnect.exit)).toEqual(only(BadPreconditionsError));
+    expect(ciConnect.calls.connect).toHaveLength(0);
+    expect(ciConnect.calls.discoverUser).toBe(0);
 
     const ciDisconnect = await runOrgCli(["org", "jive-sh", "disconnect", "maple.prod"], AS_JOB);
     expect(errorsOf(ciDisconnect.exit)).toEqual(only(BadPreconditionsError));
+    expect(ciDisconnect.calls.disconnect).toHaveLength(0);
 
     const signedOut = await runOrgCli(["org", "jive-sh", "connector", "list"], { ...SIGNED_IN, mode: "signedOut" });
     expect(errorsOf(signedOut.exit)).toEqual(only(NotLoggedInError));
+  });
+
+  const missingLoginCases: Array<{ name: string; state: HarnessState }> = [
+    { name: "GitHub Actions without id-token permission", state: { ...SIGNED_IN, env: AS_JOB.env } },
+    { name: "OIDC request URL only", state: { ...SIGNED_IN, env: { ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.invalid" } } },
+    { name: "OIDC request token only", state: { ...SIGNED_IN, env: { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-secret-token" } } },
+    { name: "legacy pipeline session", state: { ...SIGNED_IN, mode: "pipeline" } },
+    { name: "another organization's session", state: { ...AS_JOB, maybeJob: e.Option.some({ ...job, organization: "elsewhere" }) } },
+  ];
+  test.each(missingLoginCases)("$name cannot substitute for CI login", async ({ state }) => {
+    const result = await runOrgCli(["org", "jive-sh", "connectors"], state);
+    expect(errorsOf(result.exit)).toMatchObject([{ _tag: "BadPreconditionsError", fix: expect.stringContaining("jive login --ci") }]);
+    expect(result.calls).toMatchObject({ discoverCi: 0, discoverUser: 0, userReads: 0, userChecks: 0 });
+  });
+
+  test("a supplied job session takes precedence even without GitHub environment markers", async () => {
+    const result = await runOrgCli(["org", "jive-sh", "connectors"], { ...AS_JOB, env: {} });
+    expect(result.exit).toEqual(e.Exit.void);
+    expect(result.calls).toMatchObject({ discoverCi: 1, discoverUser: 0, userReads: 0 });
+  });
+
+  const interruptedJobs: Array<{ afterDiscovery: "expired" | "refused"; attempts: number }> = [
+    { afterDiscovery: "expired", attempts: 0 },
+    { afterDiscovery: "refused", attempts: 1 },
+  ];
+  test.each(interruptedJobs)("a job session $afterDiscovery after discovery never triggers a retry or personal login", async ({ afterDiscovery, attempts }) => {
+    const result = await runOrgCli(["org", "jive-sh", "on", "git-host.repository", "get", "--id", "jive-sh/jive"], { ...AS_JOB, afterDiscovery });
+    expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+    expect(result.calls).toMatchObject({ discoverCi: 1, discoverUser: 0, userReads: 0, userChecks: 0 });
+    expect(result.calls.invokeCi).toHaveLength(attempts);
+    expect(result.calls.invokeUser).toHaveLength(0);
   });
 
   test("CI and workflow on commands validate action schemas against matching catalog.bindings instead of org defaults", async () => {

@@ -220,7 +220,8 @@ Existing scripts can still use the older flat package and account commands. The 
 | Command | What it does |
 | --- | --- |
 | `jive user login` | [Sign in](#signing-in) on this machine with your jive.sh passkey. The daemon stores the session. Jive prints your handle and saves it alongside the session. Concurrent sign-ins share one approval request. |
-| `jive user login --cicd` | Exchange the GitHub Actions job's ID token for a pipeline session. The job needs `id-token: write`. |
+| `jive login --ci` | Start a short-lived organization session for a GitHub Actions job. Run it once before listing connectors or calling an action. See [CI login](#ci-login). |
+| `jive user login --cicd` | Sign in to the legacy provisioning pipeline. Connector commands require `jive login --ci`. |
 | `jive user logout` | Cancel a pending personal sign-in and remove this machine's personal session and cached SSH public keys, including any left by older versions. The device credential, any CI session and other machines' sessions stay intact. |
 | `jive user whoami` or `jive whoami` | Print your handle, then your organizations in alphabetical order with your teams in parentheses, for example `acme (admin, engineering)`. An organization shows `(no teams)` if you belong to none there or `(teams unavailable)` if its server cannot answer. An empty organization list reads `No organizations`. If Jive cannot confirm membership, it prints `Organizations unavailable`. A confirmed session extends by one day. Offline, Jive prints the saved handle followed by `(not confirmed: can't reach Jive's server)`. The exit code is 0 for a session, 3 when signed out and 1 during sign-in or if the check fails. |
 | `jive init` | [Initialize a workspace](#initializing-a-workspace). Set the [Git identity](#git-identity), configure SSH and signing for each GitHub origin, update submodule URLs, check out missing submodules and [link packages](#workspace-links). A fresh workspace without an origin gets only the Git identity. |
@@ -234,10 +235,12 @@ Existing scripts can still use the older flat package and account commands. The 
 | [`jive org <organization> ssh [options] <destination> [command…]`](#using-an-organization-key-outside-git) | Connect over SSH with the organization's key. Git uses this command for fetches and pushes. |
 | `jive org <organization> workflows` or `jive org <organization> workflow list` | List installed workflows. |
 | `jive org <organization> workflows <name>` or `jive org <organization> workflow <name> get` | Show a workflow’s installation status and indexed inputs. Use `--input <field>` to inspect one input or `--input <field>=<choice>` to check a fixed choice. Neither command runs the workflow. |
+| `jive org <organization> two-factor list` | Show pending requests you can review, including the action, target, change and time remaining. Sign in as a person outside CI. |
+| `jive org <organization> two-factor deny <challenge-id>` | Deny one pending request. Use the ID from `two-factor list`. If the server does not confirm the result, check the list again. |
 | `jive org <organization> connectors [--json]` | List installed connectors, their active `<connector>.<id>` connections and the default connection for each provider. Pass `--json` to print the full `connectors:discover` response on stdout. |
 | `jive org <organization> connect <connector> [<id>] [--input <key=value>…] [--resource <provider>.<resource>…]` | Connect an account as `<connector>.<id>`. The default ID is `default`. If installation is needed, `connectors:connect` queues `jive-connector-<connector>` and reports the package, version, commit and repository. Run the command again after deployment. For device sign-in, Jive prints the verification URL and user code and polls `connectors:pollConnect` for approval. Only owners can connect accounts. |
 | `jive org <organization> disconnect <connector>[.<id>] [--forget-unreadable]` | Disconnect one active account through `connectors:disconnect`. If multiple accounts match the connector, give the full `<connector>.<id>`. Only owners can disconnect accounts. |
-| `jive org <organization> on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - \| --input @<path> \| --<field> <value>…]` | Dynamically fetches live connector schemas (`connectors:discover` for signed-in users, or `POST /ci/connectors/discover` in CI OIDC jobs), validates `<resource-provider>.<resource>` and `<action>` (standard CRUD `create`/`get`/`list`/`update`/`remove` and declared operations including `authorizeAt: "createdIn"` such as `ingestBatch`), coerces typed `--<field> <value>` flags (plus inline JSON, `@<path>`/`@-`, and `--input -` stdin JSON), and calls `connectors:on` (or `POST /ci/connectors/on` in CI OIDC jobs), printing clean JSON on stdout. Rejects caller-supplied `connection` and `caller` fields. Tab completion dynamically completes organizations, `<resource-provider>.<resource>`, `<action>`, `--<field>` flags, and `--connector <connector>.<id>` filtered to connections implementing `<resource-provider>`. |
+| `jive org <organization> on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - \| --input @<path> \| --<field> <value>…]` | Dynamically fetches live connector schemas through `connectors:discover`, validates `<resource-provider>.<resource>` and `<action>` (standard CRUD `create`/`get`/`list`/`update`/`remove` and declared operations including `authorizeAt: "createdIn"` such as `ingestBatch`), coerces typed `--<field> <value>` flags (plus inline JSON, `@<path>`/`@-`, and `--input -` stdin JSON), and calls `connectors:on`, printing clean JSON on stdout. Rejects caller-supplied `connection` and `caller` fields. Tab completion dynamically completes organizations, `<resource-provider>.<resource>`, `<action>`, `--<field>` flags, and `--connector <connector>.<id>` filtered to connections implementing `<resource-provider>`. |
 
 Before each git or bun command whose output you see, jive prints the command itself on stderr, in teal when stderr is
 a terminal and `NO_COLOR` is not set to a value, as a shell command you could paste and run from where you ran jive:
@@ -400,6 +403,23 @@ range (a pin of `0.3.6` against a checkout at `0.3.7` installs the registry copy
 member then writes the root lockfile instead of the member's own. `bun link` registers each package in bun's global
 folder, where it replaces any globally installed package of the same name (a checkout of jive would replace the jive
 you run), and its links are undone by the same `bun install`.
+
+## CI login
+
+In a GitHub Actions job with `id-token: write`, set `JIVE_ORGANIZATION` to the organization name and
+`JIVE_ORGANIZATION_HTTP_URL` to its HTTPS Convex site origin, such as `https://acme-org.convex.site`.
+Pin both values in the trusted workflow. Anyone who controls the destination can receive the job's ID token.
+
+```sh
+jive login --ci
+jive org "$JIVE_ORGANIZATION" connectors
+```
+
+Login sends one GitHub ID token to the organization. On a POSIX runner, Jive saves the session in
+`$RUNNER_TEMP/.jive-ci/session.json` with mode `0600`. Other steps in the same job can use it until it expires.
+Run `jive init` and `jive pkg load` outside CI. They configure a person's Git identity and signing key.
+Keep the runner's temporary directory private and out of caches and artifacts. The organization chooses the
+workflow binding. If the session expires, run `jive login --ci` again before retrying the command.
 
 ## Signing in
 

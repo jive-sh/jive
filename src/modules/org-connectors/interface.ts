@@ -28,8 +28,7 @@ export interface DiscoveredForConnect {
 
 /**
  * Orchestrates CLI v2 `jive org <organization>` connector discovery, connect/disconnect, and dynamic `on` dispatch
- * across both signed-in user sessions (via `@jive-sh/server` + org Convex functions) and CI OIDC jobs (via
- * `POST <orgHttpBase>/ci/connectors/discover` and `POST <orgHttpBase>/ci/connectors/on`).
+ * using the same organization functions with either a member session or a job session.
  */
 export interface IOrgConnectors {
   /** Read the organization's current installed workflows for inspection, independently of the snapshot used by Tab. */
@@ -55,7 +54,7 @@ export interface IOrgConnectors {
     readonly connection: string;
     readonly forgetUnreadable: boolean;
   }): EffectGen<{ readonly connectionId: string; readonly maybeRef: e.Option.Option<string> }, NotLoggedInError | OrgConnectorFailed>;
-  /** Invokes a dynamic resource provider action on the organization's server (`connectors:on` or `/ci/connectors/on`). */
+  /** Invokes a dynamic resource provider action on the organization's server through `connectors:on`. */
   invoke(
     input: OnRequest & {
       readonly organization: string;

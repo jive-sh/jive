@@ -114,14 +114,31 @@ describe("what is written", () => {
     expect(written()).toBe('{"sessionToken":"t","expiresAt":1,"endedByServer":true}\n');
   });
 
-  test("a confirmed job stays marked as a job and survives personal logout", async () => {
-    store('{"sessionToken":"t","expiresAt":1,"pipeline":true}\n');
-    server.account = confirms("acme-ci");
-    await use((sessions) => sessions.checkWithServer({ sessionToken: "t", expiresAt: 1 }, { renew: false }));
-    const refreshed = '{"sessionToken":"t","expiresAt":5000,"username":"acme-ci","pipeline":true}\n';
-    expect(written()).toBe(refreshed);
+  test("checking an account or signing out never sends, renews or ends a pipeline session", async () => {
+    const job = { sessionToken: "job", expiresAt: Date.now() + 60_000 };
+    const original = JSON.stringify({ ...job, pipeline: true, fromALaterJive: true }) + "\n";
+    store(original);
+    for (const renew of [true, false]) {
+      expect(await use((sessions) => sessions.checkWithServer(job, { renew }))).toEqual(e.Result.succeed(e.Option.none()));
+      expect(await use((sessions) => sessions.whoIsSignedIn({ renew }))).toEqual(e.Result.succeed(SignedInAccount.SignedOut()));
+    }
+    expect(server.asked).toEqual([]);
     expect(e.Result.isSuccess(await use((sessions) => sessions.forget({ clearKeys: false })))).toBe(true);
-    expect(written()).toBe(refreshed);
+    expect(written()).toBe(original);
+    expect(await use((sessions) => sessions.currentPipeline())).toEqual(e.Result.succeed(e.Option.some(job)));
+    expect(await use((sessions) => sessions.currentUser())).toEqual(e.Result.succeed(e.Option.none()));
+  });
+
+  test("a delayed account refusal cannot end a pipeline session saved while the request was in flight", async () => {
+    store('{"sessionToken":"t","expiresAt":1}\n');
+    const job = JSON.stringify({ sessionToken: "t", expiresAt: Date.now() + 60_000, pipeline: true }) + "\n";
+    server.account = () => {
+      store(job);
+      return e.Effect.succeedNone;
+    };
+    await use((sessions) => sessions.checkWithServer({ sessionToken: "t", expiresAt: 1 }, { renew: false }));
+    expect(server.asked).toHaveLength(1);
+    expect(written()).toBe(job);
   });
 
   test("nothing, when another program has signed in since", async () => {
@@ -171,7 +188,7 @@ describe("what is read", () => {
   test.each([
     { file: '{"sessionToken":"t","expiresAt":1}', live: true, pipeline: false, issued: true },
     { file: '{"sessionToken":"t","expiresAt":1,"username":"ada"}\n', live: true, pipeline: false, issued: true },
-    { file: '{"sessionToken":"t","expiresAt":1,"pipeline":true}\n', live: true, pipeline: true, issued: true },
+    { file: '{"sessionToken":"t","expiresAt":1,"pipeline":true}\n', live: false, pipeline: false, issued: true },
     { file: '{"sessionToken":"t","expiresAt":1,"endedByServer":true}\n', live: false, pipeline: false, issued: true },
     { file: '{"sessionToken":"t","expiresAt":1,"endedByServer":true,"pipeline":true}\n', live: false, pipeline: false, issued: true },
     { file: '{"sessionToken":"t","expiresAt":1,"fromALaterJive":7}\n', live: true, pipeline: false, issued: true },
@@ -206,15 +223,13 @@ describe("who is signed in", () => {
     expect(server.asked).toEqual([]);
   });
 
-  test("a person asking renews a person's session and never a job's", async () => {
+  test("only a person asking renews the personal session", async () => {
     server.account = confirms("ada");
-    for (const file of ['{"sessionToken":"t","expiresAt":1}', '{"sessionToken":"t","expiresAt":1,"pipeline":true}']) {
-      for (const renew of [true, false]) {
-        store(file);
-        expect(await whoIs(renew)).toEqual(e.Result.succeed(SignedInAccount.Confirmed({ username: "ada", session: { sessionToken: "t", expiresAt: 5_000 } })));
-      }
+    for (const renew of [true, false]) {
+      store('{"sessionToken":"t","expiresAt":1}');
+      expect(await whoIs(renew)).toEqual(e.Result.succeed(SignedInAccount.Confirmed({ username: "ada", session: { sessionToken: "t", expiresAt: 5_000 } })));
     }
-    expect(server.asked.map(({ renew }) => renew)).toEqual([true, false, false, false]);
+    expect(server.asked.map(({ renew }) => renew)).toEqual([true, false]);
   });
 
   test("the saved name, unconfirmed, while the server can't be reached", async () => {

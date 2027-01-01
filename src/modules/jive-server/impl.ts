@@ -4,6 +4,7 @@ import { implementing, type EffectGen } from "effective-modules";
 import { getFunctionName, makeFunctionReference, type FunctionArgs, type FunctionReference } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
 import { api, convexSiteUrl, convexUrl } from "@jive-sh/server-client";
+import { CONNECTORS_ON_ACTION, OnActionArgsSchema } from "jive-abstract-organization/app/connectors/on-client.js";
 import { modules } from "@/modules";
 import { parseGitIdentity, type GitIdentity } from "@/modules/git/identity";
 import { version } from "../../../package.json";
@@ -25,6 +26,14 @@ import {
   SignatureValue,
 } from "./contract";
 import {
+  ChallengeId,
+  DeniedChallenge,
+  denyChallenge,
+  listPendingChallenges,
+  PendingOrganizationChallenges,
+  type PendingOrganizationChallenge,
+} from "./organization-two-factor";
+import {
   createPasskey,
   listPasskeys,
   ListPasskeysValue,
@@ -37,9 +46,8 @@ import {
   signPasskeyAssertion,
   signWithOrganizationSshKey,
 } from "./organization-keys";
+import { CI_SESSION_PATH, CiSessionReply, isCiDeploymentUrl } from "./ci-exchange";
 import {
-  CI_CONNECTORS_DISCOVER_PATH,
-  CI_CONNECTORS_ON_PATH,
   connectorsConnect,
   connectorsDisconnect,
   connectorsDiscover,
@@ -108,6 +116,7 @@ import {
   ProvisionAnswer,
   SignInClaim,
   SystemConnection,
+  type CiConnectorRequest,
   type ConvexServerChoice,
   type IJiveServer,
   type JiveServerError,
@@ -179,6 +188,27 @@ const ALLOWED_WORKER_HTTP_PATHS: Readonly<Record<"GET" | "POST", ReadonlySet<str
 const WorkerArgsObject = e.Schema.Record(e.Schema.String, e.Schema.Unknown);
 const decodeWorkerArgsObject = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(WorkerArgsObject));
 const decodeWorkerArgsTuple = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(e.Schema.Tuple([WorkerArgsObject])));
+
+// The installed worker gets one connector operation. The organization still checks the member's grant.
+const decodeConnectorCall = e.Schema.decodeUnknownOption(OnActionArgsSchema, { onExcessProperty: "error" });
+const isWorkerPayload = e.Schema.is(WorkerArgsObject);
+const isClassifierCall = (args: typeof WorkerArgsObject.Type): boolean =>
+  e.Option.exists(
+    decodeConnectorCall({ sessionToken: "", ...args }),
+    (call) =>
+      call.provider === "classifier" &&
+      call.resource === "classifier" &&
+      call.action === "classify" &&
+      call.sessionToken === "" &&
+      e.Option.isNone(call.connector) &&
+      e.Option.isNone(call.workflow) &&
+      e.Option.isNone(call.twoFactorApprovalId) &&
+      e.Option.exists(call.args, (payload) => !Array.isArray(payload) && isWorkerPayload(payload)),
+  );
+
+// Decode the wire value without converting Convex's encoded result payload into native JS values.
+const ClassifierReply = e.Schema.Struct({ status: e.Schema.Literal("success"), value: OnResultValue });
+const encodeClassifierReply = e.Schema.encodeEffect(e.Schema.fromJsonString(ClassifierReply));
 
 const ConvexAnswer = e.Schema.Union([
   e.Schema.Struct({
@@ -322,6 +352,38 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     );
   }
 
+  *denyOrganizationChallenge(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly challengeId: string;
+  }): EffectGen<void, JiveServerError> {
+    const refused = () => new JiveServerRefused({ call: getFunctionName(denyChallenge), reason: "Could not confirm the requested denial" });
+    if (!e.Schema.is(ChallengeId)(input.challengeId)) return yield* refused();
+    const decision = yield* this.callOrganizationServer({
+      session: input.session,
+      organization: input.organization,
+      kind: "mutation",
+      fn: denyChallenge,
+      args: { challengeId: input.challengeId },
+      value: DeniedChallenge,
+    });
+    if (decision.challengeId !== input.challengeId) return yield* refused();
+  }
+
+  *listPendingOrganizationChallenges(input: {
+    readonly session: Session;
+    readonly organization: string;
+  }): EffectGen<ReadonlyArray<PendingOrganizationChallenge>, JiveServerError> {
+    return yield* this.callOrganizationServer({
+      session: input.session,
+      organization: input.organization,
+      kind: "query",
+      fn: listPendingChallenges,
+      args: {},
+      value: PendingOrganizationChallenges,
+    });
+  }
+
   *discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError> {
     return yield* this.callOrganizationServer({
       session: input.session,
@@ -435,33 +497,22 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     });
   }
 
-  *discoverOrganizationConnectorsAsCi(input: {
-    readonly organization: string;
-    readonly idToken: (audience: string) => EffectGen<string, string>;
-  }): EffectGen<DiscoverResult, JiveServerError> {
-    return yield* this.callOrganizationCiHttp({
-      organization: input.organization,
-      idToken: input.idToken,
-      path: CI_CONNECTORS_DISCOVER_PATH,
-      body: {},
-      value: DiscoverResultValue,
-    });
+  *discoverOrganizationConnectorsAsCi(input: CiConnectorRequest): EffectGen<DiscoverResult, JiveServerError> {
+    const call = getFunctionName(connectorsDiscover);
+    const { url, sessionToken } = yield* this.ciConnectorSession({ ...input, call });
+    const catalog = yield* this.call("query", connectorsDiscover, { sessionToken }, DiscoverResultValue, e.Option.none(), url);
+    if (catalog.status === "discovered" && catalog.organization !== input.organization) {
+      return yield* new JiveServerRefused({ call, reason: "The server returned connectors for a different organization." });
+    }
+    return catalog;
   }
 
-  *invokeOrganizationConnectorAsCi(
-    input: OnRequest & {
-      readonly organization: string;
-      readonly idToken: (audience: string) => EffectGen<string, string>;
-    },
-  ): EffectGen<OnResult, JiveServerError> {
-    return yield* this.callOrganizationCiHttp({
-      organization: input.organization,
-      idToken: input.idToken,
-      path: CI_CONNECTORS_ON_PATH,
-      body: onArguments({ ...input, maybeWorkflow: e.Option.none() }),
-      value: OnResultValue,
-    });
+  *invokeOrganizationConnectorAsCi(input: CiConnectorRequest & OnRequest): EffectGen<OnResult, JiveServerError> {
+    const { url, sessionToken } = yield* this.ciConnectorSession({ ...input, call: getFunctionName(connectorsOn) });
+    const args = onArguments({ ...input, maybeWorkflow: e.Option.none() });
+    return yield* this.call("action", connectorsOn, { ...args, sessionToken }, OnResultValue, e.Option.none(), url);
   }
+
   *provisionOrganizationNpm({
     packageName,
     maybeOrganization,
@@ -537,12 +588,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     argsJson,
   }: Parameters<IJiveServer["proxyOrganizationWorkerFunction"]>[0]): EffectGen<{ readonly status: number; readonly bodyJson: string }, JiveServerError> {
     const refused = (reason: string) => new JiveServerRefused({ call: path, reason });
-    if (!ALLOWED_WORKER_FUNCTIONS.has(path)) {
+    if (path !== CONNECTORS_ON_ACTION && !ALLOWED_WORKER_FUNCTIONS.has(path)) {
       return yield* refused(`Worker proxy does not allow calling ${path}.`);
     }
     const maybeUnwrappedArgs = e.Option.orElse(decodeWorkerArgsObject(argsJson), () => e.Option.map(decodeWorkerArgsTuple(argsJson), ([only]) => only));
     if (e.Option.isNone(maybeUnwrappedArgs)) {
       return yield* refused("Worker proxy arguments must be a JSON object.");
+    }
+    if (path === CONNECTORS_ON_ACTION && (kind !== "action" || !isClassifierCall(maybeUnwrappedArgs.value))) {
+      return yield* refused("The worker proxy only allows classifier.classifier classify without overrides.");
     }
     const { url } = yield* this.resolveOrganizationUrl({
       session,
@@ -575,6 +629,23 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           }),
       ),
     );
+    if (path === CONNECTORS_ON_ACTION) {
+      const invalid = () => refused("The organization returned an invalid classifier response.");
+      if (response.status !== 200) return yield* invalid();
+      const maybeBody = yield* e.pipe(response.json, e.Effect.map(e.Option.fromNullOr), e.Effect.mapError(invalid));
+      if (e.Option.isNone(maybeBody)) return yield* invalid();
+      const body = maybeBody.value;
+      if (repeatsCredential(body, [session.sessionToken, orgToken])) {
+        return yield* refused("The server returned a credential in its reply.");
+      }
+      const reply = yield* e.pipe(e.Schema.decodeUnknownEffect(ClassifierReply)(body), e.Effect.mapError(invalid));
+      if (reply.value.status === "two_factor_required") {
+        return yield* refused("The classifier action requires approval.");
+      }
+      // Forward only the typed success or refusal. Never return the raw envelope, logs or challenge material.
+      const bodyJson = yield* e.pipe(encodeClassifierReply(reply), e.Effect.mapError(invalid));
+      return { status: response.status, bodyJson };
+    }
     const bodyText = yield* e.pipe(
       response.text,
       e.Effect.mapError(() => refused(`Could not read ${path} response from organization server.`)),
@@ -829,6 +900,36 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           },
         });
     }
+  }
+
+  *exchangeCiJob({
+    url,
+    idToken,
+    repositoryId,
+  }: {
+    readonly url: string;
+    readonly idToken: string;
+    readonly repositoryId: string;
+  }): EffectGen<Session, JiveServerError> {
+    const refused = () => new JiveServerRefused({ call: "CI session exchange", reason: "The organization did not issue a valid job session" });
+    if (!isCiDeploymentUrl(url) || !idToken.trim()) return yield* refused();
+    const endpoint = organizationActionsOrigin(url) + CI_SESSION_PATH;
+    const request = e.pipe(HttpClientRequest.post(endpoint), HttpClientRequest.bodyJsonUnsafe({}), HttpClientRequest.bearerToken(idToken));
+    const { body } = yield* e.pipe(
+      this.getDependency(HttpClient.HttpClient).execute(request),
+      e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      e.Effect.flatMap(HttpClientResponse.schemaJson(e.Schema.Struct({ status: e.Schema.Literal(200), body: CiSessionReply }))),
+      e.Effect.mapError(refused),
+    );
+    const now = yield* e.Clock.currentTimeMillis;
+    if (
+      body.holder !== `${body.kind === "job" ? "repository" : "ci-job"}:${repositoryId}` ||
+      body.sessionToken.includes(idToken) ||
+      body.expiresAt <= now ||
+      body.expiresAt > now + 3_600_000
+    )
+      return yield* refused();
+    return { sessionToken: body.sessionToken, expiresAt: body.expiresAt };
   }
 
   *signInPipeline(idToken: string): EffectGen<Session, JiveServerError> {
@@ -1257,72 +1358,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     };
   }
 
-  /**
-   * Resolves `organization`'s deployment URL via `@jive-sh/server` using the job's `JIVE_API_AUDIENCE` OIDC token,
-   * then POSTs to `<orgHttpBase><path>` authenticated with a separate OIDC token minted for
-   * `jive-organization:<organization>`. Neither token is ever logged or allowed to echo back in a reply.
-   */
-  private *callOrganizationCiHttp<A>(input: {
-    readonly organization: string;
-    readonly idToken: (audience: string) => EffectGen<string, string>;
-    readonly path: string;
-    readonly body: Readonly<Record<string, unknown>>;
-    readonly value: e.Schema.Codec<A, unknown>;
-  }): EffectGen<A, JiveServerError> {
-    const refused = (reason: string) => new JiveServerRefused({ call: input.path, reason });
-    const tokenFor = (audience: string) =>
-      e.pipe(
-        e.Effect.gen(() => input.idToken(audience)),
-        e.Effect.mapError(refused),
-      );
-    const directoryToken = yield* tokenFor(JIVE_API_AUDIENCE);
-    const maybeRecordedUrl = yield* this.call(
-      "query",
-      authenticatedUrl,
-      { name: input.organization },
-      e.Schema.OptionFromNullOr(e.Schema.NonEmptyString),
-      e.Option.some(directoryToken),
-    );
-    if (e.Option.isNone(maybeRecordedUrl)) {
-      return yield* refused(`Jive returned no organization deployment URL for ${input.organization} for this CI job`);
+  /** The job token is already bound to its deployment. Never derive it again or refresh the destination from the directory. */
+  private *ciConnectorSession({ session, organization, call }: CiConnectorRequest & { readonly call: string }) {
+    if (session.organization !== organization || !isCiDeploymentUrl(session.url) || session.sessionToken.trim() === "") {
+      return yield* new JiveServerRefused({ call, reason: "This CI job has no valid session for the requested organization." });
     }
-    const url = yield* e.Effect.try({
-      try: () => organizationActionsOrigin(maybeRecordedUrl.value) + input.path,
-      catch: () => refused("the organization does not have a valid Convex HTTP Actions origin"),
-    });
-    const orgToken = yield* tokenFor(`jive-organization:${input.organization}`);
-    const request = e.pipe(HttpClientRequest.post(url), HttpClientRequest.bodyJsonUnsafe(input.body), HttpClientRequest.bearerToken(orgToken));
-    const response = yield* e.pipe(
-      this.getDependency(HttpClient.HttpClient).execute(request),
-      e.Effect.provideService(FetchHttpClient.RequestInit, {
-        redirect: "error",
-      }),
-      e.Effect.mapError(
-        (error) =>
-          new JiveServerUnreachable({
-            call: input.path,
-            url,
-            transportFailure: error.reason._tag,
-          }),
-      ),
-    );
-    const raw = yield* e.pipe(
-      HttpClientResponse.schemaJson(e.Schema.Struct({ body: e.Schema.Unknown }))(response),
-      e.Effect.mapError(() => refused(`the organization's ${input.path} route returned an unexpected answer (HTTP ${response.status})`)),
-    );
-    const credentials = [directoryToken, orgToken].filter((entry) => entry.length > 0);
-    if (credentials.length > 0 && repeatsCredential(raw.body, credentials)) {
-      return yield* refused("The server returned a credential in its reply.");
+    if (!Number.isFinite(session.expiresAt) || session.expiresAt <= (yield* e.Clock.currentTimeMillis)) {
+      return yield* new JiveServerRefused({ call, reason: "This CI job's session has expired." });
     }
-    const decoded = yield* e.pipe(
-      e.Schema.decodeUnknownEffect(input.value)(raw.body),
-      e.Effect.mapError(() => refused(`the organization's ${input.path} route returned an unexpected answer (HTTP ${response.status})`)),
-    );
-    const isRefusal = e.Predicate.hasProperty(raw.body, "status") && raw.body.status === "refused";
-    if (response.status !== 200 && !isRefusal) {
-      return yield* refused(`the organization's ${input.path} route returned HTTP ${response.status}`);
-    }
-    return decoded;
+    return session;
   }
 
   /**
@@ -1385,7 +1429,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (attempt.failure._tag === "JiveServerRefused") {
       this.organizationUrlCache.delete(input.organization);
       this.organizationIdentityCache.delete(input.organization);
-      if (first.fromCache) {
+      // A mutation may already have taken effect even if its reply was invalid.
+      if (first.fromCache && input.kind !== "mutation") {
         const fresh = yield* this.resolveOrganizationUrl({
           session: input.session,
           organization: input.organization,
@@ -1491,7 +1536,10 @@ const field = (value: unknown, name: string): e.Option.Option<unknown> => (e.Pre
 
 function repeatsCredential(value: unknown, credentials: readonly string[]): boolean {
   if (typeof value === "string") return credentials.some((credential) => value.includes(credential));
-  return e.Predicate.isObjectOrArray(value) && Object.values(value).some((entry) => repeatsCredential(entry, credentials));
+  return (
+    e.Predicate.isObjectOrArray(value) &&
+    Object.entries(value).some(([key, entry]) => repeatsCredential(key, credentials) || repeatsCredential(entry, credentials))
+  );
 }
 
 function* decodeConvexReply<A>(
