@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, currentEnvironment, OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstract-library";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, UsageError } from "@/errors";
@@ -417,6 +417,36 @@ describe("jive in the nearest git repository", () => {
     publish({ repo: "server-repo", packageName: "@jive-sh/server" });
     publish({ repo: "inner", packageName: "@acme/inner" });
   });
+
+  test("a locked Git index and then a new edit both stop unload before unlinking the dependent", async () => {
+    const root = monorepo({
+      name: "unload-preflight",
+      submodules: [
+        { url: acme("inner"), path: "packages/@acme/inner" },
+        { url: acme("decomp-project-image"), path: "packages/decomp-project-image" },
+      ],
+    });
+    const checkout = path.join(root, "packages", "decomp-project-image");
+    const link = path.join(root, "packages", "@acme", "inner", "node_modules", "decomp-project-image");
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(checkout, link, "dir");
+    const lock = path.join(root, ".git", "index.lock");
+    writeFileSync(lock, "busy");
+    const refused = async () => {
+      const outcome = await runJiveIn(root, ["pkg", "unload", "acme", "decomp-project-image"]);
+      expect(errorOf(outcome.exit)).toBeInstanceOf(BadPreconditionsError);
+      expect(outcome.stderr).not.toContain("bun install");
+      expect(readlinkSync(link)).toBe(checkout);
+      expect(packageJsonIn(link)).toMatchObject({ name: "decomp-project-image" });
+    };
+    await refused();
+    expect(readFileSync(lock, "utf8")).toBe("busy");
+    rmSync(lock);
+    const edit = path.join(checkout, "work.txt");
+    writeFileSync(edit, "new work");
+    await refused();
+    expect(readFileSync(edit, "utf8")).toBe("new work");
+  }, 30_000);
 
   test("load from inside a submodule lands in that submodule's packages/, and from the outer repository in the outer one's, naming the folder and the workspace", async () => {
     const outer = monorepo({ name: "nested", submodules: [{ url: acme("inner"), path: "packages/@acme/inner" }] });
