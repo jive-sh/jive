@@ -5,12 +5,14 @@ import { type Module, modules } from "@/modules";
 import type { DiscoveredConnection } from "@/modules/jive-server/organization-connectors";
 import type { NoTerminalToAsk } from "@/modules/prompt/interface";
 
+interface ReviewedConnection extends Pick<DiscoveredConnection, "ref" | "connectionId"> {
+  readonly account: Pick<DiscoveredConnection["account"], "name">;
+}
+
 interface ConnectorDisconnect {
   readonly organization: string;
   readonly connector: string;
-  readonly connections: ReadonlyArray<
-    Pick<DiscoveredConnection, "ref" | "connectionId"> & { readonly account: Pick<DiscoveredConnection["account"], "name"> }
-  >;
+  readonly connections: ReadonlyArray<ReviewedConnection>;
   readonly yes: boolean;
 }
 
@@ -20,18 +22,15 @@ interface ConfirmedDisconnect {
   readonly connectionIds: ReadonlyArray<string>;
 }
 
+type DisconnectConfirmation = EffectGen<e.Option.Option<ConfirmedDisconnect>, NoTerminalToAsk | BadPreconditionsError, Module.prompt | e.Terminal.Terminal>;
+
 function label(value: string): string {
   const text = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "�").trim();
   return text === "" ? "unknown" : text;
 }
 
 /** The caller supplies the complete live list for this connector. Nicknames can be reused while the prompt is open. */
-export function* confirmConnectorDisconnect({
-  organization,
-  connector,
-  connections,
-  yes,
-}: ConnectorDisconnect): EffectGen<e.Option.Option<ConfirmedDisconnect>, NoTerminalToAsk | BadPreconditionsError, Module.prompt | e.Terminal.Terminal> {
+export function* confirmConnectorDisconnect({ organization, connector, connections, yes }: ConnectorDisconnect): DisconnectConfirmation {
   const connectionIds: Array<string> = [];
   const rows: Array<string> = [];
   for (const { connectionId, ref, account } of connections) {
