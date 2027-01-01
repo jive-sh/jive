@@ -114,11 +114,12 @@ async function write({ args, reply, mode, warm }: WriteCase) {
     ),
   );
   const errors = e.Option.toArray(e.Exit.findErrorOption(exit));
-  const output = JSON.stringify({ logs, errors });
+  const diagnostics = errors.map((error) => (error._tag === "BadPreconditionsError" ? { cause: error.cause, fix: error.fix } : error));
+  const output = JSON.stringify({ logs, diagnostics });
   for (const secret of [session.sessionToken, await deriveOrgSessionToken(session.sessionToken, organization), "job-secret", "oidc-secret", "nested data"]) {
     expect(output).not.toContain(secret);
   }
-  return { exit, errors, logs, requests, personalReads, checks };
+  return { exit, errors, logs, requests, personalReads, checks, output };
 }
 
 test.each([
@@ -230,14 +231,15 @@ const invalidFields = [{ json: '{"nested":[{"$reserved":"private"}]}' }, { json:
 test.each(invalidFields)("rejects an unrepresentable field without sending or quoting it", async ({ json }) => {
   const result = await write({ ...signedIn, args: ["create", "--fields", json], reply: () => convexSuccess({ task: "abc" }) });
   expect(result.errors).toEqual([expect.any(BadPreconditionsError)]);
-  expect(JSON.stringify(result.errors)).not.toContain("private");
+  expect(result.output).not.toContain("private");
   expect(result.requests.some((request) => request.url.endsWith("/api/mutation"))).toBe(false);
   expect(result.logs).toEqual([]);
 });
 
-const unsafeText = ["\u001b[2J", "\nForged output", "\rhidden", "\u009b31m", "\u202eabc", "\u2028line", "\u2029paragraph"].map((text) => ({ text }));
+const controlCharacters = ["\u001b[2J", "\nForged output", "\rhidden", "\u009b31m", "\u202eabc", "\u2028line", "\u2029paragraph"];
+const unsafeText = controlCharacters.map((text, index) => ({ text, index }));
 
-test.each(unsafeText)("never prints unsafe task IDs, step names or refusal reasons", async ({ text }) => {
+test.each(unsafeText)("never prints unsafe task IDs, step names or refusal reasons (case $index)", async ({ text }) => {
   for (const { args, answer } of [
     { args: create, answer: { task: text } },
     { args: move, answer: { status: "running", step: text } },
@@ -252,7 +254,23 @@ test.each(unsafeText)("never prints unsafe task IDs, step names or refusal reaso
   }
 });
 
-test.each(unsafeText)("refuses unsafe move operands before sending a mutation", async ({ text }) => {
+test.each(operations)("$path withholds unsafe diagnostics and echoed credentials", async ({ args }) => {
+  const token = await deriveOrgSessionToken(session.sessionToken, organization);
+  for (const { message, cause } of [
+    { message: "Unknown step \u001b[2J", cause: "The organization returned an unreadable workflow error." },
+    { message: "Rejected " + token, cause: "The server returned a credential in its reply." },
+    { message: "Rejected " + session.sessionToken, cause: "The server returned a credential in its reply." },
+  ]) {
+    const reply = () => Response.json({ status: "error", errorMessage: "refused", errorData: { message } }, { status: 560 });
+    const result = await write({ ...signedIn, args, reply });
+    expect(result.errors).toMatchObject([{ _tag: "BadPreconditionsError", cause }]);
+    expect(result.logs).toEqual([]);
+    expect(result.requests).toHaveLength(2);
+  }
+});
+
+const unsafeOperands = [...unsafeText, { text: session.sessionToken, index: unsafeText.length }];
+test.each(unsafeOperands)("refuses unsafe move operands before sending a mutation (case $index)", async ({ text }) => {
   for (const args of [
     [text, "move-to", "review"],
     ["abc", "move-to", text],

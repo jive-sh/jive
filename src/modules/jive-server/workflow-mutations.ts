@@ -32,7 +32,7 @@ export const TaskMove = e.Schema.Union([
 export type TaskMove = typeof TaskMove.Type;
 
 export function createTaskArgs({ workflow, fields, maybeEvent }: CreateTaskRequest) {
-  return { workflow, fields, ...e.Record.getSomes({ event: maybeEvent }) };
+  return e.Option.isSome(maybeEvent) ? { workflow, fields, event: maybeEvent.value } : { workflow, fields };
 }
 
 type Mutation<Args extends Record<string, unknown>, Result> = FunctionReference<"mutation", "public", Args & { readonly sessionToken: string }, Result>;

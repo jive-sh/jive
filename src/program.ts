@@ -12,6 +12,7 @@ import { PACKAGE_NAME, TOOL_NAME } from "@/constants";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError } from "@/errors";
 import { modules } from "@/modules";
 import type { WorkflowTaskRequest } from "@/workflow-task-words";
+import { isWorkflowText } from "@/modules/jive-server/workflow-mutations";
 import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
 import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
 import {
@@ -1006,17 +1007,26 @@ function resolveConnectMethodAndInputs({
 
 type WorkflowWrite = Extract<WorkflowTaskRequest, { readonly _tag: "CreateTask" | "MoveTask" }>;
 
+// Convex errors bypass the success decoder and can include a step name in the diagnostic.
+const safeWriteFailure = e.Effect.mapError((error: BadPreconditionsError | NotLoggedInError) => {
+  if (error._tag === "NotLoggedInError" || isWorkflowText(error.cause)) return error;
+  return new BadPreconditionsError({
+    cause: "The organization returned an unreadable workflow error.",
+    fix: "Check the task state before attempting another change.",
+  });
+});
+
 /** The installed workflow owns task validation, event selection and the atomic move. */
 export function* runWorkflowWrite({ organization, request }: { readonly organization: string; readonly request: WorkflowWrite }) {
   const workflow = request.name;
   if (request._tag === "CreateTask") {
     const { fields, maybeEvent } = request;
-    const created = yield* orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent }));
+    const created = yield* e.pipe(orgConnectorCall((org) => org.createTask({ organization, workflow, fields, maybeEvent })), safeWriteFailure);
     return yield* e.Effect.log(`Created task ${created.task}`);
   }
 
   const { task, step } = request;
-  const move = yield* orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step }));
+  const move = yield* e.pipe(orgConnectorCall((org) => org.moveTaskTo({ organization, workflow, task, step })), safeWriteFailure);
   switch (move.status) {
     case "moved":
       return yield* e.Effect.log(`Moved task ${task} to ${move.step}`);

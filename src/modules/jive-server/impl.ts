@@ -372,7 +372,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
   *moveTaskTo(input: Parameters<IJiveServer["moveTaskTo"]>[0]): ReturnType<IJiveServer["moveTaskTo"]> {
     const { session, organization, workflow, task, step } = input;
     const { moveTaskTo } = yield* WorkflowMutationReferences;
-    if (!isWorkflowText(task) || !isWorkflowText(step) || task.includes(session.sessionToken)) {
+    if (!isWorkflowText(task) || !isWorkflowText(step) || task.includes(session.sessionToken) || step.includes(session.sessionToken)) {
       return yield* new JiveServerRefused({ call: getFunctionName(moveTaskTo), reason: "Check the task ID and step name. Use plain text on one line." });
     }
     return yield* this.callOrganizationServer({
