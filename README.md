@@ -142,7 +142,8 @@ pipeline, and Jive supplies what a monorepo would:
 - **One checkout for local work:** `jive init` makes any git repository a workspace and `jive pkg load` adds repos to it as
   submodules at `packages/<package name>` ([Workspace layout](#workspace-layout)), all signing and pushing the same
   way, and the packages in it are linked to each other, so each one runs its workspace dependencies from their
-  checkouts while its own lockfile and CI stay as they are ([Workspace links](#workspace-links)).
+  checkouts. Each repository has its own lockfile and CI. Linking leaves the lockfile alone, but Bun can update it
+  when installing dependencies in the loaded checkout ([Workspace links](#workspace-links)).
 - **One way to ship:** every repository runs the same reusable pipeline through its abstract, with hook-driven multi-platform build/audit matrices (`jive:cicd:build:plan`), post-matrix artifact assembly, and unified deploy planning (`jive:cicd:deploy:plan`) ([CICD_API.md](CICD_API.md)).
 - **No secrets per repository:** the pipeline's deploy job asks `@jive-sh/server` for each secret its package needs
   that the repository doesn't set, signing in with its GitHub Actions ID token, and the server hands over the
@@ -412,6 +413,10 @@ folder, where it replaces any globally installed package of the same name (a che
 you run), and its links are undone by the same `bun install`.
 
 ## CI login
+
+`jive login --ci` requires an organization server that supports `POST /ci/session`. Before changing an existing
+workflow, confirm that the deployed server supports the exchange and that the job has a workflow binding.
+Keep the workflow's current CLI version and login command until both are in place.
 
 In a GitHub Actions job with `id-token: write`, set `JIVE_ORGANIZATION` to the organization name and
 `JIVE_ORGANIZATION_HTTP_URL` to its HTTPS Convex site origin, such as `https://acme-org.convex.site`.
