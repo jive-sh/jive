@@ -26,7 +26,8 @@ const StoredSession = e.Schema.Struct({
 const decodeStoredSession = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(StoredSession));
 const encodeStoredSession = e.Schema.encodeEffect(e.Schema.fromJsonString(StoredSession));
 const UNMARKED = { username: e.Option.none(), endedByServer: e.Option.none(), pipeline: e.Option.none() };
-const isPerson = (stored: typeof StoredSession.Type): boolean => e.Option.isNone(stored.endedByServer) && e.Option.isNone(stored.pipeline);
+const isPersonal = (stored: typeof StoredSession.Type): boolean => e.Option.isNone(stored.pipeline);
+const isPerson = (stored: typeof StoredSession.Type): boolean => e.Option.isNone(stored.endedByServer) && isPersonal(stored);
 
 const sessionOf = ({ sessionToken, expiresAt }: Session): Session => ({ sessionToken, expiresAt });
 
@@ -62,13 +63,13 @@ export class SessionImpl
 
   *signIn(): EffectGen<Session, SignInFailed> {
     yield* this.dependencies.signInRoute.signIn();
-    const maybeSession = yield* this.current();
+    const maybeSession = yield* this.currentUser();
     if (e.Option.isNone(maybeSession)) return yield* new SignInFailed({ reason: "jive-daemon finished signing in but no session was stored" });
     return maybeSession.value;
   }
 
   *lastIssued(): EffectGen<e.Option.Option<Session>> {
-    return e.Option.map(yield* this.stored(), sessionOf);
+    return e.Option.map(e.Option.filter(yield* this.stored(), isPersonal), sessionOf);
   }
 
   *adopt(session: Session): EffectGen<void, SignInFailed> {
@@ -130,7 +131,7 @@ export class SessionImpl
     )(
       e.Effect.gen({ self: this }, function* () {
         // Read inside the permit: a caller that waited behind a sign-in finds the session it stored.
-        const maybeSession = yield* this.current();
+        const maybeSession = yield* this.currentUser();
         return e.Option.isSome(maybeSession) ? maybeSession.value : yield* this.signIn();
       }),
     );
@@ -208,7 +209,7 @@ export class SessionImpl
         const text = yield* e.pipe(fs.readFileString(sessionFile), e.Effect.mapError(failed));
         const maybeStored = decodeStoredSession(text);
         if (e.Option.isNone(maybeStored)) return yield* failed();
-        if (e.Option.isNone(maybeStored.value.pipeline)) yield* e.pipe(fs.remove(sessionFile), e.Effect.mapError(failed));
+        if (isPersonal(maybeStored.value)) yield* e.pipe(fs.remove(sessionFile), e.Effect.mapError(failed));
       }
       if (input.clearKeys) yield* files.clearKeys();
     });

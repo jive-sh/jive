@@ -1,6 +1,5 @@
 import * as e from "effect";
 import { implementing, type EffectGen } from "effective-modules";
-import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
 import { modules } from "@/modules";
 import { organizationKeyFailure } from "@/modules/organization-key/interface";
 import {
@@ -150,7 +149,7 @@ export class ExtensionDaemonImpl
             reason: "worker proxy requests are available only to the installed skill-sync daemon",
           };
         }
-        const maybeSession = yield* request.path === CONNECTORS_ON_ACTION ? session.currentUser() : session.current();
+        const maybeSession = yield* session.currentUser();
         if (e.Option.isNone(maybeSession)) {
           this.dependencies.jiveServer.clearOrganizationDirectoryCache();
           return {
@@ -183,7 +182,7 @@ export class ExtensionDaemonImpl
             reason: "worker proxy requests are available only to the installed skill-sync daemon",
           };
         }
-        const maybeSession = yield* session.current();
+        const maybeSession = yield* session.currentUser();
         if (e.Option.isNone(maybeSession)) {
           this.dependencies.jiveServer.clearOrganizationDirectoryCache();
           return {
@@ -218,7 +217,7 @@ export class ExtensionDaemonImpl
             reason: "worker proxy requests are available only to the installed skill-sync daemon",
           };
         }
-        const maybeSession = yield* session.current();
+        const maybeSession = yield* session.currentUser();
         if (e.Option.isNone(maybeSession)) {
           this.dependencies.jiveServer.clearOrganizationDirectoryCache();
           return {
@@ -337,7 +336,7 @@ export class ExtensionDaemonImpl
         return request._tag === "SignOut" ? { _tag: "SignedOut" } : { _tag: "SessionRemoved", sshKeyCacheCleared: true };
       }
       case "GetNpmConnectionReadiness": {
-        if (e.Option.isNone(yield* session.current()))
+        if (e.Option.isNone(yield* session.currentUser()))
           return {
             _tag: "NotReady",
             reason: "this machine is not signed in to Jive",
@@ -348,7 +347,7 @@ export class ExtensionDaemonImpl
         });
       }
       case "PostNpmCredential": {
-        const maybeSession = yield* session.current();
+        const maybeSession = yield* session.currentUser();
         if (e.Option.isNone(maybeSession))
           return {
             _tag: "Refused",
@@ -366,7 +365,7 @@ export class ExtensionDaemonImpl
         );
       }
       case "ListConnectable": {
-        const maybeSession = yield* session.current();
+        const maybeSession = yield* session.currentUser();
         if (e.Option.isNone(maybeSession)) return { _tag: "Connectables", organizations: [] };
         return yield* e.pipe(
           e.Effect.gen(() =>
@@ -502,7 +501,7 @@ export class ExtensionDaemonImpl
    */
   private *answerSecurityKey(request: Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>): EffectGen<DaemonResponse> {
     const { session, jiveServer } = this.dependencies;
-    const maybeSession = yield* session.current();
+    const maybeSession = yield* session.currentUser();
     if (e.Option.isNone(maybeSession))
       return {
         _tag: "SecurityKeyRefused",
@@ -721,7 +720,7 @@ export class ExtensionDaemonImpl
   }
 
   private *organizationSshPublicKey({ organization }: Extract<DaemonRequest, { readonly _tag: "GetOrganizationSshPublicKey" }>): EffectGen<DaemonResponse> {
-    const maybeSession = yield* this.dependencies.session.current();
+    const maybeSession = yield* this.dependencies.session.currentUser();
     if (e.Option.isNone(maybeSession))
       return {
         _tag: "Refused",
@@ -759,7 +758,7 @@ export class ExtensionDaemonImpl
         reason: "jive-daemon provisions only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon",
       };
     }
-    const maybeSession = yield* this.dependencies.session.current();
+    const maybeSession = yield* this.dependencies.session.currentUser();
     if (e.Option.isNone(maybeSession))
       return {
         _tag: "ProvisionRefused",
@@ -826,7 +825,7 @@ export class ExtensionDaemonImpl
 
   /** Sends the one-time code to Jive with this machine's session; the server decides whether that account may. */
   private *connectSystem({ system, oneTimeCode }: Extract<DaemonRequest, { readonly _tag: "ConnectSystem" }>): EffectGen<ConnectOutcome> {
-    const maybeSession = yield* this.dependencies.session.current();
+    const maybeSession = yield* this.dependencies.session.currentUser();
     if (e.Option.isNone(maybeSession))
       return {
         _tag: "SystemNotConnected",
@@ -887,7 +886,7 @@ export class ExtensionDaemonImpl
       return refuse(
         "jive-daemon handles organization requests only for the jive installed beside it; if this is that jive, upgrade it and restart jive-daemon",
       );
-    const maybeSession = yield* this.dependencies.session.current();
+    const maybeSession = yield* this.dependencies.session.currentUser();
     if (e.Option.isNone(maybeSession)) return refuse("this machine is not signed in to Jive; run `jive user login` first");
     const session = maybeSession.value;
     const { jiveServer } = this.dependencies;

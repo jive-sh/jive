@@ -3,7 +3,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as e from "effect";
 import { TestClock } from "effect/testing";
 import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { jiveHomePaths } from "@/jive-home";
@@ -12,7 +12,7 @@ import { OrganizationKeyImpl } from "@/modules/organization-key/impl";
 import { CompletionCacheImpl } from "@/modules/completion-cache/impl";
 import { WatchedCreateCacheImpl } from "@/modules/create-cache/watched";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { JiveServerRefused, JiveServerUnreachable, SignInClaim } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable, SignInClaim, type Session } from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
 import { MachineSignInImpl } from "@/modules/machine-sign-in/impl";
 import { NpmCredentialPosterNotDecidedImpl } from "@/modules/npm-credential-poster/not-decided";
@@ -49,6 +49,11 @@ const classifierCalls = e.Array.empty<{
   readonly path: string;
   readonly argsJson: string;
 }>();
+const workerHttpCalls = e.Array.empty<{
+  readonly organization: string;
+  readonly sessionToken: string;
+}>();
+const signInPreviousSessions = e.Array.empty<e.Option.Option<Session>>();
 const classifierBody = JSON.stringify({ status: "success", value: { status: "refused", reason: "No grant" } });
 const declarations = new Map<string, ReadonlyArray<string>>();
 const gitHostRequests: Array<{
@@ -90,7 +95,8 @@ const layer = e.pipe(
   e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
   e.Layer.provideMerge(
     JiveServerImpl.mockLayer({
-      *openMachineSignInRequest() {
+      *openMachineSignInRequest({ maybePreviousSession }) {
+        signInPreviousSessions.push(maybePreviousSession);
         return {
           requestId: "r1",
           claimSecret: "claim-secret",
@@ -169,7 +175,8 @@ const layer = e.pipe(
           reason: server.passkeyRefusal,
         });
       },
-      *proxyOrganizationWorkerHttp() {
+      *proxyOrganizationWorkerHttp({ session, organization }) {
+        workerHttpCalls.push({ organization, sessionToken: session.sessionToken });
         if (!server.reachable) {
           return yield* new JiveServerUnreachable({
             call: "/worker/files",
@@ -227,6 +234,8 @@ beforeEach(() => {
     requestedMemberships: [],
   });
   classifierCalls.length = 0;
+  workerHttpCalls.length = 0;
+  signInPreviousSessions.length = 0;
   gitHostRequests.length = 0;
   maybeStalled = e.Option.none();
   declarations.clear();
@@ -542,6 +551,53 @@ describe("signed out", () => {
   ];
   test.each(refusals)("$request", async ({ request, response }) => {
     expect(await answers(request)).toEqual([answered(response)]);
+  });
+
+  test("with a live legacy pipeline session on a shared home, personal requests never send the job token and preserve the job file", async () => {
+    const liveJob = JSON.stringify({ sessionToken: "job-live-token", expiresAt: Date.now() + 60_000, pipeline: true, fromALaterJive: true }) + "\n";
+    writeFileSync(paths.sessionFile, liveJob, { mode: 0o600 });
+
+    for (const { request, response } of refusals) {
+      expect(await answers(request)).toEqual([answered(response)]);
+    }
+
+    const workerRefused = answered(`{"_tag":"Refused","reason":"${signedOut}"}`);
+    for (const workerRequest of [
+      '{"_tag":"ProxyOrganizationWorkerFunction","organization":"jive-sh","kind":"query","path":"workers:budgets","argsJson":"{}"}',
+      JSON.stringify({ _tag: "ProxyOrganizationWorkerFunction", organization: "acme", kind: "action", path: CONNECTORS_ON_ACTION, argsJson: "{}" }),
+      '{"_tag":"ProxyOrganizationWorkerHttp","organization":"jive-sh","method":"GET","pathAndQuery":"/worker/files?run=r1&ref=f1"}',
+      '{"_tag":"AwaitOrganizationWorkerQuery","organization":"jive-sh","path":"workers:waiting","argsJson":"{}","waitSeconds":5}',
+    ]) {
+      expect(await answersFor("skill-sync", workerRequest)).toEqual([workerRefused]);
+    }
+
+    expect(await answers('{"_tag":"GetSession"}', '{"_tag":"WhoAmI"}', userIdentity)).toEqual([
+      answered('{"_tag":"SignedOut"}'),
+      answered('{"_tag":"SignedOut"}'),
+      answered('{"_tag":"SignedOut"}'),
+    ]);
+
+    const [started = "", signedOutReply = "", confirmedLogout = ""] = await answers('{"_tag":"StartSignIn"}', '{"_tag":"SignOut"}', logout);
+    expect(started).toContain('"_tag":"SigningIn"');
+    expect(signedOutReply).toBe(answered('{"_tag":"SignedOut"}'));
+    expect(confirmedLogout).toBe(answered('{"_tag":"SessionRemoved","sshKeyCacheCleared":true}'));
+
+    expect(signInPreviousSessions).toEqual([e.Option.none()]);
+    expect(classifierCalls).toEqual([]);
+    expect(workerHttpCalls).toEqual([]);
+    expect(gitHostRequests).toEqual([]);
+    expect(server.requestedMemberships).toEqual([]);
+    expect(readFileSync(paths.sessionFile, "utf8")).toBe(liveJob);
+  });
+
+  test("with an expired legacy pipeline session, starting sign-in omits previousSessionToken and preserves the job file", async () => {
+    const expiredJob = JSON.stringify({ sessionToken: "job-expired-token", expiresAt: 1, pipeline: true }) + "\n";
+    writeFileSync(paths.sessionFile, expiredJob, { mode: 0o600 });
+    const [started = "", signedOutReply = ""] = await answers('{"_tag":"StartSignIn"}', '{"_tag":"SignOut"}');
+    expect(started).toContain('"_tag":"SigningIn"');
+    expect(signedOutReply).toBe(answered('{"_tag":"SignedOut"}'));
+    expect(signInPreviousSessions).toEqual([e.Option.none()]);
+    expect(readFileSync(paths.sessionFile, "utf8")).toBe(expiredJob);
   });
 });
 
