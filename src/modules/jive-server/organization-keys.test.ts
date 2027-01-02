@@ -240,7 +240,7 @@ test("derives distinct per-session tokens immediately on session change and clea
   expect(organizationCalls.map(({ args }) => args["sessionToken"])).toEqual([tokenA, tokenA, tokenB, tokenB]);
 });
 
-test("extracts ConvexError object messages and rejects reflected derived organization session tokens", async () => {
+test("keeps the Convex refusal tag and message and rejects reflected organization tokens", async () => {
   const { layer } = makeHarness({
     answer: ({ path, args }) =>
       path === "keys:lookupPasskey"
@@ -250,7 +250,10 @@ test("extracts ConvexError object messages and rejects reflected derived organiz
             errorData: {
               tag: "KeyAccessRefused",
               message: "Only owners may sign.",
+              details: { request: "private-request" },
+              rawResponse: "private-raw-response",
             },
+            logLines: ["private-log"],
           })
         : Response.json({
             status: "error",
@@ -294,10 +297,12 @@ test("extracts ConvexError object messages and rejects reflected derived organiz
     e.Result.fail(
       expect.objectContaining({
         _tag: "JiveServerRefused",
-        reason: "Only owners may sign.",
+        call: "keys:lookupPasskey",
+        reason: "KeyAccessRefused: Only owners may sign.",
       }),
     ),
   );
+  expect(JSON.stringify(domainError)).not.toContain("private-");
   expect(reflected).toEqual(
     e.Result.fail(
       expect.objectContaining({
@@ -306,6 +311,93 @@ test("extracts ConvexError object messages and rejects reflected derived organiz
       }),
     ),
   );
+});
+
+const derivedToken = await deriveOrgSessionToken("session-1", "acme");
+const nothing = e.Schema.decodeUnknownSync(e.Schema.fromJsonString(e.Schema.Unknown))("null");
+test.each([
+  {
+    name: "a missing tag and private extra fields",
+    data: { message: "Only owners may sign.", details: { request: "private-request" }, rawResponse: "private-raw" },
+    reason: "Only owners may sign.",
+  },
+  {
+    name: "a non-string tag",
+    data: { tag: 7, message: "Only owners may sign." },
+    reason: "Only owners may sign.",
+  },
+  {
+    name: "an empty tag",
+    data: { tag: "", message: "Only owners may sign." },
+    reason: "Only owners may sign.",
+  },
+  {
+    name: "a whitespace-only tag",
+    data: { tag: "   ", message: "Only owners may sign." },
+    reason: "Only owners may sign.",
+  },
+  {
+    name: "a tag containing control characters",
+    data: { tag: "KeyAccessRefused\nforged: private-line", message: "Only owners may sign." },
+    reason: "Only owners may sign.",
+  },
+  {
+    name: "a tag without a message",
+    data: { tag: "KeyAccessRefused", details: { request: "private-request" } },
+    reason: "Server Error",
+  },
+  {
+    name: "a tag with a non-string message",
+    data: { tag: "KeyAccessRefused", message: 7 },
+    reason: "Server Error",
+  },
+  {
+    name: "a tag with a blank message",
+    data: { tag: "KeyAccessRefused", message: "   " },
+    reason: "Server Error",
+  },
+  {
+    name: "null error data",
+    data: nothing,
+    reason: "Server Error",
+  },
+  {
+    name: "array error data",
+    data: ["KeyAccessRefused", "private-entry"],
+    reason: "Server Error",
+  },
+  {
+    name: "numeric error data",
+    data: 42,
+    reason: "Server Error",
+  },
+  {
+    name: "a tag containing the derived token",
+    data: { tag: derivedToken, message: "Only owners may sign." },
+    reason: "The server returned a credential in its reply.",
+  },
+])("a passkey refusal with $name", async ({ data, reason }) => {
+  const { layer, organizationCalls } = makeHarness({
+    answer: () => Response.json({ status: "error", errorMessage: "Server Error", errorData: data, logLines: ["private-log"] }),
+  });
+  const failure = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        return yield* server.lookupOrganizationPasskey({
+          session: { sessionToken: "session-1", expiresAt: Date.now() + 3_600_000 },
+          organization: "acme",
+          rpId: passkey.rpId,
+        });
+      }),
+      e.Effect.flip,
+      e.Effect.provide(layer),
+    ),
+  );
+  expect(organizationCalls).toHaveLength(1);
+  expect(failure).toMatchObject({ _tag: "JiveServerRefused", call: "keys:lookupPasskey", reason });
+  expect(JSON.stringify(failure)).not.toContain("private-");
+  expect(JSON.stringify(failure)).not.toContain(derivedToken);
 });
 
 test("accepts valid managed and self-hosted org deployment URLs and rejects unsafe ones", () => {

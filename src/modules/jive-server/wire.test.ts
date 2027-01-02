@@ -835,6 +835,86 @@ const cases: ReadonlyArray<Case> = [
   },
 ];
 
+const signature = "machine-signature-0123456789";
+test.each([
+  { name: "claim secret in a tag", echo: { tag: opened.claimSecret, message: "Rejected" } },
+  { name: "signature in a tag", echo: { tag: signature, message: "Rejected" } },
+  { name: "claim secret in a message", echo: { tag: "Denied", message: opened.claimSecret } },
+  { name: "signature in a nested key", echo: { tag: "Denied", message: "Rejected", detail: { [signature]: true } } },
+])("a sign-in response cannot reveal the $name", async ({ echo }) => {
+  const { layer, requests } = fakeServers(() => refusal("Server Error", { errorData: echo }));
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        return yield* server.claimSignInRequest({ request: opened, signature });
+      }),
+      e.Effect.result,
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+    ),
+  );
+  expect(requests).toHaveLength(1);
+  expect(e.Result.isFailure(result) && result.failure).toMatchObject({
+    _tag: "JiveServerRefused",
+    call: "signInRequests:claim",
+    reason: "The server returned a credential in its reply.",
+  });
+  expect(JSON.stringify(result)).not.toContain(opened.claimSecret);
+  expect(JSON.stringify(result)).not.toContain(signature);
+});
+
+const reflectedTagCases: ReadonlyArray<{
+  readonly name: string;
+  readonly secret: string;
+  readonly call: string;
+  readonly ask: (server: IJiveServer) => EffectGen<unknown, JiveServerError>;
+}> = [
+  {
+    name: "session token in a tag",
+    secret: session.sessionToken,
+    call: "organizations:list",
+    ask: (server: IJiveServer) => server.listOrganizations(session),
+  },
+  {
+    name: "admin key in a tag",
+    secret: "admin-key-0123456789",
+    call: "organizations:create",
+    ask: (server: IJiveServer) =>
+      server.createOrganization({
+        session,
+        name: "acme",
+        convexServer: { hosting: "selfHosted", url: "https://convex.example", adminKey: "admin-key-0123456789" },
+      }),
+  },
+  {
+    name: "job id token in a tag",
+    secret: "job-id-token-0123456789",
+    call: "pipelineSessions:signIn",
+    ask: (server: IJiveServer) => server.signInPipeline("job-id-token-0123456789"),
+  },
+];
+
+test.each(reflectedTagCases)("a refusal cannot reveal the $name", async ({ secret, call, ask }) => {
+  const { layer, requests } = fakeServers(() => refusal("Server Error", { errorData: { tag: secret, message: "Rejected" } }));
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        return yield* ask(server);
+      }),
+      e.Effect.result,
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer))),
+    ),
+  );
+  expect(requests).toHaveLength(1);
+  expect(e.Result.isFailure(result) && result.failure).toMatchObject({
+    _tag: "JiveServerRefused",
+    call,
+    reason: "The server returned a credential in its reply.",
+  });
+  expect(JSON.stringify(result)).not.toContain(secret);
+});
+
 test("each case has its own name", () => {
   expect(new Set(cases.map(({ name }) => name)).size).toBe(cases.length);
 });
