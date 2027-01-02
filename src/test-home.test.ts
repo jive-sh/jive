@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-/** What the preload (`test-home.ts`) keeps every test from doing. `.invalid` names never resolve, so a broken guard reaches nobody. */
+/** What the preload (`src/test/test-home.ts`) keeps every test from doing. `.invalid` names never resolve, so a broken guard reaches nobody. */
 
 test("a request to any host but this machine is refused before it is sent", async () => {
   const refusal = "tests never reach a network: https://api.jive.invalid/";

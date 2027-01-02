@@ -57,7 +57,7 @@ export class TerminalPromptImpl extends implementing(modules.prompt).uses(e.Term
       yield* this.display(`Choose one, by its number or as written: `);
       const answer = yield* this.readAnswer();
       if (answer === "") return e.Option.none();
-      const maybePicked = pickOption({ options, answer });
+      const maybePicked = pickChoice({ options, answer });
       if (e.Option.isSome(maybePicked)) return maybePicked;
       yield* this.display(`${JSON.stringify(answer)} is not one of the ${options.length} options\n`);
     }
@@ -81,7 +81,7 @@ export class TerminalPromptImpl extends implementing(modules.prompt).uses(e.Term
 }
 
 /** The option `answer` names: the one written as it, or else the one it numbers from 1, so an option "2" is picked as written. */
-function pickOption({ options, answer }: { readonly options: ReadonlyArray<string>; readonly answer: string }): e.Option.Option<string> {
+function pickChoice({ options, answer }: { readonly options: ReadonlyArray<string>; readonly answer: string }): e.Option.Option<string> {
   if (options.includes(answer)) return e.Option.some(answer);
   if (!/^[1-9][0-9]*$/.test(answer)) return e.Option.none();
   return e.Array.get(options, Number(answer) - 1);

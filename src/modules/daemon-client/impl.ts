@@ -37,6 +37,21 @@ const PROVISION_TIMEOUT = e.Duration.minutes(2);
 
 const decodeResponseLine = e.Schema.decodeUnknownOption(e.Schema.fromJsonString(ResponseEnvelope));
 
+/**
+ * The daemon's answer when it is one of the answers `request` can get back. Any other answer of the protocol, as from a
+ * jive-daemon of another version, is not taken for one.
+ */
+function* answerTo<const Tag extends DaemonResponse["_tag"]>(input: {
+  readonly response: DaemonResponse;
+  readonly request: string;
+  readonly answers: ReadonlyArray<Tag>;
+}): EffectGen<Extract<DaemonResponse, { readonly _tag: Tag }>, DaemonDidNotAnswer> {
+  const { response, request, answers } = input;
+  const isAnswer = (each: DaemonResponse): each is Extract<DaemonResponse, { readonly _tag: Tag }> => answers.some((tag) => tag === each._tag);
+  if (isAnswer(response)) return response;
+  return yield* new DaemonDidNotAnswer({ detail: `it answered ${request} with ${response._tag}` });
+}
+
 export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OSPlatform) implements IDaemonClient {
   *getSession(): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
     return yield* this.sessionStatus({ _tag: "GetSession" });
@@ -57,7 +72,7 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   private *sessionStatus(
     request: Extract<DaemonRequest, { readonly _tag: "GetSession" | "WhoAmI" }>,
   ): EffectGen<SessionStatus, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask(request);
+    const response = yield* answerTo({ response: yield* this.ask(request), request: "GetSession", answers: ["SignedOut", "SigningIn", "SignedIn", "Failed"] });
     switch (response._tag) {
       case "SignedOut":
       case "SigningIn":
@@ -65,13 +80,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return response;
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered GetSession with ${response._tag}` });
     }
   }
 
   *startSignIn(): EffectGen<SignInPage & { readonly expiresAt: number }, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed> {
-    const response = yield* this.ask({ _tag: "StartSignIn" });
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "StartSignIn" }),
+      request: "StartSignIn",
+      answers: ["SigningIn", "SignInFailed", "Failed"],
+    });
     switch (response._tag) {
       case "SigningIn":
         return {
@@ -83,13 +100,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new SignInFailed({ reason: response.reason });
       case "Failed":
         return yield* new SignInFailed({ reason: `jive-daemon could not start signing in: ${response.message}` });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered StartSignIn with ${response._tag}` });
     }
   }
 
   *awaitSignIn({ until }: { readonly until: number }): EffectGen<void, DaemonNotRunning | DaemonDidNotAnswer | SignInFailed> {
-    const response = yield* this.ask({ _tag: "AwaitSignIn" }, e.Duration.millis(Math.max(0, until - Date.now()) + AWAIT_MARGIN_MS));
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "AwaitSignIn" }, e.Duration.millis(Math.max(0, until - Date.now()) + AWAIT_MARGIN_MS)),
+      request: "AwaitSignIn",
+      answers: ["SignInFinished", "SignInFailed", "Failed"],
+    });
     switch (response._tag) {
       case "SignInFinished":
         return;
@@ -97,8 +116,6 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new SignInFailed({ reason: response.reason });
       case "Failed":
         return yield* new SignInFailed({ reason: `jive-daemon could not wait for the sign-in: ${response.message}` });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered AwaitSignIn with ${response._tag}` });
     }
   }
 
@@ -115,17 +132,21 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
       repository: { owner, name },
       maybeEnvironment,
     } = pipeline;
-    const response = yield* this.ask(
-      {
-        _tag: "Provision",
-        kind,
-        instance,
-        repositoryOwner: owner,
-        repositoryName: name,
-        environment: maybeEnvironment,
-      },
-      PROVISION_TIMEOUT,
-    );
+    const response = yield* answerTo({
+      response: yield* this.ask(
+        {
+          _tag: "Provision",
+          kind,
+          instance,
+          repositoryOwner: owner,
+          repositoryName: name,
+          environment: maybeEnvironment,
+        },
+        PROVISION_TIMEOUT,
+      ),
+      request: "Provision",
+      answers: ["ProvisionReady", "ProvisionInProgress", "ProvisionPersonNeeded", "ProvisionPasskeyApproval", "ProvisionRefused", "Failed"],
+    });
     switch (response._tag) {
       case "ProvisionReady":
         return ProvisionAnswer.Ready({ instanceId: response.instanceId, outputs: response.outputs });
@@ -139,13 +160,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return ProvisionAnswer.Refused({ reason: response.reason });
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered Provision with ${response._tag}` });
     }
   }
 
   *createOrganization({ name, convexServer }: NewOrganization): EffectGen<{ readonly url: string }, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: "CreateOrganization", name, convexServer }, PROVISION_TIMEOUT);
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "CreateOrganization", name, convexServer }, PROVISION_TIMEOUT),
+      request: "CreateOrganization",
+      answers: ["OrganizationCreated", "OrganizationRefused", "Failed"],
+    });
     switch (response._tag) {
       case "OrganizationCreated":
         return { url: response.url };
@@ -153,13 +176,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: response.reason });
       case "Failed":
         return yield* new DaemonRefused({ message: `${response.message}; jive-daemon may be an older version, so run \`${TOOL_NAME} upgrade\`` });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered CreateOrganization with ${response._tag}` });
     }
   }
 
   *chooseOrganizationRepository(input: OrganizationRepositoryRequest): EffectGen<RepositorySelection, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: "ChooseOrganizationRepository", ...input }, PROVISION_TIMEOUT);
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "ChooseOrganizationRepository", ...input }, PROVISION_TIMEOUT),
+      request: "ChooseOrganizationRepository",
+      answers: ["OrganizationRepositorySelection", "Refused", "Failed"],
+    });
     switch (response._tag) {
       case "OrganizationRepositorySelection":
         return response.selection;
@@ -167,13 +192,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: response.reason });
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered ChooseOrganizationRepository with ${response._tag}` });
     }
   }
 
   *resolveGitHostOrganization(owner: string): ReturnType<IDaemonClient["resolveGitHostOrganization"]> {
-    const response = yield* this.ask({ _tag: "ResolveGitHostOrganization", owner });
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "ResolveGitHostOrganization", owner }),
+      request: "ResolveGitHostOrganization",
+      answers: ["GitHostOrganization", "Refused", "Failed"],
+    });
     switch (response._tag) {
       case "GitHostOrganization":
         return response.organization;
@@ -181,8 +208,6 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: response.reason });
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered ResolveGitHostOrganization with ${response._tag}` });
     }
   }
 
@@ -201,15 +226,17 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   *answerSecurityKey(
     input: Omit<Extract<DaemonRequest, { readonly _tag: "AnswerSecurityKey" }>, "_tag">,
   ): EffectGen<Extract<DaemonResponse, { readonly _tag: "SecurityKeyAnswer" | "SecurityKeyRefused" }>, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: "AnswerSecurityKey", ...input });
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "AnswerSecurityKey", ...input }),
+      request: "AnswerSecurityKey",
+      answers: ["SecurityKeyAnswer", "SecurityKeyRefused", "Failed"],
+    });
     switch (response._tag) {
       case "SecurityKeyAnswer":
       case "SecurityKeyRefused":
         return response;
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered AnswerSecurityKey with ${response._tag}` });
     }
   }
 
@@ -218,7 +245,11 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
   }: {
     readonly organization: string;
   }): EffectGen<OrganizationSshKey, DaemonNotRunning | DaemonDidNotAnswer | DaemonRefused> {
-    const response = yield* this.ask({ _tag: "GetOrganizationSshPublicKey", organization });
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "GetOrganizationSshPublicKey", organization }),
+      request: "GetOrganizationSshPublicKey",
+      answers: ["OrganizationSshPublicKey", "Refused", "Failed"],
+    });
     switch (response._tag) {
       case "OrganizationSshPublicKey":
         return { organization: response.organization, publicKey: response.publicKey, publicKeyFile: response.publicKeyFile };
@@ -226,13 +257,15 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new DaemonRefused({ message: response.reason });
       case "Failed":
         return yield* new DaemonRefused({ message: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered GetOrganizationSshPublicKey with ${response._tag}` });
     }
   }
 
   *getCreatablePackage({ name }: { readonly name: string }): EffectGen<CreatablePackage, DaemonNotRunning | DaemonDidNotAnswer | PackageNotCreatable> {
-    const response = yield* this.ask({ _tag: "GetCreatablePackage", name }, CREATABLE_PACKAGE_TIMEOUT);
+    const response = yield* answerTo({
+      response: yield* this.ask({ _tag: "GetCreatablePackage", name }, CREATABLE_PACKAGE_TIMEOUT),
+      request: "GetCreatablePackage",
+      answers: ["CreatablePackage", "NotCreatable", "Failed"],
+    });
     switch (response._tag) {
       case "CreatablePackage":
         return response.package;
@@ -240,8 +273,6 @@ export class DaemonClientImpl extends implementing(modules.daemonClient).uses(OS
         return yield* new PackageNotCreatable({ name, reason: response.reason });
       case "Failed":
         return yield* new DaemonDidNotAnswer({ detail: response.message });
-      default:
-        return yield* new DaemonDidNotAnswer({ detail: `it answered GetCreatablePackage with ${response._tag}` });
     }
   }
 

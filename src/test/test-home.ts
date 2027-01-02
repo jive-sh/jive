@@ -10,7 +10,7 @@ import * as path from "node:path";
  * Bun reads HOME once at startup, so code running in the test process itself takes its home from the host layer the
  * test provides.
  */
-const testHomes = path.join(import.meta.dir, "..", "node_modules", ".cache", "jive-test-home");
+const testHomes = path.join(import.meta.dir, "..", "..", "node_modules", ".cache", "jive-test-home");
 mkdirSync(testHomes, { recursive: true });
 const home = mkdtempSync(path.join(testHomes, "home-"));
 for (const directory of [".config", ".cache"]) mkdirSync(path.join(home, directory));

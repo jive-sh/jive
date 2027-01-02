@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 /**
- * The action's script, run as the pipeline runs it, in a repository of the test's own. stand-ins.ts answers for npm, GitHub, Jive and
+ * The action's script, run as the pipeline runs it, in a repository of the test's own. test/stand-ins.ts answers for npm, GitHub, Jive and
  * the organization's server, and `bun install` is a program that writes the lock the test gives it.
  */
 
@@ -57,6 +57,8 @@ interface Setting {
   readonly tokens: ReadonlyArray<Answer>;
   readonly directory: Answer;
   readonly server: ReadonlyArray<Answer>;
+  /** Addresses whose requests fail as a dropped connection does, with the reason given. */
+  readonly rejected: ReadonlyArray<{ readonly url: string; readonly reason: string }>;
 }
 
 /** Everything goes well: the lock is made and the organization's server accepts it. Each test changes what it is about. */
@@ -75,6 +77,7 @@ const wellBehaved: Setting = {
   tokens: [answer(askGitHub("https://api.jive.sh"), { value: "token-for-jive" }), answer(askGitHub("jive-organization:acme"), { value: "token-for-acme" })],
   directory: answer(JIVE, { status: "success", value: "https://happy-otter-1.convex.cloud" }),
   server: [answer(LOCK_ROUTE, { status: "accepted" })],
+  rejected: [],
 };
 
 const Request = e.Schema.Struct({
@@ -122,10 +125,15 @@ async function run(setting: Setting) {
   chmodSync(file("bun"), 0o755);
   writeFileSync(
     file("settings.json"),
-    json({ requests: file("requests"), bun: file("bun"), answers: [setting.registry, ...setting.tokens, setting.directory, ...setting.server] }),
+    json({
+      requests: file("requests"),
+      bun: file("bun"),
+      answers: [setting.registry, ...setting.tokens, setting.directory, ...setting.server],
+      rejected: setting.rejected,
+    }),
   );
   const { PATH = "", HOME = "" } = process.env;
-  const child = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "stand-ins.ts"), join(import.meta.dir, "run.ts")], {
+  const child = Bun.spawn([process.execPath, "--preload", join(import.meta.dir, "test", "stand-ins.ts"), join(import.meta.dir, "run.ts")], {
     cwd: repository,
     env: { PATH, HOME, ...setting.environment, ...setting.inputs, ADD_EXPECTED_HEAD: setting.expectedHead(git("rev-parse", "HEAD")) },
     stdout: "pipe",
@@ -502,5 +510,37 @@ describe("refused before the lock is sent", () => {
       { ...wellBehaved, directory: answer(JIVE, { status: "success", value }) },
       { reason: "Expected a managed organization server", asked: ASKED_FOR_THE_SERVER, ...after },
     );
+  });
+});
+
+describe("a request that gets no answer", () => {
+  test("ends the run after one attempt, naming the step and nothing of the request, its answer or the error", async () => {
+    // Made up, so that any of them in the output is a leak.
+    const marks = { token: "token-mark-5d1c", manifest: "manifest-mark-8e2a", lock: "lock-mark-3f7b", transport: "transport-mark-9a4e" };
+    const outcome = await run({
+      ...wellBehaved,
+      files: { ...wellBehaved.files, "package.json": json({ ...manifest, description: marks.manifest }) },
+      resolved: lockOf({ [CONNECTOR]: [`${CONNECTOR}@${VERSION}`, "https://registry.npmjs.org/x.tgz", {}, marks.lock] }),
+      tokens: [answer(askGitHub("https://api.jive.sh"), { value: "token-for-jive" }), answer(askGitHub("jive-organization:acme"), { value: marks.token })],
+      server: [],
+      rejected: [{ url: LOCK_ROUTE, reason: marks.transport }],
+    });
+    // The lock was sent, with what must not be shown.
+    expect(e.Option.map(e.Array.last(outcome.requests), ({ body }) => body.includes(marks.lock))).toEqual(e.Option.some(true));
+    // One comparison, so that a failure shows every leak at once.
+    const output = `${outcome.stdout}${outcome.stderr}`;
+    expect({
+      exitCode: outcome.exitCode,
+      asked: outcome.asked,
+      stdout: outcome.stdout,
+      said: errorIn(outcome.stderr).includes("No answer from the organization's server"),
+      leaked: Object.entries(marks).filter(([, mark]) => output.includes(mark)),
+    }).toEqual({
+      exitCode: 1,
+      asked: [...ASKED_FOR_THE_SERVER, askGitHub("jive-organization:acme"), LOCK_ROUTE],
+      stdout: "",
+      said: true,
+      leaked: [],
+    });
   });
 });

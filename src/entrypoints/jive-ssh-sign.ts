@@ -1,5 +1,5 @@
 import * as e from "effect";
-import { BunServices } from "@effect/platform-bun";
+import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { OSPlatform, OSPlatformImpl, SPAWN_PROCESS_DEFAULTS, currentEnvironment } from "jive-abstract-library";
 import { SIGNING_COMMAND_NAME } from "@/constants";
 import { modules } from "@/modules";
@@ -59,12 +59,14 @@ const program = e.Effect.gen(function* () {
   return REFUSED;
 });
 
-e.Effect.runPromise(
+BunRuntime.runMain(
   e.pipe(
     program,
     e.Effect.provide(DaemonClientImpl.Layer),
     e.Effect.provide(OSPlatformImpl.Layer),
     e.Effect.provide(wrapperLogger(SIGNING_COMMAND_NAME)),
     e.Effect.provide(BunServices.layer),
+    // After the layers are released, as before: runMain alone would end a run that succeeds with 0, whatever ssh-keygen said.
+    e.Effect.flatMap((exitCode) => e.Effect.sync(() => process.exit(exitCode))),
   ),
-).then((exitCode) => process.exit(exitCode));
+);
