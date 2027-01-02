@@ -1,4 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { convexUrl } from "@jive-sh/server-client";
+import { makeFunctionReference, type FunctionReturnType } from "convex/server";
+import { WorkflowPageQueries } from "@/modules/jive-server/workflow-page-queries";
+import type { workflowCounts, workflowTask } from "@/modules/jive-server/organization-workflows";
+import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
+import { deriveOrgSessionToken } from "@/modules/jive-server/org-session-token";
 import * as e from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
@@ -1119,6 +1125,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     readonly afterDiscovery: "unchanged" | "expired" | "refused";
     readonly stdinText: string;
     readonly maybeOnReply: e.Option.Option<OnResult>;
+    readonly maybeWorkflowRefusal: e.Option.Option<string>;
+    readonly maybeWorkflowServer: e.Option.Option<ReturnType<typeof fakeServers>>;
+    readonly withPageQueries: boolean;
+    readonly sessionReset: boolean;
     readonly connectReply: ConnectResult;
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
@@ -1142,6 +1152,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     afterDiscovery: "unchanged",
     stdinText: "",
     maybeOnReply: e.Option.none(),
+    maybeWorkflowRefusal: e.Option.none(),
+    maybeWorkflowServer: e.Option.none(),
+    withPageQueries: false,
+    sessionReset: false,
     connectReply: connected,
     pollReplies: [connected],
     prompt: NON_INTERACTIVE_PROMPT,
@@ -1204,6 +1218,11 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       ],
     },
   };
+
+  const pageQueries = e.Layer.succeed(WorkflowPageQueries, {
+    ListTasks: makeFunctionReference<"query">("workflowView:tasks"),
+    TaskNotes: makeFunctionReference<"query">("workflowView:taskNotes"),
+  });
 
   async function runOrgCli(args: ReadonlyArray<string>, state: HarnessState) {
     const stdout: Array<string> = [];
@@ -1268,6 +1287,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
       *checkWithServer(session) {
         calls.userChecks += 1;
+        if (state.sessionReset) return e.Option.none();
         return e.Option.some({ username: "alex", session });
       },
     });
@@ -1275,6 +1295,9 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const fakeServer = JiveServerImpl.mockLayer({
       *listOrganizationWorkflows() {
         calls.workflowReads += 1;
+        if (e.Option.isSome(state.maybeWorkflowRefusal)) {
+          return yield* new JiveServerRefused({ call: "workflowView:list", reason: state.maybeWorkflowRefusal.value });
+        }
         return installed;
       },
       *organizationIdentity() {
@@ -1346,6 +1369,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const exit = await e.Effect.runPromise(
       e.pipe(
         Cli.run(jive, { version: "0.0.0-test" }),
+        e.Effect.provide(state.withPageQueries ? pageQueries : e.Layer.empty),
         e.Effect.provide(
           e.Logger.layer([
             e.Logger.make(({ message }) => {
@@ -1357,7 +1381,12 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
           e.pipe(
             OrgConnectorsImpl.Layer,
             e.Layer.provideMerge(fakeSession),
-            e.Layer.provideMerge(fakeServer),
+            e.Layer.provideMerge(
+              e.Option.match(state.maybeWorkflowServer, {
+                onNone: () => fakeServer,
+                onSome: ({ layer }) => e.pipe(JiveServerImpl.Layer, e.Layer.provideMerge(layer)),
+              }),
+            ),
             e.Layer.provideMerge(fakePipelineIdentity),
             e.Layer.provideMerge(fakePrompt),
           ),
@@ -2028,6 +2057,367 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     expect(await tab("sentry", "--input=mode=")).toBe("--input=mode=auto\n--input=mode=manual\n");
     expect((await runOrgCli(["--compgen", "org", "elsewhere", "connect", ""], SIGNED_IN)).stdout.trim()).toBe("");
     expect((await runOrgCli(["--compgen", "org", "jive-sh", "connect", ""], { ...SIGNED_IN, mode: "signedOut" })).stdout.trim()).toBe("");
+  });
+
+  test("workflow help and Tab expose only the operations with handlers", async () => {
+    const command = ["org", "jive-sh", "workflow"];
+    const help = await runOrgCli([...command, "--help"], SIGNED_IN);
+    expect(help.exit).toEqual(e.Exit.void);
+    expect(help.stdout).toContain("workflow list | workflow <workflow> get [--input <field>[=<choice>]]");
+    expect(help.stdout).toContain("workflow <workflow> counts");
+    expect(help.stdout).toContain("workflow <workflow> task <task-id> get");
+    expect(help.stdout).not.toMatch(/task (list|create)|\b(notes|move-to)\b|--fields|--event/);
+    expect(help.calls.workflowReads).toBe(0);
+    const tab = async (...words: ReadonlyArray<string>) => (await runOrgCli(["--compgen", ...command, "release", ...words], SIGNED_IN)).stdout;
+    expect(await tab("")).toBe("get\ncounts\ntask\n");
+    expect(await tab("task", "")).toBe("");
+    expect(await tab("task", "abc", "")).toBe("get\n");
+    expect(await tab("task", "create", "")).toBe("");
+    expect((await runOrgCli(["--compgen", ...command, "preview", ""], SIGNED_IN)).stdout).toBe("get\n");
+    expect(await tab("get", "--input", "region", "=", "e")).toBe("eu\n");
+  });
+
+  test.each([
+    { words: ["counts", "extra"] },
+    { words: ["task"] },
+    { words: ["task", "list"] },
+    { words: ["task", "create", "--fields", "{}"] },
+    { words: ["task", "abc", "get", "extra"] },
+    { words: ["task", "abc", "workers:take"] },
+    { words: ["task", "abc", "notes"] },
+    { words: ["task", "abc", "move-to", "review"] },
+  ])("the CLI refuses unwired $words before reading workflow data or invoking a connector", async ({ words }) => {
+    const result = await runOrgCli(["org", "jive-sh", "workflow", "release", ...words], SIGNED_IN);
+    expect(errorsOf(result.exit)).toEqual(only(BadArgumentError));
+    if (e.Option.contains(e.Array.head(words), "task")) {
+      expect(errorsOf(result.exit)).toMatchObject([{ reason: "Use jive org jive-sh workflow <workflow> task <task-id> get" }]);
+    }
+    expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0, discoverUser: 0, discoverCi: 0, invokeUser: [], invokeCi: [] });
+  });
+
+  test.each([{ name: "CI job", state: AS_JOB }, { name: "job without environment markers", state: { ...AS_JOB, env: {} } }, ...missingLoginCases])(
+    "workflow get never falls back to a personal session for $name",
+    async ({ state }) => {
+      const result = await runOrgCli(["org", "jive-sh", "workflow", "release", "get"], state);
+      expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+      expect(errorsOf(result.exit)).toMatchObject([{ cause: "Listing workflows requires a signed-in organization member. Run `jive user login` outside CI." }]);
+      expect(result.calls).toMatchObject({ workflowReads: 0, userReads: 0, userChecks: 0 });
+    },
+  );
+
+  test("a cached workflow cannot replace a sign-in or override a permission refusal", async () => {
+    const command = ["org", "jive-sh", "workflow", "release", "get"];
+    const signedOut = await runOrgCli(command, { ...SIGNED_IN, mode: "signedOut" });
+    expect(errorsOf(signedOut.exit)).toEqual(only(NotLoggedInError));
+    expect(signedOut.calls.workflowReads).toBe(0);
+    const reason = "Only a member of this organization may read its workflows.";
+    const denied = await runOrgCli(command, { ...SIGNED_IN, maybeWorkflowRefusal: e.Option.some(reason) });
+    expect(errorsOf(denied.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: reason }]);
+    expect(denied.calls).toMatchObject({ workflowReads: 1, userChecks: 1, invokeUser: [], invokeCi: [] });
+    expect(denied.logs.join("")).not.toContain("release (installed)");
+  });
+
+  const readCommands = [
+    { words: ["counts"], path: "workflowView:counts", args: { workflow: "release" } },
+    { words: ["task", "abc", "get"], path: "workflowView:task", args: { workflow: "release", task: "abc" } },
+  ];
+  const counts = {
+    lines: [{ line: "step.build.done>end.done", tasks: 5 }],
+    steps: [{ step: "build", tasks: 0 }],
+    ends: [{ end: "done", tasks: 5 }],
+  };
+  const task = {
+    workflow: "release",
+    id: "abc",
+    fields: { title: "Ship", labels: ["one", "two"] },
+    places: [{ startedBy: "arrive", place: "end.done" }],
+    files: [{ name: "report" }],
+    endedAs: "done",
+  };
+  const countsReply = {
+    ...counts,
+    budgets: { agents: { inUse: 0, limit: 2 }, cpu: { inUse: 0, limit: 2 } },
+    runLimit: { inProgress: 0, limit: 2, overridden: false, per: { field: "region", limit: 1 } },
+  } satisfies FunctionReturnType<typeof workflowCounts>;
+  const taskWithoutRuns = {
+    ...task,
+    createdAt: 123,
+    files: [{ name: "report", ref: "private-file" }],
+    stepRuns: [],
+  } satisfies FunctionReturnType<typeof workflowTask>;
+  // The published run type intersects every field with a model record. Exercise private run data at the HTTP boundary.
+  const taskReply = {
+    ...taskWithoutRuns,
+    stepRuns: [
+      {
+        step: "build",
+        status: "done",
+        worker: "private-worker",
+        startedAt: 124,
+        call: 1,
+        version: "1",
+        spend: { fresh: 0, cacheWrite: 0, cacheRead: 0, output: 0, requests: 0, costUsd: 0, compiles: 0 },
+        used: { ownCpuSeconds: 0, childCpuSeconds: 0, peakMemoryMb: 0, filesWritten: 1 },
+        files: ["report"],
+        transcripts: [{ name: "log", ref: "private-transcript" }],
+      },
+    ],
+  };
+  const deployment = "https://jive-sh.convex.cloud";
+  const command = ["org", "jive-sh", "workflow", "release"];
+  const workflowServer = (reply: Response) =>
+    fakeServers((request) => {
+      if (request.url === `${convexUrl}/api/query` && convexCall(request).path === "organizations:list") {
+        return convexSuccess([{ name: "jive-sh", convexServer: { hosting: "managed", url: deployment } }]);
+      }
+      return reply;
+    });
+
+  test.each(readCommands)("$words uses only the authorized organization view and emits its task data", async ({ words, path, args }) => {
+    const isCounts = path === "workflowView:counts";
+    const server = workflowServer(convexSuccess(isCounts ? countsReply : taskReply));
+    const result = await runOrgCli([...command, ...words], { ...SIGNED_IN, maybeWorkflowServer: e.Option.some(server) });
+    expect(result.exit).toEqual(e.Exit.void);
+    expect(JSON.parse(result.stdout)).toEqual(isCounts ? counts : task);
+    expect(result.calls).toMatchObject({ userReads: 1, userChecks: 0 });
+    const sessionToken = await deriveOrgSessionToken("user-tok-secret", "jive-sh");
+    expect(server.requests.map(convexCall)).toEqual([
+      { path: "organizations:list", args: { sessionToken: "user-tok-secret" } },
+      { path, args: { ...args, sessionToken } },
+    ]);
+    expect(server.requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/query`]);
+    expect(server.requests.map(({ maybeAuthorization }) => maybeAuthorization)).toEqual([e.Option.none(), e.Option.none()]);
+    const output = result.stdout + result.stderr + result.logs.join("");
+    expect(output).not.toContain(sessionToken);
+    expect(output).not.toContain("private-");
+  });
+
+  test("task get shows the withdrawal end state without the private note", async () => {
+    const withdrawn = { endState: "cancelled", note: "private-note", at: 140 };
+    const server = workflowServer(convexSuccess({ ...taskReply, endedAs: "cancelled", withdrawn }));
+    const result = await runOrgCli([...command, "task", "abc", "get"], { ...SIGNED_IN, maybeWorkflowServer: e.Option.some(server) });
+    expect(result.exit).toEqual(e.Exit.void);
+    expect(JSON.parse(result.stdout)).toEqual({ ...task, endedAs: "cancelled", withdrawn: { endState: "cancelled" } });
+    expect(result.stdout + result.stderr + result.logs.join("")).not.toContain("private-");
+  });
+
+  test.each(readCommands)("$words cannot use a cached installation after a refusal", async ({ words, path }) => {
+    for (const errorData of [
+      { tag: "WorkflowAccessRefused", message: "Only a member of this organization may read its workflows." },
+      { tag: "WorkflowNotRegistered", message: "workflow release is not installed in this organization" },
+    ]) {
+      const server = workflowServer(Response.json({ status: "error", errorMessage: "refused", errorData }, { status: 560 }));
+      const result = await runOrgCli([...command, ...words], { ...SIGNED_IN, maybeWorkflowServer: e.Option.some(server) });
+      expect(errorsOf(result.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: errorData.message }]);
+      expect(result.calls.userChecks).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(server.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", path]);
+    }
+  });
+
+  test("task get refuses a missing task, a mismatched identity and malformed data", async () => {
+    const missing = new Response('{"status":"success","value":null}');
+    const wrongId = convexSuccess({ ...taskReply, id: "different" });
+    const wrongWorkflow = convexSuccess({ ...taskReply, workflow: "other" });
+    for (const reply of [missing, wrongId, wrongWorkflow, convexSuccess({ ...taskReply, fields: [] })]) {
+      const server = workflowServer(reply);
+      const result = await runOrgCli([...command, "task", "abc", "get"], { ...SIGNED_IN, maybeWorkflowServer: e.Option.some(server) });
+      expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+      if (reply === missing) expect(errorsOf(result.exit)).toMatchObject([{ cause: expect.stringContaining("No such task") }]);
+      if (reply === wrongId || reply === wrongWorkflow) {
+        expect(errorsOf(result.exit)).toMatchObject([{ cause: expect.stringContaining("different task") }]);
+      }
+      expect(result.stdout).toBe("");
+      expect(server.requests).toHaveLength(2);
+    }
+  });
+
+  test("counts refuses invalid totals and accepts empty breakdowns", async () => {
+    const empty = { lines: [], steps: [], ends: [] };
+    for (const value of [empty, { ...counts, steps: [{ step: "build", tasks: -1 }] }, { ...counts, ends: "invalid" }]) {
+      const server = workflowServer(convexSuccess({ ...countsReply, ...value }));
+      const result = await runOrgCli([...command, "counts"], { ...SIGNED_IN, maybeWorkflowServer: e.Option.some(server) });
+      if (value === empty) {
+        expect(result.exit).toEqual(e.Exit.void);
+        expect(JSON.parse(result.stdout)).toEqual(empty);
+      } else {
+        expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+        expect(result.stdout).toBe("");
+      }
+    }
+  });
+
+  test.each(readCommands)("$words rejects credential echoes in results and refusals", async ({ words, path }) => {
+    for (const token of ["user-tok-secret", await deriveOrgSessionToken("user-tok-secret", "jive-sh")]) {
+      const answer =
+        path === "workflowView:counts" ? { ...counts, lines: [{ line: token, tasks: 1 }] } : { ...task, fields: { nested: [{ [token]: "echo" }] } };
+      for (const reply of [convexSuccess(answer), Response.json({ status: "error", errorMessage: `rejected ${token}` })]) {
+        const server = workflowServer(reply);
+        const result = await runOrgCli([...command, ...words], { ...SIGNED_IN, maybeWorkflowServer: e.Option.some(server) });
+        expect(errorsOf(result.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: "The server returned a credential in its reply." }]);
+        expect(result.stdout + result.stderr + result.logs.join("")).not.toContain(token);
+        expect(result.stdout).toBe("");
+      }
+    }
+  });
+
+  test.each(readCommands)("$words requires a personal session before contacting any server", async ({ words }) => {
+    for (const state of [AS_JOB, { ...AS_JOB, env: {} }, ...missingLoginCases.map((row) => row.state), { ...SIGNED_IN, mode: "signedOut" as const }]) {
+      const server = workflowServer(convexSuccess({}));
+      const result = await runOrgCli([...command, ...words], { ...state, maybeWorkflowServer: e.Option.some(server) });
+      const signedOut = state.mode === "signedOut";
+      expect(errorsOf(result.exit)).toEqual(only(signedOut ? NotLoggedInError : BadPreconditionsError));
+      expect(result.calls).toMatchObject({ userReads: signedOut ? 1 : 0, userChecks: 0 });
+      expect(server.requests).toEqual([]);
+    }
+  });
+
+  const taskList = ["task", "list"];
+  const taskNotes = ["task", "id-with=opaque-value", "notes"];
+  const newest = { id: "z", fields: { title: "Ship\u001b[2J" }, at: { manual: "review" } };
+  const oldest = { id: "a", fields: {}, at: { end: "published" }, endedAs: "published" };
+  const note = { workflow: "release", at: 1000, note: "first\nsecond\u202e" };
+  const noteLine = 'At 1970-01-01T00:00:01.000Z  "first\\nsecond\\u202e"';
+  const pageCommands = [
+    {
+      words: taskList,
+      path: "workflowView:tasks",
+      args: { workflow: "release" },
+      first: newest,
+      last: oldest,
+      output: ['Task "z"  Manual queue for "review"  Fields {"title":"Ship\\u001b[2J"}', 'Task "a"  End "published"  Ended as "published"  Fields {}'],
+      empty: "No tasks in this workflow",
+    },
+    {
+      words: taskNotes,
+      path: "workflowView:taskNotes",
+      args: { workflow: "release", task: "id-with=opaque-value" },
+      first: note,
+      last: note,
+      output: [noteLine, noteLine],
+      empty: "No notes for this task",
+    },
+  ];
+  const more = (page: ReadonlyArray<unknown>, continueCursor = "opaque+/=") => convexSuccess({ page, continueCursor, isDone: false });
+  const done = (page: ReadonlyArray<unknown>) => convexSuccess({ page, continueCursor: "", isDone: true });
+  const accessRefused = () =>
+    Response.json({ status: "error", errorMessage: "private diagnostic", errorData: { tag: "WorkflowAccessRefused" } }, { status: 560 });
+
+  async function runPages(words: ReadonlyArray<string>, replies: ReadonlyArray<Response>, state = SIGNED_IN) {
+    let index = 0;
+    const server = fakeServers((request) => {
+      if (request.url === convexUrl + "/api/query" && convexCall(request).path === "organizations:list") {
+        return convexSuccess([{ name: "jive-sh", convexServer: { hosting: "managed", url: deployment } }]);
+      }
+      return e.Option.getOrThrow(e.Array.get(replies, index++));
+    });
+    const result = await runOrgCli([...command, ...words], { ...state, withPageQueries: true, maybeWorkflowServer: e.Option.some(server) });
+    const token = await deriveOrgSessionToken("user-tok-secret", "jive-sh");
+    const visible = result.stdout + result.stderr + result.logs.join("") + JSON.stringify(errorsOf(result.exit));
+    expect(visible).not.toContain("user-tok-secret");
+    expect(visible).not.toContain(token);
+    expect(visible).not.toContain("private diagnostic");
+    expect(result.calls).toMatchObject({ workflowReads: 0, discoverUser: 0, discoverCi: 0, invokeUser: [], invokeCi: [] });
+    return { ...result, requests: server.requests, token };
+  }
+
+  test.each(pageCommands)("$words emits complete, quoted rows in server order, including identical notes on distinct pages", async (entry) => {
+    const { words, path, args, first, last, output } = entry;
+    const result = await runPages(words, [more([first]), more([], "next"), done([last])]);
+    expect(result.exit).toEqual(e.Exit.void);
+    expect(result.stdout).toBe(output.join("\n") + "\n");
+    expect(result.stderr + result.logs.join("")).not.toContain(e.Option.getOrThrow(e.Array.head(output)));
+    expect(result.calls).toMatchObject({ userReads: 1, userChecks: 0 });
+    const page = (cursor: unknown) => ({ path, args: { ...args, sessionToken: result.token, paginationOpts: { numItems: 50, cursor } } });
+    expect(result.requests.map(convexCall)).toEqual([
+      { path: "organizations:list", args: { sessionToken: "user-tok-secret" } },
+      page(e.Option.getOrNull(e.Option.none())),
+      page("opaque+/="),
+      page("next"),
+    ]);
+    const pageUrl = deployment + "/api/query";
+    expect(result.requests.map(({ url }) => url)).toEqual([convexUrl + "/api/query", pageUrl, pageUrl, pageUrl]);
+    expect(result.requests.every(({ maybeAuthorization }) => e.Option.isNone(maybeAuthorization))).toBe(true);
+  });
+
+  test.each(pageCommands)("$words prints an empty collection only after a complete response", async ({ words, empty }) => {
+    const result = await runPages(words, [done([])]);
+    expect(result.exit).toEqual(e.Exit.void);
+    expect(result.stdout).toBe(empty + "\n");
+  });
+
+  test.each(pageCommands)("$words discards prior rows on a cursor cycle, missing function, invalid page or refusal", async ({ words, first, path }) => {
+    for (const replies of [
+      [more([first], "a"), more([], "b"), more([], "a")],
+      [more([first]), Response.json({ code: "FunctionPathNotFound", message: "private diagnostic" })],
+      [more([first]), done([{}])],
+      [more([first]), accessRefused()],
+    ]) {
+      const result = await runPages(words, replies);
+      expect(errorsOf(result.exit)).toEqual(only(BadPreconditionsError));
+      expect(result.stdout).toBe("");
+      expect(result.calls.userChecks).toBe(1);
+      expect(result.requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", ...replies.map(() => path)]);
+    }
+  });
+
+  test.each(pageCommands)("$words rejects either credential in a page, cursor or refusal before printing anything", async ({ words, first }) => {
+    for (const token of ["user-tok-secret", await deriveOrgSessionToken("user-tok-secret", "jive-sh")]) {
+      const echo = "fields" in first ? { ...oldest, fields: { deep: [{ [token]: true }] } } : { ...note, note: "echo " + token };
+      for (const started of [false, true]) {
+        for (const reply of [done([echo]), more([], token), Response.json({ status: "error", errorMessage: token })]) {
+          const result = await runPages(words, started ? [more([first]), reply] : [reply]);
+          expect(errorsOf(result.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: expect.stringContaining("Could not read") }]);
+          expect(result.stdout).toBe("");
+          expect(result.requests).toHaveLength(started ? 3 : 2);
+        }
+      }
+    }
+  });
+
+  test.each(pageCommands)("$words distinguishes revoked access from a reset personal session without replaying a page", async ({ words, first }) => {
+    for (const sessionReset of [false, true]) {
+      const result = await runPages(words, [more([first]), accessRefused()], { ...SIGNED_IN, sessionReset });
+      expect(errorsOf(result.exit)).toEqual(only(sessionReset ? NotLoggedInError : BadPreconditionsError));
+      if (!sessionReset) expect(errorsOf(result.exit)).toMatchObject([{ cause: expect.stringContaining("permission") }]);
+      expect(result.calls).toMatchObject({ userReads: 1, userChecks: 1 });
+      expect(result.requests).toHaveLength(3);
+      expect(result.stdout).toBe("");
+    }
+  });
+
+  test.each(pageCommands)("$words never substitutes a job, pipeline or cached installation for a member", async ({ words }) => {
+    for (const state of [AS_JOB, { ...AS_JOB, env: {} }, ...missingLoginCases.map((row) => row.state), { ...SIGNED_IN, mode: "signedOut" as const }]) {
+      const result = await runPages(words, [], state);
+      const signedOut = state.mode === "signedOut";
+      expect(errorsOf(result.exit)).toEqual(only(signedOut ? NotLoggedInError : BadPreconditionsError));
+      expect(result.calls).toMatchObject({ userReads: signedOut ? 1 : 0, userChecks: 0 });
+      expect(result.requests).toEqual([]);
+      expect(result.stdout).toBe("");
+    }
+  });
+
+  test("a missing task on any page never prints empty or partial notes", async () => {
+    for (const started of [false, true]) {
+      const missing = convexSuccess(e.Option.getOrNull(e.Option.none()));
+      const result = await runPages(taskNotes, started ? [more([note]), missing] : [missing]);
+      expect(errorsOf(result.exit)).toMatchObject([{ _tag: "BadPreconditionsError", cause: expect.stringContaining("No such task") }]);
+      expect(result.stdout).toBe("");
+      expect(result.requests).toHaveLength(started ? 3 : 2);
+    }
+  });
+
+  test.each([
+    { words: ["task", "create", "--fields", "{}"] },
+    { words: ["task", "abc", "move-to", "review"] },
+    { words: ["task", "list", "extra"] },
+    { words: ["task", "abc", "notes", "--event", "publish"] },
+  ])("providing page queries does not enable unsupported $words", async ({ words }) => {
+    const result = await runPages(words, []);
+    expect(errorsOf(result.exit)).toEqual(only(BadArgumentError));
+    expect(result.calls.userReads).toBe(0);
+    expect(result.requests).toEqual([]);
+    expect(result.stdout).toBe("");
   });
 
   test("Tab offers workflow inputs and choices only for a matching package version", async () => {

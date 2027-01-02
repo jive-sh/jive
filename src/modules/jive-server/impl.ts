@@ -104,9 +104,13 @@ import {
   repositoryChoices,
 } from "./organization-repository";
 import { CompletionIndex, InstalledWorkflows, workflowList, type WorkflowSummaries } from "./completion";
+import { MaybeWorkflowTask, WorkflowCounts, workflowCounts, workflowTask } from "./organization-workflows";
 import { MyTeamsValue, myTeams, OrganizationNames, type Memberships } from "./memberships";
 import { organizationIdentityOf, type OrganizationIdentity } from "./organization-domain";
 import { deriveOrgSessionToken } from "./org-session-token";
+import { CreatedTask, createTaskArgs, hasPrototypeKey, isWorkflowText, TaskMove, WorkflowMutationReferences } from "./workflow-mutations";
+import { WorkflowPageQueries } from "./workflow-page-queries";
+import { WorkflowTaskPages } from "./workflow-task-pages";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import {
@@ -210,6 +214,13 @@ const isClassifierCall = (args: typeof WorkerArgsObject.Type): boolean =>
 const ClassifierReply = e.Schema.Struct({ status: e.Schema.Literal("success"), value: OnResultValue });
 const encodeClassifierReply = e.Schema.encodeEffect(e.Schema.fromJsonString(ClassifierReply));
 
+const isWorkflowAccessRefused = e.Schema.is(
+  e.Schema.Struct({
+    status: e.Schema.Literal("error"),
+    errorData: e.Schema.Struct({ tag: e.Schema.Literal("WorkflowAccessRefused") }),
+  }),
+);
+
 const ConvexAnswer = e.Schema.Union([
   e.Schema.Struct({
     status: e.Schema.Literal("success"),
@@ -296,6 +307,52 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     );
   }
 
+  *readWorkflowTaskPages(input: Parameters<IJiveServer["readWorkflowTaskPages"]>[0]): ReturnType<IJiveServer["readWorkflowTaskPages"]> {
+    const { session, organization, request } = input;
+    const maybeQueries = yield* e.Effect.serviceOption(WorkflowPageQueries);
+    if (e.Option.isNone(maybeQueries)) {
+      return yield* new JiveServerRefused({ call: "workflow tasks", reason: "Task pages are unavailable in this version. Update Jive and retry." });
+    }
+    const query = maybeQueries.value[request._tag];
+    const call = getFunctionName(query);
+    const refuse = (reason: string) => new JiveServerRefused({ call, reason });
+    const unavailable = () =>
+      refuse("Could not read the workflow. Check your membership and ask an owner to confirm the workflow is deployed with task reads.");
+    const safeFailure = (error: JiveServerError) => (error._tag === "JiveServerRefused" ? unavailable() : error);
+    // A continuation belongs to one deployment. callOrganizationServer may retry a refused query on another one.
+    const target = yield* e.pipe(effunct(() => this.resolveOrganizationUrl({ session, organization }))(), e.Effect.mapError(safeFailure));
+    const sessionToken = yield* e.Effect.tryPromise({
+      try: () => deriveOrgSessionToken(session.sessionToken, organization),
+      catch: () => refuse("Could not open an organization session. Sign in with `jive user login` and retry."),
+    });
+    const pages = new WorkflowTaskPages(request);
+    const maybePersonalToken = e.Option.some(session.sessionToken);
+    const scope = request._tag === "ListTasks" ? { workflow: request.name } : { workflow: request.name, task: request.task };
+    for (;;) {
+      const args = { ...scope, sessionToken, paginationOpts: pages.paginationOpts };
+      const reply = yield* e.pipe(
+        effunct(() => this.convexReply("query", query, args, e.Option.none(), target.url, maybePersonalToken))(),
+        e.Effect.mapError(safeFailure),
+      );
+      const answer = yield* e.Effect.result(effunct(() => decodeConvexReply(reply, e.Schema.Unknown))());
+      if (e.Result.isFailure(answer)) {
+        const sameSession = e.Option.contains(this.maybeCachedOrganizationSessionToken, session.sessionToken);
+        const maybeCachedUrl = e.Option.fromUndefinedOr(this.organizationUrlCache.get(organization));
+        if (sameSession && e.Option.contains(maybeCachedUrl, target.url)) {
+          this.organizationUrlCache.delete(organization);
+          this.organizationIdentityCache.delete(organization);
+        }
+        if (isWorkflowAccessRefused(reply.body)) {
+          return yield* refuse("You need permission to read this organization's workflows. Ask an owner for access.");
+        }
+        return yield* unavailable();
+      }
+      const result = pages.accept(answer.success);
+      if (e.Result.isFailure(result)) return yield* refuse(result.failure);
+      if (e.Option.isSome(result.success)) return result.success.value;
+    }
+  }
+
   *listOrganizationWorkflows(input: { readonly session: Session; readonly organization: string }): EffectGen<WorkflowSummaries, JiveServerError> {
     const rows = yield* this.callOrganizationServer({ ...input, kind: "query", fn: workflowList, args: {}, value: InstalledWorkflows });
     return rows.map((row) => {
@@ -306,6 +363,30 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
         onSome: (identity) => ({ name, packageName: identity.name, version: identity.version }),
       });
     });
+  }
+
+  *organizationWorkflowCounts(input: Parameters<IJiveServer["organizationWorkflowCounts"]>[0]): ReturnType<IJiveServer["organizationWorkflowCounts"]> {
+    const { session, organization, workflow } = input;
+    return yield* this.callOrganizationServer({ session, organization, kind: "query", fn: workflowCounts, args: { workflow }, value: WorkflowCounts });
+  }
+
+  *organizationWorkflowTask(input: Parameters<IJiveServer["organizationWorkflowTask"]>[0]): ReturnType<IJiveServer["organizationWorkflowTask"]> {
+    const { session, organization, workflow, task } = input;
+    const maybeTask = yield* this.callOrganizationServer({
+      session,
+      organization,
+      kind: "query",
+      fn: workflowTask,
+      args: { workflow, task },
+      value: MaybeWorkflowTask,
+    });
+    if (e.Option.exists(maybeTask, (row) => row.workflow !== workflow || row.id !== task)) {
+      return yield* new JiveServerRefused({
+        call: getFunctionName(workflowTask),
+        reason: "The organization returned a different task. Check the workflow and task ID.",
+      });
+    }
+    return maybeTask;
   }
 
   *listMemberships(session: Session): EffectGen<Memberships, JiveServerError> {
@@ -350,6 +431,38 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Effect.timeout(e.Duration.millis(remaining)),
       e.Effect.option,
     );
+  }
+
+  *createTask(input: Parameters<IJiveServer["createTask"]>[0]): ReturnType<IJiveServer["createTask"]> {
+    const { session, organization, fields } = input;
+    const { createTask } = yield* WorkflowMutationReferences;
+    if (hasPrototypeKey(fields)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(createTask), reason: "Rename the __proto__ key in --fields before creating the task." });
+    }
+    return yield* this.callOrganizationServer({
+      session,
+      organization,
+      kind: "mutation",
+      fn: createTask,
+      args: createTaskArgs(input),
+      value: CreatedTask,
+    });
+  }
+
+  *moveTaskTo(input: Parameters<IJiveServer["moveTaskTo"]>[0]): ReturnType<IJiveServer["moveTaskTo"]> {
+    const { session, organization, workflow, task, step } = input;
+    const { moveTaskTo } = yield* WorkflowMutationReferences;
+    if (!isWorkflowText(task) || !isWorkflowText(step) || task.includes(session.sessionToken) || step.includes(session.sessionToken)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(moveTaskTo), reason: "Check the task ID and step name. Use plain text on one line." });
+    }
+    return yield* this.callOrganizationServer({
+      session,
+      organization,
+      kind: "mutation",
+      fn: moveTaskTo,
+      args: { workflow, task, step },
+      value: TaskMove,
+    });
   }
 
   *denyOrganizationChallenge(input: {
@@ -1432,7 +1545,11 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       ...input.args,
       sessionToken: orgToken,
     };
-    const attempt = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), first.url)));
+    const callAt = (url: string) =>
+      e.Effect.result(
+        e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), url, e.Option.some(input.session.sessionToken))),
+      );
+    const attempt = yield* callAt(first.url);
     if (e.Result.isSuccess(attempt)) return attempt.success;
     if (attempt.failure._tag === "JiveServerRefused") {
       this.organizationUrlCache.delete(input.organization);
@@ -1444,7 +1561,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           organization: input.organization,
         });
         if (fresh.url !== first.url) {
-          const retry = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), fresh.url)));
+          const retry = yield* callAt(fresh.url);
           if (e.Result.isSuccess(retry)) return retry.success;
           if (retry.failure._tag === "JiveServerRefused") {
             this.organizationUrlCache.delete(input.organization);
@@ -1465,8 +1582,9 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     value: e.Schema.Codec<A, unknown>,
     maybeBearer: e.Option.Option<string> = e.Option.none(),
     url = convexUrl,
+    maybePersonalToken: e.Option.Option<string> = e.Option.none(),
   ): EffectGen<A, JiveServerError> {
-    const reply = yield* this.convexReply(kind, fn, args, maybeBearer, url);
+    const reply = yield* this.convexReply(kind, fn, args, maybeBearer, url, maybePersonalToken);
     return yield* decodeConvexReply(reply, value);
   }
 
@@ -1476,15 +1594,21 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     args: FunctionArgs<F>,
     maybeBearer: e.Option.Option<string>,
     url: string,
+    maybePersonalToken: e.Option.Option<string> = e.Option.none(),
   ) {
     const client = this.getDependency(HttpClient.HttpClient);
     const path = getFunctionName(fn);
     const failure = (reason: string) => new JiveServerRefused({ call: path, reason });
+    // User-supplied JSON can contain keys the Convex encoder rejects. Never include its input in a diagnostic.
+    const encoded = yield* e.Effect.try({
+      try: () => encodeArguments(args),
+      catch: () => failure("Cannot encode the request. Check for unsupported field names in the input."),
+    });
     const request = e.pipe(
       HttpClientRequest.post(`${url}/api/${kind}`),
       HttpClientRequest.bodyJsonUnsafe({
         path,
-        args: encodeArguments(args),
+        args: encoded,
         format: "convex_encoded_json",
       }),
     );
@@ -1513,6 +1637,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       e.Option.flatMap(field(args, "convexServer"), (server) => field(server, "adminKey")),
       field(args, "blob"),
       maybeBearer,
+      maybePersonalToken,
     ])
       .filter(e.Predicate.isString)
       .filter((credential) => credential !== "");
