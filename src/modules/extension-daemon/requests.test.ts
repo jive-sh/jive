@@ -142,14 +142,14 @@ const layer = e.pipe(
           return yield* new JiveServerUnreachable({
             call: "connectors:discover",
             url: "https://private.example.invalid",
-            transportFailure: "private transport detail",
+            transportFailure: "private transport detail stored-session jive_org_leaked ghp_leaked",
           });
         }
         const maybeOwners = e.Option.fromUndefinedOr(declarations.get(organization));
         if (e.Option.isNone(maybeOwners))
           return yield* new JiveServerRefused({
             call: "Git host lookup",
-            reason: "Private server detail",
+            reason: "Private server detail stored-session jive_org_leaked ghp_leaked",
           });
         return maybeOwners.value;
       },
@@ -340,6 +340,29 @@ describe("Git host organization", () => {
     expect(reply).toContain("Could not read Git host declarations for acme.");
     expect(reply).toContain("Could not read Git host declarations for studio.");
     expect(reply).not.toContain("Private server detail");
+  });
+
+  test("failed lookups name the affected organization without disclosing credentials from refusal or transport details", async () => {
+    signIn();
+    declarations.set("acme", ["acme-labs"]);
+    declarations.delete("studio");
+    const refusedReply = e.Option.getOrThrow(e.Array.head(await answers(request)));
+    expect(refusedReply).toBe(
+      answered('{"_tag":"Refused","reason":"Could not read Git host declarations for studio. Check access and the organization server version."}'),
+    );
+    expect(refusedReply).not.toContain("stored-session");
+    expect(refusedReply).not.toContain("jive_org_");
+    expect(refusedReply).not.toContain("ghp_");
+
+    server.studioUnreachable = true;
+    const unreachableReply = e.Option.getOrThrow(e.Array.head(await answers(request)));
+    expect(unreachableReply).toBe(
+      answered('{"_tag":"Refused","reason":"Could not reach studio to check its Git host declarations. Check the connection and try again."}'),
+    );
+    expect(unreachableReply).not.toContain("stored-session");
+    expect(unreachableReply).not.toContain("jive_org_");
+    expect(unreachableReply).not.toContain("ghp_");
+    expect(unreachableReply).not.toContain("private.example.invalid");
   });
 
   test("a session change also discards the previous session's organization diagnostics", async () => {

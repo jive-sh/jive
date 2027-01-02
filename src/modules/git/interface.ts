@@ -5,6 +5,7 @@ import type { OrganizationSshKey } from "@/modules/organization-key/interface";
 import type { RepoLocation } from "@/modules/tool-state/interface";
 import type { RepoIdentifier } from "@/modules/tool-state/repo-identifier";
 import type { GitIdentity } from "./identity";
+import type { CheckoutInventory, CheckoutRequest } from "./inventory";
 
 /** A GitHub repo the workspace's root `.gitmodules` lists. */
 export interface LoadedRepository {
@@ -46,6 +47,8 @@ export interface WorkspaceRepositoryScope {
 export type ResolveGitHostOrganization = (owner: string) => EffectGen<string, BadPreconditionsError>;
 
 export interface IGit {
+  /** Read the exact init or load scope, including the revisions still to be checked out, without changing Git state. */
+  checkoutInventory(request: CheckoutRequest): EffectGen<CheckoutInventory, BadPreconditionsError>;
   /** The GitHub orgs of the workspace's loaded repos. */
   localOrgs(): EffectGen<string[], BadPreconditionsError>;
   localRepos(org: string): EffectGen<RepoIdentifier[], BadArgumentError | BadPreconditionsError>;

@@ -6,7 +6,10 @@ import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
+import type { GitAuthorFailure, GitAuthorRequest } from "./git-author";
+import type { DecodedResolveRepositoryReadConnectionResult, ReadRepositorySubmodulesCall } from "./organization-git-setup-contract";
 import type { PendingOrganizationChallenge } from "./organization-two-factor";
+import type { SubmoduleReply } from "./submodule-tree";
 import type { Memberships } from "./memberships";
 import type { OrganizationIdentity } from "./organization-domain";
 import type { OrganizationPasskey } from "./organization-keys";
@@ -153,6 +156,11 @@ export interface CiConnectorRequest {
 
 /** The audience a CI/CD job's ID token is minted for: it names Jive's API, whichever deployment serves it. */
 export const JIVE_API_AUDIENCE = "https://api.jive.sh";
+
+export type RepositorySubmodulesRequest = Pick<ReadRepositorySubmodulesCall, "repository" | "connector" | "maybeCommit"> & {
+  readonly organization: string;
+  readonly session: Session;
+};
 
 export interface IJiveServer {
   /** Public data only, fetched without any machine or user credential. */
@@ -311,6 +319,16 @@ export interface IJiveServer {
     readonly organization: string;
     readonly challengeId: string;
   }): EffectGen<void, JiveServerError>;
+  /** Resolve the selected member connection once. Return local diagnostics on failure. */
+  resolveGitAuthor(input: GitAuthorRequest): EffectGen<e.Result.Result<GitIdentity, GitAuthorFailure>>;
+  /** One authoritative member query. Discard transport errors and server prose. */
+  resolveRepositoryReadConnection(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly repository: string;
+  }): EffectGen<e.Option.Option<DecodedResolveRepositoryReadConnectionResult>>;
+  /** Read committed submodule metadata once using the connection selected by the organization. */
+  readRepositorySubmodules(input: RepositorySubmodulesRequest): EffectGen<SubmoduleReply, "unavailable">;
   /** Discovers installed connectors, live schemas, active connections, defaults, and bindings on `organization` (`connectors:discover`). */
   discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError>;
   /** Lists GitHub owner logins explicitly declared as Git host organizations on `organization` (`connectors:discover`). */
