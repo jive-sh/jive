@@ -50,6 +50,8 @@ interface Run {
   readonly args: ReadonlyArray<string>;
 }
 
+const activeSession = () => ({ ended: false, reads: 0, checks: 0 });
+
 /** Each connector name connects its own way. */
 const waiting = (rest: string) =>
   `{ "status": "waiting", "connector": "device", "mount": "device", "id": "default", "ref": "device.default", "requestId": "r1", "step": { "kind": "device-code", "verificationUrl": "https://device.example", "userCode": "ABCD", ${rest} } }`;
@@ -115,6 +117,7 @@ async function transcript(
   { as, stdin, args }: Run,
   answer: (request: FakeRequest) => Response = answerOf,
   completionCatalog: DiscoveredCatalog = cachedCatalog,
+  personalSession = activeSession(),
 ): Promise<string> {
   const lines: Array<string> = [];
   let requests = 0;
@@ -177,7 +180,8 @@ async function transcript(
           e.Layer.provideMerge(
             SessionImpl.mockLayer({
               *currentUser() {
-                return as.startsWith("user") ? e.Option.some(session) : e.Option.none();
+                personalSession.reads += 1;
+                return as.startsWith("user") && !personalSession.ended ? e.Option.some(session) : e.Option.none();
               },
               *currentCiJob(organization) {
                 return as === "job" && organization === "acme"
@@ -188,7 +192,9 @@ async function transcript(
                 return e.Option.none();
               },
               *checkWithServer(checked) {
-                return as === "user whose session ended" ? e.Option.none() : e.Option.some({ username: "someone", session: checked });
+                personalSession.checks += 1;
+                if (as === "user whose session ended" || personalSession.ended) return e.Option.none();
+                return e.Option.some({ username: "someone", session: checked });
               },
             }),
           ),
@@ -251,6 +257,80 @@ async function transcript(
 const on = (...args: ReadonlyArray<string>) => ["org", "acme", "on", ...args];
 const create = (...args: ReadonlyArray<string>) => on("things.thing", "create", "--name", "n", ...args);
 const tab = (...args: ReadonlyArray<string>) => ["--compgen", "org", "acme", ...args];
+
+test.each([
+  {
+    name: "a malformed reply after a deployment change",
+    expired: false,
+    detail: "connectors:on answered in an unexpected shape",
+    reply: () => convexSuccess({ status: "answered" }),
+  },
+  {
+    name: "a malformed reply as the session ends",
+    expired: true,
+    detail: "connectors:on answered in an unexpected shape",
+    reply: () => convexSuccess({ status: "answered" }),
+  },
+  {
+    name: "invalid JSON as the session ends",
+    expired: true,
+    detail: `could not reach ${deployment}: DecodeError`,
+    reply: () => new Response("{"),
+  },
+  {
+    name: "a lost reply as the session ends",
+    expired: true,
+    detail: `could not reach ${deployment}:`,
+    reply: () => {
+      throw new Error("Connection lost after creation");
+    },
+  },
+  {
+    name: "an uncaught server error as the session ends",
+    expired: true,
+    detail: "Action timed out after creating the resource",
+    reply: () => Response.json({ status: "error", errorMessage: "Uncaught ConvexError", errorData: "Action timed out after creating the resource" }),
+  },
+])("a personal action stops after $name", async ({ expired, detail, reply }) => {
+  const personalSession = activeSession();
+  const calls: Array<string> = [];
+  const created: Array<{ url: string; input: unknown }> = [];
+  const answer = (request: FakeRequest) => {
+    const { path, args } = convexCall(request);
+    calls.push(path);
+    if (path === "organizations:list" && created.length > 0) {
+      return convexSuccess([{ name: "acme", convexServer: { hosting: "managed", url: "https://new-acme.convex.cloud" } }]);
+    }
+    if (path !== "connectors:on") return answerOf(request);
+    created.push({ url: request.url, input: args["args"] });
+    personalSession.ended = expired;
+    return reply();
+  };
+  const output = await transcript({ as: "user", stdin: "", args: create() }, answer, cachedCatalog, personalSession);
+  expect(created).toEqual([{ url: `${deployment}/api/action`, input: { spec: { name: "n" } } }]);
+  expect(calls).toEqual(["organizations:list", "connectors:discover", "connectors:on"]);
+  expect(personalSession).toEqual({ ended: expired, reads: 2, checks: 0 });
+  expect(output).toContain(detail);
+  expect(output).toContain("The connector action may have completed.");
+  expect(output).toEndWith("Fix: Check the resource before running the command again.\nexit 1");
+  expect(output).not.toMatch(/stdout|jive user login/);
+});
+
+test("a personal session that ends after discovery stops the command before submission", async () => {
+  const personalSession = activeSession();
+  const calls: Array<string> = [];
+  const answer = (request: FakeRequest) => {
+    const { path } = convexCall(request);
+    calls.push(path);
+    if (path === "connectors:discover") personalSession.ended = true;
+    return answerOf(request);
+  };
+  const output = await transcript({ as: "user", stdin: "", args: create() }, answer, cachedCatalog, personalSession);
+  expect(calls).toEqual(["organizations:list", "connectors:discover"]);
+  expect(output).toContain("You are not logged in");
+  expect(output).toEndWith("exit 3");
+  expect(output).not.toMatch(/stdout|may have completed/);
+});
 
 // These are slices of provider inputs. Keep the raw wire data independent of the CLI
 // encoder so dropping cli or setup during decoding fails the round-trip tests.

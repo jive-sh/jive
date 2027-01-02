@@ -111,6 +111,7 @@ import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import {
   JIVE_API_AUDIENCE,
+  isUnconfirmedConnectorAction,
   JiveServerRefused,
   JiveServerUnreachable,
   ProvisionAnswer,
@@ -1434,11 +1435,12 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     };
     const attempt = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), first.url)));
     if (e.Result.isSuccess(attempt)) return attempt.success;
-    if (attempt.failure._tag === "JiveServerRefused") {
+    const unconfirmedAction = isUnconfirmedConnectorAction(attempt.failure);
+    if (attempt.failure._tag === "JiveServerRefused" || unconfirmedAction) {
       this.organizationUrlCache.delete(input.organization);
       this.organizationIdentityCache.delete(input.organization);
-      // A mutation may already have taken effect even if its reply was invalid.
-      if (first.fromCache && input.kind !== "mutation") {
+      // A mutation or connector action may already have taken effect at the first deployment.
+      if (first.fromCache && input.kind !== "mutation" && !unconfirmedAction) {
         const fresh = yield* this.resolveOrganizationUrl({
           session: input.session,
           organization: input.organization,

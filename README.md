@@ -242,6 +242,11 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive org <organization> disconnect <connector>[.<id>] [--forget-unreadable]` | Disconnect one active account through `connectors:disconnect`. If multiple accounts match the connector, give the full `<connector>.<id>`. Only owners can disconnect accounts. |
 | `jive org <organization> on <resource-provider>.<resource> <action> [--connector <connector>.<id>] [--workflow <workflow>] [--input - \| --input @<path> \| --<field> <value>…]` | Dynamically fetches live connector schemas through `connectors:discover`, validates `<resource-provider>.<resource>` and `<action>` (standard CRUD `create`/`get`/`list`/`update`/`remove` and declared operations including `authorizeAt: "createdIn"` such as `ingestBatch`), coerces typed `--<field> <value>` flags (plus inline JSON, `@<path>`/`@-`, and `--input -` stdin JSON), and calls `connectors:on`, printing clean JSON on stdout. Rejects caller-supplied `connection` and `caller` fields. Tab completion dynamically completes organizations, `<resource-provider>.<resource>`, `<action>`, `--<field>` flags, and `--connector <connector>.<id>` filtered to connections implementing `<resource-provider>`. |
 
+If your personal session ends before `jive org <organization> on` submits the action, Jive exits with code `3`
+without submitting it. If the reply is lost or invalid, Jive exits with code `1` and does not retry, even if
+the organization moves to another server. The action may have completed. Check the resource before running
+the command again.
+
 Before each git or bun command whose output you see, jive prints the command itself on stderr, in teal when stderr is
 a terminal and `NO_COLOR` is not set to a value, as a shell command you could paste and run from where you ran jive:
 `-C <folder>` (git) or `--cwd <folder>` (bun) when it runs elsewhere, and each `-c key=value` on a line of its own:

@@ -1,6 +1,7 @@
 import type { CompletionIndex, WorkflowSummaries } from "./completion";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { CONNECTORS_ON_ACTION } from "jive-abstract-organization/app/connectors/on-client.js";
 import type { OneTimeCode } from "@/modules/extension-daemon/protocol";
 import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
@@ -135,6 +136,9 @@ export class JiveServerRefused extends e.Data.TaggedError("JiveServerRefused")<{
 }> {}
 
 export type JiveServerError = JiveServerUnreachable | JiveServerRefused;
+
+/** A failed directory lookup precedes submission. A failed action call may already have changed the resource. */
+export const isUnconfirmedConnectorAction = (error: JiveServerError): boolean => error.call === CONNECTORS_ON_ACTION;
 
 /** What went wrong with a server call, in words for a log or a person. */
 export function jiveServerFailure(error: JiveServerError): string {

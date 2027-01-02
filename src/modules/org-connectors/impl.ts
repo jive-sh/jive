@@ -3,7 +3,7 @@ import { implementing, type EffectGen } from "effective-modules";
 import { OSPlatform } from "jive-abstract-library";
 import { NotLoggedInError } from "@/errors";
 import { modules } from "@/modules";
-import { jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
+import { isUnconfirmedConnectorAction, jiveServerFailure, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type { ConnectResult, DiscoveredCatalog, OnResult, ResolvedConnection } from "@/modules/jive-server/organization-connectors";
 import { ChallengeId } from "@/modules/jive-server/organization-two-factor";
@@ -147,6 +147,13 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     const attempt = yield* e.Effect.result(e.Effect.gen(() => call(session)));
     if (e.Result.isSuccess(attempt)) return attempt.success;
     const failure = attempt.failure;
+    if (isUnconfirmedConnectorAction(failure)) {
+      const detail = jiveServerFailure(failure).replace(/\.$/, "");
+      return yield* new OrgConnectorFailed({
+        reason: `${detail}. The connector action may have completed.`,
+        maybeFix: e.Option.some("Check the resource before running the command again."),
+      });
+    }
     if (failure._tag === "JiveServerRefused") {
       const checked = yield* e.Effect.result(e.Effect.gen(() => this.dependencies.session.checkWithServer(session, { renew: false })));
       if (e.Result.isSuccess(checked) && e.Option.isNone(checked.success)) {
