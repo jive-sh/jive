@@ -11,11 +11,11 @@ import { CommandEchoImpl } from "@/modules/command-echo/impl";
 import { BunImpl } from "./impl";
 
 // An audit labelled windows-x64 must execute this case on Windows.
-test.skipIf(process.platform !== "win32" && process.env["JIVE_BUILD_TARGET"] !== "windows-x64")(
+test.skipIf(process.platform !== "win32" && !e.Option.contains(e.Option.fromUndefinedOr(process.env["JIVE_BUILD_TARGET"]), "windows-x64"))(
   "unload keeps the original junction on refusal or restores its target after a late failure",
   async () => {
     expect(process.platform).toBe("win32");
-    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "jive-unlink-")));
+    const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "jive-unlink-")));
     try {
       const checkout = path.join(root, "source");
       const app = path.join(root, "app");
@@ -133,7 +133,7 @@ test.skipIf(process.platform !== "win32" && process.env["JIVE_BUILD_TARGET"] !==
       }
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(readlinkSync(link)).toBe(original);
-      expect(realpathSync(link)).toBe(checkout);
+      expect(realpathSync.native(link)).toBe(checkout);
       expect(readFileSync(manifest(link), "utf8")).toBe(source);
       expect(readFileSync(manifest(app), "utf8")).toBe(consumer);
       expect(readdirSync(path.dirname(link))).toEqual(["source"]);

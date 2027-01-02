@@ -366,11 +366,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     dependent: WorkspacePackage,
     name: string,
     checkout: string,
-  ): EffectGen<
-    { readonly cleanup: StageCleanup; readonly snapshot: PackageSnapshot },
-    BadPreconditionsError | e.PlatformError.PlatformError,
-    e.Scope.Scope
-  > {
+  ): EffectGen<{ readonly cleanup: StageCleanup; readonly snapshot: PackageSnapshot }, BadPreconditionsError | e.PlatformError.PlatformError, e.Scope.Scope> {
     const maybePin = e.Option.fromUndefinedOr(dependenciesOf(dependent.manifest).get(name));
     if (e.Option.isNone(maybePin) || LOCAL_SPECIFIER.test(maybePin.value)) {
       return yield* new BadPreconditionsError({
@@ -472,11 +468,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const expected = new Map<string, SupportFile>();
     const manifestInfo = yield* fs.lstat(manifest);
     const manifestRecord = { info: manifestInfo, digest: new Bun.CryptoHasher("sha256").update(contents).digest("hex") };
-    if (
-      manifestInfo.type !== "File" ||
-      e.Option.isNone(manifestInfo.ino) ||
-      (yield* this.packageContent(manifest, manifestInfo)) !== manifestRecord.digest
-    ) {
+    if (manifestInfo.type !== "File" || e.Option.isNone(manifestInfo.ino) || (yield* this.packageContent(manifest, manifestInfo)) !== manifestRecord.digest) {
       return yield* new BadPreconditionsError({
         cause: `Could not verify the new manifest at ${manifest}`,
         fix: "Keep the preparation folder and review the manifest before retrying",
@@ -505,7 +497,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
         !sameEntry(maybeInput.value.info, current) ||
         (yield* fs.readLink(reference)) !== maybeInput.value.digest
       ) {
-        return yield* new BadPreconditionsError({ cause: `The settings link changed at ${reference}`, fix: "Keep the staging folder intact and review its contents" });
+        return yield* new BadPreconditionsError({
+          cause: `The settings link changed at ${reference}`,
+          fix: "Keep the staging folder intact and review its contents",
+        });
       }
       yield* fs.remove(reference);
       inputs.delete(reference);
@@ -637,10 +632,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     return { root, entries, contents, stageRoot, support };
   }
 
-  private *removeRecordedPackage(
-    directory: string,
-    snapshot: PackageSnapshot,
-  ): EffectGen<boolean, e.PlatformError.PlatformError> {
+  private *removeRecordedPackage(directory: string, snapshot: PackageSnapshot): EffectGen<boolean, e.PlatformError.PlatformError> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     if (!sameEntry(snapshot.root, yield* fs.lstat(directory))) return false;
 
@@ -671,10 +663,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     return true;
   }
 
-  private *removeRecordedStage(
-    directory: string,
-    state: Exclude<StageCleanup["state"], string>,
-  ): EffectGen<boolean, e.PlatformError.PlatformError> {
+  private *removeRecordedStage(directory: string, state: Exclude<StageCleanup["state"], string>): EffectGen<boolean, e.PlatformError.PlatformError> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { snapshot } = state;
 
@@ -719,10 +708,7 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     return true;
   }
 
-  private *stageIntact(
-    directory: string,
-    state: Exclude<StageCleanup["state"], string>,
-  ): EffectGen<boolean, e.PlatformError.PlatformError> {
+  private *stageIntact(directory: string, state: Exclude<StageCleanup["state"], string>): EffectGen<boolean, e.PlatformError.PlatformError> {
     const fs = this.getDependency(e.FileSystem.FileSystem);
     const { snapshot } = state;
     if (!sameEntry(snapshot.stageRoot, yield* fs.lstat(directory))) return false;
@@ -758,8 +744,8 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
       if (!e.Equal.equals(before.mtime, after.mtime)) return false;
       if (after.type === "Directory") continue;
       if (after.type !== "File" && after.type !== "SymbolicLink") return false;
-      const expected = e.Option.fromUndefinedOr(snapshot.contents.get(name));
-      if (e.Option.isNone(expected) || (yield* this.packageContent(path.join(directory, name), after)) !== expected.value) return false;
+      const maybeExpected = e.Option.fromUndefinedOr(snapshot.contents.get(name));
+      if (e.Option.isNone(maybeExpected) || (yield* this.packageContent(path.join(directory, name), after)) !== maybeExpected.value) return false;
     }
     return sameEntry(root, yield* fs.lstat(directory));
   }
@@ -785,7 +771,8 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
           !sameEntry(targetInfo, yield* fs.stat(probe)) ||
           !sameEntry(snapshot.stageRoot, yield* fs.lstat(directory)) ||
           !sameEntry(created, yield* fs.lstat(probe))
-        ) return yield* refusal;
+        )
+          return yield* refusal;
         yield* fs.remove(probe);
       }),
       e.Effect.catchTag("PlatformError", () => e.Effect.fail(refusal)),

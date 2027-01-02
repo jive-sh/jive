@@ -265,7 +265,11 @@ describe("linking the workspace's packages", () => {
     expect(spawned).toHaveLength(1);
     const install = e.Option.getOrThrow(e.Array.head(spawned));
     expect(install.args).toContain("--ignore-scripts");
-    expect(existsSync(e.Option.getOrThrow(install.maybeCwd))).toBe(false);
+    const prepared = e.Option.getOrThrow(install.maybeCwd);
+    expect(path.basename(prepared)).toMatch(/^\.jive-prepare-/);
+    expect(existsSync(prepared)).toBe(true);
+    expect(existsSync(path.join(prepared, ".npmrc"))).toBe(false);
+    expect(existsSync(path.join(prepared, "bunfig.toml"))).toBe(false);
   });
 
   test("unload refuses a redirected scope without touching the link behind it", async () => {

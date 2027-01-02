@@ -762,10 +762,10 @@ describe("jive in the nearest git repository", () => {
             return {
               ...fs,
               rename(from: string, to: string) {
-                const match = e.Array.findFirst(installs, (item) => item.preparedAt === from);
-                if (e.Option.isNone(match)) return fs.rename(from, to);
+                const maybeMatch = e.Array.findFirst(installs, (item) => item.preparedAt === from);
+                if (e.Option.isNone(maybeMatch)) return fs.rename(from, to);
                 expect(path.basename(from)).toMatch(/^\.jive-prepare-[a-f0-9]{64}-.+$/);
-                expect(to).toBe(match.value.recovery);
+                expect(to).toBe(maybeMatch.value.recovery);
                 expect(path.basename(to)).toMatch(/^\.jive-unload-[a-f0-9]{64}-.+$/);
                 promotions.push(to);
                 if (promotions.length !== 2) return fs.rename(from, to);
@@ -971,9 +971,7 @@ describe("jive in the nearest git repository", () => {
                     installs.some(({ preparedAt }) => {
                       const modules = path.join(preparedAt, "node_modules");
                       const staged = path.join(preparedAt, "replacement");
-                      return packageRename
-                        ? from === path.join(modules, name) && to === staged
-                        : from === modules && to === path.join(staged, "node_modules");
+                      return packageRename ? from === path.join(modules, name) && to === staged : from === modules && to === path.join(staged, "node_modules");
                     })
                   ) {
                     attempts.push(from);
@@ -1058,11 +1056,7 @@ describe("jive in the nearest git repository", () => {
     }, 30_000);
   }
 
-  async function loopbackRegistry(
-    name: string,
-    withTransitive = false,
-    afterInstall: e.Option.Option<(cwd: string) => void> = e.Option.none(),
-  ) {
+  async function loopbackRegistry(name: string, withTransitive = false, maybeAfterInstall: e.Option.Option<(cwd: string) => void> = e.Option.none()) {
     const locked = "1.0.0";
     const newer = "1.1.0";
     const child = "jive-test-transitive";
@@ -1155,7 +1149,9 @@ describe("jive in the nearest git repository", () => {
                 exitCode: result.exitCode,
                 settings,
               });
-              if (result.exitCode === 0 && input.args[0] === "install" && e.Option.isSome(afterInstall)) afterInstall.value(cwd);
+              if (result.exitCode === 0 && e.Option.contains(e.Array.head(input.args), "install") && e.Option.isSome(maybeAfterInstall)) {
+                maybeAfterInstall.value(cwd);
+              }
               return result;
             },
           });
@@ -1332,7 +1328,16 @@ describe("jive in the nearest git repository", () => {
     }, 30_000);
   }
 
-  for (const { change } of [{ change: "none" }, { change: "edited file" }, { change: "new entry" }, { change: "missing checkout" }, { change: "delayed occupant" }, { change: "moved destination" }, { change: "cleanup sibling" }, { change: "after backup removal" }]) {
+  for (const { change } of [
+    { change: "none" },
+    { change: "edited file" },
+    { change: "new entry" },
+    { change: "missing checkout" },
+    { change: "delayed occupant" },
+    { change: "moved destination" },
+    { change: "cleanup sibling" },
+    { change: "after backup removal" },
+  ]) {
     test(`pkg unload rolls back a late Git refusal (concurrent change: ${change})`, async () => {
       const { root, app, inner, leaf } = unpublishedWorkspace(`unload-git-${change.replaceAll(" ", "-")}`);
       const name = "decomp-project-image";
@@ -1455,7 +1460,11 @@ describe("jive in the nearest git repository", () => {
                     writeFileSync(sibling, "created after validation", { flag: "wx" });
                     injected.push(sibling);
                   };
-                  if (after) return e.pipe(fs.remove(...args), e.Effect.tap(() => e.Effect.sync(inject)));
+                  if (after)
+                    return e.pipe(
+                      fs.remove(...args),
+                      e.Effect.tap(() => e.Effect.sync(inject)),
+                    );
                   inject();
                   return fs.remove(...args);
                 },
