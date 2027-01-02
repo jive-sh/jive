@@ -515,6 +515,76 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
   }
 });
 
+const moved = "https://new-acme.convex.cloud";
+
+function movingOrganization(call: string, reply: () => Response) {
+  let currentUrl = deployment;
+  return fakeServers((request) => {
+    const { path } = convexCall(request);
+    if (path === "organizations:list") return convexSuccess([{ name: "acme", convexServer: { hosting: "managed", url: currentUrl } }]);
+    if (path === call && request.url.startsWith(`${deployment}/api/`)) {
+      currentUrl = moved;
+      return reply();
+    }
+    return answerOrganizationCall(request);
+  });
+}
+
+test.each([
+  { name: "malformed", reply: () => convexSuccess({ status: "answered" }) },
+  { name: "unreadable", reply: () => new Response("{") },
+])("a $name action reply leaves the new deployment for the next discovery", async ({ reply }) => {
+  const { requests, layer } = movingOrganization("connectors:on", reply);
+  const member = { session: { sessionToken: "user-session-secret", expiresAt: Date.now() + 3_600_000 }, organization: "acme" };
+  const action = {
+    ...member,
+    provider: "observability",
+    resource: "monitor",
+    action: "create",
+    maybeConnector: e.Option.none<string>(),
+    maybeWorkflow: e.Option.none<string>(),
+    args: { spec: { name: "latency" } },
+  };
+  await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        yield* server.discoverOrganizationConnectors(member);
+        const result = yield* e.Effect.result(e.Effect.gen(() => server.invokeOrganizationConnector(action)));
+        expect(result).toEqual(e.Result.fail(expect.objectContaining({ call: "connectors:on" })));
+        expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "connectors:discover", "connectors:on"]);
+        const next = yield* server.discoverOrganizationConnectors(member);
+        expect(next.status).toBe("discovered");
+      }),
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+    ),
+  );
+  expect(requests.map(({ url }) => url)).toEqual([
+    `${convexUrl}/api/query`,
+    `${deployment}/api/query`,
+    `${deployment}/api/action`,
+    `${convexUrl}/api/query`,
+    `${moved}/api/query`,
+  ]);
+});
+
+test("a failed discovery at a cached deployment can still recover after a move", async () => {
+  const { requests, layer } = movingOrganization("connectors:discover", () => convexSuccess({}));
+  const session = { sessionToken: "user-session-secret", expiresAt: Date.now() + 3_600_000 };
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        yield* server.listOrganizations(session);
+        return yield* server.discoverOrganizationConnectors({ session, organization: "acme" });
+      }),
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+    ),
+  );
+  expect(result.status).toBe("discovered");
+  expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/query`, `${convexUrl}/api/query`, `${moved}/api/query`]);
+});
+
 const job: CiJobSession = {
   organization: "acme",
   url: deployment,
