@@ -227,7 +227,7 @@ Existing scripts can still use the older flat package and account commands. The 
 | `jive init` | [Initialize a workspace](#initializing-a-workspace). Set the [Git identity](#git-identity), configure SSH and signing for each GitHub origin, update submodule URLs, check out missing submodules and [link packages](#workspace-links). A fresh workspace without an origin gets only the Git identity. |
 | `jive pkg load <owner> <repo>` | [Load a GitHub repository](#loading-a-repository) with the key of the Jive organization that declares `<owner>`. In a workspace, add it as a submodule under `packages/`. Elsewhere, clone it into `./<repo>`. |
 | `jive pkg create [<kind…>] [--repository <owner>/<repo>] [--<input> <value>…]` | Create a package from an abstraction under `packages/<package name>`. Omit the kind to choose one. Jive asks for missing inputs, pins the abstraction's version and refuses to overwrite an existing directory. See [package kinds](#a-marketplace-of-package-kinds) and [initializing an organization](#initializing-an-organization). |
-| `jive pkg unload <owner> <repo>` | Remove links to the package, run `bun install` in its dependents to restore their registry copies and delete the checkout and its Git directory. Save local changes first. |
+| `jive pkg unload <owner> <repo>` | [Unload a clean submodule](#unloading-a-repository) and restore registry copies in its dependents. Git keeps the submodule database. |
 | `jive pkg on <owner> <repo> <command> [-- <args…>]` | Run a command in a loaded checkout and return its exit code. Put `--` before the command's own flags. Tab completes loaded GitHub owners and repositories for `on` and `unload`. |
 | `jive daemons` | List Jive-based daemons registered on this machine, including each daemon's status, executable and log. Jive first removes broken registrations and orphaned daemon logs from `~/.jive/logs/`. If a package with a broken registration is still installed, Jive names the package to reinstall. |
 | `jive upgrade` | Install `@jive-sh/jive@latest` with the package manager that installed Jive. |
@@ -351,6 +351,48 @@ identity. Run `jive pkg load` again to repeat these steps in the same checkout.
 
 Outside a repository, Jive clones into `./<repo>` and initializes that checkout, asking for a Git identity if
 its local config has none.
+
+### Unloading a repository
+
+Run `jive pkg unload acme widget` from the workspace. Review staged changes to `.gitmodules` and the package path first.
+A fresh `jive pkg load` stages both entries. Commit the changes you intend to keep before unloading. Check the checkout
+with `git status --ignored`. Move files you need to keep outside the checkout, including ignored files. Jive refuses to remove a checkout with
+untracked or ignored files, including files in `node_modules`. An empty `node_modules` directory is safe to leave in place.
+
+Jive prepares a registry copy for each package that links to the checkout. It checks that it can create
+directory links before replacing any of them. After the swap, Jive rechecks the checkout and asks Git
+to remove it without force. On success, Git stages removal of the submodule and keeps its Git database.
+
+#### Recovering from an interrupted unload
+
+**If preparation failed**, the checkout, Git metadata and dependency links are unchanged. Review any
+`.jive-prepare-…` folder Jive reports and save changes you need. Its `.npmrc` and `bunfig.toml` may be links
+to the dependent package's settings. Editing them can change that package's configuration. Fix the install
+or directory link error and retry. Jive starts fresh and ignores old preparation folders.
+
+**If Jive stopped while replacing links or Git refused removal**, keep every reported `.jive-unload-…`
+folder in place. Jive tries to undo earlier replacements when a later step fails. Check each affected
+package before retrying.
+
+1. Save changes outside the workspace. Inspect the dependency path in `node_modules` and the recovery
+   folder's `replacement` and `rollback` entries. A changed file can be in any of these locations.
+2. Check the workspace with `git status` and `git diff --cached`. Verify that the checkout still exists
+   and that the staged and working copies of `.gitmodules` agree with its location. Stop if the checkout
+   or its registration is missing or inconsistent.
+3. Compare the checkout's package name with the dependency in the dependent package's `package.json`.
+   Compare the dependency version with the one in the recovery folder's `package.json`. Resolve any relative
+   target of the saved link, `original`, from its original directory in `node_modules`. For a build link,
+   verify the checkout's `dist/base` before restoring it.
+4. If the dependency path is vacant and its parent directories are intact, retrying `jive pkg unload acme widget`
+   can recreate a single unambiguous relative link directly to the checkout. The package name and version
+   requirement must still match, and there must be no `rollback` entry. **Jive stops after recreating the link.**
+5. If `original` is missing, `rollback` exists or the path is occupied, review the files manually. Never overwrite
+   an existing entry. Restore a missing link only at a vacant path and only if you can verify its target.
+   If you cannot identify the target, keep the checkout and recovery folder intact.
+
+Once every dependency link resolves to the intended package and the Git state is consistent, move the
+recovery folders outside the workspace and retry the unload.
+
 
 ## Git identity
 

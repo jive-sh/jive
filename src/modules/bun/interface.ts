@@ -1,6 +1,6 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import type { BadPreconditionsError } from "@/errors";
+import type { BadArgumentError, BadPreconditionsError } from "@/errors";
 
 /** Which of the workspace's links a run makes. */
 export type LinkScope = e.Data.TaggedEnum<{
@@ -47,6 +47,8 @@ export interface WorkspaceInstall {
   readonly repositories: ReadonlyArray<string>;
 }
 
+export type RemoveCheckout = () => EffectGen<void, BadArgumentError | BadPreconditionsError>;
+
 export interface IBun {
   /** Install in the loaded checkout. Supply reachable workspace packages as links without saving local pins. */
   install(input: WorkspaceInstall): EffectGen<void, BadPreconditionsError>;
@@ -72,12 +74,12 @@ export interface IBun {
     readonly scope: LinkScope;
   }): EffectGen<ReadonlyArray<WorkspaceLink>, BadPreconditionsError>;
   /**
-   * Undoes `linkWorkspace` for the package in `packageDirectory`, before it leaves the workspace: every other package
-   * among `repositories` whose `node_modules` links into it gets the link removed and `bun install` run, which puts
-   * the registry copy back. Returns the names of the packages it reinstalled.
+   * Stage and install registry replacements, then remove the checkout once. Keep the original links until removal
+   * succeeds. On failure restore them where the checkout and installed entries are still safe to use.
    */
   unlinkPackage(input: {
     readonly repositories: ReadonlyArray<string>;
     readonly packageDirectory: string;
-  }): EffectGen<ReadonlyArray<string>, BadPreconditionsError>;
+    readonly removeCheckout: RemoveCheckout;
+  }): EffectGen<ReadonlyArray<string>, BadArgumentError | BadPreconditionsError>;
 }
