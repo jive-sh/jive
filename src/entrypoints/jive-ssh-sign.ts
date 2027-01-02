@@ -1,5 +1,5 @@
 import * as e from "effect";
-import { BunServices } from "@effect/platform-bun";
+import { BunRuntime, BunServices } from "@effect/platform-bun";
 import { OSPlatform, OSPlatformImpl, SPAWN_PROCESS_DEFAULTS, currentEnvironment } from "jive-abstract-library";
 import { SIGNING_COMMAND_NAME } from "@/constants";
 import { modules } from "@/modules";
@@ -59,12 +59,30 @@ const program = e.Effect.gen(function* () {
   return REFUSED;
 });
 
-e.Effect.runPromise(
+/** The exit code of a failure nothing above expects. */
+const UNEXPECTED = 1;
+
+/** The one line such a failure gets: its class's name alone, since its message may hold a key, a token or the text being signed. */
+function unexpectedFailure(cause: e.Cause.Cause<unknown>): string {
+  const squashed = e.Cause.squash(cause);
+  const name = squashed instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(squashed.name) ? squashed.name : "failure";
+  return `stopped by an unexpected ${name}`;
+}
+
+BunRuntime.runMain(
   e.pipe(
     program,
     e.Effect.provide(DaemonClientImpl.Layer),
     e.Effect.provide(OSPlatformImpl.Layer),
+    // Git reads the signature from stdout, where runMain's own report would go, so the failure is said here, on stderr.
+    // An interruption (SIGINT or SIGTERM) goes on to runMain, which exits 130.
+    e.Effect.catchCause((cause) =>
+      e.Cause.hasInterruptsOnly(cause) ? e.Effect.failCause(cause) : e.Effect.as(e.Effect.logError(unexpectedFailure(cause)), UNEXPECTED),
+    ),
     e.Effect.provide(wrapperLogger(SIGNING_COMMAND_NAME)),
     e.Effect.provide(BunServices.layer),
+    // After the layers are released, as before: runMain alone would end a run that succeeds with 0, whatever ssh-keygen said.
+    e.Effect.flatMap((exitCode) => e.Effect.sync(() => process.exit(exitCode))),
   ),
-).then((exitCode) => process.exit(exitCode));
+  { disableErrorReporting: true },
+);

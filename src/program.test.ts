@@ -751,7 +751,7 @@ describe("jive in the nearest git repository", () => {
         for (const { folder, manifest } of manifests) expect(readFileSync(path.join(folder, "package.json"), "utf8")).toBe(JSON.stringify(manifest));
       }
     } finally {
-      registry.stop(true);
+      await registry.stop(true);
     }
   }, 30_000);
 
@@ -808,7 +808,7 @@ describe("jive in the nearest git repository", () => {
         expect(gitConfigIn(app, "user.signingKey")).toBe(path.join(scratch, "studio.pub"));
         expect(gitConfigIn(app, "core.sshCommand")).toBe(sshCommand("studio"));
       } finally {
-        registry.stop(true);
+        await registry.stop(true);
       }
     }, 30_000);
   }

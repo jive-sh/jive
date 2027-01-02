@@ -243,7 +243,7 @@ describe("the action, as the pipeline runs it", () => {
     writeFileSync(githubEnv, "BEFORE=1\n");
     const jive = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: input.server });
     const { PATH = "", HOME = "" } = process.env;
-    const child = Bun.spawn(["bun", "--preload", join(import.meta.dir, "stand-in.ts"), SCRIPT], {
+    const child = Bun.spawn(["bun", "--preload", join(import.meta.dir, "test", "stand-in.ts"), SCRIPT], {
       cwd: directory,
       env: { PATH, HOME, GITHUB_ENV: githubEnv, STAND_IN_FOR_JIVE: jive.url.origin, ...input.environment },
       stdout: "pipe",

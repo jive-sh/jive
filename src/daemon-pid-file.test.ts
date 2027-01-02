@@ -92,7 +92,7 @@ describe.skipIf(process.platform !== "win32")("Windows daemon startup", () => {
       const stderr = proceed ? "" : `a-daemon ${child.pid} already serves /the.sock; standing down`;
       expect(await run(setup + standDown(file))).toMatchObject({ exitCode: 0, stdout: proceed ? "after" : "", stderr });
       expect(readFileSync(file, "utf8")).toBe(String(scenario === "replaced during inspection" ? process.pid : child.pid));
-      child.stdin.write("echo still-running\r\nexit 0\r\n");
+      await child.stdin.write("echo still-running\r\nexit 0\r\n");
       await child.stdin.end();
       expect(await new Response(child.stdout).text()).toContain("still-running");
       expect(await child.exited).toBe(0);

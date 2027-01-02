@@ -33,7 +33,8 @@ export function fakeServers(answer: (request: FakeRequest) => Response | Promise
       requests.push(request);
       return answer(request);
     },
-    { preconnect: globalThis.fetch.preconnect },
+    // The fake reaches no network, so it preconnects to nothing.
+    { preconnect: () => {} },
   );
   // The fetch goes along with the client: jive's own layers hold the same client, built once, which would keep the real one.
   return { requests, layer: e.pipe(FetchHttpClient.layer, e.Layer.provideMerge(e.Layer.succeed(FetchHttpClient.Fetch, fetch))) };
