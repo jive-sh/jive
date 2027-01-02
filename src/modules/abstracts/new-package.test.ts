@@ -74,6 +74,11 @@ describe("newPackageName", () => {
     expect(e.Result.isFailure(result) && result.failure).toContain(message);
   });
 
+  test("refuses a template with a binary package.json", () => {
+    const result = newPackageName([{ path: "package.json", contents: new Uint8Array([137, 80, 78, 71]) }]);
+    expect(e.Result.isFailure(result) && result.failure).toContain("renders without a name");
+  });
+
   test("refuses a template with no package.json at its root", () => {
     expect(newPackageName([{ path: "src/package.json", contents: '{ "name": "my-lib" }' }])).toEqual(e.Result.fail("the template has no package.json"));
   });
@@ -86,11 +91,13 @@ test("pinAbstractDependency pins the abstract wherever package.json depends on i
     files: [
       { path: "package.json", contents: JSON.stringify({ name: "my-lib", devDependencies: { "jive-abstract-library": "0.14.1", typescript: "^5.9.3" } }) },
       { path: "src/package.json", contents: '{ "devDependencies": { "jive-abstract-library": "0.1.0" } }' },
+      { path: "assets/icon.png", contents: new Uint8Array([137, 80, 78, 71]) },
     ],
   });
-  expect(files.map(({ path, contents }) => ({ path, contents: JSON.parse(contents) }))).toEqual([
+  expect(files.map(({ path, contents }) => ({ path, contents: typeof contents === "string" ? JSON.parse(contents) : contents }))).toEqual([
     { path: "package.json", contents: { name: "my-lib", devDependencies: { "jive-abstract-library": "0.15.0", typescript: "^5.9.3" } } },
     { path: "src/package.json", contents: { devDependencies: { "jive-abstract-library": "0.1.0" } } },
+    { path: "assets/icon.png", contents: new Uint8Array([137, 80, 78, 71]) },
   ]);
 });
 

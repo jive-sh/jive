@@ -2,7 +2,7 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
 import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
-import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
+import { CreateInput, JiveAccount, createInputs, type AbstractCreate } from "jive-abstract-abstraction";
 import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
 import { twoFactorCommands } from "@/two-factor-commands";
@@ -13,6 +13,7 @@ import { BadArgumentError, BadPreconditionsError, NotLoggedInError, UsageError }
 import { modules } from "@/modules";
 import { AbstractSource, otherPublisher, type Abstract } from "@/modules/abstracts/interface";
 import { createPosition, inputCandidates, kindWordsOf, listingLine, nextKindWords } from "@/modules/abstracts/create-words";
+import { renderTemplateAssets } from "@/modules/abstracts/template-files";
 import {
   ABSTRACT_NAME_PREFIX,
   REPOSITORY_INPUT,
@@ -237,7 +238,7 @@ Jive puts the new package in packages/<package-name>.`,
           const repository = e.Option.isSome(maybeGivenRepository) ? maybeGivenRepository.value : yield* repositoryArgument(yield* askFor(REPOSITORY_INPUT));
 
           const rendered = yield* e.pipe(
-            renderTemplate({ files: abstract.templateFiles, inputs }),
+            renderTemplateAssets({ files: abstract.templateFiles, inputs }),
             e.Effect.mapError((reason) => BadPreconditionsError.fromInternalError(`Cannot render ${abstract.name}'s template`, reason)),
           );
           const files = pinAbstractDependency({ files: rendered, abstractName: abstract.name, version: abstract.version });
@@ -256,7 +257,8 @@ Jive puts the new package in packages/<package-name>.`,
           for (const file of files) {
             const target = path.join(destination, ...file.path.split("/"));
             yield* e.pipe(fs.makeDirectory(path.dirname(target), { recursive: true }), e.Effect.mapError(fsFailure));
-            yield* e.pipe(fs.writeFileString(target, file.contents), e.Effect.mapError(fsFailure));
+            const write = typeof file.contents === "string" ? fs.writeFileString(target, file.contents) : fs.writeFile(target, file.contents);
+            yield* e.pipe(write, e.Effect.mapError(fsFailure));
           }
           const isOrganization = abstractName === "jive-abstract-organization";
           let maybeManagedOrganization = e.Option.none<string>();

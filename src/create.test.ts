@@ -19,6 +19,12 @@ afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 Bun.spawnSync(["git", "init", "-q"], { cwd: workspace });
 
 const replacements = { "example-widget": "packageName", Widgets: "title" };
+const assets = [
+  { name: "icon.png", bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
+  { name: "literal.txt", bytes: new TextEncoder().encode("<%= packageName %>") },
+  { name: "nul.ejs", bytes: new Uint8Array([65, 0, 66]) },
+  { name: "invalid.ejs", bytes: new Uint8Array([0xc3, 0x28]) },
+];
 const sample = [
   {
     path: "package.json",
@@ -26,6 +32,8 @@ const sample = [
   },
   { path: "README.md", contents: "# Widgets\n\nexample-widget keeps <% as it is.\n" },
   { path: "src/example-widget.ts", contents: 'export const name = "example-widget";\n' },
+  { path: "src/bom.txt", contents: "\uFEFFWidgets\n" },
+  { path: "src/view.ejs", contents: "\uFEFFWidgets\n" },
 ];
 const checkout = path.join(workspace, "packages", "jive-abstract-widget");
 const built = path.join(checkout, "dist", "base");
@@ -33,9 +41,14 @@ mkdirSync(built, { recursive: true });
 writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: "jive-abstract-widget", version: "2.0.0" }));
 writeFileSync(path.join(built, "package.json"), JSON.stringify({ name: "jive-abstract-widget", version: "2.0.0-local", jive: { abstract: { replacements } } }));
 for (const file of encodeTemplate({ files: sample, replacements }).files) {
-  const target = path.join(built, "template", file.path);
+  const target = path.join(built, "template", ...file.path.split("/"));
   mkdirSync(path.dirname(target), { recursive: true });
   writeFileSync(target, file.contents);
+}
+for (const { name, bytes } of assets) {
+  const target = path.join(built, "template", "z-assets", "{packageName}", name);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, bytes);
 }
 
 /** jive with `stdin` as its whole input. */
@@ -63,6 +76,18 @@ test("writes the package at packages/<its name>, its inputs given as flags, pinn
   expect(JSON.parse(read("packages/gear/package.json"))).toEqual({ name: "gear", devDependencies: { "jive-abstract-widget": "2.0.0" } });
   expect(read("packages/gear/README.md")).toBe("# Gears & Co\n\ngear keeps <% as it is.\n");
   expect(read("packages/gear/src/gear.ts")).toBe('export const name = "gear";\n');
+  const bom = readFileSync(path.join(workspace, "packages", "gear", "src", "bom.txt"));
+  expect(new Uint8Array(bom)).toEqual(new TextEncoder().encode("\uFEFFGears & Co\n"));
+  const view = path.join(workspace, "packages", "gear", "src", "view");
+  expect(new Uint8Array(readFileSync(`${view}.ejs`))).toEqual(new TextEncoder().encode("\uFEFFGears & Co\n"));
+  expect(existsSync(view)).toBe(false);
+  expect(existsSync(`${view}.ejs.ejs`)).toBe(false);
+  const directory = path.join(workspace, "packages", "gear", "z-assets", "gear");
+  for (const { name, bytes } of assets) {
+    expect(new Uint8Array(readFileSync(path.join(directory, name)))).toEqual(bytes);
+  }
+  expect(existsSync(path.join(directory, "nul"))).toBe(false);
+  expect(existsSync(path.join(directory, "invalid"))).toBe(false);
 });
 
 test('refuses, writing nothing, an input that would put a "/" in a file name', async () => {

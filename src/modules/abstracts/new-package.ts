@@ -1,7 +1,7 @@
 import * as e from "effect";
-import type { TemplateFile } from "jive-abstract-abstraction";
 import { WordReader, readFlagWord } from "@/command-words";
 import { isPackageName } from "@/modules/tool-state/workspace-layout";
+import type { TemplateAsset } from "./interface";
 
 /**
  * The steps of `jive create <kind words…>` that need nothing but their input: reading its words and flags, naming
@@ -88,7 +88,7 @@ export function checkChoiceValue(input: { readonly options: ReadonlyArray<string
 const RenderedManifest = e.Schema.fromJsonString(e.Schema.Struct({ name: e.Schema.String }));
 
 /** The new package's name, from its rendered package.json; it decides where the package goes. */
-export function newPackageName(files: ReadonlyArray<TemplateFile>): e.Result.Result<string, string> {
+export function newPackageName(files: ReadonlyArray<TemplateAsset>): e.Result.Result<string, string> {
   const maybeManifest = e.Array.findFirst(files, (file) => file.path === "package.json");
   if (e.Option.isNone(maybeManifest)) return e.Result.fail("the template has no package.json");
   const decoded = e.Schema.decodeUnknownResult(RenderedManifest)(maybeManifest.value.contents);
@@ -107,10 +107,10 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies"] as const;
  * written.
  */
 export function pinAbstractDependency(input: {
-  readonly files: ReadonlyArray<TemplateFile>;
+  readonly files: ReadonlyArray<TemplateAsset>;
   readonly abstractName: string;
   readonly version: string;
-}): ReadonlyArray<TemplateFile> {
+}): ReadonlyArray<TemplateAsset> {
   return input.files.map((file) => {
     if (file.path !== "package.json") return file;
     const decoded = e.Schema.decodeUnknownResult(JsonObject)(file.contents);
