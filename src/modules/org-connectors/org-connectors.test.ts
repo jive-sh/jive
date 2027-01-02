@@ -1386,61 +1386,61 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       }),
     ).pipe(e.Layer.provide(OSPlatformImpl.Layer));
 
-    const program = e.pipe(
-      Cli.run(jive, { version: "0.0.0-test" }),
-      e.Effect.provide(
-        e.Logger.layer([
-          e.Logger.make(({ message }) => {
-            logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
-          }),
-        ]),
-      ),
-      e.Effect.provide(
-        e.pipe(
-          OrgConnectorsImpl.Layer,
-          e.Layer.provideMerge(fakeSession),
-          e.Layer.provideMerge(fakeServer),
-          e.Layer.provideMerge(fakePipelineIdentity),
-          e.Layer.provideMerge(fakePrompt),
-          e.Layer.provideMerge(fakeBrowser),
+    const exit = await e.Effect.runPromise(
+      e.pipe(
+        Cli.run(jive, { version: "0.0.0-test" }),
+        e.Effect.provide(
+          e.Logger.layer([
+            e.Logger.make(({ message }) => {
+              logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+            }),
+          ]),
         ),
+        e.Effect.provide(
+          e.pipe(
+            OrgConnectorsImpl.Layer,
+            e.Layer.provideMerge(fakeSession),
+            e.Layer.provideMerge(fakeServer),
+            e.Layer.provideMerge(fakePipelineIdentity),
+            e.Layer.provideMerge(fakePrompt),
+            e.Layer.provideMerge(fakeBrowser),
+          ),
+        ),
+        e.Effect.provide(
+          DaemonClientImpl.mockLayer({
+            *completions(request) {
+              if (e.Option.contains(e.Option.fromUndefinedOr(request.organization), "offline")) return yield* new DaemonNotRunning({ socketPath: "/missing" });
+              if (state.mode !== "user") return { index: snapshot.index, organizations: [] };
+              return e.Option.contains(e.Option.fromUndefinedOr(request.organization), "jive-sh")
+                ? snapshot
+                : { index: snapshot.index, organizations: snapshot.organizations };
+            },
+          }),
+        ),
+        e.Effect.provide(ModulesLayer),
+        e.Effect.provide(host),
+        e.Effect.provide(
+          e.Stdio.layerTest({
+            args: e.Effect.succeed(args),
+            stdin: e.Stream.make(new TextEncoder().encode(state.stdinText)),
+            stdout: () =>
+              e.Sink.forEach((chunk: string | Uint8Array) =>
+                e.Effect.sync(() => {
+                  stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+                }),
+              ),
+            stderr: () =>
+              e.Sink.forEach((chunk: string | Uint8Array) =>
+                e.Effect.sync(() => {
+                  stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
+                }),
+              ),
+          }),
+        ),
+        e.Effect.provide(BunServices.layer),
+        e.Effect.exit,
       ),
-    const effect = e.pipe(
-      program,
-      e.Effect.provide(
-        DaemonClientImpl.mockLayer({
-          *completions(request) {
-            if (e.Option.contains(e.Option.fromUndefinedOr(request.organization), "offline")) return yield* new DaemonNotRunning({ socketPath: "/missing" });
-            if (state.mode !== "user") return { index: snapshot.index, organizations: [] };
-            return e.Option.contains(e.Option.fromUndefinedOr(request.organization), "jive-sh")
-              ? snapshot
-              : { index: snapshot.index, organizations: snapshot.organizations };
-          },
-        }),
-      ),
-      e.Effect.provide(ModulesLayer),
-      e.Effect.provide(host),
-      e.Effect.provide(
-        e.Stdio.layerTest({
-          args: e.Effect.succeed(args),
-          stdin: e.Stream.make(new TextEncoder().encode(state.stdinText)),
-          stdout: () =>
-            e.Sink.forEach((chunk: string | Uint8Array) =>
-              e.Effect.sync(() => {
-                stdout.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-              }),
-            ),
-          stderr: () =>
-            e.Sink.forEach((chunk: string | Uint8Array) =>
-              e.Effect.sync(() => {
-                stderr.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk));
-              }),
-            ),
-        }),
-      ),
-      e.Effect.provide(BunServices.layer),
     );
-    const exit = await e.Effect.runPromise(e.Effect.exit(effect));
 
     if (e.Option.contains(e.Array.head(args), "--compgen")) expect(calls.discoverUser + calls.discoverCi + calls.workflowReads).toBe(0);
     const combined = stdout.join("") + stderr.join("") + logs.join("\n");
