@@ -5,6 +5,7 @@ import { OSPlatform, OSPlatformImpl, type SpawnProcessInput } from "jive-abstrac
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { EffectGen } from "effective-modules";
+import { BadPreconditionsError } from "@/errors";
 import { modules } from "@/modules";
 import { CommandEchoImpl } from "@/modules/command-echo/impl";
 import { BunImpl } from "./impl";
@@ -250,16 +251,37 @@ describe("linking the workspace's packages", () => {
     expect(touching.map((link) => `${link.dependency} into ${link.dependent}`).sort()).toEqual(["built into app", "built into pinned-locally"]);
   });
 
-  test("unlinking a package removes every link into it and reinstalls each package that had one", async () => {
+  function* unexpectedRemoval(): EffectGen<void> {
+    return yield* e.Effect.die("A failed link replacement must stop checkout removal");
+  }
+
+  test("a successful Bun exit without a replacement keeps every link to the checkout's build", async () => {
     await linkAll();
-    const reinstalled = await run((bun) => bun.unlinkPackage({ repositories: repositories(), packageDirectory: directory("built") }));
-    expect([...reinstalled].sort()).toEqual(["app", "pinned-locally"]);
-    expect(existsSync(installedIn("app", "built"))).toBe(false);
+    await expect(
+      run((bun) => bun.unlinkPackage({ repositories: repositories(), packageDirectory: directory("built"), removeCheckout: unexpectedRemoval })),
+    ).rejects.toBeInstanceOf(BadPreconditionsError);
+    for (const name of ["app", "pinned-locally"]) expect(pointsAt(name, "built")).toBe(path.join(directory("built"), "dist", "base"));
     expect(pointsAt("app", "@acme/source")).toBe(directory("@acme/source"));
-    const install = (name: string) => ({ command: "bun", args: ["install"], maybeCwd: e.Option.some(directory(name)) });
-    expect(e.Array.sortWith(spawned, ({ maybeCwd }) => e.Option.getOrElse(maybeCwd, () => ""), e.Order.String)).toEqual([
-      install("app"),
-      install("pinned-locally"),
-    ]);
+    expect(spawned).toHaveLength(1);
+    const install = e.Option.getOrThrow(e.Array.head(spawned));
+    expect(install.args).toContain("--ignore-scripts");
+    const prepared = e.Option.getOrThrow(install.maybeCwd);
+    expect(path.basename(prepared)).toMatch(/^\.jive-prepare-/);
+    expect(existsSync(prepared)).toBe(true);
+    expect(existsSync(path.join(prepared, ".npmrc"))).toBe(false);
+    expect(existsSync(path.join(prepared, "bunfig.toml"))).toBe(false);
+  });
+
+  test("unload refuses a redirected scope without touching the link behind it", async () => {
+    await linkAll();
+    writePackage("redirected", { dependencies: { "@acme/source": "1.0.0" } });
+    mkdirSync(directory("redirected/node_modules"));
+    symlinkSync(installedIn("app", "@acme"), installedIn("redirected", "@acme"), "dir");
+    const packages = ["@acme/source", "redirected"].map(directory);
+    await expect(
+      run((bun) => bun.unlinkPackage({ repositories: packages, packageDirectory: directory("@acme/source"), removeCheckout: unexpectedRemoval })),
+    ).rejects.toBeInstanceOf(BadPreconditionsError);
+    expect(spawned).toEqual([]);
+    expect(pointsAt("app", "@acme/source")).toBe(directory("@acme/source"));
   });
 });
