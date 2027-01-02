@@ -1382,6 +1382,217 @@ test.each(COMMAND_LINES.map((args) => ({ name: show(args), args })))("$name", as
   expect(await transcript({ as: "user", stdin: '{"name":"from stdin"}', args })).toMatchSnapshot();
 });
 
+const browserRefusalReason = "This connector signs in through a redirect back to Jive, which organization servers don't take yet.";
+const decodedGenerated = e.Schema.decodeUnknownSync(DiscoveredCatalog)(generated);
+const decodedGeneratedConnector = e.Option.getOrThrow(e.Array.head(decodedGenerated.connectors));
+const newOrgBrowserCatalog = e.Schema.encodeSync(DiscoveredCatalog)({
+  ...decodedGenerated,
+  connectors: [
+    {
+      ...decodedGeneratedConnector,
+      connect: e.Option.none(),
+      connections: [],
+      connectOptions: e.Option.some([
+        { id: "device", label: "Device", description: "Use a device code.", inputs: [], steps: [{ kind: "device-code" }] },
+        { id: "browser", label: "Browser", description: "Sign in through a browser.", inputs: [], steps: [{ kind: "oauth-pkce" }] },
+      ]),
+    },
+  ],
+  defaults: {},
+  bindings: [],
+  declaredResources: [
+    { provider: "git-host", resourceType: "organization", connectorMount: "github", id: "acme", immutableId: e.Option.none(), name: e.Option.none() },
+  ],
+});
+
+const legacyBrowserCatalog = {
+  ...base,
+  connectors: [
+    {
+      ...demo,
+      connect: { inputs: [], steps: [{ kind: "oauth-pkce" }] },
+      connections: [],
+    },
+  ],
+  defaults: {},
+  bindings: [],
+} satisfies typeof DiscoveredCatalog.Encoded;
+
+const browserRefusalCases: ReadonlyArray<{
+  readonly name: string;
+  readonly discovery: typeof DiscoveredCatalog.Encoded;
+  readonly args: ReadonlyArray<string>;
+  readonly connectArgs: Readonly<Record<string, string>>;
+}> = [
+  {
+    name: "a multi-option organization",
+    discovery: newOrgBrowserCatalog,
+    args: ["org", "acme", "connect", "demo", "--method", "browser"],
+    connectArgs: { sessionToken, connector: "demo", method: "browser" },
+  },
+  {
+    name: "a legacy single-connect organization",
+    discovery: legacyBrowserCatalog,
+    args: ["org", "acme", "connect", "demo"],
+    connectArgs: { sessionToken, connector: "demo" },
+  },
+];
+
+test.each(browserRefusalCases)(
+  "an installed connector on $name refuses browser sign-in without installing, polling or following a redirect",
+  async ({ discovery, args, connectArgs }) => {
+    const requests: Array<FakeRequest> = [];
+    const result = await transcript({ as: "user", stdin: "", args }, (request) => {
+      requests.push(request);
+      const { path } = convexCall(request);
+      if (path === "connectors:discover") return convexSuccess(discovery);
+      if (path === "connectors:connect") return convexSuccess({ status: "refused", reason: browserRefusalReason });
+      return answerOf(request);
+    });
+
+    expect(requests.map((request) => ({ url: request.url, ...convexCall(request) }))).toEqual([
+      { url: `${convexUrl}/api/query`, path: "organizations:list", args: { sessionToken: "the-session" } },
+      { url: `${deployment}/api/query`, path: "connectors:discover", args: { sessionToken } },
+      { url: `${deployment}/api/action`, path: "connectors:connect", args: connectArgs },
+    ]);
+    for (const request of requests) {
+      expect(request.method).toBe("POST");
+      expect(request.maybeAuthorization).toEqual(e.Option.none());
+      expect(request.redirect).toBe("error");
+      expect(request.body).toEqual({ format: "convex_encoded_json", ...convexCall(request) });
+    }
+
+    // Only the two organization requests appear in the transcript. Match them exactly so no output can be hidden.
+    const sent = requests.slice(1).map(({ method, url, text }) => `sent ${method} ${url} as nobody: ${text}`);
+    expect(result).toBe([...sent, `Error ${browserRefusalReason}`, "exit 1"].join("\n"));
+  },
+);
+
+const missingInstall = {
+  status: "installing",
+  connector: "missing",
+  package: "jive-connector-missing",
+  version: "1.0.0",
+  commit: "abc",
+  repository: "acme/org",
+};
+const deployHint = "Wait for the organization deploy to finish, then run connect again.";
+
+test.each([
+  { name: "an old organization", discovery: legacy },
+  { name: "a new organization", discovery: newOrgBrowserCatalog },
+])("connect preserves pending, already pending, git-host and refusal states on $name", async ({ discovery }) => {
+  const cases = [
+    {
+      canManage: true,
+      reply: { ...missingInstall, alreadyPending: false },
+      line: `Info Queued installation of connector missing (jive-connector-missing@1.0.0) in acme/org (commit abc). ${deployHint}`,
+      exit: 0,
+    },
+    {
+      canManage: true,
+      reply: { ...missingInstall, alreadyPending: true },
+      line: `Info Connector missing (jive-connector-missing@1.0.0) install is already pending in acme/org (commit abc). ${deployHint}`,
+      exit: 0,
+    },
+    {
+      canManage: true,
+      reply: { status: "needsGitHost", reason: "Connect a git host first." },
+      line: "Error Connect a git host first.",
+      exit: 1,
+    },
+    {
+      canManage: false,
+      reply: { status: "refused", reason: "Only an owner of this organization may manage connectors." },
+      line: "Error Only an owner of this organization may manage connectors.",
+      exit: 1,
+    },
+    {
+      canManage: true,
+      reply: {
+        status: "refused",
+        reason: "Connector jive-connector-missing is not installed and automatic connector installation is not enabled on this organization.",
+      },
+      line: "Error Connector jive-connector-missing is not installed and automatic connector installation is not enabled on this organization.",
+      exit: 1,
+    },
+  ];
+  for (const { canManage, reply, line, exit } of cases) {
+    const requests: Array<FakeRequest> = [];
+    const result = await transcript({ as: "user", stdin: "", args: ["org", "acme", "connect", "missing"] }, (request) => {
+      requests.push(request);
+      const { path } = convexCall(request);
+      if (path === "connectors:discover") return convexSuccess({ ...discovery, canManage });
+      if (path === "connectors:connect") return convexSuccess(reply);
+      return answerOf(request);
+    });
+    expect(requests.map((request) => ({ url: request.url, ...convexCall(request) }))).toEqual([
+      { url: `${convexUrl}/api/query`, path: "organizations:list", args: { sessionToken: "the-session" } },
+      { url: `${deployment}/api/query`, path: "connectors:discover", args: { sessionToken } },
+      { url: `${deployment}/api/action`, path: "connectors:connect", args: { sessionToken, connector: "missing" } },
+    ]);
+    for (const request of requests) {
+      expect(request.method).toBe("POST");
+      expect(request.maybeAuthorization).toEqual(e.Option.none());
+      expect(request.redirect).toBe("error");
+      expect(request.body).toEqual({ format: "convex_encoded_json", ...convexCall(request) });
+    }
+    const sent = requests.slice(1).map(({ method, url, text }) => `sent ${method} ${url} as nobody: ${text}`);
+    expect(result).toBe([...sent, line, `exit ${exit}`].join("\n"));
+  }
+});
+
+test("an installed connector on a new multi-option organization completes device-code polling", async () => {
+  const requests: Array<FakeRequest> = [];
+  const result = await transcript({ as: "user", stdin: "", args: ["org", "acme", "connect", "demo", "--method", "device"] }, (request) => {
+    requests.push(request);
+    const { path } = convexCall(request);
+    if (path === "connectors:discover") return convexSuccess(newOrgBrowserCatalog);
+    if (path === "connectors:connect") {
+      return convexSuccess({
+        status: "waiting",
+        connector: "demo",
+        mount: "demoMount",
+        id: "default",
+        ref: "demo.default",
+        requestId: "r1",
+        step: { kind: "device-code", verificationUrl: "https://device.example", userCode: "ABCD", expiresAt: Number(FAR), pollAfterMs: 1 },
+      });
+    }
+    return answerOf(request);
+  });
+  expect(requests.map((request) => ({ url: request.url, ...convexCall(request) }))).toEqual([
+    { url: `${convexUrl}/api/query`, path: "organizations:list", args: { sessionToken: "the-session" } },
+    { url: `${deployment}/api/query`, path: "connectors:discover", args: { sessionToken } },
+    { url: `${deployment}/api/action`, path: "connectors:connect", args: { sessionToken, connector: "demo", method: "device" } },
+    { url: `${deployment}/api/action`, path: "connectors:pollConnect", args: { sessionToken, connector: "demo", id: "default", requestId: "r1" } },
+  ]);
+  for (const request of requests) {
+    expect(request.method).toBe("POST");
+    expect(request.maybeAuthorization).toEqual(e.Option.none());
+    expect(request.redirect).toBe("error");
+    expect(request.body).toEqual({ format: "convex_encoded_json", ...convexCall(request) });
+  }
+  expect(result).toContain("Info Open https://device.example and enter code ABCD to finish connecting demo.default.");
+  expect(result).toEndWith("Info Connected demo.default (Acme).\nexit 0");
+});
+
+test("a CI job cannot install or connect a missing connector and makes no requests", async () => {
+  const requests: Array<FakeRequest> = [];
+  const result = await transcript({ as: "job", stdin: "", args: ["org", "acme", "connect", "missing"] }, (request) => {
+    requests.push(request);
+    return answerOf(request);
+  });
+  expect(requests).toEqual([]);
+  expect(result).toBe(
+    [
+      "Error Connecting connectors requires a signed-in organization owner, not a CI job.",
+      "Fix: Run this command interactively after `jive user login` as an organization owner.",
+      "exit 1",
+    ].join("\n"),
+  );
+});
+
 test.each([
   { name: "the action failed", canManage: true, reason: "The installation request failed.", threw: true },
   { name: "installation failed", canManage: true, reason: "Could not install jive-connector-missing.", threw: false },
@@ -1421,6 +1632,7 @@ const wrongOwner = "This connect request belongs to another owner.";
 test.each([
   { name: "queued installation", reply: { ...deviceInstall, alreadyPending: false }, message: "Queued installation of connector device", exit: 0 },
   { name: "pending installation", reply: { ...deviceInstall, alreadyPending: true }, message: "install is already pending", exit: 0 },
+  { name: "git host requirement", reply: { status: "needsGitHost", reason: "Connect a git host first." }, message: "Connect a git host first.", exit: 1 },
   { name: "owner refusal", reply: { status: "refused", reason: wrongOwner }, message: wrongOwner, exit: 1 },
 ])("connect stops polling on $name", async ({ reply, message, exit }) => {
   const actions: Array<FakeRequest> = [];
