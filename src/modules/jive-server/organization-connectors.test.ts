@@ -433,6 +433,7 @@ test("user session calls org Convex connectors:discover, connect, pollConnect, d
           action: "list",
           maybeConnector: e.Option.none(),
           maybeWorkflow: e.Option.none(),
+          maybeTwoFactorApprovalId: e.Option.none(),
           args: { parent: { namespace: "prod" } },
         });
         const disconnected = yield* server.disconnectOrganizationConnector({
@@ -692,4 +693,68 @@ test("user connect rejects an echoed direct credential blob", async () => {
     ),
   );
   expect(JSON.stringify(result)).not.toContain("super-secret-blob-value");
+});
+
+test("user connectors:on forwards a validated twoFactorApprovalId and rejects malformed IDs before calling the server", async () => {
+  const approvalId = "tfa_86242adf-1377-4cff-b8d4-8d135313a640";
+  const session = { sessionToken: "user-session-secret", expiresAt: Date.now() + 3_600_000 };
+  const { requests, layer } = makeServerHarness();
+
+  const answered = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).invokeOrganizationConnector({
+          session,
+          organization: "acme",
+          provider: "observability",
+          resource: "monitor",
+          action: "list",
+          maybeConnector: e.Option.some("maple.prod"),
+          maybeWorkflow: e.Option.none(),
+          maybeTwoFactorApprovalId: e.Option.some(approvalId),
+          args: { parent: { namespace: "prod" } },
+        });
+      }),
+      e.Effect.provide(layer),
+    ),
+  );
+  expect(answered).toMatchObject({ status: "answered" });
+  const expectedOrgToken = await deriveOrgSessionToken(session.sessionToken, "acme");
+  expect(requests.filter((request) => request.url.startsWith(deployment)).map(convexCall)).toEqual([
+    {
+      path: "connectors:on",
+      args: {
+        provider: "observability",
+        resource: "monitor",
+        action: "list",
+        connector: "maple.prod",
+        args: { parent: { namespace: "prod" } },
+        twoFactorApprovalId: approvalId,
+        sessionToken: expectedOrgToken,
+      },
+    },
+  ]);
+
+  const rejected = makeServerHarness();
+  const invalid = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).invokeOrganizationConnector({
+          session,
+          organization: "acme",
+          provider: "observability",
+          resource: "monitor",
+          action: "list",
+          maybeConnector: e.Option.none(),
+          maybeWorkflow: e.Option.none(),
+          maybeTwoFactorApprovalId: e.Option.some("invalid-approval"),
+          args: { parent: { namespace: "prod" } },
+        });
+      }),
+      e.Effect.result,
+      e.Effect.provide(rejected.layer),
+    ),
+  );
+  expect(invalid).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "connectors:on" })));
+  expect(rejected.requests).toEqual([]);
 });

@@ -6,7 +6,7 @@ import { modules } from "@/modules";
 import { convexCall, convexSuccess, fakeServers } from "@/test-servers";
 import { JiveServerImpl } from "./impl";
 import { deriveOrgSessionToken } from "./org-session-token";
-import type { PendingOrganizationChallenge } from "./organization-two-factor";
+import { approvalReviewUrl, type OrganizationChallengeState, type PendingOrganizationChallenge } from "./organization-two-factor";
 
 const deployment = "https://acme-org.convex.cloud";
 const session = { sessionToken: "person-session-secret", expiresAt: 2_000_000_000_000 };
@@ -159,4 +159,104 @@ test.each([
   expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "twoFactor:deny" })));
   expect(requests.map((request) => convexCall(request).path)).toEqual(["organizations:list", "twoFactor:listPending", "twoFactor:deny"]);
   expect(JSON.stringify(result)).not.toContain(summary.webAuthnChallenge);
+});
+
+async function lookupChallenge(challengeId: string, response: Response) {
+  const { requests, layer } = fakeServers((request) => {
+    if (request.url === convexUrl + "/api/query") {
+      return convexSuccess([{ name: "acme", convexServer: { hosting: "managed", url: deployment } }]);
+    }
+    if (request.url === deployment + "/api/query") return response;
+    throw new Error("Unexpected route while reading challenge status");
+  });
+  const result = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        return yield* (yield* modules.jiveServer).getOrganizationChallenge({ session, organization: "acme", challengeId });
+      }),
+      e.Effect.result,
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+    ),
+  );
+  return { result, requests };
+}
+
+test("reads a challenge status with the derived member session and strips private cryptographic fields", async () => {
+  const approvedSummary = {
+    ...summary,
+    status: "approved" as const,
+    serverNow: summary.expiresAt - 5_000,
+    decidedBy: "account:alice",
+    decidedAt: summary.serverNow,
+    verificationMethod: "passkey" as const,
+    verificationCredentialId: "private-cred",
+  } satisfies TwoFactorChallengeSummary;
+  const { result, requests } = await lookupChallenge(pending.challengeId, convexSuccess({ status: "found", challenge: approvedSummary }));
+  expect(result).toEqual(
+    e.Result.succeed({
+      status: "found",
+      challenge: {
+        ...pending,
+        status: "approved",
+        serverNow: approvedSummary.serverNow,
+      } satisfies OrganizationChallengeState,
+    }),
+  );
+  const sessionToken = await deriveOrgSessionToken(session.sessionToken, "acme");
+  expect(requests.map(convexCall)).toEqual([
+    { path: "organizations:list", args: { sessionToken: session.sessionToken } },
+    { path: "twoFactor:getChallenge", args: { sessionToken, challengeId: pending.challengeId } },
+  ]);
+  expect(JSON.stringify(result)).not.toContain("private-");
+});
+
+test("decodes missing and server-clock-expired challenge lookups cleanly", async () => {
+  const missing = await lookupChallenge(pending.challengeId, convexSuccess({ status: "missing" }));
+  expect(missing.result).toEqual(e.Result.succeed({ status: "missing" }));
+
+  const expiredPending = { ...summary, status: "pending" as const, serverNow: summary.expiresAt + 1_000 } satisfies TwoFactorChallengeSummary;
+  const expired = await lookupChallenge(pending.challengeId, convexSuccess({ status: "found", challenge: expiredPending }));
+  expect(expired.result).toEqual(
+    e.Result.succeed({
+      status: "found",
+      challenge: {
+        ...pending,
+        status: "pending",
+        serverNow: expiredPending.serverNow,
+      } satisfies OrganizationChallengeState,
+    }),
+  );
+});
+
+test("rejects malformed challenge IDs before contacting any server", async () => {
+  const { result, requests } = await lookupChallenge("not-a-challenge-id", convexSuccess({ status: "missing" }));
+  expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "twoFactor:getChallenge" })));
+  expect(requests).toEqual([]);
+});
+
+test.each([
+  { name: "mismatched challenge ID", value: { status: "found", challenge: { ...summary, challengeId: "tfa_b1742aa1-5f58-476a-807a-80ac9aee74ab" } } },
+  { name: "unknown status", value: { status: "found", challenge: { ...summary, status: "cancelled" } } },
+  { name: "invalid creation clock", value: { status: "found", challenge: { ...summary, createdAt: summary.serverNow + 1 } } },
+  { name: "non-positive TTL", value: { status: "found", challenge: { ...summary, expiresAt: summary.createdAt } } },
+  { name: "control character in display field", value: { status: "found", challenge: { ...summary, actionLabel: "Deploy\u001b[31m" } } },
+  { name: "unexpected shape", value: summary },
+])("rejects invalid getChallenge reply for $name without leaking secrets", async ({ value }) => {
+  const { result } = await lookupChallenge(pending.challengeId, convexSuccess(value));
+  expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "twoFactor:getChallenge" })));
+  expect(JSON.stringify(result)).not.toContain(summary.challengeNonce);
+  expect(JSON.stringify(result)).not.toContain(summary.webAuthnChallenge);
+});
+
+test("refuses an echoed organization credential in getChallenge", async () => {
+  const sessionToken = await deriveOrgSessionToken(session.sessionToken, "acme");
+  const { result } = await lookupChallenge(pending.challengeId, convexSuccess({ status: "found", challenge: { ...summary, targetLabel: sessionToken } }));
+  expect(result).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "twoFactor:getChallenge" })));
+  expect(JSON.stringify(result)).not.toContain(sessionToken);
+});
+
+test("builds the Jive App approvals review URL with encoded organization and request parameters", () => {
+  expect(approvalReviewUrl({ organization: "jive-sh", challengeId: pending.challengeId })).toBe(
+    `https://jive.sh/approvals?organization=jive-sh&request=${pending.challengeId}`,
+  );
 });

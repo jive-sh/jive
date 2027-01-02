@@ -6,11 +6,13 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { BadArgumentError, BadPreconditionsError, NotLoggedInError } from "@/errors";
+import { modules } from "@/modules";
+import { BrowserImpl } from "@/modules/browser/impl";
 import type { CompletionSnapshot } from "@/modules/completion-cache/schema";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
 import { DaemonNotRunning } from "@/modules/daemon-client/interface";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
-import { JiveServerRefused } from "@/modules/jive-server/interface";
+import { JiveServerRefused, JiveServerUnreachable, type IJiveServer, type JiveServerError, type Session } from "@/modules/jive-server/interface";
 import type { OrganizationIdentity } from "@/modules/jive-server/organization-domain";
 import type {
   ConnectResult,
@@ -20,6 +22,7 @@ import type {
   OnResult,
   SerializedResourceType,
 } from "@/modules/jive-server/organization-connectors";
+import type { OrganizationChallengeLookup } from "@/modules/jive-server/organization-two-factor";
 import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { NoTerminalToAsk } from "@/modules/prompt/interface";
 import { TerminalPromptImpl } from "@/modules/prompt/impl";
@@ -1119,6 +1122,12 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     readonly afterDiscovery: "unchanged" | "expired" | "refused";
     readonly stdinText: string;
     readonly maybeOnReply: e.Option.Option<OnResult>;
+    readonly maybeOnReplies: e.Option.Option<ReadonlyArray<OnResult>>;
+    readonly maybeChallengeLookups: e.Option.Option<ReadonlyArray<e.Result.Result<OrganizationChallengeLookup, JiveServerError>>>;
+    readonly maybeCurrentUserAt: e.Option.Option<(readIndex: number) => e.Option.Option<Session>>;
+    readonly serverSessionEnded: boolean;
+    readonly maybeEnvAt: e.Option.Option<(name: string, lookupCount: number) => e.Option.Option<string>>;
+    readonly maybeBrowserError: e.Option.Option<string>;
     readonly connectReply: ConnectResult;
     /** What each poll answers, the last one from then on. */
     readonly pollReplies: ReadonlyArray<ConnectResult>;
@@ -1142,6 +1151,12 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     afterDiscovery: "unchanged",
     stdinText: "",
     maybeOnReply: e.Option.none(),
+    maybeOnReplies: e.Option.none(),
+    maybeChallengeLookups: e.Option.none(),
+    maybeCurrentUserAt: e.Option.none(),
+    serverSessionEnded: false,
+    maybeEnvAt: e.Option.none(),
+    maybeBrowserError: e.Option.none(),
     connectReply: connected,
     pollReplies: [connected],
     prompt: NON_INTERACTIVE_PROMPT,
@@ -1212,8 +1227,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     const connect: Array<unknown> = [];
     const poll: Array<unknown> = [];
     const disconnect: Array<unknown> = [];
-    const invokeUser: Array<unknown> = [];
+    const invokeUser: Array<Parameters<IJiveServer["invokeOrganizationConnector"]>[0]> = [];
     const invokeCi: Array<unknown> = [];
+    const challengeLookups: Array<Parameters<IJiveServer["getOrganizationChallenge"]>[0]> = [];
+    const openedUrls: Array<string> = [];
     const promptQuestions: Array<{ readonly question: string; readonly maybeOptions: e.Option.Option<ReadonlyArray<string>>; readonly secret: boolean }> = [];
     const calls = {
       connect,
@@ -1221,6 +1238,8 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       disconnect,
       invokeUser,
       invokeCi,
+      challengeLookups,
+      openedUrls,
       promptQuestions,
       discoverCi: 0,
       discoverUser: 0,
@@ -1253,9 +1272,17 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
     });
 
+    const fakeBrowser = BrowserImpl.mockLayer({
+      *open(url) {
+        calls.openedUrls.push(url);
+        if (e.Option.isSome(state.maybeBrowserError)) return yield* e.Effect.fail(state.maybeBrowserError.value);
+      },
+    });
+
     const fakeSession = SessionImpl.mockLayer({
       *currentUser() {
         calls.userReads += 1;
+        if (e.Option.isSome(state.maybeCurrentUserAt)) return state.maybeCurrentUserAt.value(calls.userReads);
         return state.mode === "user" ? e.Option.some({ sessionToken: "user-tok-secret", expiresAt: Date.now() + 3_600_000 }) : e.Option.none();
       },
       *currentCiJob(organization) {
@@ -1268,7 +1295,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       },
       *checkWithServer(session) {
         calls.userChecks += 1;
-        return e.Option.some({ username: "alex", session });
+        return state.serverSessionEnded ? e.Option.none() : e.Option.some({ username: "alex", session });
       },
     });
 
@@ -1301,8 +1328,23 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         calls.disconnect.push(input);
         return { status: "disconnected", connectionId: "maple:c1", ref: e.Option.some(input.connection) } satisfies DisconnectResult;
       },
+      *getOrganizationChallenge(input) {
+        calls.challengeLookups.push(input);
+        const maybeScripted = e.Option.flatMap(state.maybeChallengeLookups, (replies) =>
+          e.Option.orElse(e.Array.get(replies, calls.challengeLookups.length - 1), () => e.Array.last(replies)),
+        );
+        if (e.Option.isSome(maybeScripted)) {
+          if (e.Result.isFailure(maybeScripted.value)) return yield* maybeScripted.value.failure;
+          return maybeScripted.value.success;
+        }
+        return { status: "missing" } satisfies OrganizationChallengeLookup;
+      },
       *invokeOrganizationConnector(input) {
         calls.invokeUser.push(input);
+        const maybeScripted = e.Option.flatMap(state.maybeOnReplies, (replies) =>
+          e.Option.orElse(e.Array.get(replies, calls.invokeUser.length - 1), () => e.Array.last(replies)),
+        );
+        if (e.Option.isSome(maybeScripted)) return maybeScripted.value;
         if (e.Option.isSome(state.maybeOnReply)) return state.maybeOnReply.value;
         return {
           status: "answered",
@@ -1337,6 +1379,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
         const real = yield* OSPlatform;
         return Object.assign(Object.create(real), {
           *readEnv(name: string) {
+            if (e.Option.isSome(state.maybeEnvAt)) return state.maybeEnvAt.value(name, calls.challengeLookups.length);
             return e.Record.get(state.env, name);
           },
         });
@@ -1360,6 +1403,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
             e.Layer.provideMerge(fakeServer),
             e.Layer.provideMerge(fakePipelineIdentity),
             e.Layer.provideMerge(fakePrompt),
+            e.Layer.provideMerge(fakeBrowser),
           ),
         ),
         e.Effect.provide(
@@ -1774,6 +1818,8 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
   describe("connector action approvals", () => {
     const challengeId = "tfa_86242adf-1377-4cff-b8d4-8d135313a640";
+    const reviewUrl = `https://jive.sh/approvals?organization=jive-sh&request=${challengeId}`;
+    const INTERACTIVE_PROMPT: PromptScript = { interactive: true, choices: [], answers: [] };
     const challenge = {
       status: "two_factor_required",
       challengeId,
@@ -1798,24 +1844,375 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       connection: { ref: "datadog.staging", connector: "datadog", id: "staging", mount: "datadog", connectionId: "c1", source: "explicit" },
     } satisfies OnResult;
 
-    const list = (state: HarnessState, id: string) =>
-      runOrgCli(["org", "jive-sh", "on", "observability.monitor", "list", "--connector", "datadog.staging", "--namespace", "prod"], {
-        ...state,
-        maybeOnReply: e.Option.some({ ...challenge, challengeId: id }),
+    const answered = {
+      status: "answered",
+      connection: challenge.connection,
+      result: { status: "ok", approved: true },
+    } satisfies OnResult;
+
+    const challengeLookup = (
+      status: "pending" | "approved" | "denied" | "consumed" | "expired",
+      clock: { readonly serverNow: number; readonly expiresAt: number } = { serverNow: 1_700_000_005_000, expiresAt: 1_700_000_060_000 },
+    ): e.Result.Result<OrganizationChallengeLookup, JiveServerError> =>
+      e.Result.succeed({
+        status: "found",
+        challenge: {
+          challengeId,
+          actor: "human",
+          requestedBy: "account:alex",
+          actionLabel: challenge.actionLabel,
+          resourceTypeLabel: challenge.resourceTypeLabel,
+          targetLabel: challenge.targetLabel,
+          changeSummary: challenge.changeSummary,
+          status,
+          createdAt: 1_700_000_000_000,
+          serverNow: clock.serverNow,
+          expiresAt: clock.expiresAt,
+        },
       });
 
-    test("a human sees only a validated request ID and the action stops", async () => {
-      for (const [id, cause] of [
-        [challengeId, `This action requires approval. Request ID: ${challengeId}.`],
-        [challengeId + "\nprivate-injection", "The organization returned an invalid approval request ID."],
-      ] as const) {
-        const outcome = await list(SIGNED_IN, id);
-        expect(errorsOf(outcome.exit)).toEqual([expect.objectContaining({ _tag: "BadPreconditionsError", cause })]);
-        expect(outcome.calls.invokeUser).toHaveLength(1);
-        expect(outcome.calls.invokeCi).toHaveLength(0);
-        expect(outcome.stdout).toBe("");
-        expect(JSON.stringify([errorsOf(outcome.exit), outcome.stderr, outcome.logs])).not.toContain("private");
+    const listArgs = ["org", "jive-sh", "on", "observability.monitor", "list", "--connector", "datadog.staging", "--namespace", "prod"] as const;
+
+    const list = (state: HarnessState, reply: OnResult = challenge) =>
+      runOrgCli(listArgs, {
+        ...state,
+        maybeOnReply: e.Option.some(reply),
+      });
+
+    test("non-interactive human sees validated details and the review link without opening a browser, polling or retrying", async () => {
+      const outcome = await list(SIGNED_IN);
+      expect(errorsOf(outcome.exit)).toEqual([
+        expect.objectContaining({
+          _tag: "BadPreconditionsError",
+          cause: `This action requires approval. Request ID: ${challengeId}.`,
+          fix: expect.stringContaining(reviewUrl),
+        }),
+      ]);
+      const logged = outcome.logs.join("\n");
+      expect(logged).toContain(`Request  ${challengeId}`);
+      expect(logged).toContain("Action   List");
+      expect(logged).toContain("Resource Monitor");
+      expect(logged).toContain("Target   Staging");
+      expect(logged).toContain("Change   List monitors");
+      expect(logged).toContain(`Approve  ${reviewUrl}`);
+      expect(outcome.calls.openedUrls).toEqual([]);
+      expect(outcome.calls.challengeLookups).toEqual([]);
+      expect(outcome.calls.invokeUser).toHaveLength(1);
+      expect(outcome.calls.invokeCi).toHaveLength(0);
+      expect(outcome.stdout).toBe("");
+      expect(JSON.stringify([errorsOf(outcome.exit), outcome.stderr, outcome.logs])).not.toContain("private");
+    });
+
+    test("rejects invalid challenge IDs and invalid display details before opening a browser, polling or retrying", async () => {
+      const badId = await list({ ...SIGNED_IN, prompt: INTERACTIVE_PROMPT }, { ...challenge, challengeId: challengeId + "\nprivate-injection" });
+      expect(errorsOf(badId.exit)).toEqual([
+        expect.objectContaining({ _tag: "BadPreconditionsError", cause: "The organization returned an invalid approval request ID." }),
+      ]);
+      expect(badId.calls.openedUrls).toEqual([]);
+      expect(badId.calls.challengeLookups).toEqual([]);
+      expect(badId.calls.invokeUser).toHaveLength(1);
+      expect(JSON.stringify([errorsOf(badId.exit), badId.stderr, badId.logs])).not.toContain("private");
+
+      const badSummary = await list({ ...SIGNED_IN, prompt: INTERACTIVE_PROMPT }, { ...challenge, changeSummary: "List\u001b[2Jprivate-injection" });
+      expect(errorsOf(badSummary.exit)).toEqual([
+        expect.objectContaining({ _tag: "BadPreconditionsError", cause: "The organization returned invalid approval request details." }),
+      ]);
+      expect(badSummary.calls.openedUrls).toEqual([]);
+      expect(badSummary.calls.challengeLookups).toEqual([]);
+      expect(badSummary.calls.invokeUser).toHaveLength(1);
+      expect(JSON.stringify([errorsOf(badSummary.exit), badSummary.stderr, badSummary.logs])).not.toContain("private");
+    });
+
+    test("interactive human polls until approved and retries only the exact unchanged action once", async () => {
+      const outcome = await runOrgCli(listArgs, {
+        ...SIGNED_IN,
+        prompt: INTERACTIVE_PROMPT,
+        maybeOnReplies: e.Option.some([challenge, answered]),
+        maybeChallengeLookups: e.Option.some([
+          challengeLookup("pending", { serverNow: 1_700_000_059_980, expiresAt: 1_700_000_060_000 }),
+          challengeLookup("approved"),
+        ]),
+      });
+      expect(outcome.exit).toEqual(e.Exit.void);
+      expect(JSON.parse(outcome.stdout)).toEqual({ status: "ok", approved: true });
+      expect(outcome.calls.openedUrls).toEqual([reviewUrl]);
+      expect(outcome.calls.challengeLookups).toHaveLength(2);
+      expect(outcome.calls.invokeUser).toHaveLength(2);
+      const firstCall = e.Option.getOrThrow(e.Array.get(outcome.calls.invokeUser, 0));
+      const secondCall = e.Option.getOrThrow(e.Array.get(outcome.calls.invokeUser, 1));
+      expect(firstCall).toMatchObject({
+        organization: "jive-sh",
+        provider: "observability",
+        resource: "monitor",
+        action: "list",
+        maybeConnector: e.Option.some("datadog.staging"),
+        maybeWorkflow: e.Option.none(),
+        maybeTwoFactorApprovalId: e.Option.none(),
+        args: { parent: { namespace: "prod" } },
+      });
+      expect(secondCall).toEqual({
+        ...firstCall,
+        maybeTwoFactorApprovalId: e.Option.some(challengeId),
+      });
+      const logged = outcome.logs.join("\n");
+      expect(logged).toContain(`Approve  ${reviewUrl}`);
+      expect(logged).toContain(`Approval confirmed for request ${challengeId}. Retrying the action...`);
+      expect(logged).not.toContain("private");
+    });
+
+    test("interactive approval continues if opening the browser fails and stops if the retry is challenged again", async () => {
+      const outcome = await runOrgCli(listArgs, {
+        ...SIGNED_IN,
+        prompt: INTERACTIVE_PROMPT,
+        maybeBrowserError: e.Option.some("xdg-open could not open the page"),
+        maybeOnReplies: e.Option.some([challenge, challenge]),
+        maybeChallengeLookups: e.Option.some([challengeLookup("approved")]),
+      });
+      expect(errorsOf(outcome.exit)).toEqual([
+        expect.objectContaining({
+          _tag: "BadPreconditionsError",
+          cause: "The organization did not accept the approval for this action. Stopped without retrying again.",
+        }),
+      ]);
+      expect(outcome.calls.openedUrls).toEqual([reviewUrl]);
+      expect(outcome.calls.invokeUser).toHaveLength(2);
+      expect(outcome.stdout).toBe("");
+      expect(outcome.logs.join("\n")).toContain("open the page yourself");
+    });
+
+    test.each([
+      {
+        name: "denied",
+        lookup: challengeLookup("denied"),
+        expected: `Approval request ${challengeId} was denied. The action was not retried.`,
+      },
+      {
+        name: "explicitly expired",
+        lookup: challengeLookup("expired"),
+        expected: `Approval request ${challengeId} expired before it was approved. The action was not retried.`,
+      },
+      {
+        name: "pending past server expiry",
+        lookup: challengeLookup("pending", { serverNow: 1_700_000_060_000, expiresAt: 1_700_000_060_000 }),
+        expected: `Approval request ${challengeId} expired before it was approved. The action was not retried.`,
+      },
+      {
+        name: "approved past server expiry",
+        lookup: challengeLookup("approved", { serverNow: 1_700_000_060_000, expiresAt: 1_700_000_060_000 }),
+        expected: `Approval request ${challengeId} expired before the action could be retried. The action was not retried.`,
+      },
+      {
+        name: "already consumed",
+        lookup: challengeLookup("consumed"),
+        expected: `Approval request ${challengeId} was already used. The action was not retried.`,
+      },
+      {
+        name: "missing",
+        lookup: e.Result.succeed({ status: "missing" } satisfies OrganizationChallengeLookup),
+        expected: `Approval request ${challengeId} is no longer available. The action was not retried.`,
+      },
+      {
+        name: "unreachable poll",
+        lookup: e.Result.fail(new JiveServerUnreachable({ call: "twoFactor:getChallenge", url: "https://private-host", transportFailure: "private-net" })),
+        expected: "Could not reach Jive while waiting for approval. The action was not retried.",
+      },
+      {
+        name: "refused poll",
+        lookup: e.Result.fail(new JiveServerRefused({ call: "twoFactor:getChallenge", reason: "private-refusal" })),
+        expected: "Jive could not confirm the approval request status. The action was not retried.",
+      },
+    ])("stops without retrying when the challenge is $name", async ({ lookup, expected }) => {
+      const outcome = await runOrgCli(listArgs, {
+        ...SIGNED_IN,
+        prompt: INTERACTIVE_PROMPT,
+        maybeOnReplies: e.Option.some([challenge, answered]),
+        maybeChallengeLookups: e.Option.some([lookup]),
+      });
+      expect(errorsOf(outcome.exit)).toEqual([expect.objectContaining({ _tag: "BadPreconditionsError", cause: expected })]);
+      expect(outcome.calls.invokeUser).toHaveLength(1);
+      expect(outcome.stdout).toBe("");
+      expect(JSON.stringify([errorsOf(outcome.exit), outcome.stderr, outcome.logs])).not.toContain("private");
+    });
+
+    test("stops without retrying when the personal session changes, signs out, is revoked by server, or enters CI while waiting", async () => {
+      for (const lastMatchingRead of [2, 3]) {
+        const changed = await runOrgCli(listArgs, {
+          ...SIGNED_IN,
+          prompt: INTERACTIVE_PROMPT,
+          maybeOnReplies: e.Option.some([challenge, answered]),
+          maybeChallengeLookups: e.Option.some([challengeLookup("approved")]),
+          maybeCurrentUserAt: e.Option.some((readIndex) =>
+            e.Option.some({
+              sessionToken: readIndex <= lastMatchingRead ? "user-tok-secret" : "other-user-tok-secret",
+              expiresAt: Date.now() + 3_600_000,
+            }),
+          ),
+        });
+        expect(errorsOf(changed.exit)).toEqual([
+          expect.objectContaining({
+            _tag: "BadPreconditionsError",
+            cause: "Your Jive session changed while waiting for approval. Stopped without retrying the action.",
+          }),
+        ]);
+        expect(changed.calls.invokeUser).toHaveLength(1);
+        expect(changed.calls.challengeLookups).toHaveLength(lastMatchingRead === 2 ? 0 : 1);
+        expect(changed.stdout).toBe("");
+        expect(changed.logs.join("\n")).not.toContain("other-user-tok-secret");
       }
+
+      const signedOut = await runOrgCli(listArgs, {
+        ...SIGNED_IN,
+        prompt: INTERACTIVE_PROMPT,
+        maybeOnReplies: e.Option.some([challenge, answered]),
+        maybeChallengeLookups: e.Option.some([challengeLookup("approved")]),
+        maybeCurrentUserAt: e.Option.some((readIndex) =>
+          readIndex <= 2 ? e.Option.some({ sessionToken: "user-tok-secret", expiresAt: Date.now() + 3_600_000 }) : e.Option.none(),
+        ),
+      });
+      expect(errorsOf(signedOut.exit)).toEqual([expect.objectContaining({ _tag: "NotLoggedInError" })]);
+      expect(signedOut.calls.invokeUser).toHaveLength(1);
+      expect(signedOut.stdout).toBe("");
+
+      const revoked = await runOrgCli(listArgs, {
+        ...SIGNED_IN,
+        prompt: INTERACTIVE_PROMPT,
+        maybeOnReplies: e.Option.some([challenge, answered]),
+        serverSessionEnded: true,
+        maybeChallengeLookups: e.Option.some([e.Result.fail(new JiveServerRefused({ call: "twoFactor:getChallenge", reason: "Session ended" }))]),
+      });
+      expect(errorsOf(revoked.exit)).toEqual([expect.objectContaining({ _tag: "NotLoggedInError" })]);
+      expect(revoked.calls.invokeUser).toHaveLength(1);
+      expect(revoked.stdout).toBe("");
+
+      const enteredCi = await runOrgCli(listArgs, {
+        ...SIGNED_IN,
+        prompt: INTERACTIVE_PROMPT,
+        maybeOnReplies: e.Option.some([challenge, answered]),
+        maybeChallengeLookups: e.Option.some([challengeLookup("approved")]),
+        maybeEnvAt: e.Option.some((name, pollCount) => (name === "GITHUB_ACTIONS" && pollCount > 0 ? e.Option.some("true") : e.Option.none())),
+      });
+      expect(errorsOf(enteredCi.exit)).toEqual([
+        expect.objectContaining({
+          _tag: "BadPreconditionsError",
+          cause: "This command is no longer running under the original personal session. Stopped without retrying the action.",
+        }),
+      ]);
+      expect(enteredCi.calls.invokeUser).toHaveLength(1);
+      expect(enteredCi.stdout).toBe("");
+    });
+
+    test("stops cleanly without retrying when cancelled (SIGINT / fiber interruption) while waiting for approval", async () => {
+      const logs: Array<string> = [];
+      const invokeUser: Array<unknown> = [];
+      const openedUrls: Array<string> = [];
+      let polls = 0;
+
+      const exit = await e.Effect.runPromise(
+        e.Effect.gen(function* () {
+          const polled = yield* e.Deferred.make<boolean>();
+          const fiber = yield* e.Effect.forkDetach(
+            e.pipe(
+              e.Effect.gen(function* () {
+                const orgConnectors = yield* modules.orgConnectors;
+                return yield* orgConnectors.invoke({
+                  organization: "jive-sh",
+                  provider: "observability",
+                  resource: "monitor",
+                  action: "list",
+                  maybeConnector: e.Option.some("datadog.staging"),
+                  maybeWorkflow: e.Option.none(),
+                  args: { parent: { namespace: "prod" } },
+                });
+              }),
+              e.Effect.provide(
+                e.Logger.layer([
+                  e.Logger.make(({ message }) => {
+                    logs.push((Array.isArray(message) ? message : [message]).map(String).join(" "));
+                  }),
+                ]),
+              ),
+              e.Effect.provide(
+                e.pipe(
+                  OrgConnectorsImpl.Layer,
+                  e.Layer.provideMerge(
+                    SessionImpl.mockLayer({
+                      *currentUser() {
+                        return e.Option.some({ sessionToken: "user-tok-secret", expiresAt: Date.now() + 3_600_000 });
+                      },
+                      *currentCiJob() {
+                        return e.Option.none();
+                      },
+                      *currentPipeline() {
+                        return e.Option.none();
+                      },
+                    }),
+                  ),
+                  e.Layer.provideMerge(
+                    JiveServerImpl.mockLayer({
+                      *invokeOrganizationConnector(input) {
+                        invokeUser.push(input);
+                        return challenge;
+                      },
+                      *getOrganizationChallenge() {
+                        polls += 1;
+                        yield* e.Deferred.succeed(polled, true);
+                        return {
+                          status: "found",
+                          challenge: {
+                            challengeId,
+                            actor: "human",
+                            requestedBy: "account:alex",
+                            actionLabel: challenge.actionLabel,
+                            resourceTypeLabel: challenge.resourceTypeLabel,
+                            targetLabel: challenge.targetLabel,
+                            changeSummary: challenge.changeSummary,
+                            status: "pending",
+                            createdAt: 1_700_000_000_000,
+                            serverNow: 1_700_000_005_000,
+                            expiresAt: 1_700_000_060_000,
+                          },
+                        } satisfies OrganizationChallengeLookup;
+                      },
+                    }),
+                  ),
+                  e.Layer.provideMerge(
+                    TerminalPromptImpl.mockLayer({
+                      *isInteractive() {
+                        return true;
+                      },
+                    }),
+                  ),
+                  e.Layer.provideMerge(
+                    BrowserImpl.mockLayer({
+                      *open(url) {
+                        openedUrls.push(url);
+                      },
+                    }),
+                  ),
+                  e.Layer.provideMerge(
+                    OSPlatformImpl.mockLayer({
+                      *readEnv() {
+                        return e.Option.none();
+                      },
+                    }),
+                  ),
+                ),
+              ),
+              e.Effect.provide(BunServices.layer),
+            ),
+          );
+          yield* e.Deferred.await(polled);
+          yield* e.Fiber.interrupt(fiber);
+          return yield* e.Fiber.await(fiber);
+        }),
+      );
+
+      expect(e.Exit.isFailure(exit)).toBe(true);
+      if (e.Exit.isFailure(exit)) expect(e.Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(polls).toBe(1);
+      expect(openedUrls).toEqual([reviewUrl]);
+      expect(invokeUser).toHaveLength(1);
+      expect(logs.join("\n")).toContain("Approval wait cancelled. The action was not retried.");
     });
 
     test("a CI job never retries an approval challenge or prints its contents", async () => {
@@ -1827,11 +2224,14 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       expect(errorsOf(outcome.exit)).toEqual([
         expect.objectContaining({ _tag: "BadPreconditionsError", cause: "This action requires approval. The CI job cannot approve it." }),
       ]);
+      expect(outcome.calls.openedUrls).toEqual([]);
+      expect(outcome.calls.challengeLookups).toEqual([]);
       expect(outcome.calls.invokeCi).toHaveLength(1);
       expect(outcome.calls.invokeUser).toHaveLength(0);
       expect(outcome.stdout).toBe("");
       const output = JSON.stringify([errorsOf(outcome.exit), outcome.stderr, outcome.logs]);
       expect(output).not.toContain(challengeId);
+      expect(output).not.toContain("https://jive.sh/approvals");
       expect(output).not.toContain("private");
     });
   });

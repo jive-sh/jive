@@ -375,11 +375,19 @@ export type OnRequest = Pick<ConnectorActionCall, "provider" | "resource" | "act
 };
 
 const encodeOnArguments = e.Schema.encodeSync(
-  e.Schema.Struct(e.Struct.pick(OnActionArgsSchema.fields, ["provider", "resource", "action", "connector", "workflow", "args"])),
+  e.Schema.Struct(e.Struct.pick(OnActionArgsSchema.fields, ["provider", "resource", "action", "connector", "workflow", "args", "twoFactorApprovalId"])),
 );
 
-/** Both transports send only action inputs. CI jobs omit the workflow and use repository bindings. */
-export const onArguments = ({ provider, resource, action, args, maybeConnector, maybeWorkflow }: OnRequest & Pick<ConnectorActionCall, "maybeWorkflow">) =>
+/** Both transports send only action inputs. CI jobs omit the workflow and approval ID. */
+export const onArguments = ({
+  provider,
+  resource,
+  action,
+  args,
+  maybeConnector,
+  maybeWorkflow,
+  maybeTwoFactorApprovalId,
+}: OnRequest & Pick<ConnectorActionCall, "maybeWorkflow" | "maybeTwoFactorApprovalId">) =>
   encodeOnArguments({
     provider,
     resource,
@@ -387,4 +395,5 @@ export const onArguments = ({ provider, resource, action, args, maybeConnector, 
     args: e.Option.some(args),
     connector: maybeConnector,
     workflow: maybeWorkflow,
+    twoFactorApprovalId: maybeTwoFactorApprovalId,
   });
