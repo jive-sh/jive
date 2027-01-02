@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { modules } from "@/modules";
 import { AbstractsImpl, NPM_REGISTRY_URL } from "./impl";
+import { renderTemplateAssets } from "./template-files";
 
 /** Fetching an abstract from a workspace's build of it on disk, and from npm through a fake registry. */
 
@@ -17,7 +18,29 @@ afterAll(() => rmSync(workspaceRoot, { recursive: true, force: true }));
 const published = { name: "jive-abstract-widget", version: "1.2.0", jive: { abstract: { replacements: { "example-widget": "packageName" } } } };
 const templateFiles = [
   { path: "package.json.ejs", contents: '{ "name": "<%= packageName %>" }' },
+  { path: "src/bom.txt.ejs", contents: "\uFEFF<%= packageName %>\n" },
+  { path: "src/icon.png", contents: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
   { path: "src/index.ts.ejs", contents: "export {};\n" },
+  { path: "src/invalid.ejs", contents: new Uint8Array([0xc3, 0x28]) },
+  { path: "src/literal.txt", contents: new TextEncoder().encode("<%= packageName %>") },
+  { path: "src/nul.ejs", contents: new Uint8Array([65, 0, 66]) },
+  { path: "src/view.ejs.ejs", contents: "\uFEFF<%= packageName %>\n" },
+  { path: "z-assets/{packageName}/icon.png", contents: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
+  { path: "z-assets/{packageName}/invalid.ejs", contents: new Uint8Array([0xc3, 0x28]) },
+  { path: "z-assets/{packageName}/nul.ejs", contents: new Uint8Array([65, 0, 66]) },
+];
+const expectedRenderedTemplateFiles = [
+  { path: "package.json", contents: '{ "name": "gear" }' },
+  { path: "src/bom.txt", contents: "\uFEFFgear\n" },
+  { path: "src/icon.png", contents: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
+  { path: "src/index.ts", contents: "export {};\n" },
+  { path: "src/invalid.ejs", contents: new Uint8Array([0xc3, 0x28]) },
+  { path: "src/literal.txt", contents: new TextEncoder().encode("<%= packageName %>") },
+  { path: "src/nul.ejs", contents: new Uint8Array([65, 0, 66]) },
+  { path: "src/view.ejs", contents: "\uFEFFgear\n" },
+  { path: "z-assets/gear/icon.png", contents: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
+  { path: "z-assets/gear/invalid.ejs", contents: new Uint8Array([0xc3, 0x28]) },
+  { path: "z-assets/gear/nul.ejs", contents: new Uint8Array([65, 0, 66]) },
 ];
 
 /** A fake registry: each URL it knows answers its body, everything else 404, and every request is recorded. */
@@ -69,6 +92,9 @@ describe("from npm", () => {
       source: expect.objectContaining({ _tag: "Registry", tarballUrl, tarball }),
     });
     expect(registry.requests).toEqual([documentUrl, tarballUrl]);
+    if (e.Result.isFailure(result)) throw result.failure;
+    const rendered = await e.Effect.runPromise(renderTemplateAssets({ files: result.success.templateFiles, inputs: { packageName: "gear" } }));
+    expect(rendered).toEqual(expectedRenderedTemplateFiles);
   });
 
   test("says npm has no such package when the registry answers 404", async () => {
@@ -186,10 +212,14 @@ describe("a version npm's list of them can't give", () => {
 test("takes the workspace's build of the abstract over npm, with the checkout's version and whether it exports an entrypoint", async () => {
   const checkout = path.join(workspaceRoot, "packages", "jive-abstract-widget");
   const built = path.join(checkout, "dist", "base");
-  mkdirSync(path.join(built, "template", "src"), { recursive: true });
+  mkdirSync(path.join(built, "template"), { recursive: true });
   writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: "jive-abstract-widget", version: "1.3.0" }));
   writeFileSync(path.join(built, "package.json"), JSON.stringify({ ...published, version: "1.3.0-local", exports: { ".": { import: "./dist/index.js" } } }));
-  for (const file of templateFiles) writeFileSync(path.join(built, "template", file.path), file.contents);
+  for (const file of templateFiles) {
+    const target = path.join(built, "template", ...file.path.split("/"));
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, file.contents);
+  }
   const registry = fakeRegistry({});
 
   const result = await get("jive-abstract-widget", registry);
@@ -202,6 +232,9 @@ test("takes the workspace's build of the abstract over npm, with the checkout's 
     source: expect.objectContaining({ _tag: "Workspace", directory: built }),
   });
   expect(registry.requests).toEqual([]);
+  if (e.Result.isFailure(result)) throw result.failure;
+  const rendered = await e.Effect.runPromise(renderTemplateAssets({ files: result.success.templateFiles, inputs: { packageName: "gear" } }));
+  expect(rendered).toEqual(expectedRenderedTemplateFiles);
   rmSync(checkout, { recursive: true });
 });
 

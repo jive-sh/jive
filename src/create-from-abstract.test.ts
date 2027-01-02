@@ -778,4 +778,39 @@ describe("from npm, when jive-daemon can't be asked", () => {
     expect(JSON.parse(read("axle", "package.json"))).toEqual({ name: "axle", license: "GPL-3.0" });
     expect(existsSync(abstractsDirectory)).toBe(false);
   });
+
+  test("preserves binary template assets, leading BOMs, and double-suffix .ejs templates when creating from a published tarball", async () => {
+    const npm = fakeNpm();
+    const built = await buildAbstract({ ...PLAIN, root: mkdtempSync(path.join(scratch, "registry-abstract-")) });
+    const binaryFixtures = [
+      { name: "icon.png", bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
+      { name: "literal.txt", bytes: new TextEncoder().encode("<%= packageName %>") },
+      { name: "nul.ejs", bytes: new Uint8Array([65, 0, 66]) },
+      { name: "invalid.ejs", bytes: new Uint8Array([0xc3, 0x28]) },
+    ];
+    mkdirSync(path.join(built, "template", "src"), { recursive: true });
+    writeFileSync(path.join(built, "template", "src", "bom.txt.ejs"), "\uFEFF<%= license %>\n");
+    writeFileSync(path.join(built, "template", "src", "view.ejs.ejs"), "\uFEFF<%= license %>\n");
+    mkdirSync(path.join(built, "template", "z-assets", "{packageName}"), { recursive: true });
+    for (const { name, bytes } of binaryFixtures) {
+      writeFileSync(path.join(built, "template", "z-assets", "{packageName}", name), bytes);
+    }
+    await npm.publish({ name: LICENSED, version: "1.0.0", built });
+
+    const { exit } = await createFrom(npm, "--packageName", "cam", "--license", "GPL-3.0");
+    expect(exit).toEqual(e.Exit.void);
+    expect(JSON.parse(read("cam", "package.json"))).toEqual({ name: "cam", license: "GPL-3.0" });
+    const bom = readFileSync(path.join(workspaceRoot, "packages", "cam", "src", "bom.txt"));
+    expect(new Uint8Array(bom)).toEqual(new TextEncoder().encode("\uFEFFGPL-3.0\n"));
+    const view = path.join(workspaceRoot, "packages", "cam", "src", "view");
+    expect(new Uint8Array(readFileSync(`${view}.ejs`))).toEqual(new TextEncoder().encode("\uFEFFGPL-3.0\n"));
+    expect(existsSync(view)).toBe(false);
+    expect(existsSync(`${view}.ejs.ejs`)).toBe(false);
+    const assetDirectory = path.join(workspaceRoot, "packages", "cam", "z-assets", "cam");
+    for (const { name, bytes } of binaryFixtures) {
+      expect(new Uint8Array(readFileSync(path.join(assetDirectory, name)))).toEqual(bytes);
+    }
+    expect(existsSync(path.join(assetDirectory, "nul"))).toBe(false);
+    expect(existsSync(path.join(assetDirectory, "invalid"))).toBe(false);
+  });
 });

@@ -2,11 +2,12 @@ import * as e from "effect";
 import * as path from "node:path";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
-import { PublishedAbstractManifest, TEMPLATE_DIRECTORY, type TemplateFile } from "jive-abstract-abstraction";
+import { PublishedAbstractManifest, TEMPLATE_DIRECTORY } from "jive-abstract-abstraction";
 import { modules } from "@/modules";
 import { isBuildOfCheckout, packageRelativePath } from "@/modules/tool-state/workspace-layout";
 import { PACKAGE_NAME } from "@/constants";
-import { AbstractSource, AbstractUnavailable, NotAnAbstract, type Abstract, type AbstractRelease, type IAbstracts } from "./interface";
+import { AbstractSource, AbstractUnavailable, NotAnAbstract, type Abstract, type AbstractRelease, type IAbstracts, type TemplateAsset } from "./interface";
+import { builtTemplateFile } from "./template-files";
 
 export const NPM_REGISTRY_URL = "https://registry.npmjs.org";
 
@@ -191,15 +192,21 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       fs.readDirectory(templateDir, { recursive: true }),
       e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot list ${templateDir}: ${message}` })),
     );
-    const templateFiles: Array<TemplateFile> = [];
+    const templateFiles: Array<TemplateAsset> = [];
     for (const entry of [...entries].sort()) {
       const file = path.join(templateDir, entry);
       const info = yield* e.pipe(
         fs.stat(file),
         e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot read ${file}: ${message}` })),
       );
-      if (info.type === "File") templateFiles.push({ path: entry.split(path.sep).join("/"), contents: yield* read(file) });
+      if (info.type !== "File") continue;
+      const bytes = yield* e.pipe(
+        fs.readFile(file),
+        e.Effect.mapError(({ message }) => new AbstractUnavailable({ reason: `cannot read ${file}: ${message}` })),
+      );
+      templateFiles.push(builtTemplateFile({ path: entry.split(path.sep).join("/"), bytes }));
     }
+    templateFiles.sort((a, b) => a.path.localeCompare(b.path));
     return {
       name,
       version,
@@ -247,23 +254,25 @@ export class AbstractsImpl extends implementing(modules.abstracts).uses(HttpClie
       e.Effect.map((bytes) => new Uint8Array(bytes)),
       e.Effect.mapError(unreachable(tarballUrl)),
     );
-    const files = yield* e.Effect.tryPromise({
+    const templatePrefix = `${TARBALL_ROOT}${TEMPLATE_DIRECTORY}/`;
+    const { maybeManifestText, templateFiles } = yield* e.Effect.tryPromise({
       try: async () => {
         const entries = await new Bun.Archive(tarball).files();
-        return Promise.all([...entries].map(async ([entry, file]) => ({ path: entry, contents: await file.text() })));
+        const maybeManifest = e.Option.fromUndefinedOr(entries.get(`${TARBALL_ROOT}package.json`));
+        const maybeManifestText = e.Option.isSome(maybeManifest) ? e.Option.some(await maybeManifest.value.text()) : e.Option.none<string>();
+        const files: Array<TemplateAsset> = [];
+        for (const [entry, file] of entries) {
+          if (!entry.startsWith(templatePrefix) || entry.endsWith("/")) continue;
+          files.push(builtTemplateFile({ path: entry.slice(templatePrefix.length), bytes: new Uint8Array(await file.arrayBuffer()) }));
+        }
+        return { maybeManifestText, templateFiles: files.sort((a, b) => a.path.localeCompare(b.path)) };
       },
       catch: (error) => new NotAnAbstract({ reason: `${tarballUrl} is not a package tarball: ${error instanceof Error ? error.message : String(error)}` }),
     });
 
-    const maybeManifestFile = e.Array.findFirst(files, (file) => file.path === `${TARBALL_ROOT}package.json`);
-    if (e.Option.isNone(maybeManifestFile)) return yield* new NotAnAbstract({ reason: `${tarballUrl} holds no package.json` });
-    const manifestText = maybeManifestFile.value.contents;
+    if (e.Option.isNone(maybeManifestText)) return yield* new NotAnAbstract({ reason: `${tarballUrl} holds no package.json` });
+    const manifestText = maybeManifestText.value;
     const manifest = yield* decode({ schema: PublishedManifest, text: manifestText, problem: `${name}@${version}'s package.json ${NOT_AN_ABSTRACT}` });
-    const templatePrefix = `${TARBALL_ROOT}${TEMPLATE_DIRECTORY}/`;
-    const templateFiles = files
-      .filter((file) => file.path.startsWith(templatePrefix))
-      .map((file) => ({ path: file.path.slice(templatePrefix.length), contents: file.contents }))
-      .sort((a, b) => a.path.localeCompare(b.path));
     if (templateFiles.length === 0)
       return yield* new NotAnAbstract({ reason: `${name}@${version} has no ${TEMPLATE_DIRECTORY}/: it was not built with jive-abstract-abstraction` });
     return {

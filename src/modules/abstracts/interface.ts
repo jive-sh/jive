@@ -1,6 +1,15 @@
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
-import type { TemplateFile } from "jive-abstract-abstraction";
+
+/**
+ * One file of a template or rendered package, by path relative to the package root with `/` separators.
+ * Text templates carry `string` contents; binary and non-`.ejs` assets carry exact `Uint8Array` bytes.
+ * Mirrors the upcoming generic `TemplateFile<string | Uint8Array>` contract tracked in jive-sh/jive-abstract-abstraction#5.
+ */
+export interface TemplateAsset {
+  readonly path: string;
+  readonly contents: string | Uint8Array;
+}
 
 /**
  * Fetching an abstract's template: the package `jive create` makes a new package from. An abstract publishes its
@@ -29,8 +38,8 @@ export interface Abstract {
   readonly version: string;
   /** Each literal of the sample package the template was built from, mapped to the input that replaces it. */
   readonly replacements: { readonly [literal: string]: string };
-  /** The template's files, by path under `template/`, each ending in `.ejs`. */
-  readonly templateFiles: ReadonlyArray<TemplateFile>;
+  /** Paths under `template/`. Only an EJS text template loses its suffix during rendering. */
+  readonly templateFiles: ReadonlyArray<TemplateAsset>;
   /**
    * Whether its package.json exports an entrypoint (`exports["."]`), which jive-abstract-library's build writes for a
    * package with a `src/index.ts`: only then can it export create code. An abstract with only a template has none.
