@@ -26,7 +26,6 @@ const paths = jiveHomePaths(homedir());
 /** How long an upgrade gives the daemons jive 0.7.0 ran to exit after their registrations are removed. */
 const LEGACY_DAEMON_EXIT_WAIT_MS = 10_000;
 
-standDownIfAnotherServes({ daemonName: DAEMON_NAME, pidFile: paths.daemonPidFile, served: paths.agentSocket });
 standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: paths.agentPidFile, served: paths.agentSocket, waitMs: LEGACY_DAEMON_EXIT_WAIT_MS });
 standDownIfStillServedAfter({
   daemonName: "jive-extension-daemon",
@@ -34,6 +33,7 @@ standDownIfStillServedAfter({
   served: paths.daemonSocket,
   waitMs: LEGACY_DAEMON_EXIT_WAIT_MS,
 });
+standDownIfAnotherServes({ daemonName: DAEMON_NAME, pidFile: paths.daemonPidFile, served: paths.agentSocket }, [paths.agentSocket, paths.daemonSocket]);
 
 // Takes this daemon's registration away with it if this copy of jive is ever uninstalled.
 exitWhenUninstalled();
