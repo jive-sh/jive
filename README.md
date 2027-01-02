@@ -639,7 +639,7 @@ Until the decision, the daemon ships `NpmCredentialPosterNotDecidedImpl`, which 
 ```sh
 bun install
 bun run jive:cicd:audit   # type check and tests
-bun run install:local     # build with the jive-abstract-library checkout beside this one, install globally
+bun run install:local     # build with the installed jive-library binary, install globally
 ```
 
 Tests never reach jive.sh, the server or GitHub. The signing agent's tests run the real `ssh-keygen` and `ssh-add`

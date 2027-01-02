@@ -15,7 +15,7 @@
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",
     "jive:cicd:deploy": "jive-library cicd deploy",
-    "build:local": "bun native/secure-enclave/build.ts && bun ../../jive-abstract-library/src/entrypoints/jive-library.ts cicd build",
+    "build:local": "bun native/secure-enclave/build.ts && jive-library cicd build",
     "install:local": "bun run build:local && bun uninstall --global @jive-sh/jive ; bun add -g \"$(pwd)/dist/base\""
   },
   "publishConfig": {
