@@ -177,7 +177,7 @@ test.each([
 
   const expected = prepared().read(reply);
   if (e.Result.isSuccess(expected)) throw new Error("Expected a bound validator failure");
-  expect(result).toEqual(e.Result.succeed(expected));
+  expect(result).toEqual(e.Result.succeed(e.Result.fail(expected.failure)));
   expect(JSON.stringify(result)).not.toContain("private provider detail");
   expect(requests.map(convexCall).map(({ path }) => path)).toEqual(["organizations:list", "connectors:resolveGitAuthor"]);
 });
