@@ -8,7 +8,7 @@
   "scripts": {
     "jive:cicd:build:plan": "bun native/secure-enclave/build-plan.ts",
     "jive:cicd:build": "bun native/secure-enclave/build.ts && jive-library cicd build",
-    "jive:cicd:audit": "bun run --sequential --no-exit-on-error audit:library audit:design audit:windows-pid",
+    "jive:cicd:audit": "bun run --sequential --no-exit-on-error audit:library audit:design audit:windows-pid && bun run --no-env-file scripts/combined.ts",
     "audit:library": "jive-library cicd audit",
     "audit:design": "if [[ \"$JIVE_BUILD_TARGET\" == base ]]; then unset GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN && cd design && bun test && tsc --noEmit -p tsconfig.json; fi",
     "audit:windows-pid": "if [[ \"$JIVE_BUILD_TARGET\" == windows-x64 ]]; then bun test ./src/daemon-pid-file.test.ts; fi",
