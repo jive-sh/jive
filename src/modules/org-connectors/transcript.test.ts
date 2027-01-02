@@ -274,7 +274,7 @@ test.each([
   {
     name: "invalid JSON as the session ends",
     expired: true,
-    detail: `${deployment} answered in an unexpected shape`,
+    detail: `could not reach ${deployment}: DecodeError`,
     reply: () => new Response("{"),
   },
   {
