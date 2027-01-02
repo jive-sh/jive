@@ -32,7 +32,7 @@ describe("renderTemplateAssets", () => {
           { path: "package.json.ejs", contents: '{ "name": "<%= packageName %>" }' },
           { path: "src/bom.txt.ejs", contents: "\uFEFF<%= packageName %>\n" },
           { path: "src/view.ejs.ejs", contents: "\uFEFF<%= packageName %>\n" },
-          { path: "z-assets/{{literal}}/{packageName}/icon.png", contents: PNG },
+          { path: "z-assets/{{literal}/{packageName}/icon.png", contents: PNG },
           { path: "z-assets/{packageName}/literal.txt", contents: LITERAL_EJS_TEXT },
           { path: "z-assets/{packageName}/nul.ejs", contents: NUL_EJS },
           { path: "z-assets/{packageName}/invalid.ejs", contents: INVALID_UTF8 },
