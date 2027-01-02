@@ -148,8 +148,9 @@ export class OrgConnectorsImpl extends implementing(modules.orgConnectors).uses(
     if (e.Result.isSuccess(attempt)) return attempt.success;
     const failure = attempt.failure;
     if (isUnconfirmedConnectorAction(failure)) {
+      const detail = jiveServerFailure(failure).replace(/\.$/, "");
       return yield* new OrgConnectorFailed({
-        reason: "Jive received no valid reply. The connector action may have completed.",
+        reason: `${detail}. The connector action may have completed.`,
         maybeFix: e.Option.some("Check the resource before running the command again."),
       });
     }

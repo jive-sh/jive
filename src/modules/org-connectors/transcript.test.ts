@@ -259,17 +259,39 @@ const create = (...args: ReadonlyArray<string>) => on("things.thing", "create", 
 const tab = (...args: ReadonlyArray<string>) => ["--compgen", "org", "acme", ...args];
 
 test.each([
-  { name: "a malformed reply after a deployment change", expired: false, reply: () => convexSuccess({ status: "answered" }) },
-  { name: "a malformed reply as the session ends", expired: true, reply: () => convexSuccess({ status: "answered" }) },
-  { name: "invalid JSON as the session ends", expired: true, reply: () => new Response("{") },
+  {
+    name: "a malformed reply after a deployment change",
+    expired: false,
+    detail: "connectors:on answered in an unexpected shape",
+    reply: () => convexSuccess({ status: "answered" }),
+  },
+  {
+    name: "a malformed reply as the session ends",
+    expired: true,
+    detail: "connectors:on answered in an unexpected shape",
+    reply: () => convexSuccess({ status: "answered" }),
+  },
+  {
+    name: "invalid JSON as the session ends",
+    expired: true,
+    detail: `${deployment} answered in an unexpected shape`,
+    reply: () => new Response("{"),
+  },
   {
     name: "a lost reply as the session ends",
     expired: true,
+    detail: `could not reach ${deployment}:`,
     reply: () => {
       throw new Error("Connection lost after creation");
     },
   },
-])("a personal action stops after $name", async ({ expired, reply }) => {
+  {
+    name: "an uncaught server error as the session ends",
+    expired: true,
+    detail: "Action timed out after creating the resource",
+    reply: () => Response.json({ status: "error", errorMessage: "Uncaught ConvexError", errorData: "Action timed out after creating the resource" }),
+  },
+])("a personal action stops after $name", async ({ expired, detail, reply }) => {
   const personalSession = activeSession();
   const calls: Array<string> = [];
   const created: Array<{ url: string; input: unknown }> = [];
@@ -288,6 +310,7 @@ test.each([
   expect(created).toEqual([{ url: `${deployment}/api/action`, input: { spec: { name: "n" } } }]);
   expect(calls).toEqual(["organizations:list", "connectors:discover", "connectors:on"]);
   expect(personalSession).toEqual({ ended: expired, reads: 2, checks: 0 });
+  expect(output).toContain(detail);
   expect(output).toContain("The connector action may have completed.");
   expect(output).toEndWith("Fix: Check the resource before running the command again.\nexit 1");
   expect(output).not.toMatch(/stdout|jive user login/);
