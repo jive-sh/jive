@@ -153,7 +153,7 @@ const audit = e.Effect.gen(function* () {
     const manifest = e.Schema.decodeUnknownSync(published)(yield* fs.readFileString(join(pkg, "package.json")));
     assert.deepEqual(manifest.jive.daemons, ["jive-daemon"]);
     const common = join(library, "src", "internal", "common");
-    const expected = yield* fs.readFileString(join(common, "command-launcher.cjs"));
+    const expected = yield* fs.readFileString(join(library, "src", "internal", "modules", "builder", "command-launcher.cjs"));
     const commonJs = e.Schema.fromJsonString(e.Schema.Struct({ type: e.Schema.Literal("commonjs") }));
     for (const folder of ["commands", "bin"]) {
       const file = join(pkg, folder, "jive-daemon");

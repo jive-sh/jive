@@ -1128,7 +1128,7 @@ new file mode 100644
 +        await stop(successor);
 +      }
 +    } finally {
-+      server.stop(true);
++      await server.stop(true);
 +    }
 +  }, 120_000);
 +
