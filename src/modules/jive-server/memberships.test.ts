@@ -214,3 +214,82 @@ test("organizationIdentity decodes uuid/domain from organizations:list, reuses t
   const directoryCalls = requests.filter(({ url }) => url === directoryUrl);
   expect(directoryCalls).toHaveLength(4);
 });
+
+test.each([
+  { change: "session", sessionToken: "next-personal-session", url: "https://moved.convex.cloud" },
+  { change: "deployment", sessionToken: session.sessionToken, url: "https://newest.convex.cloud" },
+])("a late passkey refusal preserves the cached URL and identity when the $change changes", async ({ sessionToken, url }) => {
+  const next = { ...session, sessionToken };
+  const organization = "acme";
+  const original = managed(organization);
+  const moved = managed(organization, "https://moved.convex.cloud");
+  const current = managed(organization, url);
+  const uuid = "22222222-3333-4444-8555-666666666666";
+  const oldToken = await deriveOrgSessionToken(session.sessionToken, organization);
+  const nextToken = await deriveOrgSessionToken(next.sessionToken, organization);
+  const retryStarted = Promise.withResolvers<void>();
+  const retryReply = Promise.withResolvers<Response>();
+  let directoryReads = 0;
+  const { requests, layer } = fakeServers((request) => {
+    const { path, args } = convexCall(request);
+    const token = args["sessionToken"];
+    if (request.url === directoryUrl && path === "organizations:list") {
+      directoryReads += 1;
+      if (directoryReads === 1 && token === session.sessionToken) return convexSuccess([original]);
+      if (directoryReads === 2 && token === session.sessionToken) return convexSuccess([moved]);
+      // Each case changes exactly one of the two values used to guard cache eviction.
+      if (token === next.sessionToken) return convexSuccess([{ ...current, uuid }]);
+    }
+    if (path === "keys:listPasskeys") {
+      if (request.url === `${original.convexServer.url}/api/query` && token === oldToken) {
+        return Response.json({ status: "error", errorMessage: "Deployment moved" });
+      }
+      if (request.url === `${moved.convexServer.url}/api/query` && token === oldToken) {
+        retryStarted.resolve();
+        return retryReply.promise;
+      }
+      if (request.url === `${current.convexServer.url}/api/query` && token === nextToken) return convexSuccess([]);
+    }
+    throw new Error("Unexpected directory or passkey request");
+  });
+
+  const { failed, keys, maybeIdentity } = await e.Effect.runPromise(
+    e.pipe(
+      e.Effect.gen(function* () {
+        const server = yield* modules.jiveServer;
+        yield* server.listOrganizations(session);
+        const pending = yield* e.Effect.forkChild(
+          e.pipe(
+            e.Effect.gen(() => server.listOrganizationPasskeys({ session, organization })),
+            e.Effect.result,
+            // A missing retry should fail the assertions without hanging the test.
+            e.Effect.ensuring(e.Effect.sync(() => retryStarted.resolve())),
+          ),
+        );
+        yield* e.Effect.promise(() => retryStarted.promise);
+        yield* server.listOrganizations(next);
+        retryReply.resolve(Response.json({ status: "error", errorMessage: "Late retry refused" }));
+        const failed = yield* e.Fiber.join(pending);
+        const keys = yield* server.listOrganizationPasskeys({ session: next, organization });
+        const maybeIdentity = yield* server.organizationIdentity({ session: next, organization });
+        return { failed, keys, maybeIdentity };
+      }),
+      e.Effect.provide(e.pipe(JiveServerImpl.Layer, e.Layer.provide(layer))),
+    ),
+  );
+
+  expect(failed).toEqual(
+    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "keys:listPasskeys", reason: "Late retry refused" })),
+  );
+  expect(keys).toEqual([]);
+  expect(maybeIdentity).toEqual(e.Option.some({ uuid, domain: `${uuid}.org.jive.sh` }));
+  expect(directoryReads).toBe(3);
+  expect(requests.map((request) => request.url)).toEqual([
+    directoryUrl,
+    `${original.convexServer.url}/api/query`,
+    directoryUrl,
+    `${moved.convexServer.url}/api/query`,
+    directoryUrl,
+    `${current.convexServer.url}/api/query`,
+  ]);
+});

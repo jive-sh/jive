@@ -25,6 +25,20 @@ import {
   ProvisionValue,
   SignatureValue,
 } from "./contract";
+import { encodeGitAuthorArguments, gitAuthorLookup, type GitAuthorFailure, type GitAuthorRequest } from "./git-author";
+import {
+  connectorsReadRepositorySubmodulesReference,
+  connectorsResolveGitAuthorReference,
+  connectorsResolveRepositoryReadConnectionReference,
+  decodeReadRepositorySubmodulesResult,
+  ReadRepositorySubmodulesArgsSchema,
+  ResolveGitAuthorResultSchema,
+  ResolveRepositoryReadConnectionArgsSchema,
+  ResolveRepositoryReadConnectionResultSchema,
+  type DecodedReadRepositorySubmodulesResult,
+  type DecodedResolveRepositoryReadConnectionResult,
+  type ResolveRepositoryReadConnectionArgs,
+} from "./organization-git-setup-contract";
 import {
   ChallengeId,
   DeniedChallenge,
@@ -123,6 +137,7 @@ import {
   type OpenedSignInRequest,
   type NamedPipeline,
   type NewOrganization,
+  type RepositorySubmodulesRequest,
   type Session,
   type SessionAccount,
   type SignInCaller,
@@ -136,6 +151,17 @@ import {
  */
 
 const ACCOUNT_CHECK_TIMEOUT = e.Duration.seconds(5);
+const resolveGitAuthorAction = connectorsResolveGitAuthorReference();
+const decodeGitAuthorResponse = e.Schema.decodeUnknownSync(ResolveGitAuthorResultSchema, { onExcessProperty: "error" });
+const repositoryReadQuery = connectorsResolveRepositoryReadConnectionReference();
+const encodeRepositoryRead = e.Schema.encodeSync(
+  e.Schema.Struct(e.Struct.pick(ResolveRepositoryReadConnectionArgsSchema.fields, ["repository"])),
+);
+const decodeRepositoryRead = e.Schema.decodeUnknownSync(ResolveRepositoryReadConnectionResultSchema, { onExcessProperty: "error" });
+const readSubmodulesAction = connectorsReadRepositorySubmodulesReference();
+const encodeSubmoduleArguments = e.Schema.encodeSync(
+  e.Schema.Struct(e.Struct.pick(ReadRepositorySubmodulesArgsSchema.fields, ["repository", "connector", "commit"])),
+);
 const renewSession = makeFunctionReference<"mutation", { sessionToken: string }, typeof AccountValue.Encoded>("sessions:renew");
 const legacyCreateOrganization = makeFunctionReference<
   "action",
@@ -382,6 +408,80 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       args: {},
       value: PendingOrganizationChallenges,
     });
+  }
+
+  *resolveGitAuthor(input: GitAuthorRequest): ReturnType<IJiveServer["resolveGitAuthor"]> {
+    const prepared = gitAuthorLookup(input);
+    if (e.Result.isFailure(prepared)) {
+      const failure: GitAuthorFailure = { kind: "failed", reason: prepared.failure };
+      return e.Result.fail(failure);
+    }
+
+    const lookup = prepared.success;
+    const response = yield* e.Effect.result(
+      e.Effect.gen(() =>
+        this.callOrganizationServer<"action", typeof lookup.args, unknown>({
+          session: input.session,
+          organization: input.organization,
+          kind: "action",
+          fn: resolveGitAuthorAction,
+          args: encodeGitAuthorArguments(lookup.args),
+          decodeOnce: decodeGitAuthorResponse,
+        }),
+      ),
+    );
+
+    if (e.Result.isFailure(response)) return e.Result.fail(lookup.failed);
+    return lookup.read(response.success);
+  }
+
+  *resolveRepositoryReadConnection({
+    session,
+    organization,
+    repository,
+  }: Parameters<IJiveServer["resolveRepositoryReadConnection"]>[0]): ReturnType<IJiveServer["resolveRepositoryReadConnection"]> {
+    const maybeReply = yield* e.Effect.option(
+      e.Effect.gen(() =>
+        this.callOrganizationServer<"query", Pick<ResolveRepositoryReadConnectionArgs, "repository">, DecodedResolveRepositoryReadConnectionResult>({
+          session,
+          organization,
+          kind: "query",
+          fn: repositoryReadQuery,
+          args: encodeRepositoryRead({ repository }),
+          decodeOnce: decodeRepositoryRead,
+        }),
+      ),
+    );
+
+    return e.Option.map(maybeReply, (reply) =>
+      reply.status === "active" ? reply : { ...reply, reason: "The organization could not confirm a repository read connection." },
+    );
+  }
+
+  *readRepositorySubmodules({
+    session,
+    organization,
+    repository,
+    connector,
+    maybeCommit,
+  }: RepositorySubmodulesRequest): ReturnType<IJiveServer["readRepositorySubmodules"]> {
+    const args = encodeSubmoduleArguments({ repository, connector, commit: maybeCommit });
+    const decoded = yield* e.pipe(
+      e.Effect.gen(() =>
+        this.callOrganizationServer<"action", typeof args, DecodedReadRepositorySubmodulesResult>({
+          session,
+          organization,
+          kind: "action",
+          fn: readSubmodulesAction,
+          args,
+          decodeOnce: (raw) => decodeReadRepositorySubmodulesResult(raw, maybeCommit),
+        }),
+      ),
+      e.Effect.mapError(() => "unavailable" as const),
+    );
+    if (decoded.status === "refused" || decoded.status === "two_factor_required") return decoded;
+    const { connection, ...result } = decoded;
+    return { status: "answered", connection, result };
   }
 
   *discoverOrganizationConnectors(input: { readonly session: Session; readonly organization: string }): EffectGen<DiscoverResult, JiveServerError> {
@@ -1415,14 +1515,15 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
    * Calls a function on `organization`'s Convex server authenticated with a locally derived per-organization session
    * token (`jive_org_...`) passed in `args.sessionToken`. The derived token is never cached.
    */
-  private *callOrganizationServer<Kind extends "query" | "action" | "mutation", BaseArgs extends Record<string, unknown>, A>(input: {
-    readonly session: Session;
-    readonly organization: string;
-    readonly kind: Kind;
-    readonly fn: FunctionReference<Kind, "public", BaseArgs & { readonly sessionToken: string }>;
-    readonly args: BaseArgs;
-    readonly value: e.Schema.Codec<A, unknown>;
-  }): EffectGen<A, JiveServerError> {
+  private *callOrganizationServer<Kind extends "query" | "action" | "mutation", BaseArgs extends Record<string, unknown>, A>(
+    input: {
+      readonly session: Session;
+      readonly organization: string;
+      readonly kind: Kind;
+      readonly fn: FunctionReference<Kind, "public", BaseArgs & { readonly sessionToken: string }>;
+      readonly args: BaseArgs;
+    } & ({ readonly value: e.Schema.Codec<A, unknown> } | { readonly decodeOnce: (raw: unknown) => A }),
+  ): EffectGen<A, JiveServerError> {
     const first = yield* this.resolveOrganizationUrl({
       session: input.session,
       organization: input.organization,
@@ -1432,13 +1533,30 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       ...input.args,
       sessionToken: orgToken,
     };
-    const attempt = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), first.url)));
+    const forgetDeployment = (url: string) => {
+      if (
+        e.Option.contains(this.maybeCachedOrganizationSessionToken, input.session.sessionToken) &&
+        e.Option.contains(e.Option.fromUndefinedOr(this.organizationUrlCache.get(input.organization)), url)
+      ) {
+        this.organizationUrlCache.delete(input.organization);
+        this.organizationIdentityCache.delete(input.organization);
+      }
+    };
+    const invoke = e.Effect.gen({ self: this }, function* () {
+      if (!("decodeOnce" in input)) return yield* this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), first.url);
+      // Preserve all fields until the strict SDK decoder has inspected the response.
+      const raw = yield* this.call(input.kind, input.fn, argsWithToken, e.Schema.Unknown, e.Option.none(), first.url);
+      return yield* e.Effect.try({
+        try: () => input.decodeOnce(raw),
+        catch: () => new JiveServerRefused({ call: getFunctionName(input.fn), reason: "The organization returned an invalid response." }),
+      });
+    });
+    const attempt = yield* e.Effect.result(invoke);
     if (e.Result.isSuccess(attempt)) return attempt.success;
     if (attempt.failure._tag === "JiveServerRefused") {
-      this.organizationUrlCache.delete(input.organization);
-      this.organizationIdentityCache.delete(input.organization);
-      // A mutation may already have taken effect even if its reply was invalid.
-      if (first.fromCache && input.kind !== "mutation") {
+      forgetDeployment(first.url);
+      // Only an independent request can refresh an SDK lookup. Mutations never replay.
+      if (!("decodeOnce" in input) && first.fromCache && input.kind !== "mutation") {
         const fresh = yield* this.resolveOrganizationUrl({
           session: input.session,
           organization: input.organization,
@@ -1447,8 +1565,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           const retry = yield* e.Effect.result(e.Effect.gen(() => this.call(input.kind, input.fn, argsWithToken, input.value, e.Option.none(), fresh.url)));
           if (e.Result.isSuccess(retry)) return retry.success;
           if (retry.failure._tag === "JiveServerRefused") {
-            this.organizationUrlCache.delete(input.organization);
-            this.organizationIdentityCache.delete(input.organization);
+            forgetDeployment(fresh.url);
           }
           return yield* e.Effect.fail(retry.failure);
         }
