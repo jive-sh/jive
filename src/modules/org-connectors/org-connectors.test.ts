@@ -1873,10 +1873,10 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
 
     const listArgs = ["org", "jive-sh", "on", "observability.monitor", "list", "--connector", "datadog.staging", "--namespace", "prod"] as const;
 
-    const list = (state: HarnessState, overrides: Partial<typeof challenge> = {}) =>
+    const list = (state: HarnessState, reply: OnResult = challenge) =>
       runOrgCli(listArgs, {
         ...state,
-        maybeOnReply: e.Option.some({ ...challenge, ...overrides }),
+        maybeOnReply: e.Option.some(reply),
       });
 
     test("non-interactive human sees validated details and the review link without opening a browser, polling or retrying", async () => {
@@ -1904,7 +1904,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
     });
 
     test("rejects invalid challenge IDs and invalid display details before opening a browser, polling or retrying", async () => {
-      const badId = await list({ ...SIGNED_IN, prompt: INTERACTIVE_PROMPT }, { challengeId: challengeId + "\nprivate-injection" });
+      const badId = await list({ ...SIGNED_IN, prompt: INTERACTIVE_PROMPT }, { ...challenge, challengeId: challengeId + "\nprivate-injection" });
       expect(errorsOf(badId.exit)).toEqual([
         expect.objectContaining({ _tag: "BadPreconditionsError", cause: "The organization returned an invalid approval request ID." }),
       ]);
@@ -1913,7 +1913,7 @@ describe("jive org CLI end-to-end with mocked server and sessions", () => {
       expect(badId.calls.invokeUser).toHaveLength(1);
       expect(JSON.stringify([errorsOf(badId.exit), badId.stderr, badId.logs])).not.toContain("private");
 
-      const badSummary = await list({ ...SIGNED_IN, prompt: INTERACTIVE_PROMPT }, { changeSummary: "List\u001b[2Jprivate-injection" });
+      const badSummary = await list({ ...SIGNED_IN, prompt: INTERACTIVE_PROMPT }, { ...challenge, changeSummary: "List\u001b[2Jprivate-injection" });
       expect(errorsOf(badSummary.exit)).toEqual([
         expect.objectContaining({ _tag: "BadPreconditionsError", cause: "The organization returned invalid approval request details." }),
       ]);
