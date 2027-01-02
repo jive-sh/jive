@@ -95,16 +95,20 @@ function oldRegistration(name: string) {
   return { label, plist };
 }
 
-/** A running 0.7.0 daemon: it holds its pidfile, and exits 1.5 seconds after SIGTERM. */
-function startOldDaemon({ label, pidFile }: { readonly label: string; readonly pidFile: string }) {
+/** A running 0.7.0 daemon: it serves its socket, holds its pidfile, and exits 1.5 seconds after SIGTERM. */
+function startOldDaemon({ label, pidFile, socketPath }: { readonly label: string; readonly pidFile: string; readonly socketPath: string }) {
   const child = Bun.spawn(
     [
       process.execPath,
       "-e",
       [
-        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        `fs.mkdirSync(path.dirname(${JSON.stringify(socketPath)}), { recursive: true });`,
+        `const listener = Bun.listen({ unix: ${JSON.stringify(socketPath)}, socket: {} });`,
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
         "setInterval(() => {}, 1000);",
-        'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 1500));',
+        'process.on("SIGTERM", () => setTimeout(() => { listener.stop(true); process.exit(0); }, 1500));',
       ].join("\n"),
     ],
     { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
@@ -148,8 +152,8 @@ test.skipIf(!built)(
 
     const signingAgent = oldRegistration("jive-signing-agent");
     const extensionDaemon = oldRegistration("jive-extension-daemon");
-    const oldSigningAgent = startOldDaemon({ label: signingAgent.label, pidFile: paths.agentPidFile });
-    const oldExtensionDaemon = startOldDaemon({ label: extensionDaemon.label, pidFile: paths.extensionDaemonPidFile });
+    const oldSigningAgent = startOldDaemon({ label: signingAgent.label, pidFile: paths.agentPidFile, socketPath: paths.agentSocket });
+    const oldExtensionDaemon = startOldDaemon({ label: extensionDaemon.label, pidFile: paths.extensionDaemonPidFile, socketPath: paths.daemonSocket });
     await waitFor({
       probe: () => [paths.agentPidFile, paths.extensionDaemonPidFile].every((pidFile) => e.Option.isSome(readPidFile(pidFile))),
       what: "the 0.7.0 daemons to write their pidfiles",
@@ -216,26 +220,32 @@ test.skipIf(!built)(
 
 test("a 0.7.0 daemon still running after the wait makes jive-daemon stand down, exiting zero", async () => {
   const pidFile = path.join(scratch, "still-running.pid");
+  const socketPath = path.join(scratch, "old-agent.sock");
+  const listener = Bun.listen({ unix: socketPath, socket: {} });
   // This test process stands in for the 0.7.0 daemon that never exits.
   writeFileSync(pidFile, String(process.pid));
   const startedAt = Date.now();
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "-e",
+  try {
+    const child = Bun.spawn(
       [
-        `const { standDownIfStillServedAfter } = require(${JSON.stringify(path.join(import.meta.dir, "daemon-pid-file.ts"))});`,
-        `standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: ${JSON.stringify(pidFile)}, served: "the agent socket", waitMs: 500 });`,
-        'console.log("did not stand down");',
-      ].join("\n"),
-    ],
-    { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-  );
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  expect({ exitCode, stdout, stderr }).toEqual({
-    exitCode: 0,
-    stdout: "",
-    stderr: `jive-signing-agent ${process.pid} already serves the agent socket; standing down\n`,
-  });
-  expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+        process.execPath,
+        "-e",
+        [
+          `const { standDownIfStillServedAfter } = require(${JSON.stringify(path.join(import.meta.dir, "daemon-pid-file.ts"))});`,
+          `standDownIfStillServedAfter({ daemonName: "jive-signing-agent", pidFile: ${JSON.stringify(pidFile)}, served: ${JSON.stringify(socketPath)}, waitMs: 500 });`,
+          'console.log("did not stand down");',
+        ].join("\n"),
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect({ exitCode, stdout, stderr }).toEqual({
+      exitCode: 0,
+      stdout: "",
+      stderr: `jive-signing-agent ${process.pid} already serves ${socketPath}; standing down\n`,
+    });
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+  } finally {
+    listener.stop(true);
+  }
 });
