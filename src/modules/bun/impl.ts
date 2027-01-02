@@ -7,6 +7,7 @@ import { modules } from "@/modules";
 import { isBuildOfCheckout } from "@/modules/tool-state/workspace-layout";
 import { LinkResult, LinkScope, type IBun, type WorkspaceInstall, type WorkspaceLink } from "./interface";
 
+const PACKAGE_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 /** A dependent naming one of these already chose a local copy itself. */
 const LOCAL_SPECIFIER = /^(link|file|workspace|portal):/;
@@ -34,6 +35,13 @@ interface WorkspacePackage {
   /** The directory with every symlink resolved, which is what two paths to one package share. */
   readonly realDirectory: string;
   readonly manifest: PackageManifest;
+}
+
+interface Replacement {
+  readonly dependent: WorkspacePackage;
+  readonly link: string;
+  readonly original: string;
+  readonly staged: string;
 }
 
 export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho, OSPlatform, e.FileSystem.FileSystem) implements IBun {
@@ -156,18 +164,162 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     const maybeRemoved = e.Array.findFirst(packages, (workspacePackage) => workspacePackage.realDirectory === removedRealPath);
     if (e.Option.isNone(maybeRemoved)) return [];
     const removed = maybeRemoved.value;
-    const reinstalled: Array<string> = [];
-    for (const dependent of packages) {
-      if (dependent === removed) continue;
-      const linkPath = nodeModulesEntry(dependent.directory, removed.name);
-      if (!(yield* this.isSymlink(linkPath))) continue;
-      const target = yield* this.realPath(linkPath);
-      if (target !== removedRealPath && !target.startsWith(`${removedRealPath}${path.sep}`)) continue;
-      yield* this.removePath(linkPath);
-      yield* this.bunIn(dependent.directory, dependent.name, ["install"]);
-      reinstalled.push(dependent.name);
+    if (!PACKAGE_NAME.test(removed.name)) {
+      return yield* new BadPreconditionsError({
+        cause: `Cannot identify the dependency to restore for ${packageDirectory}`,
+        fix: "Correct the package name and try again",
+      });
     }
-    return reinstalled;
+    return yield* e.pipe(
+      e.Effect.gen({ self: this }, function* () {
+        const replacements: Array<Replacement> = [];
+        for (const dependent of packages) {
+          if (dependent.realDirectory === removedRealPath) continue;
+          const link = nodeModulesEntry(dependent.realDirectory, removed.name);
+          if ((yield* this.missingParents(dependent.realDirectory, link)).length > 0) continue;
+          const fs = this.getDependency(e.FileSystem.FileSystem);
+          const entry = yield* e.Effect.result(fs.lstat(link));
+          if (e.Result.isFailure(entry)) {
+            if (entry.failure.reason._tag === "NotFound") continue;
+            return yield* entry.failure;
+          }
+          if (entry.success.type !== "SymbolicLink") continue;
+          const target = yield* this.realPath(link);
+          if (target !== removedRealPath && !target.startsWith(`${removedRealPath}${path.sep}`)) continue;
+          const original = yield* fs.readLink(link);
+          const staged = yield* this.stageReplacement(dependent, removed.name);
+          replacements.push({ dependent, link, original, staged });
+        }
+        yield* e.Effect.uninterruptible(e.Effect.gen(() => this.replaceLinks(replacements)));
+        return replacements.map(({ dependent }) => dependent.name);
+      }),
+      e.Effect.scoped,
+      e.Effect.catchTag("PlatformError", ({ message }) =>
+        e.Effect.fail(BadPreconditionsError.fromInternalError(`Failed to restore ${removed.name} before unloading it`, message)),
+      ),
+    );
+  }
+
+  private *stageReplacement(
+    dependent: WorkspacePackage,
+    name: string,
+  ): EffectGen<string, BadPreconditionsError | e.PlatformError.PlatformError, e.Scope.Scope> {
+    const maybePin = e.Option.fromUndefinedOr(dependenciesOf(dependent.manifest).get(name));
+    if (e.Option.isNone(maybePin) || LOCAL_SPECIFIER.test(maybePin.value)) {
+      return yield* new BadPreconditionsError({
+        cause: `${dependent.name} links to ${name} without a registry dependency`,
+        fix: `Choose a published version of ${name} in ${dependent.name} or remove its local link before unloading`,
+      });
+    }
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    // Install just this pin. Other dependencies may themselves be unpublished workspace links.
+    const directory = yield* fs.makeTempDirectoryScoped({ directory: dependent.realDirectory, prefix: ".jive-unload-" });
+    for (const file of ["bun.lock", "bun.lockb"]) {
+      const source = path.join(dependent.realDirectory, file);
+      if (yield* fs.exists(source)) yield* fs.copyFile(source, path.join(directory, file));
+    }
+    // Bun may rewrite the lock. Read registry settings in place so even a killed install leaves no copy of credentials.
+    const settings: Array<string> = [];
+    for (const file of [".npmrc", "bunfig.toml"]) {
+      const source = path.join(dependent.realDirectory, file);
+      if (!(yield* fs.exists(source))) continue;
+      const reference = path.join(directory, file);
+      yield* fs.symlink(path.relative(directory, source), reference);
+      settings.push(reference);
+    }
+    yield* fs.writeFileString(path.join(directory, "package.json"), JSON.stringify({ private: true, dependencies: { [name]: maybePin.value } }));
+    yield* this.bunIn(directory, dependent.name, ["install", "--ignore-scripts", "--linker=hoisted"]);
+    for (const reference of settings) yield* fs.remove(reference);
+    const installed = nodeModulesEntry(directory, name);
+    const maybeManifest = yield* this.readManifest(installed);
+    if (
+      e.Option.isNone(maybeManifest) ||
+      !e.Option.contains(maybeManifest.value.name, name) ||
+      !e.Option.exists(maybeManifest.value.version, (version) => Bun.semver.satisfies(version, maybePin.value)) ||
+      (yield* this.realPath(installed)) !== installed
+    ) {
+      return yield* new BadPreconditionsError({
+        cause: `Bun did not install ${name}@${maybePin.value} for ${dependent.name}`,
+        fix: "Check the registry version and access, then try again",
+      });
+    }
+    // Keep Bun's hoisted dependencies with the restored package without overwriting the dependent's other entries.
+    const staged = path.join(directory, "replacement");
+    yield* fs.rename(installed, staged);
+    yield* fs.rename(path.join(directory, "node_modules"), path.join(staged, "node_modules"));
+    return staged;
+  }
+
+  private *replaceLinks(replacements: ReadonlyArray<Replacement>): EffectGen<void, BadPreconditionsError | e.PlatformError.PlatformError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const applied: Array<{ replacement: Replacement; packageInfo: e.FileSystem.File.Info; installed: boolean }> = [];
+    const result = yield* e.Effect.result(
+      e.Effect.gen({ self: this }, function* () {
+        for (const replacement of replacements) {
+          const { dependent, link, original, staged } = replacement;
+          yield* this.missingParents(dependent.realDirectory, link);
+          if ((yield* fs.readLink(link)) !== original) {
+            return yield* new BadPreconditionsError({
+              cause: `The link at ${link} changed during unload`,
+              fix: "Check the workspace link and try again",
+            });
+          }
+          const change = { replacement, packageInfo: yield* fs.lstat(staged), installed: false };
+          yield* fs.rename(link, path.join(path.dirname(staged), "original"));
+          applied.push(change);
+          yield* fs.rename(staged, link);
+          change.installed = true;
+        }
+      }),
+    );
+    if (e.Result.isSuccess(result)) return;
+
+    const failures: Array<string> = [];
+    for (const { replacement, packageInfo, installed } of applied.reverse()) {
+      const { dependent, link, staged } = replacement;
+      const restored = yield* e.Effect.result(
+        e.Effect.gen({ self: this }, function* () {
+          yield* this.missingParents(dependent.realDirectory, link);
+          if (installed) {
+            // Never move an entry somebody else put here into the temporary directory that the scope deletes.
+            const current = yield* fs.lstat(link);
+            if (current.dev !== packageInfo.dev || !e.Option.exists(current.ino, (ino) => e.Option.contains(packageInfo.ino, ino))) return false;
+            yield* fs.rename(link, staged);
+          }
+          const entry = yield* e.Effect.result(fs.lstat(link));
+          if (e.Result.isSuccess(entry) || entry.failure.reason._tag !== "NotFound") return false;
+          yield* fs.rename(path.join(path.dirname(staged), "original"), link);
+          return true;
+        }),
+      );
+      if (e.Result.isFailure(restored) || !restored.success) failures.push(link);
+    }
+    if (failures.length > 0) {
+      return yield* new BadPreconditionsError({
+        cause: `Could not restore workspace links at ${failures.join(", ")} after unload failed`,
+        fix: "Check directory permissions and run jive init to restore the links",
+      });
+    }
+    return yield* result.failure;
+  }
+
+  private *missingParents(directory: string, linkPath: string): EffectGen<ReadonlyArray<string>, BadPreconditionsError> {
+    const fs = this.getDependency(e.FileSystem.FileSystem);
+    const missing: Array<string> = [];
+    // Check both ancestors before inspecting or removing an entry. A redirected scope can hide an unrelated installation.
+    for (const parent of new Set([path.join(directory, "node_modules"), path.dirname(linkPath)])) {
+      const info = yield* e.Effect.result(fs.lstat(parent));
+      if (e.Result.isFailure(info)) {
+        if (info.failure.reason._tag !== "NotFound") return yield* BadPreconditionsError.fromInternalError(`Failed to inspect ${parent}`, info.failure.message);
+        missing.push(parent);
+      } else if (info.success.type !== "Directory") {
+        return yield* new BadPreconditionsError({
+          cause: `Cannot link ${linkPath} through ${parent}`,
+          fix: "Use a regular node_modules directory and scope folder, then try again",
+        });
+      }
+    }
+    return missing;
   }
 
   /** Points the dependent's `node_modules/<dependency>` at the dependency's checkout, unless something stops it. */
@@ -183,23 +335,10 @@ export class BunImpl extends implementing(modules.bun).uses(modules.commandEcho,
     readonly scope: LinkScope;
   }): EffectGen<LinkResult, BadPreconditionsError> {
     if (LOCAL_SPECIFIER.test(specifier)) return LinkResult.LocalSpecifier();
-    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(dependency.name)) return LinkResult.NotInstalled();
+    if (!PACKAGE_NAME.test(dependency.name)) return LinkResult.NotInstalled();
     const linkPath = nodeModulesEntry(dependent.directory, dependency.name);
     const fs = this.getDependency(e.FileSystem.FileSystem);
-    const missing: Array<string> = [];
-    // Check both ancestors before inspecting or removing an entry. A redirected scope can hide an unrelated installation.
-    for (const parent of new Set([path.join(dependent.directory, "node_modules"), path.dirname(linkPath)])) {
-      const info = yield* e.Effect.result(fs.lstat(parent));
-      if (e.Result.isFailure(info)) {
-        if (info.failure.reason._tag !== "NotFound") return yield* BadPreconditionsError.fromInternalError(`Failed to inspect ${parent}`, info.failure.message);
-        missing.push(parent);
-      } else if (info.success.type !== "Directory") {
-        return yield* new BadPreconditionsError({
-          cause: `Cannot link ${dependency.name} through ${parent}`,
-          fix: "Use a regular node_modules directory and scope folder, then try again",
-        });
-      }
-    }
+    const missing = yield* this.missingParents(dependent.directory, linkPath);
     const installed = missing.length === 0 && (yield* this.pathExistsWithoutFollowing(linkPath));
     if (!installed && (scope._tag !== "Workspace" || !canLinkBeforeInstall(dependent.manifest, dependency, specifier))) return LinkResult.NotInstalled();
     const maybeTarget = yield* this.linkTarget(dependency);
