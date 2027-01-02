@@ -6,6 +6,7 @@ import { Cli, OSPlatform, OSPlatformImpl } from "jive-abstract-library";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { BrowserImpl } from "@/modules/browser/impl";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { CompletionSnapshot } from "@/modules/completion-cache/schema";
 import { DaemonClientImpl } from "@/modules/daemon-client/impl";
@@ -208,6 +209,11 @@ async function transcript(
               *choose() {
                 return yield* new NoTerminalToAsk();
               },
+            }),
+          ),
+          e.Layer.provideMerge(
+            BrowserImpl.mockLayer({
+              *open() {},
             }),
           ),
         ),

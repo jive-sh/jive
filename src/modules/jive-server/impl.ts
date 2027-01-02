@@ -29,7 +29,9 @@ import {
   ChallengeId,
   DeniedChallenge,
   denyChallenge,
+  getChallenge,
   listPendingChallenges,
+  OrganizationChallengeLookup,
   PendingOrganizationChallenges,
   type PendingOrganizationChallenge,
 } from "./organization-two-factor";
@@ -370,6 +372,25 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     if (decision.challengeId !== input.challengeId) return yield* refused();
   }
 
+  *getOrganizationChallenge(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly challengeId: string;
+  }): EffectGen<OrganizationChallengeLookup, JiveServerError> {
+    const refused = () => new JiveServerRefused({ call: getFunctionName(getChallenge), reason: "Could not read the requested approval status" });
+    if (!e.Schema.is(ChallengeId)(input.challengeId)) return yield* refused();
+    const lookup = yield* this.callOrganizationServer({
+      session: input.session,
+      organization: input.organization,
+      kind: "query",
+      fn: getChallenge,
+      args: { challengeId: input.challengeId },
+      value: OrganizationChallengeLookup,
+    });
+    if (lookup.status === "found" && lookup.challenge.challengeId !== input.challengeId) return yield* refused();
+    return lookup;
+  }
+
   *listPendingOrganizationChallenges(input: {
     readonly session: Session;
     readonly organization: string;
@@ -489,8 +510,12 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
       readonly session: Session;
       readonly organization: string;
       readonly maybeWorkflow: e.Option.Option<string>;
+      readonly maybeTwoFactorApprovalId: e.Option.Option<string>;
     },
   ): EffectGen<OnResult, JiveServerError> {
+    if (e.Option.isSome(input.maybeTwoFactorApprovalId) && !e.Schema.is(ChallengeId)(input.maybeTwoFactorApprovalId.value)) {
+      return yield* new JiveServerRefused({ call: getFunctionName(connectorsOn), reason: "Invalid two-factor approval ID" });
+    }
     return yield* this.callOrganizationServer({
       session: input.session,
       organization: input.organization,
@@ -513,7 +538,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
 
   *invokeOrganizationConnectorAsCi(input: CiConnectorRequest & OnRequest): EffectGen<OnResult, JiveServerError> {
     const { url, sessionToken } = yield* this.ciConnectorSession({ ...input, call: getFunctionName(connectorsOn) });
-    const args = onArguments({ ...input, maybeWorkflow: e.Option.none() });
+    const args = onArguments({ ...input, maybeWorkflow: e.Option.none(), maybeTwoFactorApprovalId: e.Option.none() });
     return yield* this.call("action", connectorsOn, { ...args, sessionToken }, OnResultValue, e.Option.none(), url);
   }
 

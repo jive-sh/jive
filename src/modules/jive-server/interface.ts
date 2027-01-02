@@ -6,7 +6,7 @@ import type { GitIdentity } from "@/modules/git/identity";
 import type { GitHubRepositoryName } from "@/modules/github/repository-name";
 import type { MachineDescription } from "@/modules/machine-identity/interface";
 import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modules/organizations/repository";
-import type { PendingOrganizationChallenge } from "./organization-two-factor";
+import type { OrganizationChallengeLookup, PendingOrganizationChallenge } from "./organization-two-factor";
 import type { Memberships } from "./memberships";
 import type { OrganizationIdentity } from "./organization-domain";
 import type { OrganizationPasskey } from "./organization-keys";
@@ -305,6 +305,12 @@ export interface IJiveServer {
     readonly session: Session;
     readonly organization: string;
   }): EffectGen<ReadonlyArray<PendingOrganizationChallenge>, JiveServerError>;
+  /** Reads the current status of one two-factor request visible to the signed-in member. */
+  getOrganizationChallenge(input: {
+    readonly session: Session;
+    readonly organization: string;
+    readonly challengeId: string;
+  }): EffectGen<OrganizationChallengeLookup, JiveServerError>;
   /** Deny exactly one request as the signed-in member. Never replay this decision on a different deployment. */
   denyOrganizationChallenge(input: {
     readonly session: Session;
@@ -343,6 +349,7 @@ export interface IJiveServer {
       readonly session: Session;
       readonly organization: string;
       readonly maybeWorkflow: e.Option.Option<string>;
+      readonly maybeTwoFactorApprovalId: e.Option.Option<string>;
     },
   ): EffectGen<OnResult, JiveServerError>;
   /** Discovers connectors with the session issued for this job and organization. */
