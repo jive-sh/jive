@@ -154,9 +154,7 @@ const ACCOUNT_CHECK_TIMEOUT = e.Duration.seconds(5);
 const resolveGitAuthorAction = connectorsResolveGitAuthorReference();
 const decodeGitAuthorResponse = e.Schema.decodeUnknownSync(ResolveGitAuthorResultSchema, { onExcessProperty: "error" });
 const repositoryReadQuery = connectorsResolveRepositoryReadConnectionReference();
-const encodeRepositoryRead = e.Schema.encodeSync(
-  e.Schema.Struct(e.Struct.pick(ResolveRepositoryReadConnectionArgsSchema.fields, ["repository"])),
-);
+const encodeRepositoryRead = e.Schema.encodeSync(e.Schema.Struct(e.Struct.pick(ResolveRepositoryReadConnectionArgsSchema.fields, ["repository"])));
 const decodeRepositoryRead = e.Schema.decodeUnknownSync(ResolveRepositoryReadConnectionResultSchema, { onExcessProperty: "error" });
 const readSubmodulesAction = connectorsReadRepositorySubmodulesReference();
 const encodeSubmoduleArguments = e.Schema.encodeSync(

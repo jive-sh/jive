@@ -319,12 +319,7 @@ test.each([
   expect(requestsAfterFirst).toBe(2);
   expect(e.Result.isSuccess(e.Option.getOrThrow(maybeNext))).toBe(true);
   expect(snapshots).toBe(4);
-  expect(requests.map(({ url }) => url)).toEqual([
-    `${convexUrl}/api/query`,
-    `${deployment}/api/action`,
-    `${convexUrl}/api/query`,
-    `${moved}/api/action`,
-  ]);
+  expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/action`, `${convexUrl}/api/query`, `${moved}/api/action`]);
 });
 
 test("author selection never overrides the repository's independent read connection", async () => {

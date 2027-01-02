@@ -278,9 +278,7 @@ test.each([
     ),
   );
 
-  expect(failed).toEqual(
-    e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "keys:listPasskeys", reason: "Late retry refused" })),
-  );
+  expect(failed).toEqual(e.Result.fail(expect.objectContaining({ _tag: "JiveServerRefused", call: "keys:listPasskeys", reason: "Late retry refused" })));
   expect(keys).toEqual([]);
   expect(maybeIdentity).toEqual(e.Option.some({ uuid, domain: `${uuid}.org.jive.sh` }));
   expect(directoryReads).toBe(3);

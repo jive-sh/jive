@@ -249,12 +249,7 @@ test("only a new lookup uses a refreshed deployment after a cached Convex refusa
   expect(requestsAfterFirst).toBe(2);
   expect(maybeNext).toEqual(e.Option.some(e.Result.succeed(e.Result.succeed({ ...selection, gitIdentity: author }))));
   expect(snapshots).toBe(4);
-  expect(requests.map(({ url }) => url)).toEqual([
-    `${convexUrl}/api/query`,
-    `${deployment}/api/action`,
-    `${convexUrl}/api/query`,
-    `${moved}/api/action`,
-  ]);
+  expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/action`, `${convexUrl}/api/query`, `${moved}/api/action`]);
 });
 
 test("a derived credential echoed in ignored result metadata still refuses the entire response", async () => {
@@ -282,12 +277,7 @@ test.each([
   expect(result).toEqual(e.Result.succeed(e.Result.fail(prepared().failed)));
   expect(requestsAfterFirst).toBe(2);
   expect(maybeNext).toEqual(e.Option.some(e.Result.succeed(e.Result.succeed({ ...selection, gitIdentity: author }))));
-  expect(requests.map(({ url }) => url)).toEqual([
-    `${convexUrl}/api/query`,
-    `${deployment}/api/action`,
-    `${convexUrl}/api/query`,
-    `${moved}/api/action`,
-  ]);
+  expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/action`, `${convexUrl}/api/query`, `${moved}/api/action`]);
   expect(JSON.stringify(result)).not.toContain("private provider detail");
 });
 
@@ -320,9 +310,7 @@ test.each([true, false])("a delayed retry cannot clear a newer directory, change
         installCurrent = async () => {
           await e.Effect.runPromise(e.Effect.gen(() => api.listOrganizations(current)));
         };
-        const refused = yield* e.Effect.result(
-          e.Effect.gen(() => api.discoverOrganizationConnectors({ session, organization: selection.organization })),
-        );
+        const refused = yield* e.Effect.result(e.Effect.gen(() => api.discoverOrganizationConnectors({ session, organization: selection.organization })));
         expect(e.Result.isFailure(refused)).toBe(true);
         const reader = gitAuthorReader({
           jiveServer: api,

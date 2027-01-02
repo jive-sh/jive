@@ -189,12 +189,7 @@ test("a refused cached query is never replayed, but a separate lookup refreshes"
   expectFailure(results);
   expect(results.slice(1)).toEqual([e.Result.succeed(active)]);
   expect(snapshots).toBe(4);
-  expect(requests.map(({ url }) => url)).toEqual([
-    `${convexUrl}/api/query`,
-    `${deployment}/api/query`,
-    `${convexUrl}/api/query`,
-    `${moved}/api/query`,
-  ]);
+  expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/query`, `${convexUrl}/api/query`, `${moved}/api/query`]);
   expect(JSON.stringify(results)).not.toContain(privateReason);
 });
 
@@ -220,10 +215,5 @@ test("only a later query refreshes the deployment after invalid repository metad
   expectFailure(results);
   expect(requestsAfterFirst).toBe(2);
   expect(results.slice(1)).toEqual([e.Result.succeed(active)]);
-  expect(requests.map(({ url }) => url)).toEqual([
-    `${convexUrl}/api/query`,
-    `${deployment}/api/query`,
-    `${convexUrl}/api/query`,
-    `${moved}/api/query`,
-  ]);
+  expect(requests.map(({ url }) => url)).toEqual([`${convexUrl}/api/query`, `${deployment}/api/query`, `${convexUrl}/api/query`, `${moved}/api/query`]);
 });

@@ -11,10 +11,7 @@ interface RepositoryReadDependencies {
   readonly session: Pick<ISession, "currentUser">;
 }
 
-export function repositoryReadReader({
-  jiveServer,
-  session: sessions,
-}: RepositoryReadDependencies): Pick<IGitSetupReader, "resolveRepositoryReadConnection"> {
+export function repositoryReadReader({ jiveServer, session: sessions }: RepositoryReadDependencies): Pick<IGitSetupReader, "resolveRepositoryReadConnection"> {
   return {
     *resolveRepositoryReadConnection({ repo, organization, session }) {
       const target = { repo: new RepoIdentifier(repo.org, repo.repo), organization };

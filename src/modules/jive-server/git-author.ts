@@ -42,9 +42,7 @@ const unavailable: Readonly<Record<GitAuthorUnavailableCode, string>> = {
 // The contract owns the wire format. Only local text enters a diagnosis.
 const decodeReply = e.Schema.decodeUnknownOption(ResolveGitAuthorResultSchema);
 
-export const encodeGitAuthorArguments = e.Schema.encodeSync(
-  e.Schema.Struct(e.Struct.pick(ResolveGitAuthorArgsSchema.fields, ["owner", "connection"])),
-);
+export const encodeGitAuthorArguments = e.Schema.encodeSync(e.Schema.Struct(e.Struct.pick(ResolveGitAuthorArgsSchema.fields, ["owner", "connection"])));
 
 const unsafeText = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const validToken = (value: string) =>
