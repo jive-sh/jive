@@ -57,7 +57,7 @@ test("joining a pending sign-in forwards the executable names to the server", as
     e.pipe(
       effunct(function* () {
         return yield* (yield* modules.jiveServer).addSignInCaller({
-          request: { requestId: "r", claimSecret: "c", loginUrl: "https://jive.example/r", expiresAt: 1, approvalDevices: 0 },
+          request: { requestId: "r", claimSecret: "test-claim-secret", loginUrl: "https://jive.example/r", expiresAt: 1, approvalDevices: 0 },
           caller,
         });
       })(),
@@ -67,7 +67,7 @@ test("joining a pending sign-in forwards the executable names to the server", as
   expect(sent).toEqual([
     {
       path: "signInRequests:addCaller",
-      args: { requestId: "r", claimSecret: "c", caller: { programs: [], ...caller } },
+      args: { requestId: "r", claimSecret: "test-claim-secret", caller: { programs: [], ...caller } },
       format: "convex_encoded_json",
     },
   ]);

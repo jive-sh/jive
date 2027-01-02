@@ -73,6 +73,7 @@ import type { OrganizationRepositoryRequest, RepositorySelection } from "@/modul
 import {
   encodeListRepositoriesArguments,
   encodeStartSignInArguments,
+  isMissingServerFunction,
   organizationsCreateWithRepository,
   pendingGitHostList,
   pendingGitHostListRepositories,
@@ -543,7 +544,7 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
           e.Effect.gen(() => this.call("query", authenticatedOrganization, {}, OrganizationDirectoryValue, maybeBearer)),
           e.Effect.catchTag("JiveServerRefused", (error) => {
             // Older directories can resolve a name but cannot discover it from the repository alone.
-            if (!error.reason.includes("Could not find public function") || !error.reason.includes("organizationBuildPlan:authenticatedOrganization")) {
+            if (!isMissingServerFunction(error.serverMessage, "organizationBuildPlan:authenticatedOrganization")) {
               return e.Effect.fail(error);
             }
             return e.Option.match(maybeRepositoryOwner, {
@@ -1510,6 +1511,8 @@ export class JiveServerImpl extends implementing(modules.jiveServer).uses(HttpCl
     // Reject it before any field is printed, used as a destination or passed to another server.
     const credentials = e.Array.getSomes([
       field(args, "sessionToken"),
+      field(args, "claimSecret"),
+      field(args, "signature"),
       e.Option.flatMap(field(args, "convexServer"), (server) => field(server, "adminKey")),
       field(args, "blob"),
       maybeBearer,
@@ -1560,7 +1563,7 @@ function* decodeConvexReply<A>(
     e.Effect.mapError(() => failure(`${url} answered in an unexpected shape`)),
   );
   if ("code" in answer) return yield* failure(`Convex returned HTTP ${status}: ${answer.message}`);
-  if (answer.status === "error") return yield* failure(convexErrorReason(answer.errorData, answer.errorMessage));
+  if (answer.status === "error") return yield* convexRefusal(path, answer.errorData, answer.errorMessage);
   if (status !== 200) return yield* failure(`Convex returned HTTP ${status}.`);
   return yield* e.pipe(
     e.Effect.try({
@@ -1576,14 +1579,39 @@ function* decodeConvexReply<A>(
   );
 }
 
-/** The reason a function threw: its data when that is text, or the message in it. */
-const convexErrorReason = (maybeData: e.Option.Option<unknown>, fallback: string): string =>
+const hasControlCharacter = (value: string): boolean => {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+};
+
+/** A single-line, non-empty structured refusal tag from Convex `errorData.tag`. */
+const safeRefusalTag = (value: unknown): e.Option.Option<string> =>
   e.pipe(
-    maybeData,
-    e.Option.flatMap((data) => (typeof data === "string" ? e.Option.some(data) : field(data, "message"))),
+    e.Option.some(value),
     e.Option.filter(e.Predicate.isString),
-    e.Option.getOrElse(() => fallback),
+    e.Option.map((tag) => tag.trim()),
+    e.Option.filter((tag) => tag !== "" && !hasControlCharacter(tag)),
   );
+
+function convexRefusal(call: string, maybeData: e.Option.Option<unknown>, fallback: string): JiveServerRefused {
+  if (e.Option.isNone(maybeData)) return new JiveServerRefused({ call, reason: fallback });
+  const data = maybeData.value;
+  if (typeof data === "string") return new JiveServerRefused({ call, reason: data.trim() === "" ? fallback : data });
+  if (!e.Predicate.isObject(data) || Array.isArray(data)) {
+    return new JiveServerRefused({ call, reason: fallback });
+  }
+  const maybeMessage = e.pipe(
+    field(data, "message"),
+    e.Option.filter(e.Predicate.isString),
+    e.Option.filter((message) => message.trim() !== ""),
+  );
+  if (e.Option.isNone(maybeMessage)) return new JiveServerRefused({ call, reason: fallback });
+  const maybeTag = e.Option.flatMap(field(data, "tag"), safeRefusalTag);
+  return new JiveServerRefused({ call, reason: maybeMessage.value }, maybeTag);
+}
 
 function provisionAnswer(answer: typeof ProvisionValue.Type): ProvisionAnswer {
   switch (answer.status) {

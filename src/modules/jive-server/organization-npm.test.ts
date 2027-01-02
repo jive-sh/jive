@@ -14,10 +14,11 @@ interface Directory {
 }
 const DIRECTORY: Directory = { isOld: false, maybeOrganization: e.Option.none(), recordedUrl: "https://acme-org.convex.cloud" };
 
-async function provision({ isOld, maybeOrganization, recordedUrl }: Directory) {
+async function provision({ isOld, maybeOrganization, recordedUrl }: Directory, maybeRefusal: e.Option.Option<Response> = e.Option.none()) {
   const audiences: Array<string> = [];
   const { requests, layer } = fakeServers(({ body }) => {
     if (body["path"] === "organizationBuildPlan:authenticatedOrganization") {
+      if (e.Option.isSome(maybeRefusal)) return maybeRefusal.value;
       return isOld
         ? Response.json(
             { status: "error", errorMessage: "Could not find public function for 'organizationBuildPlan:authenticatedOrganization'." },
@@ -71,6 +72,15 @@ test("a directory without repository discovery can resolve the GitHub owner by n
     { body: { path: "organizationBuildPlan:authenticatedUrl", args: { name: "acme" } } },
     { url: `https://acme-org.convex.site${npmPath}` },
   ]);
+});
+
+test("a tag alone cannot trigger owner lookup or npm provisioning", async () => {
+  const tag = "Could not find public function for 'organizationBuildPlan:authenticatedOrganization'.";
+  const reply = Response.json({ status: "error", errorMessage: "Server Error", errorData: { tag, message: "Access denied" } }, { status: 560 });
+  const { result, audiences, requests } = await provision(DIRECTORY, e.Option.some(reply));
+  expect(e.Result.isFailure(result) && result.failure).toMatchObject({ _tag: "JiveServerRefused", reason: `${tag}: Access denied` });
+  expect(audiences).toEqual(["https://api.jive.sh"]);
+  expect(requests).toHaveLength(1);
 });
 
 test("an invalid deployment origin gets no organization token or npm request", async () => {

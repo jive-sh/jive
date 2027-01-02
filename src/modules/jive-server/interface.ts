@@ -128,11 +128,25 @@ export class JiveServerUnreachable extends e.Data.TaggedError("JiveServerUnreach
   readonly transportFailure: string;
 }> {}
 
-/** The server answered, but with an error or in a shape jive doesn't read. Never carries a token, claim secret or signature. */
-export class JiveServerRefused extends e.Data.TaggedError("JiveServerRefused")<{
+interface ServerRefusal {
   readonly call: string;
   readonly reason: string;
-}> {}
+}
+
+/** The server answered, but with an error or in a shape jive doesn't read. Never carries a token, claim secret or signature. */
+export class JiveServerRefused extends e.Data.TaggedError("JiveServerRefused")<ServerRefusal> {
+  readonly #serverMessage: string;
+
+  constructor(input: ServerRefusal, maybeTag: e.Option.Option<string> = e.Option.none()) {
+    super(e.Option.isSome(maybeTag) ? { ...input, reason: `${maybeTag.value}: ${input.reason}` } : input);
+    this.#serverMessage = input.reason;
+  }
+
+  /** Compatibility decisions must depend only on the server's message. */
+  get serverMessage(): string {
+    return this.#serverMessage;
+  }
+}
 
 export type JiveServerError = JiveServerUnreachable | JiveServerRefused;
 

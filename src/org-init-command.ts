@@ -169,7 +169,7 @@ function* callServer<A>(session: Session, functionName: string, invoke: (server:
   if (e.Result.isSuccess(attempt)) return attempt.success;
   const failure = attempt.failure;
   if (failure._tag === "JiveServerRefused") {
-    if (isMissingServerFunction(failure.reason, functionName)) {
+    if (isMissingServerFunction(failure.serverMessage, functionName)) {
       return yield* new BadPreconditionsError({
         cause: `This Jive server does not support ${functionName} yet.`,
         fix: "Upgrade @jive-sh/server or initialize the organization at https://jive.sh/organizations.",

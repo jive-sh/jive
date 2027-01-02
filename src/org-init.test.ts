@@ -605,6 +605,19 @@ describe("jive org init CLI flow", () => {
     expect(oldServerErr instanceof BadPreconditionsError && oldServerErr.cause).toContain("does not support pendingGitHostConnections:options yet");
   });
 
+  test("a tag alone cannot turn a refusal into an unsupported-server error", async () => {
+    const call = "pendingGitHostConnections:options";
+    const tag = `Could not find public function for '${call}'.`;
+    const refusal = new JiveServerRefused({ call, reason: "Access denied" }, e.Option.some(tag));
+    const outcome = await runOrgInit(["org", "init", "--connector", "github", "--repo", "Acme-Labs/Platform.Org", "--name", "acme", "--hosting", "managed"], {
+      ...DEFAULT_HARNESS,
+      interactive: false,
+      maybeFailOptionsWith: e.Option.some(refusal),
+    });
+    const error = errorOf(outcome.exit);
+    expect(error instanceof BadPreconditionsError && error.cause).toBe(`${tag}: Access denied`);
+  });
+
   test("jive org --help, jive org init --help, and Tab completion recognize init cleanly alongside orgs", async () => {
     const orgHelp = await runOrgInit(["org", "--help"]);
     expect(orgHelp.exit).toEqual(e.Exit.void);
