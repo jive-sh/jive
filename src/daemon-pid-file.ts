@@ -25,16 +25,23 @@ export interface DaemonPidCheckInput {
   readonly daemonName: string;
   readonly pidFile: string;
   readonly served: string;
-  readonly sockets?: ReadonlyArray<string>;
 }
 
 export type Incumbent = { readonly _tag: "Pid"; readonly pid: number } | { readonly _tag: "ActiveSocket" };
 
 export interface IncumbentInspection {
-  readonly probePid?: (pid: number) => void;
-  readonly readProgram?: (pid: number) => e.Option.Option<PeerProgram>;
-  readonly probeSocket?: (socketPath: string) => SocketProbeResult;
+  readonly probePid: (pid: number) => void;
+  readonly readProgram: (pid: number) => e.Option.Option<PeerProgram>;
+  readonly probeSocket: (socketPath: string) => SocketProbeResult;
+  readonly sockets: ReadonlyArray<string>;
 }
+
+export const defaultIncumbentInspection = (input: DaemonPidCheckInput, sockets: ReadonlyArray<string> = [input.served]): IncumbentInspection => ({
+  probePid,
+  readProgram,
+  probeSocket: probeUnixSocket,
+  sockets,
+});
 
 const lockFilePath = (pidFile: string): string => `${pidFile}.lock`;
 
@@ -46,10 +53,10 @@ function registerLockCleanupOnExit(): void {
 
 function releaseLock(pidFile: string): void {
   const resolved = path.resolve(pidFile);
-  const fd = heldLocks.get(resolved);
-  if (fd === undefined) return;
+  const maybeFd = e.Option.fromUndefinedOr(heldLocks.get(resolved));
+  if (e.Option.isNone(maybeFd)) return;
   heldLocks.delete(resolved);
-  releaseFileLock(fd);
+  releaseFileLock(maybeFd.value);
 }
 
 function releaseAllLocks(): void {
@@ -71,10 +78,6 @@ function processState(pid: number, probe: (pid: number) => void = probePid) {
 
 export function mayBeRunning(pid: number, probe: (pid: number) => void = probePid): boolean {
   return processState(pid, probe) !== "missing";
-}
-
-function socketsOf(input: DaemonPidCheckInput): ReadonlyArray<string> {
-  return input.sockets !== undefined ? input.sockets : [input.served];
 }
 
 function findSocketIncumbent(input: {
@@ -119,7 +122,7 @@ function findWindowsIncumbent(input: DaemonPidCheckInput, probe: (pid: number) =
 }
 
 /**
- * Checks whether another daemon already serves `input.served` (or any socket in `input.sockets`) on macOS/Linux.
+ * Checks whether another daemon already serves `input.served` (or any socket in `inspection.sockets`) on macOS/Linux.
  *
  * 1. A live listener on any daemon socket always preserves the serving daemon, even if the PID file is stale,
  *    corrupted, or missing.
@@ -130,10 +133,7 @@ function findWindowsIncumbent(input: DaemonPidCheckInput, probe: (pid: number) =
  *    changing across every retry, stand down conservatively rather than clobbering an active contender.
  */
 function findPosixIncumbent(input: DaemonPidCheckInput, inspection: IncumbentInspection): e.Option.Option<Incumbent> {
-  const probe = inspection.probePid !== undefined ? inspection.probePid : probePid;
-  const programOf = inspection.readProgram !== undefined ? inspection.readProgram : readProgram;
-  const probeSocket = inspection.probeSocket !== undefined ? inspection.probeSocket : probeUnixSocket;
-  const sockets = socketsOf(input);
+  const { probePid: probe, readProgram: programOf, probeSocket, sockets } = inspection;
 
   for (let attempt = 0; attempt < MAX_PID_FILE_RECHECKS; attempt++) {
     const maybeSocket = findSocketIncumbent({ sockets, pidFile: input.pidFile, probeSocket, probePid: probe });
@@ -167,10 +167,8 @@ function findPosixIncumbent(input: DaemonPidCheckInput, inspection: IncumbentIns
 }
 
 /** Reports an active incumbent without acquiring the startup lock. */
-export function findIncumbent(input: DaemonPidCheckInput, inspection: IncumbentInspection = {}): e.Option.Option<Incumbent> {
-  if (process.platform === "win32") {
-    return findWindowsIncumbent(input, inspection.probePid !== undefined ? inspection.probePid : probePid);
-  }
+export function findIncumbent(input: DaemonPidCheckInput, inspection: IncumbentInspection = defaultIncumbentInspection(input)): e.Option.Option<Incumbent> {
+  if (process.platform === "win32") return findWindowsIncumbent(input, inspection.probePid);
   return findPosixIncumbent(input, inspection);
 }
 
@@ -181,16 +179,16 @@ function exitStandingDown(input: DaemonPidCheckInput, incumbent: Incumbent): nev
   process.exit(0);
 }
 
-function readBusyHolder(input: DaemonPidCheckInput, lockFile: string): e.Option.Option<Incumbent> {
+function readBusyHolder(input: DaemonPidCheckInput, sockets: ReadonlyArray<string>, lockFile: string): e.Option.Option<Incumbent> {
   const maybeLockPid = e.Option.filter(readPid(lockFile), (pid) => pid !== process.pid && mayBeRunning(pid));
   if (e.Option.isSome(maybeLockPid)) return e.Option.some({ _tag: "Pid", pid: maybeLockPid.value });
-  const maybeSocket = findSocketIncumbent({ sockets: socketsOf(input), pidFile: input.pidFile, probeSocket: probeUnixSocket, probePid });
+  const maybeSocket = findSocketIncumbent({ sockets, pidFile: input.pidFile, probeSocket: probeUnixSocket, probePid });
   if (e.Option.isSome(maybeSocket)) return maybeSocket;
   const maybeFilePid = e.Option.filter(readPid(input.pidFile), (pid) => pid !== process.pid && mayBeRunning(pid));
   return e.Option.map(maybeFilePid, (pid): Incumbent => ({ _tag: "Pid", pid }));
 }
 
-function acquirePosixLockOrStandDown(input: DaemonPidCheckInput): void {
+function acquirePosixLockOrStandDown(input: DaemonPidCheckInput, sockets: ReadonlyArray<string>): void {
   if (!isPosix) return;
   const resolved = path.resolve(input.pidFile);
   if (heldLocks.has(resolved)) return;
@@ -207,7 +205,7 @@ function acquirePosixLockOrStandDown(input: DaemonPidCheckInput): void {
     }
     if (acquired._tag === "Unavailable") return;
 
-    const maybeHolder = readBusyHolder(input, lockFile);
+    const maybeHolder = readBusyHolder(input, sockets, lockFile);
     if (e.Option.isSome(maybeHolder)) exitStandingDown(input, maybeHolder.value);
     if (Date.now() >= deadline) exitStandingDown(input, { _tag: "ActiveSocket" });
     Bun.sleepSync(LOCK_CONTENTION_POLL_MS);
@@ -220,9 +218,9 @@ function acquirePosixLockOrStandDown(input: DaemonPidCheckInput): void {
  * the incumbent's sockets. On macOS and Linux, holds an exclusive kernel lock on `${pidFile}.lock` for this process's
  * lifetime so simultaneous starts serialize atomically before sockets are bound.
  */
-export function standDownIfAnotherServes(input: DaemonPidCheckInput): void {
-  acquirePosixLockOrStandDown(input);
-  const maybeIncumbent = findIncumbent(input);
+export function standDownIfAnotherServes(input: DaemonPidCheckInput, sockets: ReadonlyArray<string> = [input.served]): void {
+  acquirePosixLockOrStandDown(input, sockets);
+  const maybeIncumbent = findIncumbent(input, defaultIncumbentInspection(input, sockets));
   if (e.Option.isNone(maybeIncumbent)) return;
   exitStandingDown(input, maybeIncumbent.value);
 }
@@ -261,19 +259,15 @@ export function holdPidFile(pidFile: string): void {
  * Checks whether a legacy 0.7.0 daemon named in `input.pidFile` still serves `input.served`.
  * Unlike `findIncumbent`, a missing legacy pidfile never matches another daemon already serving the socket.
  */
-function findLegacyIncumbent(input: DaemonPidCheckInput, inspection: IncumbentInspection = {}): e.Option.Option<Incumbent> {
-  if (process.platform === "win32") {
-    return findWindowsIncumbent(input, inspection.probePid !== undefined ? inspection.probePid : probePid);
-  }
-  const probe = inspection.probePid !== undefined ? inspection.probePid : probePid;
-  const programOf = inspection.readProgram !== undefined ? inspection.readProgram : readProgram;
-  const probeSocket = inspection.probeSocket !== undefined ? inspection.probeSocket : probeUnixSocket;
+function findLegacyIncumbent(input: DaemonPidCheckInput, inspection: IncumbentInspection = defaultIncumbentInspection(input)): e.Option.Option<Incumbent> {
+  if (process.platform === "win32") return findWindowsIncumbent(input, inspection.probePid);
+  const { probePid: probe, readProgram: programOf, probeSocket, sockets } = inspection;
   const maybePid = readPid(input.pidFile);
   if (e.Option.isNone(maybePid)) return e.Option.none();
   const pid = maybePid.value;
   if (pid === process.pid || !mayBeRunning(pid, probe)) return e.Option.none();
 
-  for (const socketPath of socketsOf(input)) {
+  for (const socketPath of sockets) {
     const result = probeSocket(socketPath);
     if (result._tag === "Listening") {
       if (e.Option.isNone(result.maybePeerPid) || e.Option.contains(result.maybePeerPid, pid)) {

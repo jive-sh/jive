@@ -15,14 +15,9 @@ const LOCK_EX = 2;
 const LOCK_NB = 4;
 
 export type SocketProbeResult =
-  | { readonly _tag: "Listening"; readonly maybePeerPid: e.Option.Option<number> }
-  | { readonly _tag: "NotListening" }
-  | { readonly _tag: "Unknown" };
+  { readonly _tag: "Listening"; readonly maybePeerPid: e.Option.Option<number> } | { readonly _tag: "NotListening" } | { readonly _tag: "Unknown" };
 
-export type FileLockResult =
-  | { readonly _tag: "Acquired"; readonly fd: number }
-  | { readonly _tag: "Busy" }
-  | { readonly _tag: "Unavailable" };
+export type FileLockResult = { readonly _tag: "Acquired"; readonly fd: number } | { readonly _tag: "Busy" } | { readonly _tag: "Unavailable" };
 
 const readPeerPid = e.Option.liftThrowable(getPeerPidFromFd);
 
@@ -143,11 +138,9 @@ export function tryAcquireFileLock(lockFile: string): FileLockResult {
     return { _tag: "Unavailable" };
   }
   const { flock } = posixLibrary();
-  let ret = -1;
   let maybeErrno: e.Option.Option<number> = e.Option.none();
   for (let attempt = 0; attempt < 5; attempt++) {
-    ret = flock(fd, LOCK_EX | LOCK_NB);
-    if (ret === 0) return { _tag: "Acquired", fd };
+    if (flock(fd, LOCK_EX | LOCK_NB) === 0) return { _tag: "Acquired", fd };
     maybeErrno = readErrno();
     if (!e.Option.contains(maybeErrno, osConstants.errno.EINTR)) break;
   }

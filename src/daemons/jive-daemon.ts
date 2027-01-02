@@ -33,12 +33,7 @@ standDownIfStillServedAfter({
   served: paths.daemonSocket,
   waitMs: LEGACY_DAEMON_EXIT_WAIT_MS,
 });
-standDownIfAnotherServes({
-  daemonName: DAEMON_NAME,
-  pidFile: paths.daemonPidFile,
-  served: paths.agentSocket,
-  sockets: [paths.agentSocket, paths.daemonSocket],
-});
+standDownIfAnotherServes({ daemonName: DAEMON_NAME, pidFile: paths.daemonPidFile, served: paths.agentSocket }, [paths.agentSocket, paths.daemonSocket]);
 
 // Takes this daemon's registration away with it if this copy of jive is ever uninstalled.
 exitWhenUninstalled();

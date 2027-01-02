@@ -105,7 +105,7 @@ function startOldDaemon({ label, pidFile, socketPath }: { readonly label: string
         'const fs = require("node:fs");',
         'const path = require("node:path");',
         `fs.mkdirSync(path.dirname(${JSON.stringify(socketPath)}), { recursive: true });`,
-        `const listener = Bun.listen({ unix: ${JSON.stringify(socketPath)}, socket: {} });`,
+        `const listener = Bun.listen({ unix: ${JSON.stringify(socketPath)}, socket: { data() {} } });`,
         `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
         "setInterval(() => {}, 1000);",
         'process.on("SIGTERM", () => setTimeout(() => { listener.stop(true); process.exit(0); }, 1500));',
@@ -221,7 +221,7 @@ test.skipIf(!built)(
 test("a 0.7.0 daemon still running after the wait makes jive-daemon stand down, exiting zero", async () => {
   const pidFile = path.join(scratch, "still-running.pid");
   const socketPath = path.join(scratch, "old-agent.sock");
-  const listener = Bun.listen({ unix: socketPath, socket: {} });
+  const listener = Bun.listen({ unix: socketPath, socket: { data() {} } });
   // This test process stands in for the 0.7.0 daemon that never exits.
   writeFileSync(pidFile, String(process.pid));
   const startedAt = Date.now();
