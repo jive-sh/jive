@@ -2,10 +2,37 @@ import { lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as e from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { canonicalJson, withDependency } from "./server-text";
 
 const registry = "https://registry.npmjs.org";
 const lockLimit = 700_000;
+
+/** Whom each of the action's requests asks, as a failure names it. */
+type Step = "npm's registry" | "GitHub's token service" | "Jive" | "the organization's server";
+
+/**
+ * Sends one request through Effect's HTTP client, following no redirect, adding no header and giving up after 10 seconds, and answers with
+ * whether its status is a success and the body as text.
+ */
+function send(step: Step, request: HttpClientRequest.HttpClientRequest): Promise<{ readonly ok: boolean; readonly text: string }> {
+  return e.Effect.runPromise(
+    e.pipe(
+      HttpClient.execute(request),
+      e.Effect.flatMap((response) => e.Effect.map(response.text, (text) => ({ ok: response.status >= 200 && response.status < 300, text }))),
+      e.Effect.timeout(e.Duration.seconds(10)),
+      e.Effect.provide(FetchHttpClient.layer),
+      e.Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+      // Sends only the headers each request sets: GitHub, npm, Jive and the organization's server get no trace headers.
+      e.Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      // A failed request's own error keeps the request, whose text holds its body: the manifest and the lock. Only the step is told.
+      e.Effect.catchCause(() => e.Effect.fail(new Error(`No answer from ${step}`))),
+    ),
+  );
+}
+
+/** A JSON request body, as the servers here read it. */
+const jsonBody = (body: unknown) => HttpClientRequest.bodyText(JSON.stringify(body), "application/json");
 
 /** One package of a bun.lock that npm serves: its name and version, then where it is from, which is empty for npm's own address. */
 const RegistryPackage = e.Schema.TupleWithRest(
@@ -80,14 +107,14 @@ async function prepare(root: string, input: { readonly package: string; readonly
   }
   if (e.Option.isNone(e.Schema.decodeUnknownOption(RegistryDependencies)(manifest))) throw new Error("Expected registry versions in the organization manifest");
   const pinned = withDependency({ manifest, text, name: input.package, version: input.version });
-  const registryResponse = await fetch(`${registry}/${encodeURIComponent(input.package)}/${encodeURIComponent(input.version)}`, {
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-  });
+  const registryResponse = await send(
+    "npm's registry",
+    HttpClientRequest.get(`${registry}/${encodeURIComponent(input.package)}/${encodeURIComponent(input.version)}`),
+  );
   if (!registryResponse.ok) throw new Error("The pinned package could not be read");
   // npm's document of the pinned version. The server installs the package by its manifest's `jive` block, and compares the
   // one it read with this one.
-  const published = e.Schema.decodeUnknownSync(JsonObject)(await registryResponse.json());
+  const published = e.Schema.decodeSync(e.Schema.fromJsonString(JsonObject))(registryResponse.text);
   if (published["name"] !== input.package || published["version"] !== input.version) throw new Error("The registry returned another package or version");
   if (Buffer.byteLength(pinned) > 100_000) throw new Error("The prepared manifest exceeds the result limit");
   const folder = await mkdtemp(join(tmpdir(), "jive-bun-lock-"));
@@ -139,12 +166,8 @@ async function idToken(audience: string): Promise<string> {
   const url = new URL(request.ACTIONS_ID_TOKEN_REQUEST_URL);
   if (url.protocol !== "https:") throw new Error("Expected GitHub's HTTPS token endpoint");
   url.searchParams.set("audience", audience);
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${request.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` },
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-  });
-  const maybeAnswer = e.Schema.decodeUnknownOption(e.Schema.Struct({ value: e.Schema.String }))(await response.json());
+  const response = await send("GitHub's token service", HttpClientRequest.bearerToken(HttpClientRequest.get(url), request.ACTIONS_ID_TOKEN_REQUEST_TOKEN));
+  const maybeAnswer = e.Schema.decodeOption(e.Schema.fromJsonString(e.Schema.Struct({ value: e.Schema.String })))(response.text);
   if (!response.ok || e.Option.isNone(maybeAnswer)) throw new Error("GitHub did not issue a job token");
   return maybeAnswer.value.value;
 }
@@ -158,14 +181,17 @@ if (import.meta.main) {
   const maybeManifest = e.Schema.decodeOption(e.Schema.fromJsonString(OrganizationManifest))(await regular(join(root, "package.json"), 100_000));
   if (e.Option.isNone(maybeManifest)) throw new Error("Invalid organization name");
   const organization = maybeManifest.value.jive.organization.name;
-  const directory = await fetch("https://api.jive.sh/api/query", {
-    method: "POST",
-    redirect: "error",
-    signal: AbortSignal.timeout(10_000),
-    headers: { Authorization: `Bearer ${await idToken("https://api.jive.sh")}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ path: "organizationBuildPlan:authenticatedUrl", format: "json", args: [{ name: organization }] }),
-  });
-  const maybeFound = e.Schema.decodeUnknownOption(e.Schema.Struct({ status: e.Schema.Literal("success"), value: e.Schema.String }))(await directory.json());
+  const directory = await send(
+    "Jive",
+    e.pipe(
+      HttpClientRequest.post("https://api.jive.sh/api/query"),
+      HttpClientRequest.bearerToken(await idToken("https://api.jive.sh")),
+      jsonBody({ path: "organizationBuildPlan:authenticatedUrl", format: "json", args: [{ name: organization }] }),
+    ),
+  );
+  const maybeFound = e.Schema.decodeOption(e.Schema.fromJsonString(e.Schema.Struct({ status: e.Schema.Literal("success"), value: e.Schema.String })))(
+    directory.text,
+  );
   if (!directory.ok || e.Option.isNone(maybeFound)) throw new Error("Organization server lookup failed");
   const target = new URL(maybeFound.value.value);
   if (
@@ -183,14 +209,8 @@ if (import.meta.main) {
   target.pathname = "/ci/dependencies/lock";
   const token = await idToken(`jive-organization:${organization}`);
   for (let attempt = 0; attempt < 8; attempt++) {
-    const response = await fetch(target, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(result),
-    });
-    const maybeAnswer = e.Schema.decodeUnknownOption(e.Schema.Struct({ status: e.Schema.Literals(["accepted", "unbound"]) }))(await response.json());
+    const response = await send("the organization's server", e.pipe(HttpClientRequest.post(target), HttpClientRequest.bearerToken(token), jsonBody(result)));
+    const maybeAnswer = e.Schema.decodeOption(e.Schema.fromJsonString(e.Schema.Struct({ status: e.Schema.Literals(["accepted", "unbound"]) })))(response.text);
     const saysItIs = (status: "accepted" | "unbound") => e.Option.exists(maybeAnswer, (answer) => answer.status === status);
     if (response.ok && saysItIs("accepted")) break;
     if (!saysItIs("unbound") || attempt === 7) throw new Error("Organization server refused the prepared lock");

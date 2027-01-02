@@ -4,8 +4,11 @@ Writes the Jive design page, `design/jive_design.html` in this repository, which
 is public, so the page's source (`design.json`) and its generator live here, beside the CLI.
 
 ```sh
-bun run --cwd design generate
+bun design/src/index.ts
 ```
+
+It is a folder of jive, not a package of its own: it uses jive's dependencies, and jive's audit runs its tests and type
+check on the base target (`audit:design` in `package.json`).
 
 The page's Packages section reads every Jive package folder, so the generator runs only when this repository is checked
 out at `packages/@jive-sh/jive` in a monorepo, and reads that monorepo's `packages/`. Run from a clone of

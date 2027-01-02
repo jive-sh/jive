@@ -303,7 +303,7 @@ describe("BunImpl.installPublishedDependencies", () => {
       expect(existsSync(postinstallMarker)).toBe(false);
       expect(readdirSync(jiveHomePaths(home).abstractsDirectory)).toEqual([]);
     } finally {
-      server.stop(true);
+      await server.stop(true);
     }
   }, 30_000);
 });

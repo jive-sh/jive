@@ -15,29 +15,32 @@ import { ThroughDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
  * token it ends with. It never reaches a server: signing in goes through the daemon only.
  */
 
-const layer = e.pipe(
-  SessionImpl.Layer,
-  e.Layer.provideMerge(ThroughDaemonSignInRouteImpl.Layer),
-  e.Layer.provideMerge(
-    TerminalSignInPromptImpl.mockLayer({
-      *show(page) {
-        yield* e.Effect.sync(() => console.log(`page ${page.loginUrl}`));
-      },
-    }),
-  ),
-  e.Layer.provideMerge(DaemonClientImpl.Layer),
-  e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
-  e.Layer.provideMerge(JiveServerImpl.mockLayer({})),
-  e.Layer.provideMerge(OSPlatformImpl.Layer),
-  e.Layer.provideMerge(BunServices.layer),
-);
-
-const session = await e.Effect.runPromise(
-  e.pipe(
+const program = e.Effect.gen(function* () {
+  const stdio = yield* e.Stdio.Stdio;
+  // The test reads these lines from stdout, so a write that fails ends the program.
+  const printLine = (line: string) => e.Effect.orDie(e.Stream.run(e.Stream.make(`${line}\n`), stdio.stdout()));
+  const layer = e.pipe(
+    SessionImpl.Layer,
+    e.Layer.provideMerge(ThroughDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(
+      TerminalSignInPromptImpl.mockLayer({
+        *show(page) {
+          yield* printLine(`page ${page.loginUrl}`);
+        },
+      }),
+    ),
+    e.Layer.provideMerge(DaemonClientImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(JiveServerImpl.mockLayer({})),
+    e.Layer.provideMerge(OSPlatformImpl.Layer),
+  );
+  const session = yield* e.pipe(
     e.Effect.gen(function* () {
       return yield* (yield* modules.session).signIn();
     }),
     e.Effect.provide(layer),
-  ),
-);
-console.log(`signed in ${session.sessionToken}`);
+  );
+  yield* printLine(`signed in ${session.sessionToken}`);
+});
+
+await e.Effect.runPromise(e.pipe(program, e.Effect.provide(BunServices.layer)));

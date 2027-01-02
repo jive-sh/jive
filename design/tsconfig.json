@@ -1,24 +1,5 @@
 {
-  "compilerOptions": {
-    "lib": ["ESNext"],
-    "target": "ESNext",
-    "module": "Preserve",
-    "moduleDetection": "force",
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true,
-    "noEmit": true,
-    "strict": true,
-    "skipLibCheck": true,
-    "noUncheckedIndexedAccess": true,
-    "noImplicitOverride": true,
-    "types": ["bun"]
-  },
-  "include": [
-    "src/**/*.ts", "test/**/*.ts"
-  ],
-  "exclude": [
-    "dist",
-    "node_modules"
-  ]
+  // design takes jive's own dependencies, from the root's install.
+  "extends": "jive-abstract-library/tsconfig.json",
+  "include": ["src/**/*.ts", "test/**/*.ts"]
 }
