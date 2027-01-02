@@ -12,9 +12,11 @@ import { ThroughDaemonCreateCacheImpl } from "./create-cache/through-daemon";
 import { WatchedCreateCacheImpl } from "./create-cache/watched";
 import { DaemonClientImpl } from "./daemon-client/impl";
 import { ExtensionDaemonImpl } from "./extension-daemon/impl";
+import { FirstCommitImpl } from "./first-commit/impl";
 import { ConvexLiveQueryImpl } from "./live-query/convex";
 import { GitImpl } from "./git/impl";
 import { GitHubImpl } from "./github/impl";
+import { InitialRepositoryImpl } from "./initial-repository/impl";
 import { JiveServerImpl } from "./jive-server/impl";
 import { MachineCheckInImpl } from "./machine-check-in/impl";
 import { MachineIdentityImpl } from "./machine-identity/impl";
@@ -41,12 +43,13 @@ import { ToolStateImpl } from "./tool-state/impl";
 
 /** What the session signs in through: the server, and in a CI/CD job the job's identity. */
 const serverLayer = e.pipe(GitHubActionsIdentityImpl.Layer, e.Layer.provideMerge(JiveServerImpl.Layer), e.Layer.provideMerge(FetchHttpClient.layer));
+const firstCommitLayer = e.pipe(FirstCommitImpl.Layer, e.Layer.provideMerge(GitImpl.Layer), e.Layer.provideMerge(InitialRepositoryImpl.Layer));
 
 export const ModulesLayer = e.pipe(
   AbstractsImpl.Layer,
   e.Layer.provideMerge(AbstractCreateCodeImpl.Layer),
   e.Layer.provideMerge(ThroughDaemonCreateCacheImpl.Layer),
-  e.Layer.provideMerge(GitImpl.Layer),
+  e.Layer.provideMerge(firstCommitLayer),
   e.Layer.provideMerge(GitHubImpl.Layer),
   e.Layer.provideMerge(BunImpl.Layer),
   e.Layer.provideMerge(CommandEchoImpl.Layer),

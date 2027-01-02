@@ -2,7 +2,11 @@ import * as e from "effect";
 import type { EffectGen } from "effective-modules";
 import * as path from "node:path";
 import { Cli, OSPlatform, SPAWN_PROCESS_DEFAULTS, daemonStatuses, repairDaemonRecords, upgrade } from "jive-abstract-library";
-import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate } from "jive-abstract-abstraction";
+import { CreateInput, JiveAccount, createInputs, renderTemplate, type AbstractCreate, type TemplateFile } from "jive-abstract-abstraction";
+import { completeCreate, createOperation, repositoryUsage } from "@/create-repository-words";
+import { loadCreatedPackage } from "@/create-repository";
+import { creationMarker } from "@/modules/git/first-commit";
+import type { FirstCommitSelection } from "@/modules/first-commit/interface";
 import { userLogout, userWhoami } from "@/user-commands";
 import { orgInitCommand } from "@/org-init-command";
 import { twoFactorCommands } from "@/two-factor-commands";
@@ -21,7 +25,6 @@ import {
   checkChoiceValue,
   isAbstractName,
   newPackageName,
-  parseCreateArguments,
   pinAbstractDependency,
 } from "@/modules/abstracts/new-package";
 import { LinkResult, LinkScope, type WorkspaceLink } from "@/modules/bun/interface";
@@ -49,7 +52,7 @@ import {
   type ResolvedFlagOccurrence,
 } from "@/modules/org-connectors/schema-args";
 import type { OrganizationRepositoryRequest } from "@/modules/organizations/repository";
-import { LoadOutcome } from "@/modules/git/interface";
+import { LoadOutcome, type LoadedSubmodule } from "@/modules/git/interface";
 import { organizationKeyFailure, type OrganizationSshKey } from "@/modules/organization-key/interface";
 import { jiveServerFailure } from "@/modules/jive-server/interface";
 import { isCiContext } from "@/modules/session/ci-context";
@@ -133,40 +136,57 @@ In both cases, Jive runs ${TOOL_NAME} init in the loaded repository.`,
           }
           // The identity and the sign-in come before anything is written, so either failing leaves the workspace as it was.
           const gitIdentity = yield* workspaceGitIdentity();
-          const git = yield* modules.git;
-          const { packageName, location, outcome } = yield* git.loadAsSubmodule(chosenRepo, organization);
-          yield* e.Effect.log(
-            e.pipe(
-              outcome,
-              LoadOutcome.$match({
-                Cloned: () => `Cloned ${org}/${repo} and staged it as a submodule`,
-                Adopted: () => `Added the checkout of ${org}/${repo} already there as a submodule and staged it`,
-                AlreadyLoaded: () => `${org}/${repo} is already the submodule there`,
-              }),
-            ),
-          );
-          const { workspaceRoot, repositories } = yield* workspaceRepositories();
-          // The workspace's .gitmodules, which the new entry joined: its other GitHub URLs move to https too, unstaged.
-          const rewritten = yield* git.useHttpsSubmoduleUrls(workspaceRoot);
-          if (rewritten > 0)
-            yield* e.Effect.log(`Moved ${rewritten} other submodule URL${rewritten === 1 ? "" : "s"} in ${path.join(workspaceRoot, ".gitmodules")} to https`);
-          const bun = yield* modules.bun;
-          yield* bun.install({ directory: location.absolutePath, packageName, workspaceRoot, repositories });
-          yield* logLinks({
-            workspaceRoot,
-            links: yield* bun.linkWorkspace({ repositories, scope: LinkScope.Touching({ directory: location.absolutePath }) }),
-          });
-          yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity), resolveKey, fromProfile: false });
+          const submodule = yield* (yield* modules.git).loadAsSubmodule(chosenRepo, organization, e.Option.none());
+          yield* finishPackageLoad({ repo: chosenRepo, submodule, gitIdentity, resolveKey });
         },
       }),
   });
 
-const packageCommands = {
+function finishPackageLoad(input: {
+  readonly repo: RepoIdentifier;
+  readonly submodule: LoadedSubmodule;
+  readonly gitIdentity: GitIdentity;
+  readonly resolveKey: ResolveKey;
+}) {
+  return e.Effect.gen(function* () {
+    const {
+      repo: { org, repo },
+      submodule: { packageName, location, outcome },
+      gitIdentity,
+      resolveKey,
+    } = input;
+    const git = yield* modules.git;
+    yield* e.Effect.log(
+      e.pipe(
+        outcome,
+        LoadOutcome.$match({
+          Cloned: () => `Cloned ${org}/${repo} and staged it as a submodule`,
+          Adopted: () => `Added ${org}/${repo} as a submodule and kept the local files at ${location.relativePath}`,
+          AlreadyLoaded: () => `${org}/${repo} is already the submodule there`,
+        }),
+      ),
+    );
+    const { workspaceRoot, repositories } = yield* workspaceRepositories();
+    // The workspace's .gitmodules, which the new entry joined: its other GitHub URLs move to https too, unstaged.
+    const rewritten = yield* git.useHttpsSubmoduleUrls(workspaceRoot);
+    if (rewritten > 0)
+      yield* e.Effect.log(`Moved ${rewritten} other submodule URL${rewritten === 1 ? "" : "s"} in ${path.join(workspaceRoot, ".gitmodules")} to https`);
+    const bun = yield* modules.bun;
+    yield* bun.install({ directory: location.absolutePath, packageName, workspaceRoot, repositories });
+    yield* logLinks({
+      workspaceRoot,
+      links: yield* bun.linkWorkspace({ repositories, scope: LinkScope.Touching({ directory: location.absolutePath }) }),
+    });
+    yield* initialize({ directory: location.absolutePath, maybeGitIdentity: e.Option.some(gitIdentity), resolveKey, fromProfile: false });
+  });
+}
+
+const packageCommands = (canonical: boolean) => ({
   create: Cli.passThroughCommand({
     description: `Create a package from an abstraction
 
 ${TOOL_NAME} pkg create [<kind>] [--repository <owner>/<name>] [--<input> <value> ...]
-
+${canonical ? `\n${repositoryUsage}\n` : ""}
 Run ${TOOL_NAME} pkg create to browse abstractions on npm and answer the prompts.
 For example, ${TOOL_NAME} pkg create library uses jive-abstract-library and
 ${TOOL_NAME} pkg create agentic workflow uses jive-abstract-agentic-workflow.
@@ -174,7 +194,7 @@ Jive puts the new package in packages/<package-name>.`,
     maybeComplete: e.Option.some(function* (words) {
       const { index } = yield* completionSnapshot({});
       const packages = index.packages.filter((pkg) => pkg.kind === "abstraction").filter((pkg) => isAbstractName(pkg.name));
-      return completeAssignments(words, ({ typed, current }) => {
+      const ordinary = ({ typed, current }: Cli.PassThroughWords) => {
         const position = createPosition({ typed, current });
         if (position._tag === "Kind") return nextKindWords({ packages, kindWords: position.kindWords });
         const name = `${ABSTRACT_NAME_PREFIX}${position.kindWords.join("-")}`;
@@ -182,19 +202,44 @@ Jive puts the new package in packages/<package-name>.`,
           e.Array.findFirst(packages, (pkg) => pkg.name === name),
           { onNone: () => [], onSome: (cached) => inputCandidates({ cached, flagWords: position.flagWords, current }) },
         );
-      });
+      };
+      return completeAssignments(words, (input) => (canonical ? completeCreate(input, ordinary) : ordinary(input)));
     }),
     *run({ args }) {
       // Scoped so what loading the create code unpacked stays until its hook has run.
       yield* e.Effect.scoped(
         e.Effect.gen(function* () {
-          const { kindWords, flags } = yield* fromResult(parseCreateArguments(args), "arguments");
-          const abstractName = kindWords.length > 0 ? yield* fromResult(abstractNameForKind(kindWords), "kind") : yield* chooseKind();
-          const { workspaceRoot } = yield* e.pipe(
+          const operation = yield* fromResult(createOperation({ args, canonical }), "arguments");
+          if (operation._tag === "Retry" || e.Option.isSome(operation.maybeDestination)) yield* requirePersonalWorkspace("pkg create");
+          const workspace = e.pipe(
             e.Effect.gen(function* () {
               return yield* (yield* modules.toolState).assertInWorkspace();
             }),
             e.Effect.mapError(BadPreconditionsError.fromNotInWorkspaceError),
+          );
+          const setup = (selection: FirstCommitSelection, gitIdentity: GitIdentity, workspaceRoot: string, maybeGeneration: e.Option.Option<string>) =>
+            e.Effect.gen(function* () {
+              const submodule = yield* loadCreatedPackage({ workspaceRoot, selection, maybeGeneration });
+              const { repo } = selection;
+              const resume = () =>
+                e.Effect.logWarning(
+                  `The repository is already attached. To finish installation and linking, run ${TOOL_NAME} pkg load ${repo.org} ${repo.repo}`,
+                );
+              yield* e.pipe(
+                finishPackageLoad({ repo, submodule, gitIdentity, resolveKey: yield* workspaceKeys() }),
+                e.Effect.tapError(resume),
+                e.Effect.onInterrupt(resume),
+              );
+            });
+          if (operation._tag === "Retry") {
+            const { workspaceRoot } = yield* workspace;
+            return yield* setup(operation.selection, yield* workspaceGitIdentity(), workspaceRoot, e.Option.none());
+          }
+          const { kindWords, flags } = operation.inputs;
+          const abstractName = kindWords.length > 0 ? yield* fromResult(abstractNameForKind(kindWords), "kind") : yield* chooseKind();
+          const { workspaceRoot } = yield* workspace;
+          const maybeSetup = yield* e.Effect.transposeOption(
+            e.Option.map(operation.maybeDestination, (destination) => e.Effect.map(workspaceGitIdentity(), (gitIdentity) => ({ destination, gitIdentity }))),
           );
           const { abstract, askedInputs, maybeCreateCode, optionsFromCache } = yield* createSource({ abstractName, workspaceRoot });
           const inputNames = askedInputs.map(({ name }) => name);
@@ -222,7 +267,9 @@ Jive puts the new package in packages/<package-name>.`,
             });
           }
           // A --repository in the wrong shape is refused before anything is asked.
-          const maybeGivenRepository = yield* e.Effect.transposeOption(e.Option.map(e.Record.get(flags, REPOSITORY_INPUT), repositoryArgument));
+          const maybeGivenRepository = e.Option.isSome(maybeSetup)
+            ? e.Option.some({ owner: maybeSetup.value.destination.repo.org, name: maybeSetup.value.destination.repo.repo })
+            : yield* e.Effect.transposeOption(e.Option.map(e.Record.get(flags, REPOSITORY_INPUT), repositoryArgument));
           const inputs: Record<string, string> = {};
           for (const { name, input } of askedInputs) {
             const maybeFlag = e.Record.get(flags, name);
@@ -244,20 +291,10 @@ Jive puts the new package in packages/<package-name>.`,
           const packageName = yield* fromResult(newPackageName(files), "inputs");
           const relativeDestination = packageRelativePath(packageName);
           const destination = path.join(workspaceRoot, relativeDestination);
-          const fs = yield* e.FileSystem.FileSystem;
-          const fsFailure = ({ message }: { readonly message: string }) =>
-            BadPreconditionsError.fromInternalError(`Cannot write ${relativeDestination}`, message);
-          if (yield* e.pipe(fs.exists(destination), e.Effect.mapError(fsFailure))) {
-            return yield* new BadPreconditionsError({
-              cause: `${relativeDestination} already exists`,
-              fix: `Remove it, or create the package under another name`,
-            });
-          }
-          for (const file of files) {
-            const target = path.join(destination, ...file.path.split("/"));
-            yield* e.pipe(fs.makeDirectory(path.dirname(target), { recursive: true }), e.Effect.mapError(fsFailure));
-            yield* e.pipe(fs.writeFileString(target, file.contents), e.Effect.mapError(fsFailure));
-          }
+          const generation = yield* writeNewPackage(workspaceRoot, relativeDestination, files, e.Option.isSome(maybeSetup));
+          // Hooks can fail after creating external resources. Keep the repository choice with the rendered folder even then.
+          const repo = e.Option.isSome(maybeSetup) ? maybeSetup.value.destination.repo : new RepoIdentifier(repository.owner, repository.name);
+          yield* (yield* modules.git).recordCreatedPackage({ workspaceRoot, packageName, repo, generation });
           const isOrganization = abstractName === "jive-abstract-organization";
           let maybeManagedOrganization = e.Option.none<string>();
           if (e.Option.isSome(maybeCreateCode)) {
@@ -268,6 +305,9 @@ Jive puts the new package in packages/<package-name>.`,
               e.Effect.gen(() => createCode.afterTemplate({ inputs, packageDirectory: destination })),
               e.Effect.provideService(JiveAccount, {
                 *createOrganization(organization) {
+                  if (e.Option.isSome(maybeSetup) && organization.hosting === "managed") {
+                    return yield* e.Effect.fail("Use organization setup to choose the infrastructure repository.");
+                  }
                   const { url } = yield* e.pipe(
                     e.Effect.gen(() => organizations.create(organization)),
                     e.Effect.mapError(({ reason }) => reason),
@@ -283,16 +323,22 @@ Jive puts the new package in packages/<package-name>.`,
                     cause: `${abstract.name}'s post-template hook failed: ${reason}`,
                     fix: e.Option.match(maybeManagedOrganization, {
                       onSome: (name) => `Keep ${relativeDestination}. ${name} already exists. ${organizationRepositoryGuidance({ name, repository })}`,
-                      onNone: () =>
-                        isOrganization
+                      onNone: () => {
+                        if (e.Option.isSome(maybeSetup)) return `Keep ${relativeDestination} and check the hook's work. Repository setup has not started.`;
+                        return isOrganization
                           ? `The rendered package is at ${relativeDestination}. Check https://jive.sh/organizations before retrying creation.`
-                          : `${relativeDestination} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`,
+                          : `${relativeDestination} holds the rendered template and whatever the hook wrote before it failed; remove it before creating the package again`;
+                      },
                     }),
                   }),
               ),
             );
           }
           const created = `Created ${packageName} at ${relativeDestination} (${files.length} file${files.length === 1 ? "" : "s"}).`;
+          if (e.Option.isSome(maybeSetup)) {
+            yield* e.Effect.log(created);
+            return yield* setup({ ...maybeSetup.value.destination, packageName }, maybeSetup.value.gitIdentity, workspaceRoot, e.Option.some(generation));
+          }
           const loadHint = `Run \`${TOOL_NAME} pkg load ${repository.owner} ${repository.name}\` to add the repository to this workspace.`;
           if (e.Option.isSome(maybeManagedOrganization)) {
             yield* e.Effect.log(`${created}\n${loadHint}`);
@@ -343,7 +389,7 @@ Jive puts the new package in packages/<package-name>.`,
       }),
     ),
   ),
-};
+});
 
 const accountCommands = {
   login: Cli.command({
@@ -735,7 +781,7 @@ The separate --workflow flag selects a workflow binding.`,
 }
 
 const pkg = Cli.group("Create, load and manage workspace packages", {
-  ...packageCommands,
+  ...packageCommands(true),
   load: loadCommand(["pkg", "load"]),
 });
 
@@ -747,7 +793,7 @@ const user = Cli.group("Sign in, sign out and show your account", {
 
 export const jive = Cli.make(
   TOOL_NAME,
-  Cli.withAliases({ ...rootCommands, pkg, user }, { load: loadCommand(["load"]), ...packageCommands, ...accountCommands }),
+  Cli.withAliases({ ...rootCommands, pkg, user }, { load: loadCommand(["load"]), ...packageCommands(false), ...accountCommands }),
 );
 
 const decodeJson = e.Schema.decodeUnknownEffect(e.Schema.fromJsonString(e.Schema.Unknown));
@@ -1094,6 +1140,55 @@ function* finishOrganizationRepository(input: OrganizationRepositoryRequest & { 
     case "needsChoice":
       return yield* e.Effect.log(`${selection.reason} ${organizationRepositoryGuidance(input)}`);
   }
+}
+
+/** Claim the package folder exclusively. Inspect each parent before descending, including the scope of a scoped package. */
+function* writeNewPackage(workspaceRoot: string, relativeDestination: string, files: ReadonlyArray<TemplateFile>, reserveRepository: boolean) {
+  const fs = yield* e.FileSystem.FileSystem;
+  const cannotWrite = () =>
+    new BadPreconditionsError({
+      cause: `Jive could not write ${relativeDestination} without replacing existing files`,
+      fix: "Check the folder permissions and move any existing work aside before retrying",
+    });
+  const folder = (relative: string, mode: "shared" | "new") =>
+    e.Effect.gen(function* () {
+      const directory = path.join(workspaceRoot, relative);
+      const found = yield* e.Effect.result(fs.lstat(directory));
+      if (e.Result.isFailure(found)) {
+        if (found.failure.reason._tag !== "NotFound") return yield* cannotWrite();
+        return yield* e.Effect.mapError(fs.makeDirectory(directory), cannotWrite);
+      }
+      if (mode === "new") {
+        return yield* new BadPreconditionsError({
+          cause: `${relative} already exists`,
+          fix: "Choose another package name or move the existing entry aside before retrying",
+        });
+      }
+      if (found.success.type !== "Directory") {
+        return yield* new BadPreconditionsError({
+          cause: `Jive cannot create ${relativeDestination} because ${relative} is a link or a file`,
+          fix: `Use a regular folder at ${relative} and try again`,
+        });
+      }
+    });
+  let parent = "";
+  for (const part of relativeDestination.split("/").slice(0, -1)) {
+    parent = path.posix.join(parent, part);
+    yield* folder(parent, "shared");
+  }
+  yield* folder(relativeDestination, "new");
+  const generation = crypto.randomUUID();
+  if (reserveRepository) yield* folder(path.posix.join(relativeDestination, creationMarker(generation)), "new");
+  for (const file of files) {
+    let directory = relativeDestination;
+    for (const part of file.path.split("/").slice(0, -1)) {
+      directory = path.posix.join(directory, part);
+      yield* folder(directory, "shared");
+    }
+    const target = path.join(workspaceRoot, relativeDestination, file.path);
+    yield* e.Effect.mapError(fs.writeFileString(target, file.contents, { flag: "wx" }), cannotWrite);
+  }
+  return generation;
 }
 
 /** A `--repository <owner>/<name>` value for `jive create`. */
