@@ -32,6 +32,8 @@ const ACTION_PATTERN = /^(?:[A-Za-z_$][A-Za-z0-9_$]{0,60}|[a-z][a-z0-9]*(?:-[a-z
 const ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const METHOD_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const CONNECTOR_PACKAGE_PREFIX = "jive-connector-";
+export const DISCONNECT_CONNECTOR_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
+export { ALIAS_PATTERN };
 
 const decodeJson = e.Schema.decodeUnknownResult(e.Schema.fromJsonString(e.Schema.Unknown));
 /** JSON's null, which a connector's schema may ask for. */
@@ -231,34 +233,63 @@ export function formatDeviceStepInstruction(step: Pick<DeviceStep, "verification
   });
 }
 
-export interface ParsedDisconnectArgs {
-  readonly target: string;
-  readonly forgetUnreadable: boolean;
-}
+export type ParsedDisconnectArgs = e.Data.TaggedEnum<{
+  Account: { readonly connector: string; readonly id: string };
+  Connector: { readonly connector: string; readonly yes: boolean };
+  ExplicitConnection: { readonly connection: string; readonly forgetUnreadable: boolean };
+}>;
+export const ParsedDisconnectArgs = e.Data.taggedEnum<ParsedDisconnectArgs>();
 
 export function parseDisconnectArgs(args: ReadonlyArray<string>): e.Result.Result<ParsedDisconnectArgs, string> {
   const positionals: Array<string> = [];
+  let yes = false;
   let forgetUnreadable = false;
   for (const word of args) {
+    if (word === "--yes") {
+      if (yes) return e.Result.fail("--yes was passed more than once");
+      yes = true;
+      continue;
+    }
     if (word === "--forget-unreadable") {
       if (forgetUnreadable) return e.Result.fail("--forget-unreadable was passed more than once");
       forgetUnreadable = true;
       continue;
     }
     if (word.startsWith("-")) {
-      return e.Result.fail(`unknown flag "${word}" (supported: --forget-unreadable)`);
+      return e.Result.fail(`unknown flag "${word}". See \`jive org <organization> disconnect --help\` for options`);
     }
     positionals.push(word);
   }
   const maybeTarget = e.Array.get(positionals, 0);
   if (e.Option.isNone(maybeTarget)) {
-    return e.Result.fail("give a connection to disconnect: `jive org <organization> disconnect <connector>[.<id>]`");
+    return e.Result.fail("give a connector name and, for one account, its nickname. See `jive org <organization> disconnect --help` for usage");
   }
-  const maybeExtra = e.Array.get(positionals, 1);
+  const target = maybeTarget.value;
+  const maybeId = e.Array.get(positionals, 1);
+  const maybeExtra = e.Array.get(positionals, 2);
   if (e.Option.isSome(maybeExtra)) {
     return e.Result.fail(`unexpected extra argument "${maybeExtra.value}"`);
   }
-  return e.Result.succeed({ target: maybeTarget.value, forgetUnreadable });
+  const explicit = target.includes(".") || target.includes(":");
+  if (yes && (e.Option.isSome(maybeId) || explicit)) {
+    return e.Result.fail("--yes is only for uninstalling a connector. Omit it to disconnect one account");
+  }
+  if (explicit) {
+    if (!isExplicitConnectionSpecifier(target) || (target.includes(".") && target.includes(":"))) {
+      return e.Result.fail(`invalid connection "${target}". Use <connector>.<id> or <mount>:<id>`);
+    }
+    if (e.Option.isSome(maybeId)) return e.Result.fail(`unexpected extra argument "${maybeId.value}"`);
+    return e.Result.succeed(ParsedDisconnectArgs.ExplicitConnection({ connection: target, forgetUnreadable }));
+  }
+  if (!DISCONNECT_CONNECTOR_PATTERN.test(target)) {
+    return e.Result.fail(`invalid connector "${target}". Give the connector name shown by the connectors command`);
+  }
+  if (forgetUnreadable) return e.Result.fail("--forget-unreadable requires an explicit <connector>.<id> or <mount>:<id>");
+  if (e.Option.isNone(maybeId)) return e.Result.succeed(ParsedDisconnectArgs.Connector({ connector: target, yes }));
+  if (!ALIAS_PATTERN.test(maybeId.value)) {
+    return e.Result.fail("give an account nickname of 1 to 64 letters, digits, hyphens or underscores, starting with a letter or digit");
+  }
+  return e.Result.succeed(ParsedDisconnectArgs.Account({ connector: target, id: maybeId.value }));
 }
 
 export function isExplicitConnectionSpecifier(value: string): boolean {
@@ -267,36 +298,6 @@ export function isExplicitConnectionSpecifier(value: string): boolean {
   const dot = value.indexOf(".");
   if (dot > 0 && dot < value.length - 1 && !value.includes(".", dot + 1) && !/\s/.test(value)) return true;
   return false;
-}
-
-/**
- * Resolves `<connector>[.<id>]` for `disconnect`: explicit `<connector>.<id>` or `<mount>:<id>` passes straight
- * through; a bare `<connector>` resolves unambiguously when that connector has exactly one active connection, and
- * refuses clearly listing all refs when multiple accounts exist.
- */
-export function resolveDisconnectTarget(input: { readonly target: string; readonly catalog: DiscoveredCatalog }): e.Result.Result<string, string> {
-  const trimmed = input.target.trim();
-  if (isExplicitConnectionSpecifier(trimmed)) {
-    return e.Result.succeed(trimmed);
-  }
-  if (trimmed.includes(".") || trimmed.includes(":")) {
-    return e.Result.fail(`invalid connection specifier "${input.target}"; expected <connector> or <connector>.<id>`);
-  }
-  const lower = trimmed.toLowerCase();
-  const stripped = lower.startsWith(CONNECTOR_PACKAGE_PREFIX) ? lower.slice(CONNECTOR_PACKAGE_PREFIX.length) : lower;
-  const maybeActive = e.pipe(
-    e.Array.findFirst(input.catalog.connectors, (entry) => entry.connector.toLowerCase() === stripped || entry.mount === trimmed),
-    e.Option.flatMap(({ connector, connections }) => e.Option.map(e.Array.head(connections), ({ ref }) => ({ connector, connections, ref }))),
-  );
-  if (e.Option.isNone(maybeActive)) {
-    return e.Result.fail(`no active connection found for connector "${input.target}"`);
-  }
-  const { connector, connections, ref } = maybeActive.value;
-  if (connections.length === 1) {
-    return e.Result.succeed(ref);
-  }
-  const refs = connections.map((conn) => conn.ref).join(", ");
-  return e.Result.fail(`connector "${connector}" has multiple active connections (${refs}); specify one as <connector>.<id>`);
 }
 
 export interface RawFlagOccurrence {
