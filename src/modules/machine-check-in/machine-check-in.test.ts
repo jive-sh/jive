@@ -110,6 +110,20 @@ describe("jive-daemon's check-in", () => {
     expect(existsSync(jiveHomePaths(home).machineKeyFile)).toBe(false);
   });
 
+  test("with a live or expired legacy pipeline session, sends nothing, makes no key, and preserves the session file", async () => {
+    for (const stored of [
+      { sessionToken: "job-live-session", expiresAt: Date.now() + 60_000, pipeline: true, fromALaterJive: true },
+      { sessionToken: "job-expired-session", expiresAt: 1, pipeline: true },
+    ]) {
+      storeSession(stored);
+      const before = readFileSync(jiveHomePaths(home).sessionFile, "utf8");
+      expect(await checkIn()).toBe("notSignedIn");
+      expect(readFileSync(jiveHomePaths(home).sessionFile, "utf8")).toBe(before);
+    }
+    expect(received).toEqual([]);
+    expect(existsSync(jiveHomePaths(home).machineKeyFile)).toBe(false);
+  });
+
   for (const how of ["refused", "unreachable"] as const) {
     test(`${how} by the server, it fails without ending the session`, async () => {
       storeSession({ sessionToken: SESSION, expiresAt: 1 });

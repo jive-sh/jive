@@ -1,12 +1,20 @@
+import { BunServices } from "@effect/platform-bun";
 import { beforeEach, expect, test } from "bun:test";
 import * as e from "effect";
 import type { EffectGen } from "effective-modules";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { jiveHomePaths } from "@/jive-home";
 import { modules } from "@/modules";
 import { JiveServerImpl } from "@/modules/jive-server/impl";
 import { JiveServerRefused, SignInClaim, type OpenedSignInRequest, type Session } from "@/modules/jive-server/interface";
 import { MachineIdentityImpl } from "@/modules/machine-identity/impl";
+import { GitHubActionsIdentityImpl } from "@/modules/pipeline-identity/impl";
 import { SessionImpl } from "@/modules/session/impl";
 import { SignInFailed } from "@/modules/session/interface";
+import { InsideDaemonSignInRouteImpl } from "@/modules/session/sign-in-route";
+import { platformWithHome } from "@/test-platform";
 import { MachineSignInImpl } from "./impl";
 import type { IMachineSignIn } from "./interface";
 
@@ -180,4 +188,81 @@ test("cancelling fails whoever waits for it, and leaves none to wait for", async
 test("a server that won't open one says why", async () => {
   server.refusal = "too many";
   expect(await withSignIn((signIn) => signIn.startOrJoin(jive))).toEqual(failsWith("could not open a sign-in request: too many"));
+});
+
+test("opening a sign-in request never passes a live or expired legacy pipeline token, while keeping ended personal tokens", async () => {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "msi-")));
+  const { sessionFile } = jiveHomePaths(home);
+  const openedPrevious = e.Array.empty<e.Option.Option<Session>>();
+  const realSessionLayer = e.pipe(
+    MachineSignInImpl.Layer,
+    e.Layer.provideMerge(SessionImpl.Layer),
+    e.Layer.provideMerge(InsideDaemonSignInRouteImpl.Layer),
+    e.Layer.provideMerge(GitHubActionsIdentityImpl.mockLayer({})),
+    e.Layer.provideMerge(
+      MachineIdentityImpl.mockLayer({
+        *describe() {
+          return machine;
+        },
+        *sign(message) {
+          return `signed<${message}>`;
+        },
+      }),
+    ),
+    e.Layer.provideMerge(
+      JiveServerImpl.mockLayer({
+        *openMachineSignInRequest(input) {
+          openedPrevious.push(input.maybePreviousSession);
+          const requestId = `r${openedPrevious.length}`;
+          return {
+            requestId,
+            claimSecret: "secret",
+            loginUrl: `https://jive.sh/login?request=${requestId}`,
+            expiresAt: Date.now() + 600_000,
+            approvalDevices: 0,
+          };
+        },
+        *claimSignInRequest() {
+          return SignInClaim.Pending();
+        },
+      }),
+    ),
+    e.Layer.provideMerge(platformWithHome(home)),
+    e.Layer.provideMerge(BunServices.layer),
+  );
+  try {
+    mkdirSync(path.dirname(sessionFile), { recursive: true, mode: 0o700 });
+    const cases: ReadonlyArray<{ readonly stored: string; readonly expected: e.Option.Option<Session> }> = [
+      {
+        stored: JSON.stringify({ sessionToken: "job-live-token", expiresAt: Date.now() + 60_000, pipeline: true, fromALaterJive: true }) + "\n",
+        expected: e.Option.none(),
+      },
+      {
+        stored: JSON.stringify({ sessionToken: "job-expired-token", expiresAt: 1, pipeline: true }) + "\n",
+        expected: e.Option.none(),
+      },
+      {
+        stored: JSON.stringify({ sessionToken: "ended-person-token", expiresAt: 1, endedByServer: true }) + "\n",
+        expected: e.Option.some({ sessionToken: "ended-person-token", expiresAt: 1 }),
+      },
+    ];
+    for (const { stored, expected } of cases) {
+      openedPrevious.length = 0;
+      writeFileSync(sessionFile, stored, { mode: 0o600 });
+      await e.Effect.runPromise(
+        e.pipe(
+          e.Effect.gen(function* () {
+            const signIn = yield* modules.machineSignIn;
+            yield* signIn.startOrJoin(jive);
+            yield* signIn.cancel();
+          }),
+          e.Effect.provide(realSessionLayer),
+        ),
+      );
+      expect(openedPrevious).toEqual([expected]);
+      expect(readFileSync(sessionFile, "utf8")).toBe(stored);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

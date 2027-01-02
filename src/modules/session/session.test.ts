@@ -188,9 +188,9 @@ describe("what is read", () => {
   test.each([
     { file: '{"sessionToken":"t","expiresAt":1}', live: true, pipeline: false, issued: true },
     { file: '{"sessionToken":"t","expiresAt":1,"username":"ada"}\n', live: true, pipeline: false, issued: true },
-    { file: '{"sessionToken":"t","expiresAt":1,"pipeline":true}\n', live: false, pipeline: false, issued: true },
+    { file: '{"sessionToken":"t","expiresAt":1,"pipeline":true}\n', live: false, pipeline: false, issued: false },
     { file: '{"sessionToken":"t","expiresAt":1,"endedByServer":true}\n', live: false, pipeline: false, issued: true },
-    { file: '{"sessionToken":"t","expiresAt":1,"endedByServer":true,"pipeline":true}\n', live: false, pipeline: false, issued: true },
+    { file: '{"sessionToken":"t","expiresAt":1,"endedByServer":true,"pipeline":true}\n', live: false, pipeline: false, issued: false },
     { file: '{"sessionToken":"t","expiresAt":1,"fromALaterJive":7}\n', live: true, pipeline: false, issued: true },
     { file: '{"sessionToken":"","expiresAt":1}\n', live: false, pipeline: false, issued: false },
     { file: '{"sessionToken":"t","expiresAt":1,"username":null}\n', live: false, pipeline: false, issued: false },
@@ -200,6 +200,22 @@ describe("what is read", () => {
     store(file);
     const when = (is: boolean) => (is ? e.Option.some(session) : e.Option.none());
     expect(await reads()).toEqual(e.Result.succeed({ current: when(live), user: when(live && !pipeline), pipeline: when(pipeline), lastIssued: when(issued) }));
+  });
+
+  test("a live legacy pipeline session is excluded from personal reads, lastIssued and ensureSignedIn", async () => {
+    const job = { sessionToken: "job-live", expiresAt: Date.now() + 60_000 };
+    const original = JSON.stringify({ ...job, pipeline: true, fromALaterJive: true }) + "\n";
+    store(original);
+    expect(await reads()).toEqual(
+      e.Result.succeed({
+        current: e.Option.some(job),
+        user: e.Option.none(),
+        pipeline: e.Option.some(job),
+        lastIssued: e.Option.none(),
+      }),
+    );
+    expect(e.Result.isFailure(await use((sessions) => sessions.ensureSignedIn()))).toBe(true);
+    expect(written()).toBe(original);
   });
 
   test("no file is no session, and signing out twice is fine", async () => {

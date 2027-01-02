@@ -35,7 +35,7 @@ export class MachineCheckInImpl
 
   *checkIn(): EffectGen<CheckInOutcome> {
     const { session, jiveServer, machineIdentity } = this.dependencies;
-    const maybeSession = yield* session.current();
+    const maybeSession = yield* session.currentUser();
     if (e.Option.isNone(maybeSession)) {
       yield* this.say("Not signed in to Jive, so this computer is not among an account's linked devices");
       return "notSignedIn";

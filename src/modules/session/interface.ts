@@ -43,7 +43,7 @@ export interface ISession {
   signInCiJob(): EffectGen<CiJobSession, SignInFailed>;
   /** Signs in afresh with a passkey, replacing any stored session, through this process's `ISignInRoute`. */
   signIn(): EffectGen<Session, SignInFailed>;
-  /** The stored session even when the server has ended it: the one a new sign-in request names so the account's phones are asked. */
+  /** The stored personal session even when the server has ended it: the one a new sign-in request names so the account's phones are asked. Excludes pipeline sessions. */
   lastIssued(): EffectGen<e.Option.Option<Session>>;
   /** Stores a session `jive-daemon` just claimed, replacing any stored one. */
   adopt(session: Session): EffectGen<void, SignInFailed>;
@@ -53,7 +53,7 @@ export interface ISession {
    */
   signInAsPipeline(): EffectGen<Session, SignInFailed>;
   /**
-   * The stored session, or a new one when there is none. Concurrent callers share one sign-in, so a burst of sign
+   * The stored personal session, or a new one when there is none. Concurrent callers share one sign-in, so a burst of sign
    * requests to the agent shows the person one page.
    */
   ensureSignedIn(): EffectGen<Session, SignInFailed>;
